@@ -62,6 +62,15 @@ function configuration(): Settings {
 
 type Planned = Readonly<{ sql: string; values: readonly unknown[] }>;
 
+type Send = (url: URL, init: Parameters<typeof nativeRequest>[1], timeoutMs: number) => Promise<Response>;
+let send: Send = nativeRequest;
+
+/** Test seam mirroring the finance bridge: unit suites inject the planner
+ * transport so fragment fetches resolve to their byte oracles by kind. */
+export function setNativeProjectReadTransportForTest(next: Send): void {
+  send = next;
+}
+
 /** Ask the owner to plan one statement; only the typed kind and positional
  * values cross the wire. The reply is validated to carry exactly one owner
  * statement. */
@@ -72,7 +81,7 @@ async function plan(kind: string, values: readonly unknown[]): Promise<Planned> 
   const url = new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/projects/command-plan`, config.privateBaseUrl);
   let response: Response;
   try {
-    response = await nativeRequest(url, {
+    response = await send(url, {
       method: 'POST',
       headers: {
         host: holding.host,
@@ -199,6 +208,26 @@ export function nativeProjectGuard(
  * sources contract); the caller executes it on its own open unit. */
 export async function nativeProjectReadPlan(kind: string, values: readonly unknown[]): Promise<Planned> {
   return plan(kind, values);
+}
+
+const fragmentCache = new Map<string, Promise<string>>();
+
+/** Fetch the exact text of one allow-listed zero-bind fragment kind for a
+ * trusted caller to compose into its own statement. Unknown kinds fail
+ * closed; no SQL is sent to the owner and no TypeScript fallback remains. */
+export function nativeProjectFragment(kind: string): Promise<string> {
+  if (!/^projects_rd_[a-z0-9_]{1,120}$/.test(kind)) return Promise.reject(unavailableError());
+  let text = fragmentCache.get(kind);
+  if (!text) {
+    text = plan(kind, []).then((planned) => planned.sql);
+    text.catch(() => fragmentCache.delete(kind));
+    fragmentCache.set(kind, text);
+  }
+  return text;
+}
+
+function unavailableError(): InstanceType<typeof ApiError> {
+  return new ApiError(503, 'PROJECTS_NATIVE_READ_UNAVAILABLE', 'The native Projects read service is unavailable.');
 }
 
 

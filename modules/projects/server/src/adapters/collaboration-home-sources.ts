@@ -8,9 +8,7 @@ import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purch
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import {hasPermission} from '@erpx/platform-contracts/permissions';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
-import {projectOwnerOrMemberColumnSql} from '@erpx/projects-server/adapters/project-read-projections';
-import {staffProjectByRefHead} from './read-tail-r34';
-import {nativeProjectGuard,nativeProjectReadAll,nativeProjectReadFirst} from './native-projects-read';
+import {nativeProjectFragment,nativeProjectGuard,nativeProjectReadAll,nativeProjectReadFirst} from './native-projects-read';
 
 
 /** Positional binds for the native audience kinds registered in Rust
@@ -18,8 +16,8 @@ import {nativeProjectGuard,nativeProjectReadAll,nativeProjectReadFirst} from './
  * the trailing role bind. The SQL conditions themselves live only in the
  * Rust registry; no TypeScript `where` fragment remains for either prepare
  * (the id/title options read and the image source read). */
-function audienceScope(actor:StaffActor,enforced:boolean){
-    const current=currentAssignmentReadScope(actor,'workforce_actor_scope');
+async function audienceScope(actor:StaffActor,enforced:boolean){
+    const current=await currentAssignmentReadScope(actor,'workforce_actor_scope');
     return {args:[actor.companyId,actor.branchId,actor.departmentId,...current.args,actor.userId,actor.userId,...(enforced?[actor.role]:[])]};
 }
 
@@ -59,7 +57,7 @@ function audienceSourceKind(actor:StaffActor){
 export async function socialProjectAudienceOptions(db:SqlDatabase,actor:StaffActor){
     const mode=await projectsPackageEnforcementMode();
     if(mode==='shadow')await readPurchasedAccess(db,mode,{companyId:actor.companyId,capability:'projects.wbs'});
-    const scope=audienceScope(actor,mode==='enforced');
+    const scope=await audienceScope(actor,mode==='enforced');
     const dispatch=audienceOptionsKind(actor,mode==='enforced');
     return (await nativeProjectReadAll<{id:string;title:string}>(dispatch.kind,dispatch.scheduled?[...scope.args,dispatch.scheduled]:scope.args,db)).results;
 }
@@ -73,7 +71,7 @@ export async function socialProjectAudienceSource(db:SqlDatabase,actor:StaffActo
       return null;
     }
     await checkPurchasedCapability(db,mode,{companyId:actor.companyId,capability:'projects.wbs',purpose:'history'});
-    const scope=audienceScope(actor,true);
+    const scope=await audienceScope(actor,true);
     const dispatch=audienceSourceKind(actor);
     const row=await nativeProjectReadFirst<{image:string}>(dispatch.kind,dispatch.scheduled?[...scope.args,id,dispatch.scheduled]:[...scope.args,id],db);
     if(!row)throw new ApiError(403,'PROJECT_AUDIENCE_FORBIDDEN','The original Project audience is unavailable in the current assignment.');
@@ -81,21 +79,18 @@ export async function socialProjectAudienceSource(db:SqlDatabase,actor:StaffActo
 }
 
 /** Fixed native Social aliases; no caller-provided source label or authority.
- * Retained TypeScript fragment: the sole caller (collaboration
- * `work-social-read-policy.ts` `projectRead`) embeds this predicate text
- * into a larger native-planned statement, so it cannot be a standalone
- * planned read. Converting it needs a fragment fetch in that caller plus a
- * fragment registry entry in the Projects native planner — both outside
- * this task's allowlist (`native_read_plan.rs`, collaboration adapters).
- * Exact rendered bytes are pinned in
- * `tests/unit/projects/read-tail-r25-dedupe.test.ts`; delete this export
- * only once that caller fetches the fragment natively (zero TS callers). */
-export function socialProjectAudienceReadPredicate(){
-    return `(p.audience_kind IS DISTINCT FROM 'project' OR EXISTS(${staffProjectByRefHead('1','audience_project','p.audience_id','p.company_id','\n      ')}
-      AND ${projectOwnerOrMemberColumnSql('audience_project','social_purchase_actor.user_id','m')}
-      AND iam_role_allows(social_purchase_actor.role,p.company_id,'records.read')
-      AND ${purchasedCapabilityPredicate('p.company_id','projects.wbs','history','social_purchase_actor.now_ms')}
-      AND ${scheduledFeaturePredicate('p.company_id','projects')}))`;
+ * The sole caller (collaboration `work-social-read-policy.ts` `projectRead`)
+ * embeds this predicate text into a larger native-planned statement. The
+ * fixed head and tail are fetched from the Projects native planner
+ * (`projects_rd_fragment_audience_head` / `_tail`); the purchased-capability
+ * and scheduled-feature texts between them stay interpolated from their
+ * owning helpers, byte-identical in every render. */
+export async function socialProjectAudienceReadPredicate(){
+    const [head, tail] = await Promise.all([
+        nativeProjectFragment('projects_rd_fragment_audience_head'),
+        nativeProjectFragment('projects_rd_fragment_audience_tail'),
+    ]);
+    return `${head}${purchasedCapabilityPredicate('p.company_id','projects.wbs','history','social_purchase_actor.now_ms')}\n      AND ${scheduledFeaturePredicate('p.company_id','projects')}${tail}`;
 }
 
 export function collaborationHomeSources(db: SqlDatabase) {

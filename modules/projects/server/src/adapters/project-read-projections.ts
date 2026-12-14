@@ -1,19 +1,63 @@
-import {staffProjectByRefHead} from './read-tail-r34';
-import {memberExistsSql} from './read-tail-r38';
-import contract from './project-read-projections.json' with {type:'json'};
-const fill = (template: string, slot: string, value: string) => template.split(slot).join(value);
-/** Owner facts used inside existing joined task and handover snapshots. */
-export function projectTaskOwnerSql(task:string,user:string){return `EXISTS(${staffProjectByRefHead('1','hp',`${task}.project_id`,`${task}.company_id`,' ','\n      ')} AND iam_same_person(hp.owner_user_id,${user},${task}.company_id))`;}
-export function projectTaskMemberSql(task:string,user:string){return fill(fill(contract.taskMember,'{task}',task),'{user}',user);}
-/** Byte-identical owner-or-member scope with column-ref viewer aliases shared by
- * the Projects social audience, social purchase, evaluation source and audience
- * statement reads. Only the aliases, id column and EXISTS gap vary; the source
- * relation and bind order stay exactly as in the former inline copies. */
-export const projectOwnerOrMemberColumnSql = (project: string, user: string, member: string, id = 'id', gap = '') =>
-    `(${project}.owner_user_id=${user} OR ${memberExistsSql(gap, member, project, id, user)})`;
-export function projectHandoverSourceSql(post:string,user:string){return `${staffProjectByRefHead('1','hp','hs.source_id',`${post}.company_id`)}
-          AND (iam_same_person(hp.owner_user_id,${user},hp.company_id)
-            OR ${memberExistsSql('', 'hm', 'hp', 'id', user)})`;}
+import 'server-only';
+import { ApiError } from '@erpx/platform-runtime-server/public/http';
+import { nativeProjectFragment } from './native-projects-read';
 
-export function socialProjectAudienceSql(alias:string){return `${staffProjectByRefHead('1','pr',`${alias}.audience_id`,`${alias}.company_id`)}
-      AND ${projectOwnerOrMemberColumnSql('pr','a.user_id','pm','id','\n        ')}`;}
+/** Closed native fragment fetchers for the retired fam2 fill renderers.
+ * Every production instantiation is registered byte-exact in the Rust
+ * planner (`native_read_sql.rs`); any other alias or user slot fails
+ * closed. Callers compose the returned text into their own statement. */
+
+const unavailable = (): never => {
+  throw new ApiError(503, 'PROJECTS_NATIVE_READ_UNAVAILABLE', 'The native Projects read service is unavailable.');
+};
+
+const fetchKind = (kinds: ReadonlyMap<string, string>, key: string): Promise<string> => {
+  const kind = kinds.get(key);
+  if (!kind) return unavailable();
+  return nativeProjectFragment(kind);
+};
+
+const TASK_OWNER = new Map([['ht|a.user_id', 'projects_rd_fragment_task_owner_ht']]);
+const TASK_MEMBER = new Map([['ht|a.user_id', 'projects_rd_fragment_task_member_ht']]);
+const HANDOVER = new Map([
+  ['p|a.user_id', 'projects_rd_fragment_handover_p'],
+  ['social_stories|a.user_id', 'projects_rd_fragment_handover_social_stories'],
+  ['hp|a.user_id', 'projects_rd_fragment_handover_hp'],
+]);
+const SOCIAL_AUDIENCE = new Map([
+  ['p', 'projects_rd_fragment_social_audience_p'],
+  ['social_stories', 'projects_rd_fragment_social_audience_social_stories'],
+]);
+const OWNER_MEMBER = new Map([
+  ['audience_project|social_purchase_actor.user_id|m|id|', 'projects_rd_fragment_owner_member_audience'],
+  ['pr|a.user_id|pm|id|\n        ', 'projects_rd_fragment_owner_member_pr'],
+]);
+
+/** Owner facts used inside existing joined task and handover snapshots. */
+export async function projectTaskOwnerSql(task: string, user: string): Promise<string> {
+  return fetchKind(TASK_OWNER, `${task}|${user}`);
+}
+
+export async function projectTaskMemberSql(task: string, user: string): Promise<string> {
+  return fetchKind(TASK_MEMBER, `${task}|${user}`);
+}
+
+export async function projectHandoverSourceSql(post: string, user: string): Promise<string> {
+  return fetchKind(HANDOVER, `${post}|${user}`);
+}
+
+export async function socialProjectAudienceSql(alias: string): Promise<string> {
+  return fetchKind(SOCIAL_AUDIENCE, alias);
+}
+
+/** Byte-identical owner-or-member scope for the two closed production
+ * tuples (audience predicate and social audience probe). */
+export async function projectOwnerOrMemberColumnSql(
+  project: string,
+  user: string,
+  member: string,
+  id = 'id',
+  gap = '',
+): Promise<string> {
+  return fetchKind(OWNER_MEMBER, `${project}|${user}|${member}|${id}|${gap}`);
+}

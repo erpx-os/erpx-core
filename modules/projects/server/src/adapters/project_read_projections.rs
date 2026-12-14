@@ -55,6 +55,67 @@ pub fn owner_or_member(alias: &str) -> String {
     projections().owner_or_member.replace("{alias}", alias)
 }
 
+/// Render the task-owner witness for one closed task alias and user slot.
+pub fn task_owner(task: &str, user: &str) -> String {
+    format!(
+        "EXISTS({} AND iam_same_person(hp.owner_user_id,{user},{task}.company_id))",
+        crate::adapters::canonical_read_heads::staff_project_by_ref_head(
+            "1",
+            "hp",
+            &format!("{task}.project_id"),
+            &format!("{task}.company_id"),
+            " ",
+            "\n      ",
+        )
+    )
+}
+
+/// Render the owner-or-member column scope for one closed alias tuple.
+pub fn owner_or_member_column(
+    project: &str,
+    user: &str,
+    member: &str,
+    id: &str,
+    gap: &str,
+) -> String {
+    format!(
+        "({project}.owner_user_id={user} OR {})",
+        crate::adapters::canonical_read_heads::member_exists(gap, member, project, id, user)
+    )
+}
+
+/// Render the handover source probe for one closed post alias and user slot.
+pub fn handover_source(post: &str, user: &str) -> String {
+    format!(
+        "{}\n          AND (iam_same_person(hp.owner_user_id,{user},hp.company_id)\n            OR {})",
+        crate::adapters::canonical_read_heads::staff_project_by_ref_head(
+            "1",
+            "hp",
+            "hs.source_id",
+            &format!("{post}.company_id"),
+            " ",
+            " ",
+        ),
+        crate::adapters::canonical_read_heads::member_exists("", "hm", "hp", "id", user)
+    )
+}
+
+/// Render the social audience probe for one closed source alias.
+pub fn social_audience(alias: &str) -> String {
+    format!(
+        "{}\n      AND {}",
+        crate::adapters::canonical_read_heads::staff_project_by_ref_head(
+            "1",
+            "pr",
+            &format!("{alias}.audience_id"),
+            &format!("{alias}.company_id"),
+            " ",
+            " ",
+        ),
+        owner_or_member_column("pr", "a.user_id", "pm", "id", "\n        ")
+    )
+}
+
 /// Frozen milestone-dependency probe head, trailing space included.
 pub fn dependency_rows_head() -> &'static str {
     &projections().dependency_rows_head
@@ -79,6 +140,26 @@ mod tests {
         assert_eq!(
             task_member("t", "?"),
             "EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=t.project_id AND hpm.company_id=t.company_id AND hm.user_id=?)"
+        );
+        assert_eq!(
+            task_owner("ht", "a.user_id"),
+            "EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id\n      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))"
+        );
+        assert_eq!(
+            owner_or_member_column("audience_project", "social_purchase_actor.user_id", "m", "id", ""),
+            "(audience_project.owner_user_id=social_purchase_actor.user_id OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=audience_project.id AND m.user_id=social_purchase_actor.user_id))"
+        );
+        assert_eq!(
+            owner_or_member_column("pr", "a.user_id", "pm", "id", "\n        "),
+            "(pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))"
+        );
+        assert_eq!(
+            handover_source("p", "a.user_id"),
+            "SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))"
+        );
+        assert_eq!(
+            social_audience("p"),
+            "SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))"
         );
         assert_eq!(
             owner_or_member("p"),
@@ -120,9 +201,10 @@ mod tests {
     fn typescript_adapters_carry_no_retired_fragment_tokens() {
         let projections_ts = include_str!("project-read-projections.ts");
         assert!(!projections_ts.contains("SELECT "));
-        assert!(projections_ts.contains("project-read-projections.json"));
-        assert!(projections_ts.contains("contract.taskMember"));
+        assert!(!projections_ts.contains("project-read-projections.json"));
+        assert!(!projections_ts.contains("contract.taskMember"));
         assert!(projections_ts.contains("projectOwnerOrMemberColumnSql"));
+        assert!(projections_ts.contains("projects_rd_fragment_task_member_ht"));
 
         let head_port = include_str!("project_read_projections.rs");
         assert!(head_port.contains("PROJECT_READ_PROJECTIONS_JSON"));

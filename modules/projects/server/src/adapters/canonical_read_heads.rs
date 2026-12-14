@@ -238,6 +238,27 @@ pub fn select_projection_from(columns: &str, from: &str) -> String {
     )
 }
 
+/// Render the staff_projects by-reference head for one closed shape.
+pub fn staff_project_by_ref_head(
+    columns: &str,
+    alias: &str,
+    ref_id: &str,
+    ref_company: &str,
+    where_gap: &str,
+    and_gap: &str,
+) -> String {
+    format!(
+        "{}{}WHERE {}.id={}{}AND {}.company_id={}",
+        select_projection_from(columns, &format!("staff_projects {alias}")),
+        where_gap,
+        alias,
+        ref_id,
+        and_gap,
+        alias,
+        ref_company
+    )
+}
+
 /// Render the bare projection head for one closed body.
 pub fn select_body(body: &str) -> String {
     fill(&heads().select_body, "{body}", body)
@@ -348,6 +369,14 @@ mod tests {
         );
         assert_eq!(select_body("1"), "SELECT 1");
         assert_eq!(
+            staff_project_by_ref_head("1", "hp", "hs.source_id", "p.company_id", " ", " "),
+            "SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id"
+        );
+        assert_eq!(
+            staff_project_by_ref_head("1", "audience_project", "p.audience_id", "p.company_id", "\n      ", " "),
+            "SELECT 1 FROM staff_projects audience_project\n      WHERE audience_project.id=p.audience_id AND audience_project.company_id=p.company_id"
+        );
+        assert_eq!(
             evaluation_visible_head("SRC", "v"),
             "SELECT 1 FROM (SRC) native JOIN staff_projects p ON p.id=native.project_id AND p.company_id=native.company_id CROSS JOIN v"
         );
@@ -403,9 +432,6 @@ mod tests {
         let r32 = include_str!("read-tail-r32.ts");
         assert!(!r32.contains("SELECT "));
         assert!(r32.contains("contract.purchaseSourceHead"));
-        let r38 = include_str!("read-tail-r38.ts");
-        assert!(!r38.contains("SELECT "));
-        assert!(r38.contains("contract.memberExists"));
         assert!(include_str!("canonical-read-heads.json").contains("\"evidenceHead\""));
         // The r39 point-read filler retired with its last (dead) member-guard
         // caller; the member-scope guard is the native Rust guard kind and
@@ -415,9 +441,6 @@ mod tests {
         assert!(!projections.contains("projectPointReadSql"));
         assert!(!projections.contains("projectMemberScopeGuard"));
         assert!(!projections.contains("projectMemberScopeSql"));
-        let r40 = include_str!("read-tail-r40.ts");
-        assert!(!r40.contains("SELECT "));
-        assert!(r40.contains("contract.selectProjectionFrom"));
         let r45 = include_str!("read-tail-r45.ts");
         assert!(!r45.contains("SELECT "));
         assert!(r45.contains("contract.selectBody"));

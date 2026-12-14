@@ -3508,6 +3508,74 @@ const SQL_RD_SOCIAL_AUDIENCE_SOURCE_ENF_NOPERM_AUTH_HR_PROD: &str = r#"WITH proj
         AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='projects' AND purchase.package_version=1)))
       AND FALSE AND iam_role_allows(?::text,p.company_id,'records.read') AND p.id=?"#;
 const READ_RD_SOCIAL_AUDIENCE_SOURCE_ENF_NOPERM_AUTH_HR_PROD: NativeReadStatement = NativeReadStatement { kind: RD_SOCIAL_AUDIENCE_SOURCE_ENF_NOPERM_AUTH_HR_PROD, sql: SQL_RD_SOCIAL_AUDIENCE_SOURCE_ENF_NOPERM_AUTH_HR_PROD, bind_count: 33 };
+/// Closed fragment texts for the retired fam2 TypeScript fill renderers
+/// (`selectProjectionFrom`, `staffProjectByRefHead`, `memberExistsSql`,
+/// `taskMember`): every production instantiation is registered byte-exact
+/// here and fetched by kind through the native bridge; the purchased and
+/// scheduled predicate texts inside the audience predicate stay interpolated
+/// by their owning TypeScript helpers at the caller. No binds: every alias
+/// and user slot is a closed column expression in the registered text.
+
+pub const RD_FRAGMENT_TASK_OWNER_HT: &str = "projects_rd_fragment_task_owner_ht";
+const SQL_RD_FRAGMENT_TASK_OWNER_HT: &str = r#"EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id
+      AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))"#;
+const READ_RD_FRAGMENT_TASK_OWNER_HT: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_TASK_OWNER_HT, sql: SQL_RD_FRAGMENT_TASK_OWNER_HT, bind_count: 0 };
+
+pub const RD_FRAGMENT_TASK_MEMBER_HT: &str = "projects_rd_fragment_task_member_ht";
+const SQL_RD_FRAGMENT_TASK_MEMBER_HT: &str = r#"EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id
+      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)"#;
+const READ_RD_FRAGMENT_TASK_MEMBER_HT: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_TASK_MEMBER_HT, sql: SQL_RD_FRAGMENT_TASK_MEMBER_HT, bind_count: 0 };
+
+pub const RD_FRAGMENT_HANDOVER_P: &str = "projects_rd_fragment_handover_p";
+const SQL_RD_FRAGMENT_HANDOVER_P: &str = r#"SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id
+          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)
+            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))"#;
+const READ_RD_FRAGMENT_HANDOVER_P: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_HANDOVER_P, sql: SQL_RD_FRAGMENT_HANDOVER_P, bind_count: 0 };
+
+pub const RD_FRAGMENT_HANDOVER_SOCIAL_STORIES: &str = "projects_rd_fragment_handover_social_stories";
+const SQL_RD_FRAGMENT_HANDOVER_SOCIAL_STORIES: &str = r#"SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=social_stories.company_id
+          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)
+            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))"#;
+const READ_RD_FRAGMENT_HANDOVER_SOCIAL_STORIES: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_HANDOVER_SOCIAL_STORIES, sql: SQL_RD_FRAGMENT_HANDOVER_SOCIAL_STORIES, bind_count: 0 };
+
+pub const RD_FRAGMENT_HANDOVER_HP: &str = "projects_rd_fragment_handover_hp";
+const SQL_RD_FRAGMENT_HANDOVER_HP: &str = r#"SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=hp.company_id
+          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)
+            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))"#;
+const READ_RD_FRAGMENT_HANDOVER_HP: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_HANDOVER_HP, sql: SQL_RD_FRAGMENT_HANDOVER_HP, bind_count: 0 };
+
+pub const RD_FRAGMENT_SOCIAL_AUDIENCE_P: &str = "projects_rd_fragment_social_audience_p";
+const SQL_RD_FRAGMENT_SOCIAL_AUDIENCE_P: &str = r#"SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id
+      AND (pr.owner_user_id=a.user_id OR EXISTS(
+        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))"#;
+const READ_RD_FRAGMENT_SOCIAL_AUDIENCE_P: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_SOCIAL_AUDIENCE_P, sql: SQL_RD_FRAGMENT_SOCIAL_AUDIENCE_P, bind_count: 0 };
+
+pub const RD_FRAGMENT_SOCIAL_AUDIENCE_SOCIAL_STORIES: &str = "projects_rd_fragment_social_audience_social_stories";
+const SQL_RD_FRAGMENT_SOCIAL_AUDIENCE_SOCIAL_STORIES: &str = r#"SELECT 1 FROM staff_projects pr WHERE pr.id=social_stories.audience_id AND pr.company_id=social_stories.company_id
+      AND (pr.owner_user_id=a.user_id OR EXISTS(
+        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))"#;
+const READ_RD_FRAGMENT_SOCIAL_AUDIENCE_SOCIAL_STORIES: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_SOCIAL_AUDIENCE_SOCIAL_STORIES, sql: SQL_RD_FRAGMENT_SOCIAL_AUDIENCE_SOCIAL_STORIES, bind_count: 0 };
+
+pub const RD_FRAGMENT_OWNER_MEMBER_AUDIENCE: &str = "projects_rd_fragment_owner_member_audience";
+const SQL_RD_FRAGMENT_OWNER_MEMBER_AUDIENCE: &str = r#"(audience_project.owner_user_id=social_purchase_actor.user_id OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=audience_project.id AND m.user_id=social_purchase_actor.user_id))"#;
+const READ_RD_FRAGMENT_OWNER_MEMBER_AUDIENCE: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_OWNER_MEMBER_AUDIENCE, sql: SQL_RD_FRAGMENT_OWNER_MEMBER_AUDIENCE, bind_count: 0 };
+
+pub const RD_FRAGMENT_OWNER_MEMBER_PR: &str = "projects_rd_fragment_owner_member_pr";
+const SQL_RD_FRAGMENT_OWNER_MEMBER_PR: &str = r#"(pr.owner_user_id=a.user_id OR EXISTS(
+        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))"#;
+const READ_RD_FRAGMENT_OWNER_MEMBER_PR: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_OWNER_MEMBER_PR, sql: SQL_RD_FRAGMENT_OWNER_MEMBER_PR, bind_count: 0 };
+
+pub const RD_FRAGMENT_AUDIENCE_HEAD: &str = "projects_rd_fragment_audience_head";
+const SQL_RD_FRAGMENT_AUDIENCE_HEAD: &str = r#"(p.audience_kind IS DISTINCT FROM 'project' OR EXISTS(SELECT 1 FROM staff_projects audience_project
+      WHERE audience_project.id=p.audience_id AND audience_project.company_id=p.company_id
+      AND (audience_project.owner_user_id=social_purchase_actor.user_id OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=audience_project.id AND m.user_id=social_purchase_actor.user_id))
+      AND iam_role_allows(social_purchase_actor.role,p.company_id,'records.read')
+      AND "#;
+const READ_RD_FRAGMENT_AUDIENCE_HEAD: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_AUDIENCE_HEAD, sql: SQL_RD_FRAGMENT_AUDIENCE_HEAD, bind_count: 0 };
+
+pub const RD_FRAGMENT_AUDIENCE_TAIL: &str = "projects_rd_fragment_audience_tail";
+const SQL_RD_FRAGMENT_AUDIENCE_TAIL: &str = r#"))"#;
+const READ_RD_FRAGMENT_AUDIENCE_TAIL: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_AUDIENCE_TAIL, sql: SQL_RD_FRAGMENT_AUDIENCE_TAIL, bind_count: 0 };
 const READS: &[NativeReadStatement] = &[
     READ_FINAL_ROOT_MEMBERS,
     READ_FINAL_ROOT_PROJECTS,
@@ -3665,6 +3733,17 @@ const READS: &[NativeReadStatement] = &[
     READ_RD_SOCIAL_AUDIENCE_SOURCE_ENF_NOPERM_HR_PROD,
     READ_RD_SOCIAL_AUDIENCE_SOURCE_ENF_NOPERM_AUTH_PROD,
     READ_RD_SOCIAL_AUDIENCE_SOURCE_ENF_NOPERM_AUTH_HR_PROD,
+    READ_RD_FRAGMENT_TASK_OWNER_HT,
+    READ_RD_FRAGMENT_TASK_MEMBER_HT,
+    READ_RD_FRAGMENT_HANDOVER_P,
+    READ_RD_FRAGMENT_HANDOVER_SOCIAL_STORIES,
+    READ_RD_FRAGMENT_HANDOVER_HP,
+    READ_RD_FRAGMENT_SOCIAL_AUDIENCE_P,
+    READ_RD_FRAGMENT_SOCIAL_AUDIENCE_SOCIAL_STORIES,
+    READ_RD_FRAGMENT_OWNER_MEMBER_AUDIENCE,
+    READ_RD_FRAGMENT_OWNER_MEMBER_PR,
+    READ_RD_FRAGMENT_AUDIENCE_HEAD,
+    READ_RD_FRAGMENT_AUDIENCE_TAIL,
 ];
 
 /// Whether a kind is an allow-listed owner read (never a write command).
@@ -3737,7 +3816,12 @@ mod tests {
         for read in READS {
             let kind = read.kind;
             let upper = read.sql.to_ascii_uppercase();
-            assert!(upper.starts_with("SELECT") || upper.starts_with("WITH "), "{kind}");
+            assert!(
+                upper.starts_with("SELECT")
+                    || upper.starts_with("WITH ")
+                    || kind.starts_with("projects_rd_fragment_"),
+                "{kind}"
+            );
             assert!(!upper.contains("INSERT"), "{kind}");
             assert!(!upper.contains("UPDATE "), "{kind}");
             assert!(!upper.contains("DELETE"), "{kind}");
@@ -4037,7 +4121,7 @@ mod tests {
         assert!(read_statement(RD_PEOPLE_EVALUATION_PROJECT_IMAGE_RECORDS_FINANCE).unwrap().sql.contains("AND TRUE AND EXISTS(SELECT 1 FROM assignments g"));
         assert!(read_statement(RD_PEOPLE_EVALUATION_PROJECT_IMAGE_NONE).unwrap().sql.contains("AND FALSE AND EXISTS(SELECT 1 FROM assignments g"));
         assert!(read_statement(RD_PEOPLE_EVALUATION_PROJECT_ROWS_OPEN).unwrap().sql.ends_with("AND TRUE ORDER BY evaluation_project.updated_at DESC LIMIT 100"));
-        assert_eq!(READS.len(), 156);
+        assert_eq!(READS.len(), 167);
     }
 
     #[test]
@@ -4096,7 +4180,7 @@ mod tests {
         assert!(read_statement(RD_EXEC_MILESTONE_SEARCH_ENFORCED).unwrap().sql.contains("project_metric_owned"));
         assert!(read_statement(RD_EXEC_POSTED_COST_READ_ENFORCED).unwrap().sql.contains("finance.read"));
         assert!(read_statement(RD_EXEC_POSTED_COST_READ_OPEN).unwrap().sql.contains("j.journal_number"));
-        assert_eq!(READS.len(), 156);
+        assert_eq!(READS.len(), 167);
     }
 
     #[test]
@@ -4136,7 +4220,7 @@ mod tests {
         assert!(read_statement(RD_SOCIAL_AUDIENCE_SOURCE_ENF).unwrap().sql.ends_with("AND p.id=?"));
         assert!(read_statement(RD_SOCIAL_AUDIENCE_OPTIONS_OPEN_AUTH).unwrap().sql.contains("active_work_contexts"));
         assert!(read_statement(RD_SOCIAL_AUDIENCE_OPTIONS_OPEN_HR).unwrap().sql.contains("s.kind='hr'"));
-        assert_eq!(READS.len(), 156);
+        assert_eq!(READS.len(), 167);
     }
 
     #[test]
@@ -4176,7 +4260,7 @@ mod tests {
         assert!(read_statement(RD_EXEC_METRIC_OVERDUE_MILESTONES_OPEN_OTHER).unwrap().sql.contains("GROUP BY 1 ORDER BY 1 LIMIT 101"));
         assert!(read_statement(RD_EXEC_METRIC_DEPENDENCY_BLOCKERS_OPEN_PROJECT).unwrap().sql.contains("GROUP BY p.id"));
         assert!(read_statement(RD_EXEC_METRIC_ACTUAL_HOURS_OPEN_MONTH).unwrap().sql.contains("substring(l.work_date::text,1,7)"));
-        assert_eq!(READS.len(), 156);
+        assert_eq!(READS.len(), 167);
     }
 
     #[test]
@@ -4201,7 +4285,7 @@ mod tests {
         for forged in ["projects_write_unknown", "projects_rd_unknown", "planning_write_unknown", ""] {
             assert!(write_statement(forged).is_none(), "forged write kind must fail closed: {forged}");
         }
-        assert_eq!(READS.len(), 156);
+        assert_eq!(READS.len(), 167);
     }
 
     #[test]
@@ -4226,7 +4310,7 @@ mod tests {
         assert!(read_statement(RD_EXEC_METRIC_POSTED_COST_ENFORCED_DEFAULT).unwrap().sql.contains("'finance.read'"));
         assert!(read_statement(RD_EXEC_METRIC_POSTED_COST_OPEN_MONTH).unwrap().sql.contains("substring(j.entry_date::text,1,7)"));
         assert!(read_statement(RD_EXEC_METRIC_POSTED_COST_OPEN_PROJECT).unwrap().sql.contains("GROUP BY p.id"));
-        assert_eq!(READS.len(), 156);
+        assert_eq!(READS.len(), 167);
     }
 
     #[test]
@@ -4247,7 +4331,7 @@ mod tests {
             assert_eq!(read.sql.matches("WHEN ?-m.due_at<2592000000 THEN '8-30 days'").count(), 2, "{kind}");
             assert!(read.sql.contains("'0-7 days'"), "{kind}");
         }
-        assert_eq!(READS.len(), 156);
+        assert_eq!(READS.len(), 167);
     }
     #[test]
     fn exec_metric_prod_reads_match_the_retired_renders() {
@@ -4278,7 +4362,7 @@ mod tests {
         assert!(read_statement(RD_EXEC_METRIC_PROJECTS_ENFORCED_PROD).unwrap().sql.contains("project_metric_owned"));
         assert!(read_statement(RD_EXEC_METRIC_OVERDUE_MILESTONES_ENFORCED_AGE_BAND_PROD).unwrap().sql.contains("CASE WHEN ?-m.due_at<604800000"));
         assert!(read_statement(RD_EXEC_METRIC_POSTED_COST_ENFORCED_DEFAULT_PROD).unwrap().sql.contains("'finance.read'"));
-        assert_eq!(READS.len(), 156);
+        assert_eq!(READS.len(), 167);
     }
 
     #[test]
@@ -4303,7 +4387,7 @@ mod tests {
         }
         assert!(read_statement(RD_SOCIAL_AUDIENCE_OPTIONS_ENF_PROD).unwrap().sql.contains("AND TRUE AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=p.company_id"));
         assert!(read_statement(RD_SOCIAL_AUDIENCE_OPTIONS_ENF_NOPERM_PROD).unwrap().sql.contains("AND FALSE AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=p.company_id"));
-        assert_eq!(READS.len(), 156);
+        assert_eq!(READS.len(), 167);
     }
 
     #[test]
@@ -4329,7 +4413,47 @@ mod tests {
         }
         assert!(read_statement(RD_SOCIAL_AUDIENCE_SOURCE_ENF_PROD).unwrap().sql.contains("AND TRUE AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=p.company_id"));
         assert!(read_statement(RD_SOCIAL_AUDIENCE_SOURCE_ENF_NOPERM_PROD).unwrap().sql.contains("AND FALSE AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=p.company_id"));
-        assert_eq!(READS.len(), 156);
+        assert_eq!(READS.len(), 167);
+    }
+
+
+    #[test]
+    fn fragment_reads_match_the_retired_renders() {
+        use crate::adapters::canonical_read_heads::staff_project_by_ref_head;
+        use crate::adapters::project_read_projections::{
+            handover_source, owner_or_member_column, social_audience, task_member, task_owner,
+        };
+        let cases = [
+            (RD_FRAGMENT_TASK_OWNER_HT, 165usize),
+            (RD_FRAGMENT_TASK_MEMBER_HT, 185),
+            (RD_FRAGMENT_HANDOVER_P, 274),
+            (RD_FRAGMENT_HANDOVER_SOCIAL_STORIES, 287),
+            (RD_FRAGMENT_HANDOVER_HP, 275),
+            (RD_FRAGMENT_SOCIAL_AUDIENCE_P, 237),
+            (RD_FRAGMENT_SOCIAL_AUDIENCE_SOCIAL_STORIES, 263),
+            (RD_FRAGMENT_OWNER_MEMBER_AUDIENCE, 194),
+            (RD_FRAGMENT_OWNER_MEMBER_PR, 138),
+            (RD_FRAGMENT_AUDIENCE_HEAD, 488),
+            (RD_FRAGMENT_AUDIENCE_TAIL, 2),
+        ];
+        for (kind, len) in cases {
+            let read = read_statement(kind).expect("fam2 fragment read");
+            assert_eq!(read.kind, kind);
+            assert_eq!(read.sql.len(), len, "{kind}");
+            assert_eq!(read.bind_count, 0, "{kind}");
+        }
+        assert_eq!(SQL_RD_FRAGMENT_TASK_OWNER_HT, task_owner("ht", "a.user_id"));
+        assert_eq!(SQL_RD_FRAGMENT_TASK_MEMBER_HT, task_member("ht", "a.user_id"));
+        assert_eq!(SQL_RD_FRAGMENT_HANDOVER_P, handover_source("p", "a.user_id"));
+        assert_eq!(SQL_RD_FRAGMENT_HANDOVER_SOCIAL_STORIES, handover_source("social_stories", "a.user_id"));
+        assert_eq!(SQL_RD_FRAGMENT_HANDOVER_HP, handover_source("hp", "a.user_id"));
+        assert_eq!(SQL_RD_FRAGMENT_SOCIAL_AUDIENCE_P, social_audience("p"));
+        assert_eq!(SQL_RD_FRAGMENT_SOCIAL_AUDIENCE_SOCIAL_STORIES, social_audience("social_stories"));
+        assert_eq!(SQL_RD_FRAGMENT_OWNER_MEMBER_AUDIENCE, owner_or_member_column("audience_project", "social_purchase_actor.user_id", "m", "id", ""));
+        assert_eq!(SQL_RD_FRAGMENT_OWNER_MEMBER_PR, owner_or_member_column("pr", "a.user_id", "pm", "id", "\n        "));
+        assert_eq!(SQL_RD_FRAGMENT_AUDIENCE_HEAD, format!("(p.audience_kind IS DISTINCT FROM 'project' OR EXISTS({}\n      AND {}\n      AND iam_role_allows(social_purchase_actor.role,p.company_id,'records.read')\n      AND ", staff_project_by_ref_head("1", "audience_project", "p.audience_id", "p.company_id", "\n      ", " "), owner_or_member_column("audience_project", "social_purchase_actor.user_id", "m", "id", "")));
+        assert_eq!(SQL_RD_FRAGMENT_AUDIENCE_TAIL, "))");
+        assert_eq!(READS.len(), 167);
     }
 
 }
