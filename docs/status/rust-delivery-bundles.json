@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41276,
+    "revision": 41278,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -423256,7 +423256,7 @@
       {
         "goalId": "G4",
         "owner": "people-payroll",
-        "status": "in_progress",
+        "status": "integrating",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -423295,7 +423295,7 @@
         "resources": [
           "owner:people-payroll"
         ],
-        "nextAction": "Refine-ready stamp prepared by R8W905 (REPORT.md in .scratch/dev/lanes/R8W905/). Lead: (1) confirm the contract route, the attachment-read.ts comment reword, and keeping native_guard_sql.rs inert; (2) stamp only after retire.people-payroll.record-purchase-scopes-sql commits, since both slices edit native_read_sql.rs and the same pin suites; (3) re-run the split-ruler census at the claim HEAD (prep measured HEAD 07624a931846 total 34, WT total 14 over 512 files; residual 9/2/1/1 true plus 1 comment) and record base totals; (4) oracle first with read-tail-r73-projection-cancellation-sources.test.ts against the still-TS builders (both treasury aliases, sentinel steps/assignments/instances fragments, org node/user matrix, zero-slot templates), then add the 2 JSON contracts, Rust getters/renders/tests in native_read_sql.rs only, switch the 4 adapters keeping exported names/shapes and the EXPENSE_OWNER_ALIAS_REQUIRED throw, reword the attachment-read.ts line-27 comment, and sweep the 33 exact-total pins to the measured post-change total. Removal condition: true SELECT count 0 in all 4 files, split ruler 0 with the reword (1 without, pins adjusted accordingly), every template byte-identical to the retired composition across the oracle matrix, no actor-varying fragment frozen into a zero-bind literal, consumers need no edits (addon-package-obligations map, organization wrapper, identity-access technology caller keep their shapes).",
+        "nextAction": "Integrating at 5e03ca0fa29eaaad666285ce2b02f223120b957d.",
         "scope": "Family B residual after Family C (R8W843): split-ruler census falls 14 to 0 (13 true statements in 4 files plus 1 comment reword in attachment-read.ts) over modules/people-payroll/server/src/**/*.ts. Files: expense-payment-cancellation-sources.ts 9 (expensePaymentCancellations const with {steps} slot; expensePaymentTreasurySql with repeated {alias} plus {assignments}/{instances}/{steps} borrowed slots), commercial-owner-projection-sources.ts 1 (finance_expenses zero-bind static), organization-channel-member-projection.ts 2 (organizationChannelEngagementSql with {node}/{user}/{assignment} slots), technology-provisioning-projection.ts 1 (zero-arg zero-bind fragment). Contract-plus-render route mirroring Family C in native_read_sql.rs: two new Rust-owned JSON contracts embedded with include_str!, template getters and render functions per template, adapters import the JSON and render locally with exported names and shapes unchanged, borrowed fragments stay live caller-fed slots, no new READS or GUARDS entries (lengths stay 706 and 211). Existing whole-statement kinds (expense payment cancel validity/image reads x4, cancel guards x4, org channel member read x1) stay as parity witnesses. Stamp only after Family C record-purchase-scopes commits (shared native_read_sql.rs and 33 pin suites).",
         "deliverables": [
           "expense-payment-cancellation-sources.json and owner-projection-sources.json Rust-owned contracts (5 templates), mirrored in native_read_sql.rs with getters, renders, and contract tests",
@@ -428406,9 +428406,9 @@
       "migratedPackets": 3297,
       "statusCounts": {
         "pending": 56,
-        "in_progress": 9,
+        "in_progress": 8,
         "ready_for_integration": 3,
-        "integrating": 0,
+        "integrating": 1,
         "migrated": 3297,
         "blocked": 142,
         "deferred": 0,
@@ -428416,7 +428416,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:28:47.233Z",
+    "updatedAt": "2026-12-14T02:29:17.583Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
