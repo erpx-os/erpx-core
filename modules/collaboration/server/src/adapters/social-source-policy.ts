@@ -13,14 +13,16 @@ import { nativeInboxSqlFragment } from './native-inbox-statements';
 
 export async function sourceAccessSql(alias = 'p', currentAssignment?: string,viewer?:{userId:string;now:string}) {
     const [participantsHead, participantsTail, participantsArm, teamHead, teamMid, teamTail, teamArm, projectArm, pmsTailHead, pmsTailMid, pmsTailCompany, pmsGuardHead, pmsGuardMid] = await Promise.all([nativeInboxSqlFragment('system', 'social_source_access_participants_head'), nativeInboxSqlFragment('system', 'social_source_access_participants_tail'), nativeInboxSqlFragment('system', 'social_source_access_audience_participants_arm'), nativeInboxSqlFragment('system', 'social_source_access_team_head'), nativeInboxSqlFragment('system', 'social_source_access_team_mid'), nativeInboxSqlFragment('system', 'social_source_access_team_tail'), nativeInboxSqlFragment('system', 'social_source_access_audience_team_arm'), nativeInboxSqlFragment('system', 'social_source_access_audience_project_arm'), nativeInboxSqlFragment('system', 'social_source_access_pms_tail_head'), nativeInboxSqlFragment('system', 'social_source_access_pms_tail_mid'), nativeInboxSqlFragment('system', 'social_source_access_pms_tail_company'), nativeInboxSqlFragment('system', 'social_post_source_pms_guard_head'), nativeInboxSqlFragment('system', 'social_post_source_pms_guard_mid')]);
+    const projectAudience = await socialProjectAudienceSql(alias);
     const audience = `    ${alias}.audience_kind IS NULL OR ${alias}.audience_kind IN ('company','branch','department')
     OR (${alias}${participantsArm}${participantsHead}${alias}${participantsTail}
     OR (${alias}${teamArm}${teamHead}${alias}${teamMid}${alias}${teamTail}
-    OR (${alias}${projectArm}${socialProjectAudienceSql(alias)}))
+    OR (${alias}${projectArm}${projectAudience}))
 `;
-    const handover = alias === 'p' ? (await nativeOperationsReadSql('operations_rd_project_social_handover_sources_readable')).sql : handoverSourcesReadableSql(alias, 'a.user_id');
+    const handover = alias === 'p' ? (await nativeOperationsReadSql('operations_rd_project_social_handover_sources_readable')).sql : await handoverSourcesReadableSql(alias, 'a.user_id');
     const pmsGuard = (tail: string) => `${pmsGuardHead}${alias}${pmsGuardMid}${tail})`;
-    return socialAssignmentAccessSql(alias, currentAssignment ? `AND (${pmsGuard('')} OR a.id=${currentAssignment})` : '', audience, `${handover} AND ${pmsGuard(`${pmsTailHead}${pmsSourcesSql}${pmsTailMid}${alias}${pmsTailCompany}${pmsSourceReadableSql("pr", 'a.user_id', 'a.id')})`)}`,viewer);
+    const pmsReadable = await pmsSourceReadableSql("pr", 'a.user_id', 'a.id');
+    return socialAssignmentAccessSql(alias, currentAssignment ? `AND (${pmsGuard('')} OR a.id=${currentAssignment})` : '', audience, `${handover} AND ${pmsGuard(`${pmsTailHead}${pmsSourcesSql}${pmsTailMid}${alias}${pmsTailCompany}${pmsReadable})`)}`,viewer);
 }
 export async function socialPostScope(actor: Pick<WorkContext, "companyId" | "userId" | "branchId" | "departmentId"> & Partial<Pick<WorkContext, "assignmentId">>, alias = "p") {
     const now = Date.now(), base = `${alias}.company_id=? AND ${alias}.state='published' AND ${await sourceAccessSql(alias, actor.assignmentId ? "?::text" : undefined)}`;
