@@ -112,3 +112,113 @@ impl<P: FlowHttpPort> FlowHttpBackend for PgFlowHttpBackend<P> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::flow_resolution::FlowResolutionActor;
+    use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
+    use std::sync::Mutex;
+
+    struct Port {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl FlowHttpPort for Port {
+        fn resolve<'a>(
+            &'a self,
+            _connection: &'a mut PgConnection,
+            _context: &'a FlowHttpContext,
+            _kind: FlowKind,
+            _id: &'a str,
+        ) -> PgWorkFuture<'a, Value, BusinessError> {
+            self.seen.lock().unwrap().push("resolve".into());
+            Box::pin(async move { Ok(serde_json::json!({})) })
+        }
+
+        fn assign<'a>(
+            &'a self,
+            _connection: &'a mut PgConnection,
+            _context: &'a FlowHttpContext,
+            _kind: FlowKind,
+            _id: &'a str,
+            _input: &'a AssignFlowInput,
+            _key: &'a str,
+        ) -> PgWorkFuture<'a, Value, BusinessError> {
+            self.seen.lock().unwrap().push("assign".into());
+            Box::pin(async move { Ok(serde_json::json!({})) })
+        }
+    }
+
+    fn backend(
+        seen: Arc<Mutex<Vec<String>>>,
+        actor_error: Option<BusinessError>,
+    ) -> PgFlowHttpBackend<Port> {
+        let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/erpx").unwrap();
+        let actor_of: FlowHttpActorOf = Arc::new(move |_headers| match &actor_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(FlowHttpContext {
+                actor: FlowResolutionActor {
+                    user_id: "owner".into(),
+                    company_id: "company".into(),
+                    assignment_id: "assignment".into(),
+                    role: "owner".into(),
+                    branch_id: None,
+                    department_id: None,
+                    has_inventory_read: false,
+                    has_commerce_read: false,
+                    has_leave_evidence_read: false,
+                    has_authority_context: false,
+                    session_id: None,
+                    authority_revision: None,
+                    assignment_version: None,
+                    role_revision: None,
+                    identity_version: None,
+                    emergency_until: None,
+                    hr_appointment_version: None,
+                    permissions: None,
+                    display_name: None,
+                },
+                cookie: None,
+            }),
+        });
+        PgFlowHttpBackend::new(pool, Port { seen }, actor_of)
+    }
+
+    fn request(headers: &HeaderMap) -> FlowHttpRequest<'_> {
+        FlowHttpRequest {
+            host: "acme.example.test",
+            holding_slug: "acme",
+            headers,
+            command: FlowHttpCommand::Resolve {
+                kind: FlowKind::Order,
+                id: "ord-1".into(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn actor_error_propagates_before_pool_and_port() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let denied = BusinessError::new(
+            FailureKind::Unauthenticated,
+            "UNAUTHENTICATED",
+            "Sign in to continue.",
+        );
+        let backend = backend(seen.clone(), Some(denied));
+        let headers = HeaderMap::new();
+        let error = backend.execute(request(&headers)).await.unwrap_err();
+        assert_eq!(error.code, "UNAUTHENTICATED");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dead_pool_pins_unavailable() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let backend = backend(seen, None);
+        let headers = HeaderMap::new();
+        let error = backend.execute(request(&headers)).await.unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "NATIVE_WORKFLOW_UNAVAILABLE");
+    }
+}
