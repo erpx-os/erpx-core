@@ -4,7 +4,7 @@ import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/typ
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {loadIamAuthority} from '@erpx/identity-access-server/public/iam-store';
 import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-command-boundary';
-import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
+import {nativeCommercialCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import {engineeringVerificationContext,engineeringVerificationPredicate} from "@erpx/platform-administration-server/public/engineering-verification";
 import {nativeManufacturingReadFirst} from "./native-manufacturing-read";
@@ -16,7 +16,9 @@ export async function manufacturingPostingSetupProductEntry(database:SqlDatabase
  if(scope.beta||scope.branchId||scope.departmentId||!scope.sessionId||!Number.isSafeInteger(scope.assignmentVersion)||scope.assignmentVersion<1)return null;
  let iam:Awaited<ReturnType<typeof loadIamAuthority>>;try{iam=await loadIamAuthority(database,scope.companyId,scope.userId,scope.role,scope.sessionId);}catch(error){if(error instanceof ApiError&&(error.status===401||error.status===403))return null;throw error;}
  const access=await readPurchasedAccesses(database,'enforced',scope.companyId,capabilities);if(!capabilities.every(capability=>access[capability].history))return null;
- const scheduled=['manufacturing','inventory','finance'].map(module=>scheduledFeaturePredicate('manufacturing_setup_scope.company_id',module)),purchases=capabilities.map(capability=>purchasedCapabilityPredicate('manufacturing_setup_scope.company_id',capability,'history','manufacturing_setup_clock.now_ms')),segment=scheduled.join(' AND ');
+ const scheduled=['manufacturing','inventory','finance'].map(module=>scheduledFeaturePredicate('manufacturing_setup_scope.company_id',module));
+ const purchases:string[]=[];for(const capability of capabilities)purchases.push(await nativeCommercialCapabilityPredicate('manufacturing_setup_scope.company_id',capability,'history','manufacturing_setup_clock.now_ms'));
+ const segment=scheduled.join(' AND ');
  // Every scheduledFeaturePredicate render form reaches a registered kind
  // (dev TRUE / prod rollout / eng-wrapped); unmatched shapes fail closed
  // through the bridge unknown-kind 503 with no retained TS statement.
