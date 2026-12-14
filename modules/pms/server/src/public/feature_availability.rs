@@ -10,10 +10,10 @@ pub use crate::adapters::feature_availability::{
     active_rollout_predicate, active_rollout_predicate_with_artifact,
     assert_production_feature_route_with, assert_production_module_enabled_with,
     assert_production_module_enabled_with_oasis, enabled_production_modules_with,
-    engineering_applies, is_pilot_module, is_registered_engineering_feature,
-    is_registered_module, is_release_module, oasis_demo_staging_enabled,
-    oasis_demo_staging_enabled_with, production_feature_guard, production_feature_guard_with,
-    production_route_gate, scheduled_feature_predicate,
+    engineering_applies, is_pilot_module, is_registered_engineering_feature, is_registered_module,
+    is_release_module, oasis_demo_staging_enabled, oasis_demo_staging_enabled_with,
+    production_feature_guard, production_feature_guard_with, production_route_gate,
+    scheduled_feature_predicate,
 };
 pub use crate::adapters::feature_availability_pg::{
     PgFeatureAvailability, PgFeatureAvailabilityError, assert_production_feature_route_pg,

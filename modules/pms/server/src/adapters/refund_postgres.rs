@@ -1025,7 +1025,10 @@ mod tests {
             assert_eq!(recovery_row.payment_id, "pay-2");
             let refundable = repository.refundable_requests("pay-1").await.unwrap();
             assert_eq!(
-                refundable.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+                refundable
+                    .iter()
+                    .map(|row| row.id.as_str())
+                    .collect::<Vec<_>>(),
                 ["req-2"]
             );
             assert_eq!(
@@ -1037,7 +1040,10 @@ mod tests {
                 Some(("req-3".to_owned(), "prop-1".to_owned()))
             );
             assert_eq!(
-                repository.approval_target("req-1", "other-co").await.unwrap(),
+                repository
+                    .approval_target("req-1", "other-co")
+                    .await
+                    .unwrap(),
                 None
             );
             assert_eq!(
@@ -1112,17 +1118,18 @@ mod tests {
             replay.amount_minor = 9999;
             repository.insert_request(&replay, 9).await.unwrap();
             assert_eq!(
-                repository.request("req-1").await.unwrap().unwrap().amount_minor,
+                repository
+                    .request("req-1")
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .amount_minor,
                 2000
             );
 
             // Guest-account save is a one-step CAS: the first version-2
             // save lands, a stale replay conflicts instead of overwriting.
-            let mut account = repository
-                .account("prop-1", "ga-1")
-                .await
-                .unwrap()
-                .unwrap();
+            let mut account = repository.account("prop-1", "ga-1").await.unwrap().unwrap();
             account.version = 2;
             account.data["due"] = serde_json::json!(5);
             repository.save_account(&account).await.unwrap();
@@ -1153,7 +1160,9 @@ mod tests {
                     .fetch_one(pool.raw())
                     .await
                     .unwrap();
-            assert!(raw.contains("Recovered original unallocated receipt: Recover missing receipt"));
+            assert!(
+                raw.contains("Recovered original unallocated receipt: Recover missing receipt")
+            );
         })
         .await;
     }

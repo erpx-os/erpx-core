@@ -7,6 +7,6 @@ pub use crate::adapters::package_obligation_fragments::{
     pms_addon_linen_postings, pms_addon_linen_required_postings, pms_addon_linen_stock_moves,
     pms_addon_pos_accounts, pms_addon_pos_payments, pms_addon_pos_postings,
     pms_addon_pos_required_postings, pms_addon_pos_stock_moves, pms_package_clearing,
-    pms_package_payments, pms_package_postings, pms_package_properties,
-    pms_package_room_charges, pms_package_stock_moves,
+    pms_package_payments, pms_package_postings, pms_package_properties, pms_package_room_charges,
+    pms_package_stock_moves,
 };

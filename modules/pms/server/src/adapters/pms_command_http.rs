@@ -643,7 +643,8 @@ mod tests {
             .header("idempotency-key", "pms-command-0004")
             .body(Body::from(command().to_string()))
             .unwrap();
-        let response = company_commit(State(state()), Path("company-1".into()), duplicate_key).await;
+        let response =
+            company_commit(State(state()), Path("company-1".into()), duplicate_key).await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(
             body_text(response).await,
@@ -711,11 +712,13 @@ mod tests {
     fn company_router_requires_distinct_companies() {
         let backend: Arc<dyn PmsCommandBackend> = Arc::new(Probe::default());
         assert!(pms_command_company_router(vec![("company-1".into(), backend.clone())]).is_ok());
-        assert!(pms_command_company_router(vec![
-            ("company-1".into(), backend.clone()),
-            ("company-1".into(), backend.clone()),
-        ])
-        .is_err());
+        assert!(
+            pms_command_company_router(vec![
+                ("company-1".into(), backend.clone()),
+                ("company-1".into(), backend.clone()),
+            ])
+            .is_err()
+        );
         assert!(pms_command_company_router(vec![("".into(), backend)]).is_err());
     }
 

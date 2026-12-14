@@ -1397,7 +1397,10 @@ mod tests {
             "user-1",
             "legacy",
             facts.pricing,
-            facts.booking.as_ref().map(|booking| booking.simulate_facts()),
+            facts
+                .booking
+                .as_ref()
+                .map(|booking| booking.simulate_facts()),
             42,
             definition,
         );
@@ -1423,7 +1426,9 @@ mod tests {
             "user-1",
             "legacy",
             bare.pricing,
-            bare.booking.as_ref().map(|booking| booking.simulate_facts()),
+            bare.booking
+                .as_ref()
+                .map(|booking| booking.simulate_facts()),
             42,
             definition,
         );

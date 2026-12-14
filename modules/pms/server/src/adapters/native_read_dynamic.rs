@@ -250,7 +250,9 @@ fn exec_metric(kind: &str, values: &[Value]) -> Option<PlannedRead> {
 }
 
 fn is_lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == len
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn extract_literal<'a>(s: &'a str, marker: &str) -> Option<&'a str> {
@@ -296,8 +298,7 @@ fn validate_roster_identity(identity: &str) -> bool {
             return false;
         }
         let r2 = &r1[tok_end + "' AND d.oid=".len()..];
-        const OID_END: &str =
-            "::oid AND shobj_description(d.oid,'pg_database')='erpx-rust-test:";
+        const OID_END: &str = "::oid AND shobj_description(d.oid,'pg_database')='erpx-rust-test:";
         let Some(oid_end) = r2.find(OID_END) else {
             return false;
         };
@@ -386,7 +387,9 @@ pub(crate) fn validate_eng_predicate(fragment: &str, artifact: &str) -> bool {
     } else if !validate_roster_identity(identity) {
         return false;
     }
-    let expected = format!("({identity} AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=? AND engineering.run_id='{run}' AND engineering.source_fingerprint='{fingerprint}' AND engineering.software_version='{version}' AND engineering.release_manifest_sha256='{manifest}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))");
+    let expected = format!(
+        "({identity} AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=? AND engineering.run_id='{run}' AND engineering.source_fingerprint='{fingerprint}' AND engineering.software_version='{version}' AND engineering.release_manifest_sha256='{manifest}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))"
+    );
     expected == fragment
 }
 
@@ -552,7 +555,8 @@ pub fn plan_dynamic_read(kind: &str, values: &[Value]) -> Option<PlannedRead> {
         | PMS_RD_EXEC_METRIC_HOTEL_REVPAR
         | PMS_RD_EXEC_METRIC_HOTEL_GUEST_ACCOUNT_BALANCE
         | PMS_RD_EXEC_METRIC_HOTEL_NIGHT_AUDIT_BLOCKERS => exec_metric(kind, values),
-        PMS_GUARD_FEATURE_ROLLOUT_BUILT | PMS_GUARD_FEATURE_ROLLOUT_ENG
+        PMS_GUARD_FEATURE_ROLLOUT_BUILT
+        | PMS_GUARD_FEATURE_ROLLOUT_ENG
         | PMS_GUARD_FEATURE_ISOLATED_ENG => feature_guard(kind, values),
         _ => None,
     }
@@ -711,7 +715,9 @@ mod tests {
     }
 
     fn eng_fragment(identity: &str, run: &str, fp: &str, version: &str, manifest: &str) -> String {
-        format!("({identity} AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=? AND engineering.run_id='{run}' AND engineering.source_fingerprint='{fp}' AND engineering.software_version='{version}' AND engineering.release_manifest_sha256='{manifest}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))")
+        format!(
+            "({identity} AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=? AND engineering.run_id='{run}' AND engineering.source_fingerprint='{fp}' AND engineering.software_version='{version}' AND engineering.release_manifest_sha256='{manifest}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))"
+        )
     }
 
     fn roster_identity() -> String {
@@ -726,7 +732,9 @@ mod tests {
         })
         .collect::<Vec<_>>()
         .join(" OR ");
-        format!("/*erpx-native-engineering-fence*/ (current_user='erpx_test_admin' AND session_user='erpx_test_admin' AND floor(extract(epoch FROM pg_postmaster_start_time())*1000)::bigint=1700000000000 AND EXISTS(SELECT 1 FROM pg_database d JOIN pg_roles role ON role.rolname=current_user WHERE d.datname=current_database() AND pg_get_userbyid(d.datdba)='erpx_test_admin' AND NOT role.rolsuper AND NOT role.rolcreaterole AND NOT role.rolreplication AND NOT role.rolbypassrls AND role.rolcanlogin AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','UPDATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','UPDATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','DELETE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','DELETE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','INSERT') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','INSERT') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','TRUNCATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','TRUNCATE') AND NOT EXISTS(SELECT 1 FROM aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) acl WHERE acl.grantee=0 AND acl.privilege_type='CONNECT') AND ({allowed})))")
+        format!(
+            "/*erpx-native-engineering-fence*/ (current_user='erpx_test_admin' AND session_user='erpx_test_admin' AND floor(extract(epoch FROM pg_postmaster_start_time())*1000)::bigint=1700000000000 AND EXISTS(SELECT 1 FROM pg_database d JOIN pg_roles role ON role.rolname=current_user WHERE d.datname=current_database() AND pg_get_userbyid(d.datdba)='erpx_test_admin' AND NOT role.rolsuper AND NOT role.rolcreaterole AND NOT role.rolreplication AND NOT role.rolbypassrls AND role.rolcanlogin AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','UPDATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','UPDATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','DELETE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','DELETE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','INSERT') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','INSERT') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','TRUNCATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','TRUNCATE') AND NOT EXISTS(SELECT 1 FROM aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) acl WHERE acl.grantee=0 AND acl.privilege_type='CONNECT') AND ({allowed})))"
+        )
     }
 
     #[test]
@@ -764,7 +772,10 @@ mod tests {
             &artifact
         ));
         assert!(!validate_eng_predicate(
-            &format!("{}; DROP TABLE x", eng_fragment(&noroster, run, &fp, &artifact, &manifest)),
+            &format!(
+                "{}; DROP TABLE x",
+                eng_fragment(&noroster, run, &fp, &artifact, &manifest)
+            ),
             &artifact
         ));
         let dup_roster = roster_identity().replace(
@@ -791,11 +802,18 @@ mod tests {
         // identity check (version must equal the compiled artifact) fail
         // closed instead of substituting the unbuilt rollout condition.
         assert_eq!(release_version(), "unbuilt");
-        assert!(plan_dynamic_read(
-            PMS_GUARD_FEATURE_ROLLOUT_BUILT,
-            &[json!("key"), json!("feature-rollout"), json!("company"), json!("pms")],
-        )
-        .is_none());
+        assert!(
+            plan_dynamic_read(
+                PMS_GUARD_FEATURE_ROLLOUT_BUILT,
+                &[
+                    json!("key"),
+                    json!("feature-rollout"),
+                    json!("company"),
+                    json!("pms")
+                ],
+            )
+            .is_none()
+        );
         let fp = "f".repeat(64);
         let fragment = eng_fragment(
             "current_database() IN ('erpx_browser_0123456789ab_h001_db','erpx_browser_0123456789ab_h002_db','erpx_browser_0123456789ab_h003_db')",
@@ -804,32 +822,38 @@ mod tests {
             &format!("release-{fp}"),
             &"e".repeat(64),
         );
-        assert!(plan_dynamic_read(
-            PMS_GUARD_FEATURE_ROLLOUT_ENG,
-            &[
-                json!("key"),
-                json!("feature-rollout"),
-                json!("company"),
-                json!("pms"),
-                json!("company"),
-                json!(fragment),
-            ],
-        )
-        .is_none());
-        assert!(plan_dynamic_read(
-            PMS_GUARD_FEATURE_ISOLATED_ENG,
-            &[
-                json!("key"),
-                json!("isolated-engineering"),
-                json!("company"),
-                json!(fragment),
-            ],
-        )
-        .is_none());
-        assert!(plan_dynamic_read(
-            PMS_GUARD_FEATURE_ROLLOUT_BUILT,
-            &[json!("key"), json!("feature-rollout"), json!("company")],
-        )
-        .is_none());
+        assert!(
+            plan_dynamic_read(
+                PMS_GUARD_FEATURE_ROLLOUT_ENG,
+                &[
+                    json!("key"),
+                    json!("feature-rollout"),
+                    json!("company"),
+                    json!("pms"),
+                    json!("company"),
+                    json!(fragment),
+                ],
+            )
+            .is_none()
+        );
+        assert!(
+            plan_dynamic_read(
+                PMS_GUARD_FEATURE_ISOLATED_ENG,
+                &[
+                    json!("key"),
+                    json!("isolated-engineering"),
+                    json!("company"),
+                    json!(fragment),
+                ],
+            )
+            .is_none()
+        );
+        assert!(
+            plan_dynamic_read(
+                PMS_GUARD_FEATURE_ROLLOUT_BUILT,
+                &[json!("key"), json!("feature-rollout"), json!("company")],
+            )
+            .is_none()
+        );
     }
 }
