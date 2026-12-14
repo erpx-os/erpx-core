@@ -23,6 +23,15 @@
 //! id/company/type descriptors and the relevant source-type list. The
 //! TypeScript adapter fills the template tokens under its existing
 //! exported names, so every render and bind order stays byte-identical.
+//!
+//! Fam5 appends the builder-frame segments formerly authored inline in
+//! the six head-builder delegates: the point-existence tail, the
+//! purchase-union FROM tail and separator, the fixed source-id table
+//! list, the materialized clock body frame and now_ms suffix, the
+//! clocked report frame prefix and tail, and the EXISTS guard wrapper.
+//! The six TypeScript modules fill the contract segments under their
+//! existing exported names; `record-purchases.ts` caller strings stay
+//! byte-identical.
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -78,6 +87,24 @@ pub struct MarketingSelectHead {
     pub record_scope_surfaces: BTreeMap<String, RecordScopeSurfaceSpec>,
     #[serde(rename = "relevantSourceTypes")]
     pub relevant_source_types: Vec<String>,
+    #[serde(rename = "pointExistsTail")]
+    pub point_exists_tail: String,
+    #[serde(rename = "purchaseUnionFrom")]
+    pub purchase_union_from: String,
+    #[serde(rename = "purchaseUnionSeparator")]
+    pub purchase_union_separator: String,
+    #[serde(rename = "sourceIdTables")]
+    pub source_id_tables: Vec<String>,
+    #[serde(rename = "clockBodyFrame")]
+    pub clock_body_frame: String,
+    #[serde(rename = "clockNowMsSuffix")]
+    pub clock_now_ms_suffix: String,
+    #[serde(rename = "clockedReportFramePrefix")]
+    pub clocked_report_frame_prefix: String,
+    #[serde(rename = "clockedReportFrameTail")]
+    pub clocked_report_frame_tail: String,
+    #[serde(rename = "sourceRowGuardFrame")]
+    pub source_row_guard_frame: String,
 }
 
 /// One closed purchase-rows variant spec held in the shared contract.
@@ -153,7 +180,7 @@ mod tests {
 
     #[test]
     fn contract_is_byte_exact_and_read_only() {
-        assert_eq!(MARKETING_SELECT_HEAD_JSON.len(), 3825);
+        assert_eq!(MARKETING_SELECT_HEAD_JSON.len(), 4371);
         assert_eq!(marketing_select_head().select_head, "SELECT {head}{tail}");
         let template = &marketing_select_head().select_head;
         for write in [
@@ -334,5 +361,30 @@ mod tests {
             c.relevant_source_types.join(","),
             "marketing_asset,marketing_candidate,marketing_campaign,marketing_campaign_cost"
         );
+    }
+
+    /// Fam5 segments: the builder-frame bytes formerly authored inline
+    /// in the six head-builder delegate modules.
+    #[test]
+    fn fam5_segments_are_byte_exact() {
+        let c = marketing_select_head();
+        assert_eq!(c.point_exists_tail, " FROM{gap}{source} WHERE {where}");
+        assert_eq!(c.purchase_union_from, " FROM {from}");
+        assert_eq!(c.purchase_union_separator, " UNION ALL ");
+        assert_eq!(
+            c.source_id_tables.join(","),
+            "marketing_assets,marketing_lead_candidates,marketing_campaigns,marketing_campaign_costs"
+        );
+        assert_eq!(c.clock_body_frame, "{gap}({body})");
+        assert_eq!(c.clock_now_ms_suffix, " now_ms");
+        assert_eq!(
+            c.clocked_report_frame_prefix,
+            "WITH {clock} AS MATERIALIZED{body} "
+        );
+        assert_eq!(
+            c.clocked_report_frame_tail,
+            " FROM ({source}) {alias} CROSS JOIN {clock} WHERE "
+        );
+        assert_eq!(c.source_row_guard_frame, "EXISTS({guard})");
     }
 }

@@ -30,7 +30,7 @@ describe('marketing read-tail r66 point-existence head cutover', () => {
     const head = await src('marketing-point-exists-sql.ts');
     expect(head.match(/SELECT /g)).toBeNull();
     expect(head).toContain("import { marketingSelectHeadSql } from './select-head-sql';");
-    expect(head).toContain("marketingSelectHeadSql('1', ` FROM${gap}${source} WHERE ${where}`)");
+    expect(head).toContain("marketingSelectHeadSql('1', fill(contract.pointExistsTail, {gap, source, where}))");
     expect(await src('attachment-owner-version-guard.ts')).toContain('marketingPointExistsSql(');
     expect(await src('crm-purchase-sources.ts')).not.toContain('marketingPointExistsSql(');
     expect(await src('package-obligations.ts')).not.toContain('marketingPointExistsSql(');

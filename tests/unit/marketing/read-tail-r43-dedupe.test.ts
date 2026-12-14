@@ -117,7 +117,7 @@ describe('marketing read-tail r43 dedupe', () => {
   it('keeps one source-row guard head and routes the version guard to the owner', async () => {
     const guard = await src('attachment-owner-version-guard.ts');
     expect(selectTokens(guard)).toBe(0);
-    expect(guard).toContain('`EXISTS(${marketingPointExistsSql(source, tail)})`');
+    expect(guard).toContain('fill(contract.sourceRowGuardFrame, {guard: marketingPointExistsSql(source, tail)})');
     expect(marketingSourceRowGuardSql('t', 'p')).toBe('EXISTS(SELECT 1 FROM t WHERE p)');
     const registry = await readFile(
       new URL('../../../modules/marketing/server/src/adapters/native_guard.rs', import.meta.url),

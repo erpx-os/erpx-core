@@ -79,5 +79,19 @@
     "marketing_candidate",
     "marketing_campaign",
     "marketing_campaign_cost"
-  ]
+  ],
+  "pointExistsTail": " FROM{gap}{source} WHERE {where}",
+  "purchaseUnionFrom": " FROM {from}",
+  "purchaseUnionSeparator": " UNION ALL ",
+  "sourceIdTables": [
+    "marketing_assets",
+    "marketing_lead_candidates",
+    "marketing_campaigns",
+    "marketing_campaign_costs"
+  ],
+  "clockBodyFrame": "{gap}({body})",
+  "clockNowMsSuffix": " now_ms",
+  "clockedReportFramePrefix": "WITH {clock} AS MATERIALIZED{body} ",
+  "clockedReportFrameTail": " FROM ({source}) {alias} CROSS JOIN {clock} WHERE ",
+  "sourceRowGuardFrame": "EXISTS({guard})"
 }

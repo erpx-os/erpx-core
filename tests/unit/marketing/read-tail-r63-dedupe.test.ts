@@ -35,14 +35,16 @@ describe('marketing read-tail r63 can_act selection cutover', () => {
     const record = await src('record-purchases.ts');
     // Misc12: the pending-candidate guard is inlined in the owner variants.
     expect(record).not.toContain("marketingSourceRowGuardSql('marketing_lead_candidates native'");
-    expect(record).toContain("'marketing-record-point'");
-    expect(record).toContain("'marketing-source-exists'");
+    // Kind literals live in the native read registry now (fam4/fam5).
+    const registry = await src('native-marketing-read.ts');
+    expect(registry).toContain("'marketing-record-point'");
+    expect(registry).toContain("'marketing-source-exists'");
     for (const [name, count] of [
       ['select-head-sql.ts', 0],
-      ['read-tail-sql.ts', 0],
       ['marketing-point-exists-sql.ts', 0],
     ] as const)
       expect((await src(name)).match(/SELECT /g) ?? []).toHaveLength(count);
+    await expect(src('read-tail-sql.ts')).rejects.toThrow();
     await expect(src('owner-point-read-sql.ts')).rejects.toThrow();
   });
 

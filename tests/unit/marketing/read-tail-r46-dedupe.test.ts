@@ -91,10 +91,10 @@ describe('marketing read-tail r46 dedupe', () => {
     expect(registry).toContain(
       'EXISTS(SELECT 1 FROM marketing_campaigns WHERE id=? AND company_id=? AND version=?)',
     );
-    const rsa = marketingRecordScopeAuthoritySql('marketing_source', 'marketing_authority');
+    const rsa = await marketingRecordScopeAuthoritySql('marketing_source', 'marketing_authority');
     expect(rsa).toBe(guard(
       `(SELECT marketing_source.company_id,COALESCE(marketing_source.branch_id,?::text) branch_id,COALESCE(marketing_source.department_id,?::text) department_id) marketing_authority`,
-      assignmentReadSql('marketing_authority', 'records.read'),
+      await assignmentReadSql('marketing_authority', 'records.read'),
     ));
   });
 
@@ -111,7 +111,7 @@ describe('marketing read-tail r46 dedupe', () => {
   it('keeps one terminal token in each renderer and none in the four wrappers', async () => {
     const pointHead = await src('marketing-point-exists-sql.ts');
     expect(pointHead).toContain('export const marketingPointExistsSql');
-    expect(pointHead).toContain("marketingSelectHeadSql('1', ` FROM${gap}${source} WHERE ${where}`)");
+    expect(pointHead).toContain("marketingSelectHeadSql('1', fill(contract.pointExistsTail, {gap, source, where}))");
     expect(selectTokens(pointHead)).toBe(0);
 
     const selectHead = await src('select-head-sql.ts');
@@ -122,7 +122,7 @@ describe('marketing read-tail r46 dedupe', () => {
 
     const guardBody = await src('attachment-owner-version-guard.ts');
     expect(guardBody).not.toContain('EXISTS(SELECT 1 FROM ${');
-    expect(guardBody).toContain('`EXISTS(${marketingPointExistsSql(source, tail)})`');
+    expect(guardBody).toContain('fill(contract.sourceRowGuardFrame, {guard: marketingPointExistsSql(source, tail)})');
     expect(selectTokens(guardBody)).toBe(0);
 
     const memberBody = await src('module-membership.ts');

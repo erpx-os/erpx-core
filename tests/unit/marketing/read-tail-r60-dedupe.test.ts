@@ -36,7 +36,7 @@ describe('marketing read-tail r60 purchase-union head cutover', () => {
     const head = await src('marketing-purchase-union-sql.ts');
     expect(head.match(/SELECT /g)).toBeNull();
     expect(head).toContain("import { marketingSelectHeadSql } from './select-head-sql';");
-    expect(head).toContain("marketingSelectHeadSql(projection, ` FROM ${from}`)).join(' UNION ALL ')");
+    expect(head).toContain("marketingSelectHeadSql(projection, fill(contract.purchaseUnionFrom, {from}))).join(contract.purchaseUnionSeparator)");
     expect(await src('marketing-source-id-sql.ts')).toContain('marketingPurchaseUnionSql(sourceIdTables');
     const record = await src('record-purchases.ts');
     expect(record).toContain('const rows=marketingPurchaseUnionSql([');

@@ -45,8 +45,8 @@ async function ownerSelectTokens(): Promise<number> {
 
 const scopeTuple = (source: string, authority: string) =>
   `(SELECT ${source}.company_id,COALESCE(${source}.branch_id,?::text) branch_id,COALESCE(${source}.department_id,?::text) department_id) ${authority}`;
-const rsaOracle = (source: string, authority: string) =>
-  `EXISTS(SELECT 1 FROM ${scopeTuple(source, authority)} WHERE ${assignmentReadSql(authority, 'records.read')})`;
+const rsaOracle = async (source: string, authority: string) =>
+  `EXISTS(SELECT 1 FROM ${scopeTuple(source, authority)} WHERE ${await assignmentReadSql(authority, 'records.read')})`;
 
 const candidateSourcesOracle = `SELECT candidate.* FROM marketing_lead_candidates candidate
  JOIN marketing_assets form ON form.id=candidate.form_id AND form.company_id=candidate.company_id AND form.kind='form' AND form.version>=candidate.form_version
@@ -68,7 +68,7 @@ describe('marketing read-tail r44 dedupe', () => {
       ['marketing_report', 'marketing_scope'],
       ['src', 'auth'],
     ] as const) {
-      expect(marketingRecordScopeAuthoritySql(source, authority)).toBe(rsaOracle(source, authority));
+      expect(await marketingRecordScopeAuthoritySql(source, authority)).toBe(await rsaOracle(source, authority));
     }
     expect(marketingSourceRowGuardSql('t', 'p')).toBe('EXISTS(SELECT 1 FROM t WHERE p)');
   });

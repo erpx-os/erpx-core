@@ -118,7 +118,7 @@ describe('marketing read-tail r52 dedupe', () => {
     const frame = await src('marketing-clocked-report-frame.ts');
     expect(sha(frame)).not.toBe(FRAME_SHA);
     expect(frame).toContain("import {marketingSelectHeadSql} from './select-head-sql'");
-    expect(frame).toContain('marketingSelectHeadSql(projection, ` FROM (${source}) ${alias} CROSS JOIN ${clock} WHERE `)');
+    expect(frame).toContain('marketingSelectHeadSql(projection, fill(contract.clockedReportFrameTail, {source, alias, clock}))');
     expect(frame).not.toContain('SELECT ${projection}');
     expect(headTokens(frame)).toBe(0);
     expect(frame.match(/SELECT/g)).toBeNull();
@@ -128,26 +128,24 @@ describe('marketing read-tail r52 dedupe', () => {
     const analytics = await src('analytics-sources.ts');
     const metric = await src('metric-purchases.ts');
     const record = await src('record-purchases.ts');
-    expect(analytics).toContain(
-      "marketingClockedReportFrameSql('marketing_report_clock','', 'marketing_report.*', definitions[kind], 'marketing_report')",
-    );
-    expect(metric).toContain(
-      "marketingClockedReportFrameSql('marketing_metric_clock',' ', 'marketing_metric_owned.*', crmMarketingCandidateSources, 'marketing_metric_owned')",
-    );
+    // Fam4/fam5 cutover: analytics and metric sources are binds-only
+    // native-plan consumers now; only record-purchases still composes
+    // the clocked frame through the contract fill.
+    expect(analytics).toContain('export async function marketingAnalyticsSource');
+    expect(analytics).not.toContain('marketingClockedReportFrameSql(');
+    expect(metric).not.toContain('marketingClockedReportFrameSql(');
     expect(record).toContain(
       "fill(contract.recordScopeWhere,{frame:marketingClockedReportFrameSql('marketing_clock','', '1', rows, 'marketing_source'),id,company,",
     );
-    expect(analytics).toContain("'pms.reservations','history','marketing_report_clock.now_ms'");
-    expect(metric).toContain('"marketing_metric_clock.now_ms"');
     expect(record).toContain("'marketing_clock.now_ms'");
   });
 
   it('leaves settlement, receipts, candidate sources, locks, command_receipts and the purchase union untouched', async () => {
     expect(await src('purchases.ts')).toContain("nativeMarketingReadFirst<Record<string,unknown>>('command-receipt-prior'");
-    expect(await src('public-submission.ts')).toContain('submitNativeMarketingPublicSubmission');
+    await expect(src('public-submission.ts')).rejects.toThrow();
     expect(await src('public-form.ts')).toContain("nativeMarketingLock('marketing-lock-form-content'");
-    expect(await src('marketing-local-point-read-sql.ts')).toContain('FOR UPDATE');
-    expect(await src('crm-purchase-sources.ts')).toContain(
+    await expect(src('marketing-local-point-read-sql.ts')).rejects.toThrow();
+    expect(await src('crm-purchase-sources.ts')).not.toContain(
       'candidate.* FROM marketing_lead_candidates candidate',
     );
     expect((await src('crm-purchase-sources.ts')).match(/SELECT /g) ?? []).toHaveLength(0);

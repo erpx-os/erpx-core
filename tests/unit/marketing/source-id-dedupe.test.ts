@@ -21,7 +21,7 @@ describe('marketing source-id projection dedupe', () => {
     const record = await readFile(adapter('record-purchases.ts'), 'utf8');
     expect(helper.match(/SELECT /g) ?? []).toHaveLength(0);
     expect(union.match(/SELECT /g) ?? []).toHaveLength(0);
-    expect(union).toContain('marketingSelectHeadSql(projection, ` FROM ${from}`)');
+    expect(union).toContain('marketingSelectHeadSql(projection, fill(contract.purchaseUnionFrom, {from}))');
     expect(helper).toContain("marketingPurchaseUnionSql(sourceIdTables.map(table => ['id', table] as const))");
     expect(record).not.toContain(expected);
     expect(record).toContain('marketingSourceIdsSql()');

@@ -73,12 +73,12 @@ describe('marketing read-tail r49 dedupe', () => {
     expect((actorOracle.match(/\?/g) ?? []).length).toBe(3);
   });
 
-  it(`renders the record-scope authority tuple byte-identically from ${HEAD}`, () => {
+  it(`renders the record-scope authority tuple byte-identically from ${HEAD}`, async () => {
     for (const [source, authority, digest, len] of [
       ['marketing_source', 'marketing_authority', '4d3dc60fa9ef307d5c43264906095c3bced70a875306f9ceab7ef353dd039962', 784],
       ['src', 'auth', 'bae8aa1b03bc9476f29424a088d8d2949c2171ba12277efde33380d372d1df25', 685],
     ] as const) {
-      const rendered = marketingRecordScopeAuthoritySql(source, authority);
+      const rendered = await marketingRecordScopeAuthoritySql(source, authority);
       expect(rendered).toBe(recordOracle(source, authority));
       expect(sha(rendered)).toBe(digest);
       expect(rendered).toHaveLength(len);
@@ -108,10 +108,10 @@ describe('marketing read-tail r49 dedupe', () => {
 
     await expect(src('marketing-actor-scope-sql.ts')).rejects.toThrow();
     expect(await src('record-scope-authority.ts')).toContain(
-      '`(${marketingSelectHeadSql(`${source}.company_id,COALESCE(${source}.branch_id,?::text) branch_id,COALESCE(${source}.department_id,?::text) department_id`)}) ${authority}`',
+      'marketingSelectHeadSql(fill(contract.recordScopeTuple,{source}))',
     );
     expect(await src('materialized-clock-body-sql.ts')).toContain(
-      '`${gap}(${marketingSelectHeadSql(`${packageClockSql} now_ms`)})`',
+      'fill(contract.clockBodyFrame, {gap, body: marketingSelectHeadSql(`${packageClockSql}${contract.clockNowMsSuffix}`)})',
     );
     for (const name of ['record-scope-authority.ts', 'materialized-clock-body-sql.ts'])
       expect(selectTokens(await src(name))).toBe(0);
@@ -121,8 +121,7 @@ describe('marketing read-tail r49 dedupe', () => {
     await expect(src('owner-point-read-sql.ts')).rejects.toThrow();
     expect((await src('owner-projection-source.ts')).match(/SELECT /g) ?? []).toHaveLength(0);
     expect(await src('owner-projection-source.ts')).toContain('marketingSelectHeadSql(');
-    expect(await src('read-tail-sql.ts')).toContain("marketingSelectHeadSql('*', ` FROM ${table}${tail}`)");
-    expect((await src('read-tail-sql.ts')).match(/SELECT/g) ?? []).toHaveLength(0);
+    await expect(src('read-tail-sql.ts')).rejects.toThrow();
     expect(await src('purchases.ts')).toContain("nativeMarketingReadFirst<Record<string,unknown>>('command-receipt-prior'");
     expect(await src('public-form.ts')).toContain("nativeMarketingLock('marketing-lock-form-content'");
     await expect(src('marketing-local-point-read-sql.ts')).rejects.toThrow();

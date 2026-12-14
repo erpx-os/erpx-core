@@ -94,7 +94,7 @@ describe('Marketing owner-local campaign read tail', () => {
     expect(guard.match(/SELECT/g)).toBeNull();
     expect(guard).not.toContain('attachmentOwnerVersionGuardSql');
     expect(guard).toContain('export const marketingSourceRowGuardSql');
-    expect(guard).toContain('`EXISTS(${marketingPointExistsSql(source, tail)})`');
+    expect(guard).toContain('fill(contract.sourceRowGuardFrame, {guard: marketingPointExistsSql(source, tail)})');
     expect(guard).not.toContain(predicate);
     expect(guard).toContain('marketingSourceRowGuardSql');
 
