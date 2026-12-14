@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 42945,
+    "revision": 42954,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:02:49.547Z",
-      "expiresAt": "2026-12-14T09:32:49.547Z",
+      "heartbeatAt": "2026-12-14T09:03:36.750Z",
+      "expiresAt": "2026-12-14T09:33:36.750Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -59056,11 +59056,11 @@
           "lane:retire-procurement-supplier-promise-evidence",
           "lane:narrow-supplier-promise-evidence"
         ],
-        "status": "blocked",
+        "status": "migrated",
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "c27f28e9c4e3644158650bc275b67a70c9175627",
+        "lastPushedSha": "c27f28e9c4e3644158650bc275b67a70c9175627",
         "checks": [
           {
             "command": "git grep -I -o -E 'INSERT INTO|DELETE FROM|UPDATE [a-z\\_]+ SET' HEAD -- ':(glob)packages/server-procurement/src/**/*.ts' | wc -l",
@@ -59193,6 +59193,453 @@
             "result": "passed",
             "sourceSha": "77b57db71c7d58608a71d7155a21a0dcc32c30b5",
             "note": "2 passed on WIP with separately leased dev Control/Holding PG: actual owner evidence success, same-unit changed grant rejected, missing/wrong-command Files proof rollback, native evidence replay after source becomes draft and changed-input conflict. Test-only stronger purchase fence/provider, optional after-check and advisory marker differ from TS; disabled/shadow, external revocation, historical TS receipts/schema/route unproved."
+          },
+          {
+            "command": "retirement:ts-statements modules/procurement/server/src",
+            "result": "passed",
+            "sourceSha": "c27f28e9c4e3644158650bc275b67a70c9175627",
+            "before": 72,
+            "after": 72,
+            "residual": [
+              {
+                "path": "modules/procurement/server/src/adapters/attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/attachment-read-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/attachments-operational-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/attachments-policy-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/attachments-service-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/bill-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/bill-source-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/calendar-procurement-rfqs-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/calendar-supplier-bills-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/calendar-supplier-promises-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/commerce-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/commerce-source-locks.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/document-posting-preview-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/executive-main-evidence-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/executive-metric-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/finance-entrypoint-queries.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/native-procurement-commit.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/native-procurement-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/native-rfq-notification.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/native-supplier-bill-notification.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/native-supplier-bill-policy-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/package-obligations.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/people-app-entrypoint-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/presentation-queries.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/purchase-request-progress.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/record-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/records-employee-requests-owned-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/rfqs.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/supplier-bills.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/supplier-payments.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/supplier-promises.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/application/request-progress.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/application/rfqs.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/application/supplier-bills.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/application/supplier-payments.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/application/supplier-promises.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/domain/quantity-conversion.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/domain/request-progress.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/domain/rfqs.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/domain/supplier-bills.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/domain/supplier-payments.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/domain/supplier-promises.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/attachments-operational-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/attachments-policy-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/attachments-service-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/calendar-procurement-rfqs-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/calendar-supplier-bills-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/calendar-supplier-promises-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/commerce-bill-contracts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/commerce-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/commerce-source-locks.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/document-posting-preview-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/executive-main-evidence-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/executive-metric-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/native/supplier-bills.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/package-obligations.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/people-app-entrypoint-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/presentation-queries.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/procurement-rfqs.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/purchase-request-progress.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/record-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/records-employee-requests-owned-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/supplier-bill-matching.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/supplier-payment-contract.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/supplier-payment-inputs.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/supplier-payments.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              },
+              {
+                "path": "modules/procurement/server/src/public/supplier-promises.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement.supplier-promise-evidence",
+                "removalCondition": "successor procurement slices eliminate remaining TS files; promise writer already native (7626d23716)"
+              }
+            ],
+            "note": "TS-file ruler modules/procurement/server/src = 72 flat-bound; writes-census 0 (supplier-promises reads-only, native sole handler). ZV zero-edit verified."
+          },
+          {
+            "command": "vitest supplier-promises 4 + route-gone 4 + history-transport 10 passed (ZV)",
+            "result": "passed",
+            "sourceSha": "c27f28e9c4e3644158650bc275b67a70c9175627"
           }
         ],
         "retainedLegacy": [
@@ -59217,8 +59664,8 @@
             "removalCondition": "Replace supplier-promise TS writer seeding with native setup and preserve other owner fixtures."
           }
         ],
-        "blocker": "handoff",
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: HEAD and verified pushed SHA 77b57db71c7d58608a71d7155a21a0dcc32c30b5. Preserve uncommitted Commerce scoped source/version, Files staged evidence/opaque marker, Procurement native stage and tests. Owner PG and real Account/IAM + Commercial grant + Commerce/Procurement/Files enabled-only seam passes 2/2 including proof mismatch, rollback, grant drift and native evidence replay; test uses stronger purchase fence/feature provider and advisory marker versus TS. BLOCKERS native HTTP 64KiB+serde, Workflow codec 2MiB/depth128/lone-surrogate and native raw fingerprint differ from TS Zod-normalized Workflow SHA/authority; native TS historical receipt replay unproved, disabled transaction/validation and HTTP 23514 error order differ. Full mode/config/after-image, actual native fixture migration and route/client authority remain. Retained TS writer/tests removalTaskId retire.procurement.supplier-promise-evidence; owner KPI 24, total 1961. Do not mount or delete TS before all six gates.",
+        "blocker": null,
+        "nextAction": "migrated lead r9",
         "handoff": {
           "runId": "run-20261115-quality-n",
           "agentId": "worker-procurement",
@@ -127309,7 +127756,7 @@
         "owner": "finance",
         "title": "Mount finance journal batch-post + route/client cutover",
         "kind": "integration",
-        "status": "integrating",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -127322,17 +127769,10 @@
           "lane:integrate-finance-journal-batch",
           "lane:narrow-journal-batch"
         ],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:02:56.537Z",
-          "heartbeatAt": "2026-12-14T09:02:56.537Z",
-          "expiresAt": "2026-12-14T09:32:56.537Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "ba1a344c6503b53797d14636f33afd83c57b8006",
-        "lastPushedSha": null,
+        "implementedCommit": "788a0cb0d080edbee1b822eb3dbd19864f970dc4",
+        "lastPushedSha": "788a0cb0d080edbee1b822eb3dbd19864f970dc4",
         "checks": [
           {
             "command": "cargo check -p erpx-service --features existing-business,private-development-api",
@@ -127353,11 +127793,30 @@
             "command": "route: no postJournalBatch call; parsed input validated then raw clone forwarded",
             "result": "passed",
             "sourceSha": "c1a3c11ab"
+          },
+          {
+            "command": "retirement:ts-statements modules/finance/server/src",
+            "result": "passed",
+            "sourceSha": "788a0cb0d080edbee1b822eb3dbd19864f970dc4",
+            "before": 523,
+            "after": 523,
+            "residual": [],
+            "note": "TS-file ruler modules/finance/server/src = 523 flat-bound. TS journal writers 0 (postJournalBatch/createJournal/postJournal/reverseJournal), executeCommand 0; native port 4f49d62c74 mount 6a3b40a744 migrated ba1a344c65. ZV zero-edit verified."
+          },
+          {
+            "command": "vitest finance.company-money 3 + finance.native-journal-batch 5 passed (ZV)",
+            "result": "passed",
+            "sourceSha": "788a0cb0d080edbee1b822eb3dbd19864f970dc4"
+          },
+          {
+            "command": "cargo test -p erpx-finance-server --test journal_batch (7 passed, ZV)",
+            "result": "passed",
+            "sourceSha": "788a0cb0d080edbee1b822eb3dbd19864f970dc4"
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "lead integration",
+        "nextAction": "migrated lead r9",
         "handoff": {
           "runId": "run-20261123-i",
           "agentId": "wDG1fin",
@@ -127366,7 +127825,8 @@
           "reason": "handoff",
           "nextAction": "Integrated at HEAD; retained TS parity oracle tracked for later removal."
         },
-        "scopeRefinementRequired": false
+        "scopeRefinementRequired": false,
+        "retireTaskId": "retire.finance.period-close-ts"
       },
       {
         "id": "migrate.quality.workcontext-read-port",
@@ -349792,8 +350252,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:55:01.816Z",
-          "heartbeatAt": "2026-12-14T09:02:49.547Z",
-          "expiresAt": "2026-12-14T09:32:49.547Z",
+          "heartbeatAt": "2026-12-14T09:03:36.750Z",
+          "expiresAt": "2026-12-14T09:33:36.750Z",
           "generation": 357
         },
         "baseSha": null,
@@ -362670,8 +363130,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:55:02.570Z",
-          "heartbeatAt": "2026-12-14T09:02:49.547Z",
-          "expiresAt": "2026-12-14T09:32:49.547Z",
+          "heartbeatAt": "2026-12-14T09:03:36.750Z",
+          "expiresAt": "2026-12-14T09:33:36.750Z",
           "generation": 357
         },
         "baseSha": null,
@@ -437083,8 +437543,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:01:24.064Z",
-          "heartbeatAt": "2026-12-14T09:02:49.547Z",
-          "expiresAt": "2026-12-14T09:32:49.547Z",
+          "heartbeatAt": "2026-12-14T09:03:36.750Z",
+          "expiresAt": "2026-12-14T09:33:36.750Z",
           "generation": 357
         },
         "baseSha": null,
@@ -439652,8 +440112,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:00:06.541Z",
-          "heartbeatAt": "2026-12-14T09:02:49.547Z",
-          "expiresAt": "2026-12-14T09:32:49.547Z",
+          "heartbeatAt": "2026-12-14T09:03:36.750Z",
+          "expiresAt": "2026-12-14T09:33:36.750Z",
           "generation": 357
         },
         "baseSha": null,
@@ -439691,8 +440151,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:59:08.263Z",
-          "heartbeatAt": "2026-12-14T09:02:49.547Z",
-          "expiresAt": "2026-12-14T09:32:49.547Z",
+          "heartbeatAt": "2026-12-14T09:03:36.750Z",
+          "expiresAt": "2026-12-14T09:33:36.750Z",
           "generation": 357
         },
         "baseSha": null,
@@ -439774,25 +440234,25 @@
       {
         "goalId": "G4",
         "owner": "pms",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T08:59:09.936Z",
-          "heartbeatAt": "2026-12-14T09:02:49.547Z",
-          "expiresAt": "2026-12-14T09:32:49.547Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "handoff",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:03:43.148Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "ZV blocked: scheduledFeaturePredicate sync at 52 real sites/12 owners (legal21 collab8 finance5...); producer feature-availability.ts:50 sync. Unblock: one widened coordinated claim (producer async flip + social-source-purchases + callers + per-owner await conversion) — flipping alone reintroduces [object Promise] at 52 sites. Parked."
+        },
         "scopeRefinementRequired": false,
         "id": "zverify.fixup-pms-accepted-release-await",
         "title": "Zero-edit verification of fixup.pms.accepted-release-await",
@@ -439803,7 +440263,7 @@
         "resources": [
           "lane:zverify-fixup-pms-accepted-release-await"
         ],
-        "nextAction": "Zero-edit verification verdict for fixup.pms.accepted-release-await: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Coordinated landing: per-owner await conversions for 52 sync scheduledFeaturePredicate sites (legal21 collab8 finance5 inventory4 projects4 commerce2 learning2 pms2 ecommerce/manuf/ops/support1), widen PMS stamp (social-source-purchases.ts + native-pms-dynamic-read.test.ts), flip producer+activeRoll",
+        "nextAction": "ZV blocked: scheduledFeaturePredicate sync at 52 real sites/12 owners (legal21 collab8 finance5...); producer feature-availability.ts:50 sync. Unblock: one widened coordinated claim (producer async flip + social-source-purchases + callers + per-owner await conversion) — flipping alone reintroduces [object Promise] at 52 sites. Parked.",
         "deliverables": "Zero-edit verification verdict for fixup.pms.accepted-release-await: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Coordinated landing: per-owner await conversions for 52 sync scheduledFeaturePredicate sites (legal21 collab8 finance5 inventory4 projects4 commerce2 learning2 pms2 ecommerce/manuf/ops/support1), widen PMS stamp (social-source-purchases.ts + native-pms-dynamic-read.test.ts), flip producer+activeRoll",
         "scope": "Zero-edit verification verdict for fixup.pms.accepted-release-await: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Coordinated landing: per-owner await conversions for 52 sync scheduledFeaturePredicate sites (legal21 collab8 finance5 inventory4 projects4 commerce2 learning2 pms2 ecommerce/manuf/ops/support1), widen PMS stamp (social-source-purchases.ts + native-pms-dynamic-read.test.ts), flip producer+activeRoll"
       },
@@ -439899,8 +440359,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:00:07.386Z",
-          "heartbeatAt": "2026-12-14T09:02:49.547Z",
-          "expiresAt": "2026-12-14T09:32:49.547Z",
+          "heartbeatAt": "2026-12-14T09:03:36.750Z",
+          "expiresAt": "2026-12-14T09:33:36.750Z",
           "generation": 357
         },
         "baseSha": null,
@@ -439981,23 +440441,23 @@
         "resources": [
           "lane:zverify-migrate-collaboration-messaging-attachment-uploa"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T08:54:50.892Z",
-          "heartbeatAt": "2026-12-14T09:02:49.547Z",
-          "expiresAt": "2026-12-14T09:32:49.547Z",
-          "generation": 357
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Zero-edit verification verdict for migrate.collaboration.messaging-attachment-upload: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: HEAD and verified pushed SHA 77b57db71c7d58608a71d7155a21a0dcc32c30b5; audit only, no source edits. BLOCKERS: TS upload synchronously scans and settles object plus receipt under current room/IAM/purchase ",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "ZV blocked: native PUT upload landed 7c5536afed+3908a5183e but composition binds PgMessagingFiles without with_upload_ports (private_development_api.rs:7602) fail-closed. Unblock lead: bind with_upload_ports (quarantine writer + sync scanner), migrate 2 oracle files to native-seeded upload, delete TS chain messaging-files.ts. Parked.",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:03:44.283Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "ZV blocked: native PUT upload landed 7c5536afed+3908a5183e but composition binds PgMessagingFiles without with_upload_ports (private_development_api.rs:7602) fail-closed. Unblock lead: bind with_upload_ports (quarantine writer + sync scanner), migrate 2 oracle files to native-seeded upload, delete TS chain messaging-files.ts. Parked."
+        },
         "scopeRefinementRequired": false,
         "deliverables": "Zero-edit verification verdict for migrate.collaboration.messaging-attachment-upload: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: HEAD and verified pushed SHA 77b57db71c7d58608a71d7155a21a0dcc32c30b5; audit only, no source edits. BLOCKERS: TS upload synchronously scans and settles object plus receipt under current room/IAM/purchase "
       },
@@ -440261,8 +440721,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:00:08.391Z",
-          "heartbeatAt": "2026-12-14T09:02:49.547Z",
-          "expiresAt": "2026-12-14T09:32:49.547Z",
+          "heartbeatAt": "2026-12-14T09:03:36.750Z",
+          "expiresAt": "2026-12-14T09:33:36.750Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440371,8 +440831,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:50:07.294Z",
-          "heartbeatAt": "2026-12-14T09:02:49.547Z",
-          "expiresAt": "2026-12-14T09:32:49.547Z",
+          "heartbeatAt": "2026-12-14T09:03:36.750Z",
+          "expiresAt": "2026-12-14T09:33:36.750Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440631,25 +441091,25 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:00:09.604Z",
-          "heartbeatAt": "2026-12-14T09:02:49.547Z",
-          "expiresAt": "2026-12-14T09:32:49.547Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "handoff",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:03:45.076Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "ZV blocked: pins+mounts landed (7c221af936/f49d25fd7e), retained TS cases x6 in billing.ts await live verification. Unblock: shared Stripe sk_test_ authenticated smoke for enroll+approve-target (round-5 gate), then delete retained cases under widened stamp modules/billing/server/src/**. Parked."
+        },
         "scopeRefinementRequired": false,
         "id": "zverify.retire-billing-actions-round-6",
         "owner": "billing",
@@ -440660,7 +441120,7 @@
         "resources": [
           "lane:zverify-retire-billing-actions-round-6"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.billing.actions-round-6: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Gateway pins + composition mount + Stripe test config authenticated smoke (shared round-5 gate), then delete retained cases (W96; test pins committed 2ae33d7319).",
+        "nextAction": "ZV blocked: pins+mounts landed (7c221af936/f49d25fd7e), retained TS cases x6 in billing.ts await live verification. Unblock: shared Stripe sk_test_ authenticated smoke for enroll+approve-target (round-5 gate), then delete retained cases under widened stamp modules/billing/server/src/**. Parked.",
         "deliverables": "Zero-edit verification verdict for retire.billing.actions-round-6: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Gateway pins + composition mount + Stripe test config authenticated smoke (shared round-5 gate), then delete retained cases (W96; test pins committed 2ae33d7319).",
         "scope": "Zero-edit verification verdict for retire.billing.actions-round-6: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Gateway pins + composition mount + Stripe test config authenticated smoke (shared round-5 gate), then delete retained cases (W96; test pins committed 2ae33d7319)."
       },
@@ -440849,8 +441309,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:59:15.367Z",
-          "heartbeatAt": "2026-12-14T09:02:49.547Z",
-          "expiresAt": "2026-12-14T09:32:49.547Z",
+          "heartbeatAt": "2026-12-14T09:03:36.750Z",
+          "expiresAt": "2026-12-14T09:33:36.750Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441316,8 +441776,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:00:12.256Z",
-          "heartbeatAt": "2026-12-14T09:02:49.547Z",
-          "expiresAt": "2026-12-14T09:32:49.547Z",
+          "heartbeatAt": "2026-12-14T09:03:36.750Z",
+          "expiresAt": "2026-12-14T09:33:36.750Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441842,8 +442302,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:01:52.661Z",
-          "heartbeatAt": "2026-12-14T09:02:49.547Z",
-          "expiresAt": "2026-12-14T09:32:49.547Z",
+          "heartbeatAt": "2026-12-14T09:03:36.750Z",
+          "expiresAt": "2026-12-14T09:33:36.750Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442383,20 +442843,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3655,
-      "migratedPackets": 3492,
+      "migratedPackets": 3493,
       "statusCounts": {
         "pending": 52,
-        "in_progress": 14,
+        "in_progress": 11,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3492,
-        "blocked": 97,
+        "migrated": 3493,
+        "blocked": 99,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:03:10.942Z",
+    "updatedAt": "2026-12-14T09:03:45.087Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
