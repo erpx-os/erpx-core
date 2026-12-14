@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43381,
+    "revision": 43385,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -435422,7 +435422,7 @@
       {
         "goalId": "G4",
         "owner": "sales",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.sales.next-read-family-11",
           "retire.sales.next-read-family-12",
@@ -435432,7 +435432,14 @@
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T10:45:00.878Z",
+          "heartbeatAt": "2026-12-14T10:45:00.878Z",
+          "expiresAt": "2026-12-14T11:15:00.878Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -435440,7 +435447,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.sales.next-read-family-16",
         "title": "sales next read family 16: owner-zero TypeScript closure (application, domain, public barrels)",
         "kind": "migration",
@@ -435465,7 +435472,7 @@
         "resources": [
           "owner:sales"
         ],
-        "nextAction": "Draft from R8W751 recount, re-measured at HEAD ce75d0336db99a579d06e598873ccd4d22c49691 (ledger revision 41252; 51 TS files and 1567 lines under modules/sales/server/src; SELECT/INSERT/UPDATE/DELETE 0/0/0/0, executeCommand 0; strict audit TS_SQL_EXECUTION_AUDIT:0; beside the .ts glob sales-guard-plans.json 1 SELECT split over 180 chars, sales-lock-plans.json 0 over 528 chars). After fam11-fam15 land: per file, repoint or delete the last external importer first (repo-wide import grep for the file public symbols returns zero outside this family deletions), then delete the file; public barrels delete last per export. commerce-facts.ts and commerce-owner-sources.ts are deletion-only and enter scope only when fam13 has converted or deleted the sync guard/lock contracts; if fam13 retains permanent sync transport, lead removes these two paths before claim and the end census is 2 retained files under that classified exception. customers.ts:66 notes fallback (native notes with TypeScript fallback when request headers are absent) resolves in this family unless lead assigns it to fam15. domain/navigation.ts logic migrates to UI consumers or deletes as unreachable with evidence per symbol; record destinations in the claim handoff. Family completes only when git ls-tree at the implemented commit lists 0 .ts files under modules/sales/server/src. Keep the census check at before 0 / after 0 / residual []. Re-derive importer sets, guard settlement state, and the 51-file census at claim HEAD."
+        "nextAction": "Draft from R8W751 recount, re-measured at HEAD ce75d0336db99a579d06e598873ccd4d22c49691 (ledger revision 41252; 51 TS files and 1567 lines under modules/sales/server/src; SELECT/INSERT/UPDATE/DELETE 0/0/0/0, executeCommand 0; strict audit TS_SQL_EXECUTION_AUDIT:0; beside the .ts glob sales-guard-plans.json 1 SELECT split over 180 chars, sales-lock-plans.json 0 over 528 chars). After fam11-fam15 la Lead refinement r9: deps re-derived at HEAD 2d97ab7702; paths+resources confirmed non-empty."
       },
       {
         "goalId": "G4",
@@ -437679,13 +437686,20 @@
       {
         "goalId": "G4",
         "owner": "workflow",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.workflow.next-read-family-6"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T10:45:02.374Z",
+          "heartbeatAt": "2026-12-14T10:45:02.374Z",
+          "expiresAt": "2026-12-14T11:15:02.374Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -437693,7 +437707,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.workflow.next-read-family-9",
         "title": "Workflow flow-advance JSON deletion and wave3 wire cut after fam6 fragments",
         "kind": "migration",
@@ -437706,7 +437720,7 @@
         "resources": [
           "owner:workflow"
         ],
-        "nextAction": "R8W1122 refresh census at HEAD c780890c5d8fadd9f0aa14094cf5d6c06cd540c5 (4055 ledger tasks, revision 41501, HEAD ledger copy; workflow source and test trees byte-stable from the R8W1053 pin ba94470a191db7bee0a5718bbbd32b101c1ffda9 and the R8W1068 pin e71a483db5d2a730a73ea03dfd9bf30cc5e42b3a to this pin, both diffs empty; lead pins baseSha at claim and re-derives). Ledger verified: retire.workflow.next-read-family-3 migrated (index 3998, 13 paths, implementedCommit bc29de08199821137fb8850facff3e87405eff4c); retire.workflow.next-read-family-4 migrated (index 3999, 21 paths, implementedCommit 5f12933edc31ff133606e1373359fdf1375582af, its 3 JSON contracts deleted); retire.workflow.next-read-family-5 migrated (index 4000, dependsOn fam3, implementedCommit 90f8cc14333cc60e1b8bf9470dfa9c3543137974, 4 stamped paths) as a stamped slice whose stamp nextAction reads wave3 wire cut + JSON deletion + guard25 held for follow-up stamp; retire.workflow.next-read-family-6 pending (index 4041, 23 keys, 12 paths, dependsOn fam5, scopeRefinementRequired false, no claim or cutover key at this read); retire.workflow.next-read-family-9 pending (index 4046, 23 keys, 4 paths, dependsOn fam6, scopeRefinementRequired true, no cutover key, field-equal to the R8W1068 add-payload); no retire.workflow.next-read-family-7 or -8 row exists. Sole owner:workflow holder in progress is retire.assets.next-read-family-2 (its only workflow-tree path is domain/workflow_wave3.rs, disjoint from these 4 paths). Census: 149 TS files, 5332 lines, split/word/substring SELECT 0/0/0, split INSERT/UPDATE/DELETE 0/0/0, executeCommand 1 doc-comment mention at native-workflow-commit.ts:28, 10 JSON import lines, 116 wf_ kind refs, .prepare lifecycle 4 lines (flow-access.ts:4, flow-work.ts:5 and :20, routing-attention.ts:50). Fam9 residual at HEAD: flow-advance-sql.json (11 keys, 26 split SELECT, 11 UPDATE) imported only at flow-planning-ports.ts:6, mapped at :14, selected by flowAdvanceStatement at :15, executed at :65; Rust twin binds the JSON at domain/flow_advance.rs:113 inside contract_matches_owned_sql. Fragments contract unchanged for fam6: 20 keys, 22 SELECT, 9 importers, every key referenced in TS, twin read_fragments.rs:39. Public evidence pair unchanged for fam8: 2 files, 25 lines, 8 split SELECT, binds field_outbox.rs:3,5, zero TS readers. removalCondition: the TS flow-advance wire (import :6, map :14, selector :15, execution :65) is cut to the Rust-owned successor with the statement text byte-identical per kind and binds kind, key, actor.companyId, id unchanged in order; flow-advance-sql.json is deleted in the same landing; domain/flow_advance.rs drops the include_str twin bind and its oracle is re-pinned to the owned consts (11 kinds, unknown kind None); tests/unit/workflow suites pass at claim HEAD (the approval-point-reads-native.test.ts reads of the JSON at lines 168 and 179 re-pinned in the same landing) and split/word/substring rulers plus the strict audit stay 0 with the retained inventory (2 transport lines at native-workflow-wave3.ts:130 and native-workflow-write.ts:143, 2 planned execution lines at native-workflow-read.ts:176 and :195, 4 lifecycle lines, 1 executeCommand doc mention) unchanged. Held for the lead at stamp: (1) guard25 stays in the fam6 stamp (key read :13, splice :130) and fam9 takes no guard path; move it only by lead order with the fam6 packet adjusted. (2) Successor mechanism for the wire cut (native planner kind per kind versus the retained wave3 transport shape): widen allowedPaths with adapters/native-workflow-wave3.ts (wire forward at :130) only if the cut touches that transport. (3) Sequencing edges: packet dependsOn carries fam6 for the shared flow-planning-ports.ts; add fam7 or fam8 edges or sequence on owner:workflow alone (retire.assets.next-read-family-2 holds the resource at this read) as the lead prefers. (4) Alternate collapse: if the lead assigns this flow-advance follow-up to fam7 instead (the R8W962 held inference), the live fam9 row narrows to the terminal zero-guard: allowedPaths tests/unit/workflow/** only, dependsOn fam8, suite asserting the flow-advance and fragments JSON contracts and both public .sql files absent, rulers 0, audit 0, retained inventory pinned, row closed with no source change. Packet: .scratch/dev/lanes/R8W1122/REPORT.md; census: census.json beside it; impl sheet: impl-sheet.md beside it.",
+        "nextAction": "R8W1122 refresh census at HEAD c780890c5d8fadd9f0aa14094cf5d6c06cd540c5 (4055 ledger tasks, revision 41501, HEAD ledger copy; workflow source and test trees byte-stable from the R8W1053 pin ba94470a191db7bee0a5718bbbd32b101c1ffda9 and the R8W1068 pin e71a483db5d2a730a73ea03dfd9bf30cc5e42b3a to this pin, both diffs empty; lead pins baseSha at claim and re-derives). Ledger verified: retire.workflow. Lead refinement r9: deps re-derived at HEAD 2d97ab7702; paths+resources confirmed non-empty.",
         "scope": "R8W1122 refresh of the R8W993 packet for the minted ledger row retire.workflow.next-read-family-9 (index 4046, pending, 23 keys field-equal to the R8W1068 add-payload), the workflow read family after the fam6 mint (R8W1053), the fam7 zero-guard prep (R8W943) and the fam8 prep (R8W962, public evidence .sql primary). Census at HEAD c780890c5d8fadd9f0aa14094cf5d6c06cd540c5 over modules/workflow/server/src/**/*.ts (149 files, 5332 lines by newline count): split SELECT-space 0, word SELECT 0, substring SELECT 0, split INSERT/UPDATE/DELETE 0/0/0, executeCommand substring 1 at adapters/native-workflow-commit.ts:28 in a doc comment (call sites 0), nativeStatement lines 5 (1 fam9 wire at adapters/flow-planning-ports.ts:65, 2 planned execution at adapters/native-workflow-read.ts:176 and :195, 2 retained transports at adapters/native-workflow-wave3.ts:130 and adapters/native-workflow-write.ts:143), JSON import lines 10 (9 fragments importers plus 1 flow-advance), .prepare lifecycle lines 4, CASE WHEN tokens 8 on lines 57 and 58 of flow-planning-ports.ts. Contracts at HEAD: workflow-read-fragments-sql.json 20 keys and 22 SELECT (fam6 minted pending at index 4041, dependsOn fam5, 12 paths, scopeRefinementRequired false at this read, twin domain/read_fragments.rs:39); the 3 fam4 adapter JSON contracts absent (fam4 migrated at 5f12933edc31ff133606e1373359fdf1375582af); flow-advance-sql.json 11 keys, 26 SELECT split and substring, 11 UPDATE, 1 TypeScript importer and twin domain/flow_advance.rs:113. The fam5 row is migrated (90f8cc14333cc60e1b8bf9470dfa9c3543137974, 4 stamped paths) as a stamped slice only: its stamp nextAction holds the wave3 wire cut plus JSON deletion plus guard25 for a follow-up stamp, and the JSON is confirmed untouched at HEAD (import flow-planning-ports.ts:6, JSON map :14, selector flowAdvanceStatement :15, wire nativeStatement :65 forwarding flowAdvanceStatement(kind) with binds kind, key, actor.companyId, id). That follow-up is this row: cut the TS wire to the Rust-owned flow_advance successor (the fam5 seam; successor mechanism held for the lead at stamp), delete flow-advance-sql.json in the same landing, and re-pin the flow_advance.rs contract oracle to the Rust consts. Guard25 is excluded: its key flowDefaultsMaxRevision (read flow-planning-ports.ts:13, splice :130) already sits in the fam6 stamp, and guard24 (:129, via flowVersionGuardSql :75 to tableExistsGuard) resolves through a fam6 key as well. The fam8 primary slice (public/field_outbox_command_evidence.sql and public/field_files_outbox_command_evidence.sql, 25 lines and 8 split SELECT, binds public/field_outbox.rs:3,5, zero TS readers) is disjoint and stays in fam8. Sequencing: fam9 dependsOn fam6 for the shared flow-planning-ports.ts; fam7 and fam8 still have no rows, and the fam7 and fam8 edges stay held.",
         "deliverables": [
           "TS flow-advance wire cut at modules/workflow/server/src/adapters/flow-planning-ports.ts (import, JSON map, selector and the line-65 execution) to the Rust-owned flow_advance successor with byte-identical statement text per kind and unchanged bind order",
@@ -444762,8 +444776,8 @@
       "totalPackets": 3662,
       "migratedPackets": 3553,
       "statusCounts": {
-        "pending": 7,
-        "in_progress": 8,
+        "pending": 5,
+        "in_progress": 10,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3553,
@@ -444773,7 +444787,7 @@
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T10:43:52.350Z",
+    "updatedAt": "2026-12-14T10:45:02.385Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
