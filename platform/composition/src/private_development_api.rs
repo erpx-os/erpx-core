@@ -6219,6 +6219,7 @@ async fn assemble_checked(
         let mut finance_report_targets = Vec::new();
         let mut sales_workspace_targets = Vec::new();
         let mut finance_money_targets = Vec::new();
+        let mut flow_http_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut brand_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -10976,6 +10977,25 @@ async fn assemble_checked(
                 );
             }
         }
+        for (i, holding) in config.holdings.iter().enumerate() {
+            flow_http_targets.push(
+                erpx_workflow_server::public::flow_http::FlowHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: Arc::new(
+                        erpx_workflow_server::public::flow_http_postgres::PgFlowHttpBackend::new(
+                            pools[i + 1].clone(),
+                            crate::flow_http_bind::flow_port_impl(
+                                holding.registration.holding_id.clone(),
+                                config.environment == "production",
+                            ),
+                            crate::flow_http_bind::flow_actor_of(),
+                        ),
+                    ),
+                },
+            );
+        }
         #[cfg(feature = "finance-field-write")]
         if !invoice_post_targets.is_empty() {
             router = router.merge(
@@ -11154,6 +11174,12 @@ async fn assemble_checked(
                     origin_policy,
                 )
                 .map_err(|_| "PRIVATE_API_FINANCE_MONEY_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !flow_http_targets.is_empty() {
+            router = router.merge(
+                erpx_workflow_server::public::flow_http::flow_http_router(flow_http_targets)
+                    .map_err(|_| "PRIVATE_API_WORKFLOW_FLOW_CONFIGURATION_INVALID")?,
             );
         }
         if !generic_payment_targets.is_empty() {

@@ -1057,6 +1057,14 @@
     },
     {
       "method": "GET",
+      "path": "flows/{kind}/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "flows/{kind}/{id}"
+    },
+    {
+      "method": "GET",
       "path": "finance/journals"
     },
     {

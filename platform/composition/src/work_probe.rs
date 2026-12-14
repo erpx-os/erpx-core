@@ -1036,7 +1036,7 @@ impl erpx_inventory_server::public::flow_purchase_guard::InventoryPurchaseAccess
 /// `FlowResolutionActor` + workflow `MarkedCountKind`, the inventory
 /// owner port takes `InventoryFlowActor` + inventory kind. Variants
 /// map 1:1; the delegate is the owner PG port.
-struct OtherFlowMarkedAuthority;
+pub(crate) struct OtherFlowMarkedAuthority;
 
 impl erpx_workflow_server::public::flow_resolution::MarkedCountAuthorityPort
     for OtherFlowMarkedAuthority
@@ -1075,8 +1075,8 @@ impl erpx_workflow_server::public::flow_resolution::MarkedCountAuthorityPort
 /// The workflow `authority` argument is not forwarded: the owner
 /// count read consumes the inventory marked port directly, and the
 /// bridge above delegates to that same port, so both paths converge.
-struct OtherFlowInventoryGuard {
-    holding: HoldingId,
+pub(crate) struct OtherFlowInventoryGuard {
+    pub(crate) holding: HoldingId,
 }
 
 impl erpx_workflow_server::public::flow_resolution::InventoryFlowPurchaseGuard
@@ -1155,7 +1155,8 @@ fn workforce_flow_actor(
 /// One workforce guard for both leave and payroll limbs (the
 /// combined resolver shares one `W`). The payroll owner read is
 /// actor-scoped: the trait record id is not bound.
-struct OtherFlowWorkforceGuard;
+#[derive(Clone)]
+pub(crate) struct OtherFlowWorkforceGuard;
 
 impl erpx_workflow_server::public::flow_resolution::WorkforceFlowPurchaseGuard
     for OtherFlowWorkforceGuard
@@ -1202,7 +1203,7 @@ impl erpx_workflow_server::public::flow_resolution::WorkforceFlowPurchaseGuard
 }
 
 /// Finance legacy-journal fence (company-bound only; `()` result).
-struct OtherFlowJournalGuard;
+pub(crate) struct OtherFlowJournalGuard;
 
 impl erpx_workflow_server::public::flow_resolution::JournalFlowGuard for OtherFlowJournalGuard {
     fn journal_guard<'a>(
@@ -1223,7 +1224,7 @@ impl erpx_workflow_server::public::flow_resolution::JournalFlowGuard for OtherFl
 
 /// Finance legacy-invoice fence; a passed fence admits with `None`
 /// (the landed port carries no purchase fact).
-struct OtherFlowInvoiceGuard;
+pub(crate) struct OtherFlowInvoiceGuard;
 
 impl erpx_workflow_server::public::flow_resolution::InvoiceFlowGuard for OtherFlowInvoiceGuard {
     fn invoice_access<'a>(
@@ -1246,7 +1247,7 @@ impl erpx_workflow_server::public::flow_resolution::InvoiceFlowGuard for OtherFl
 /// Invoice facts: records definitions request, finance posted-by,
 /// people-payroll strict spending pools. All three owner reads are
 /// company/actor-scoped exactly as the trait binds them.
-struct OtherFlowInvoiceFacts;
+pub(crate) struct OtherFlowInvoiceFacts;
 
 impl erpx_workflow_server::public::flow_resolution::InvoiceFlowFactsPort
     for OtherFlowInvoiceFacts
@@ -1345,7 +1346,7 @@ fn other_flow_route_fact(
 /// department-policy step revalidates through the person branch
 /// and fails closed to no candidates (recorded parity delta; the
 /// faithful fix is snapshot JSON on the workflow fact).
-struct OtherFlowRequestFacts;
+pub(crate) struct OtherFlowRequestFacts;
 
 impl erpx_workflow_server::public::flow_resolution::RequestFlowFactsPort
     for OtherFlowRequestFacts

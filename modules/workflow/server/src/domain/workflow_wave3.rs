@@ -60,6 +60,11 @@ pub const WF_NATIVE_APPROVAL_PLANNING_0: &str = "wf_native_approval_planning_0";
 pub const WF_NATIVE_APPROVAL_PLANNING_1: &str = "wf_native_approval_planning_1";
 pub const WF_NATIVE_BETA_INVITATION_SOURCES_2: &str = "wf_native_beta_invitation_sources_2";
 pub const WF_NATIVE_COMMAND_ASSERTIONS_3: &str = "wf_native_command_assertions_3";
+/// Flow-assign assignee notification INSERT (Collaboration
+/// `plan_notification_statement` 8-bind shape; `ON CONFLICT DO
+/// NOTHING` keeps replayed assigns idempotent on the
+/// `ntf-{key}-{user}` id).
+pub const WF_NATIVE_FLOW_NOTIFICATION: &str = "wf_native_flow_notification";
 /// Owner-authored route-snapshot assertion. The caller supplies only the
 /// command id, step, positional binds and the producer's check selector as
 /// the last value; the planner renders the assertion only when that selector
@@ -470,6 +475,7 @@ pub const KINDS: &[&str] = &[
     WF_NATIVE_ASSET_ATTACHMENT_ASSERTION,
     WF_NATIVE_ASSET_ATTACHMENT_VERSION_STEP,
     WF_NATIVE_ASSET_FINANCIAL_PHYSICAL_LOCK,
+    WF_NATIVE_FLOW_NOTIFICATION,
 ];
 
 fn statement(kind: &str) -> Option<(&'static str, usize)> {
@@ -645,6 +651,7 @@ fn statement(kind: &str) -> Option<(&'static str, usize)> {
         WF_NATIVE_APPROVAL_PLANNING_1 => ("UPDATE approval_instances SET state=?,version=version+1,updated_at=? WHERE record_type=? AND record_id=? AND state IN ('pending','blocked','approved')", 4),
         WF_NATIVE_BETA_INVITATION_SOURCES_2 => ("\"INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at) VALUES(?,?,?,?,'beta.member.join','beta_member',?,1,'Verified invitation acceptance',?)\",", 6),
         WF_NATIVE_COMMAND_ASSERTIONS_3 => ("INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (%ASSERTION_CONDITION%) THEN 1 ELSE 0 END)", 2),
+        WF_NATIVE_FLOW_NOTIFICATION => ("INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING", 8),
         WF_NATIVE_ROUTE_CHECK_ASSERTION => ("INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (%ASSERTION_CONDITION%) THEN 1 ELSE 0 END)", 2),
         WF_NATIVE_FINANCE_BOOK_ADJUSTMENT_EFFECTS_4 => ("INSERT INTO decision_evidence VALUES(?,?,?,?,?,?,?,?,?)", 9),
         WF_NATIVE_FINANCE_BUSINESS_CONTRACT_EFFECTS_5 => ("INSERT INTO decision_evidence VALUES(?,?,?,?,?,?,?,?,?)", 9),

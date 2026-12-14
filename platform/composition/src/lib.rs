@@ -324,6 +324,7 @@ pub mod procurement_wave2;
 pub mod records_wave2;
 #[cfg(feature = "existing-business")]
 pub mod rfq_bind;
+pub mod flow_http_bind;
 #[cfg(feature = "existing-business")]
 pub mod supplier_bill_workspace_bind;
 #[cfg(feature = "existing-business")]
