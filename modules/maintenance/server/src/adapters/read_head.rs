@@ -200,7 +200,7 @@ mod tests {
         // Assets routes it through the effects runner in its package-obligation lease.
         let settlement = include_str!("asset-settlement-refs.ts");
         assert_eq!(settlement.matches("prepare(").count(), 0);
-        assert!(settlement.contains("nativeMaintenanceLockEffect(database,\"maintenance_lk_settlement_refs\",[])"));
+        assert!(settlement.contains("maintenanceLockEffect(database,\"maintenance_lk_settlement_refs\",[])"));
         assert!(!settlement.contains(".bind("));
     }
 
