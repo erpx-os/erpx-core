@@ -2377,6 +2377,56 @@
       "host": "ezze-dev.jesadakorn.com",
       "method": "POST",
       "path": "/api/v1/account/role-selection"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "booking-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "booking-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/booking/{holdingSlug}/{action}"
     }
   ],
   "platformPrefixes": [

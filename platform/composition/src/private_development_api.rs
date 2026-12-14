@@ -4923,6 +4923,31 @@ impl erpx_assets_server::public::financial_assets_authority::FinancialAssetsPurc
     }
 }
 
+async fn canonical_public_booking_response(
+    response: axum::response::Response,
+) -> axum::response::Response {
+    if response.status() != axum::http::StatusCode::OK {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024 * 1024).await else {
+        parts.status = axum::http::StatusCode::BAD_GATEWAY;
+        parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+        return axum::response::Response::from_parts(parts, axum::body::Body::empty());
+    };
+    let rewritten = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|mut value| {
+        erpx_work_projection_server::public::work_navigation_http::canonical_destination_links(&mut value);
+        serde_json::to_vec(&value).ok()
+    });
+    match rewritten {
+        Some(out) if out != bytes.as_ref() => {
+            parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+            axum::response::Response::from_parts(parts, axum::body::Body::from(out))
+        }
+        _ => axum::response::Response::from_parts(parts, axum::body::Body::from(bytes)),
+    }
+}
+
 async fn assemble_checked(
     config: &DevelopmentApiConfiguration,
     pools: &[DatabasePool],
@@ -6619,6 +6644,7 @@ async fn assemble_checked(
             erpx_benefits_server::public::executive_evidence::BenefitsExecutiveEvidenceHttpTarget,
         > = Vec::new();
         let mut pms_targets = Vec::new();
+        let mut pms_public_booking_targets = Vec::new();
         let mut pms_payment_status_targets = Vec::new();
         let mut routine_targets = Vec::new();
         let mut pms_stay_room_targets = Vec::new();
@@ -8102,6 +8128,16 @@ async fn assemble_checked(
                     origin: format!("https://{}", holding.host),
                     backend: pms_backend.clone(),
                 });
+                for host in [holding.host.clone(), "booking-dev-erpx.jesadakorn.com".to_owned()] {
+                    pms_public_booking_targets.push(
+                        erpx_pms_server::public::public_booking_http::PublicBookingTarget {
+                            origin: format!("https://{host}"),
+                            host,
+                            holding_slug: holding.registration.slug.clone(),
+                            backend: pms_backend.clone(),
+                        },
+                    );
+                }
                 pms_payment_status_targets.push(
                     erpx_pms_server::public::payment_status::PmsPaymentStatusHttpTarget {
                         host: holding.host.clone(),
@@ -13768,6 +13804,17 @@ async fn assemble_checked(
             router = router.merge(
                 erpx_pms_server::public::pms_http::pms_http_router(pms_targets)
                     .map_err(|_| "PRIVATE_API_PMS_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !pms_public_booking_targets.is_empty() {
+            router = router.merge(
+                erpx_pms_server::public::public_booking_http::public_booking_router(
+                    pms_public_booking_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PMS_PUBLIC_BOOKING_CONFIGURATION_INVALID")?
+                .layer(axum::middleware::map_response(
+                    canonical_public_booking_response,
+                )),
             );
         }
         if !pms_payment_status_targets.is_empty() {
