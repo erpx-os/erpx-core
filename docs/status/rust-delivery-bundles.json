@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43193,
+    "revision": 43198,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:29:04.532Z",
-      "expiresAt": "2026-12-14T09:59:04.532Z",
+      "heartbeatAt": "2026-12-14T09:29:40.755Z",
+      "expiresAt": "2026-12-14T09:59:40.755Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -442396,15 +442396,43 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+        "lastPushedSha": "11d931f2314d36e70eab7a92b523271d2b46a323",
+        "checks": [
+          {
+            "command": "retirement:ts-statements tests/unit/commerce/commerce-route-branches.test.ts retired order-transition branch",
+            "result": "passed",
+            "sourceSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: pin asserts retired order-transition branch deleted from Next catch-all, native-mounted and gated; 12/12 passed (orders-transport suite 31/31)."
+          },
+          {
+            "command": "retirement:ts-statements tests/unit/commerce/commerce-route-branches.test.ts retired order-transition branch",
+            "result": "passed",
+            "sourceSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: pin asserts retired order-transition branch deleted from Next catch-all, native-mounted and gated; 12/12 passed (orders-transport suite 31/31)."
+          },
+          {
+            "command": "retirement:ts-statements tests/unit/commerce/commerce-route-branches.test.ts retired order-transition branch",
+            "result": "passed",
+            "sourceSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: pin asserts retired order-transition branch deleted from Next catch-all, native-mounted and gated; 12/12 passed (orders-transport suite 31/31)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -442418,7 +442446,7 @@
         "resources": [
           "lane:zverify-retire-commerce-next-read-family-9"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.commerce.next-read-family-9: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Reported cut landed; next family queued",
+        "nextAction": "migrated twin close",
         "deliverables": "Zero-edit verification verdict for retire.commerce.next-read-family-9: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Reported cut landed; next family queued",
         "scope": "Zero-edit verification verdict for retire.commerce.next-read-family-9: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Reported cut landed; next family queued"
       },
@@ -443839,20 +443867,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3522,
+      "migratedPackets": 3523,
       "statusCounts": {
-        "pending": 26,
+        "pending": 25,
         "in_progress": 0,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3522,
+        "migrated": 3523,
         "blocked": 109,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:29:10.477Z",
+    "updatedAt": "2026-12-14T09:29:43.805Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
