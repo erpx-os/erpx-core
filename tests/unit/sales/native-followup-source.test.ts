@@ -5,7 +5,8 @@ import { describe, expect, test, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 
-import { crmCommerceOrderSources } from '@erpx/commerce-server/public/crm-purchase-sources';
+const crmRegistry = readFileSync(resolve(__dirname, '../../../modules/commerce/server/src/adapters/native_commerce_read_sql.rs'), 'utf8');
+const crmCommerceOrderSources = /const SQL_CRM_ORDER_SOURCES: &str =\s*"([^"]*)";/.exec(crmRegistry)?.[1] ?? '';
 const followupMetricPrefix='SELECT followup.*,actual.branch_id,actual.department_id,actual.kind order_kind';
 
 const srcRoot = resolve(__dirname, '../../../modules/sales/server/src');

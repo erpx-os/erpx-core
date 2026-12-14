@@ -31,7 +31,7 @@ import { crmMarketingCandidateSources } from '@erpx/marketing-server/adapters/cr
 const crmSelectBodySql = (body: string) => `SELECT ${body}`;
 const HEAD = 'SELECT ';;
 import { crmHotelReservationSources } from '@erpx/pms-server/public/crm-purchase-sources';
-import { crmCommerceOrderSources } from '@erpx/commerce-server/public/crm-purchase-sources';
+const crmCommerceOrderSources = /const SQL_CRM_ORDER_SOURCES: &str =\s*"([^"]*)";/.exec(readFileSync(resolve(__dirname, '../../../modules/commerce/server/src/adapters/native_commerce_read_sql.rs'), 'utf8'))?.[1] ?? '';
 import { crmLeadProjectionScope } from '../../../modules/crm/server/src/adapters/record-purchases';
 import { audit } from '../../../scripts/testing/ts-sql-execution-audit';
 

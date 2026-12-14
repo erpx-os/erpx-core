@@ -428,6 +428,20 @@ const READ_CRM_ORDER_SOURCE_IMAGE: NativeCommerceReadStatement = NativeCommerceR
     bind_count: 2,
 };
 
+/// Native authority for the CRM order-source fragment
+/// (retire.commerce.next-read-family-27): byte-exact successor of the retired
+/// TypeScript `crmCommerceOrderSources` literal. Cross-owner CRM witnesses
+/// embed this exact text in composite statements, so it stays on the
+/// validated zero-bind fragment channel; no standalone binds.
+pub const RD_CRM_ORDER_SOURCES: &str = "commerce_rd_crm_order_sources";
+const SQL_CRM_ORDER_SOURCES: &str =
+    "SELECT id,company_id,branch_id,department_id,kind,party_id,currency,source_id FROM commerce_orders";
+const READ_CRM_ORDER_SOURCES: NativeCommerceReadStatement = NativeCommerceReadStatement {
+    kind: RD_CRM_ORDER_SOURCES,
+    sql: SQL_CRM_ORDER_SOURCES,
+    bind_count: 0,
+};
+
 /// Native authority for the r25 Sales settlement-line source fragment. This is
 /// the exact text the Sales package witness embeds in its composite statement;
 /// it carries no standalone bind or company scope of its own.
@@ -942,6 +956,8 @@ pub const SOURCE_FRAGMENTS: &[NativeCommerceReadStatement] = &[
     READ_SCHEDULED_FEATURE_ENG_PREFIX,
     READ_SCHEDULED_FEATURE_ENG_TAIL,
     READ_SCHEDULED_FEATURE_PROD_TAIL,
+    READ_CRM_ORDER_SOURCES,
+    READ_QUALITY_ORIGIN_ROWS,
 ];
 
 /// Resolve an owner source fragment by kind. Unregistered kinds fail closed.
@@ -2527,6 +2543,36 @@ const READ_QUALITY_ORIGIN_ROW: NativeCommerceReadStatement = NativeCommerceReadS
     kind: RD_QUALITY_ORIGIN_ROW,
     sql: SQL_QUALITY_ORIGIN_ROW,
     bind_count: 10,
+};
+
+/// Native authority for the quality origin-rows fragment
+/// (retire.commerce.next-read-family-27): byte-exact successor of the retired
+/// TypeScript `commerceQualityOriginRows` union. This is the same body
+/// `SQL_QUALITY_ORIGIN_ROW` wraps as its origin subquery; Quality correlated
+/// history scopes embed this exact text, so it stays on the validated
+/// zero-bind fragment channel; no standalone binds.
+pub const RD_QUALITY_ORIGIN_ROWS: &str = "commerce_rd_quality_origin_rows";
+const SQL_QUALITY_ORIGIN_ROWS: &str = r#"SELECT 'receipt'::text kind,a.quality_hold_id hold_id,o.company_id,o.branch_id,o.warehouse_id,ol.product_id,a.lot_id,a.id source_id,o.id owner_id,a.quantity_milli,a.value_minor,NULL::text created_by
+ FROM inventory_fulfillment_lot_allocations a JOIN commerce_fulfillment_lines line ON line.id=a.fulfillment_line_id
+ JOIN commerce_order_lines ol ON ol.id=line.order_line_id AND ol.item_type<>'service'
+ JOIN commerce_fulfillments f ON f.id=line.fulfillment_id JOIN commerce_orders o ON o.id=f.order_id AND o.id=ol.order_id AND o.kind='purchase'
+ WHERE a.quality_hold_id IS NOT NULL AND a.disposition='quarantine' UNION ALL SELECT 'customer-return'::text kind,'quality-return-'||receipt.command_id||'-'||line.ordinal::text hold_id,r.company_id,r.branch_id,o.warehouse_id,line.product_id,NULL::text lot_id,line.id source_id,r.id owner_id,line.quantity_milli,line.value_minor,r.approved_by created_by FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind='sales'
+ JOIN commerce_fulfillments f ON f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id
+ JOIN commerce_return_lines line ON line.return_id=r.id JOIN commerce_fulfillment_lines fl ON fl.id=line.fulfillment_line_id AND fl.fulfillment_id=f.id
+ JOIN commerce_order_lines ol ON ol.id=fl.order_line_id AND ol.order_id=o.id AND ol.product_id=line.product_id AND ol.item_type<>'service'
+ JOIN command_receipts receipt ON receipt.record_id=r.id AND receipt.operation='commerce.return.approve' AND receipt.actor_id=r.approved_by AND receipt.authority_json::jsonb->>'companyId'=r.company_id
+ WHERE r.kind='customer_return' AND r.status IN ('approved','posted') AND NOT EXISTS(SELECT 1 FROM commerce_return_lot_allocations allocation WHERE allocation.return_line_id=line.id) UNION ALL SELECT 'customer-return'::text kind,'quality-return-'||receipt.command_id||'-'||line.ordinal::text||'-'||allocation.lot_ordinal::text hold_id,r.company_id,r.branch_id,o.warehouse_id,line.product_id,allocation.lot_id,allocation.id source_id,r.id owner_id,allocation.quantity_milli,allocation.value_minor,r.approved_by created_by FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind='sales'
+ JOIN commerce_fulfillments f ON f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id
+ JOIN commerce_return_lines line ON line.return_id=r.id JOIN commerce_fulfillment_lines fl ON fl.id=line.fulfillment_line_id AND fl.fulfillment_id=f.id
+ JOIN commerce_order_lines ol ON ol.id=fl.order_line_id AND ol.order_id=o.id AND ol.product_id=line.product_id AND ol.item_type<>'service'
+ JOIN command_receipts receipt ON receipt.record_id=r.id AND receipt.operation='commerce.return.approve' AND receipt.actor_id=r.approved_by AND receipt.authority_json::jsonb->>'companyId'=r.company_id
+ JOIN (SELECT *,row_number() OVER (PARTITION BY return_line_id ORDER BY id)-1 lot_ordinal FROM commerce_return_lot_allocations) allocation ON allocation.return_line_id=line.id
+ JOIN inventory_fulfillment_lot_allocations original ON original.id=allocation.fulfillment_allocation_id AND original.fulfillment_line_id=fl.id AND original.lot_id=allocation.lot_id
+ WHERE r.kind='customer_return' AND r.status IN ('approved','posted')"#;
+const READ_QUALITY_ORIGIN_ROWS: NativeCommerceReadStatement = NativeCommerceReadStatement {
+    kind: RD_QUALITY_ORIGIN_ROWS,
+    sql: SQL_QUALITY_ORIGIN_ROWS,
+    bind_count: 0,
 };
 
 /// Retained landed-cost receipt-source body byte-exact (formerly the
@@ -5716,7 +5762,7 @@ mod tests {
             assert_eq!(routed.sql, statement.sql);
             assert_eq!(routed.bind_count, 0);
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 71);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 73);
         assert!(source_fragment("commerce_rd_unknown").is_none());
     }
 
@@ -5861,7 +5907,7 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 71);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 73);
         assert!(SQL_ECOMMERCE_SETTLEMENT_ORDERS.contains("native.id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)"));
         assert!(SQL_ECOMMERCE_SETTLEMENT_RETURN_LOTS.contains("SELECT id FROM (SELECT line.* FROM commerce_return_lines line JOIN commerce_returns returned ON returned.id=line.return_id LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') line WHERE line.return_id IN (SELECT id FROM (SELECT native.* FROM"));
     }
@@ -5894,7 +5940,7 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 71);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 73);
     }
 
     /// Landed-cost receipt-source fragment keeps the retired TypeScript
@@ -5917,7 +5963,7 @@ mod tests {
         let routed = read_statement(RD_LANDED_COST_RECEIPT_SOURCES).expect("fragment route");
         assert_eq!(routed.sql, SQL_LANDED_COST_RECEIPT_SOURCES);
         assert_eq!(routed.bind_count, 0);
-        assert_eq!(SOURCE_FRAGMENTS.len(), 71);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 73);
         let receipt = read_statement(RD_LANDED_COST_RECEIPT).expect("receipt read");
         assert_eq!(receipt.sql, SQL_LANDED_COST_RECEIPT);
         assert_eq!(receipt.bind_count, 4);
@@ -5967,7 +6013,7 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 71);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 73);
         assert!(source_fragment(RD_SOURCE_SCOPE_STAFF).is_some());
         assert!(SQL_SOURCE_SCOPE_STAFF.contains("o.id=staff_notifications.record_id AND o.company_id=staff_notifications.company_id"));
         assert!(SQL_SOURCE_SCOPE_INBOX.contains("o.id=e.source_id AND o.company_id=e.company_id"));
@@ -6002,7 +6048,7 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 71);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 73);
         assert!(SQL_SALES_GOODS_POSTING_SOURCES.starts_with("SELECT f.id,f.invoice_id,o.company_id "));
         assert!(SQL_SALES_GOODS_POSTING_SOURCES.ends_with(SQL_DEDUPE_SALES_FULFILLMENT_FROM));
     }
@@ -6038,7 +6084,7 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 71);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 73);
         assert_ne!(SQL_DEDUPE_PRODUCTS, SQL_PROJECTION_PRODUCTS);
         assert_ne!(SQL_DEDUPE_ORDER_LINES, SQL_PROJECTION_ORDER_LINES);
         let guarded = read_statement(RD_DEDUPE_RETURNS_PENDING_REFUND_COUNT).expect("guarded read");
@@ -6118,6 +6164,54 @@ mod tests {
             let fragment = source_fragment(kind).expect("scheduled fragment");
             assert_eq!(fragment.sql, sql, "{kind}");
         }
+    }
+
+    /// Fam27 fragments keep their exact retired TypeScript literals
+    /// (retire.commerce.next-read-family-27): the CRM order-source read
+    /// (98 bytes) and the quality origin-rows union (3269 bytes, the same
+    /// body `SQL_QUALITY_ORIGIN_ROW` wraps). Both ride the validated
+    /// zero-bind fragment channel; registry census grows 71 to 73.
+    #[test]
+    fn fam27_crm_and_quality_origin_fragments_keep_their_exact_literals() {
+        let crm = source_fragment(RD_CRM_ORDER_SOURCES).expect("crm order sources fragment");
+        assert_eq!(
+            crm.sql,
+            "SELECT id,company_id,branch_id,department_id,kind,party_id,currency,source_id FROM commerce_orders"
+        );
+        assert_eq!(crm.bind_count, 0);
+        assert_eq!(crm.sql.len(), 98);
+        assert!(!crm.sql.contains(';'));
+        assert!(!crm.sql.contains('?'));
+        assert_eq!(
+            format!("{:x}", Sha256::digest(crm.sql.as_bytes())),
+            "9404f9d84df7ad830249895408785d33322597d325fff968d1136e4c3646cc03"
+        );
+        assert_eq!(
+            read_statement(RD_CRM_ORDER_SOURCES).expect("crm route").sql,
+            crm.sql
+        );
+        let rows = source_fragment(RD_QUALITY_ORIGIN_ROWS).expect("quality origin rows fragment");
+        assert_eq!(rows.sql, SQL_QUALITY_ORIGIN_ROWS);
+        assert_eq!(rows.bind_count, 0);
+        assert_eq!(rows.sql.len(), 3269);
+        assert!(!rows.sql.contains(';'));
+        assert!(!rows.sql.contains('?'));
+        assert_eq!(
+            format!("{:x}", Sha256::digest(rows.sql.as_bytes())),
+            "62ebdfc70ab40310bbd8329799001d9c9578bb70eacd7c629a84bce4b933f022"
+        );
+        assert_eq!(
+            read_statement(RD_QUALITY_ORIGIN_ROWS).expect("rows route").sql,
+            rows.sql
+        );
+        assert_eq!(
+            SQL_QUALITY_ORIGIN_ROW,
+            format!(
+                "SELECT kind,owner_id,source_id,quantity_milli,value_minor FROM ({}) origin WHERE kind=? AND hold_id=? AND company_id=? AND branch_id=? AND warehouse_id=? AND product_id=? AND lot_id IS NOT DISTINCT FROM ?::text AND quantity_milli=? AND (kind='receipt' OR (source_id=? AND created_by=?))",
+                SQL_QUALITY_ORIGIN_ROWS
+            )
+        );
+        assert_eq!(SOURCE_FRAGMENTS.len(), 73);
     }
 
     /// The two r26 attachment source-image reads share a byte-exact head and

@@ -169,19 +169,24 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
       }
     }
     expect(rust).toContain('fn finance_record_source_fragments_keep_their_exact_literals()');
-    expect(rust).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 71);');
+    expect(rust).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 73);');
     expect(finance).toContain('export function commerceFinanceSourceReadLocks');
     expect((finance.match(/SELECT /g) ?? []).length).toBe(0);
     expect((read('finance-sales-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
   });
 
-  test('quality return-origin heads live once', () => {
+  test('quality return-origin heads are retired to the native fragment (family-27)', () => {
     const quality = read('quality-purchase-sources.ts');
-    expect(textCopies('const returnOriginsHead=')).toBe(1);
-    expect(quality).toContain('returnOriginsHead(\'\',"NULL::text lot_id","line",');
-    expect(quality).toContain('returnOriginsHead("||\'-\'||allocation.lot_ordinal::text","allocation.lot_id","allocation",');
+    expect(textCopies('const returnOriginsHead=')).toBe(0);
+    expect(quality).not.toContain('returnOriginsHead');
+    expect(quality).toContain("'commerce_rd_quality_origin_rows'");
+    expect(quality).toContain('commerceQualityOriginRowsAsync');
+    expect(quality).not.toContain('SELECT ');
     expect(textCopies('line.ordinal::text hold_id,r.company_id')).toBe(0);
     expect(textCopies('lot_ordinal::text hold_id,r.company_id')).toBe(0);
+    expect(rustText).toContain('pub const RD_QUALITY_ORIGIN_ROWS: &str = "commerce_rd_quality_origin_rows";');
+    expect(rustText).toContain('pub const RD_CRM_ORDER_SOURCES: &str = "commerce_rd_crm_order_sources";');
+    expect(rustText).toContain('fn fam27_crm_and_quality_origin_fragments_keep_their_exact_literals()');
   });
 
   test('closed-projection singles heads live once (family-5)', () => {
@@ -214,6 +219,8 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
     // tokens) retired to the native fragment kind.
     // retire.commerce.next-read-family-24: source-scope + entrypoint
     // templates (6 SELECT tokens) retired to native fragments/reads.
-    expect(count(src, /SELECT /g)).toBe(6);
+    // retire.commerce.next-read-family-27: crm order-source (1), owner
+    // lock comments (1) and quality origin-rows (4) retired; census 6 to 0.
+    expect(count(src, /SELECT /g)).toBe(0);
   });
 });

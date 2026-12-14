@@ -9,7 +9,7 @@ import {commerceOwnerPricingSourceReadLocks} from "@erpx/sales-server/public/com
 import {COMMERCE_LOCK_OWNER_SOURCES,COMMERCE_LOCK_SETUP_SHARE,nativeCommerceLockContract} from "./native-commerce-lock";
 
 /** Writer leases prevent a later SHARE-to-writer upgrade between Companies.
- * These statements contain no SELECT and establish no SERIALIZABLE snapshot.
+ * These statements read no rows and establish no SERIALIZABLE snapshot.
  * Shared product/warehouse setup remains an original owner reference. */
 function commerceOwnerSourceReadLocks(database:SqlDatabase){return [
  ...nativeCommerceLockContract(COMMERCE_LOCK_OWNER_SOURCES,database),
@@ -17,7 +17,7 @@ function commerceOwnerSourceReadLocks(database:SqlDatabase){return [
 ];}
 
 /** Both complete Commerce and Procurement units acquire this closed chain
- * after the global package writer fence, before Company advisory SELECTs,
+ * after the global package writer fence, before Company advisory reads,
  * receipts, IAM checks or business reads. Owner ports declare their own tables;
  * this grants neither another package nor another owner's command authority. */
 export async function commerceCompleteOwnerSourceReadLocks(database:SqlDatabase){return [

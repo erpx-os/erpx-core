@@ -1184,7 +1184,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
       );
     }
     expect(plans).toContain('fn executive_projection_fragments_keep_their_exact_literals()');
-    expect(plans).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 71);');
+    expect(plans).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 73);');
     // The TS embedder plans the four fragments natively; no literal remains.
     const source = await readFile(adapters('inventory-executive-owner-projections.ts'), 'utf8');
     expect(source).toContain('inventoryExecutiveOwnerProjectionsAsync');
@@ -1719,6 +1719,18 @@ describe('Commerce r32 source witnesses are native command-plan kinds', () => {
     expect(source('landed-cost-purchase-sources.ts')).toContain('commerceLandedCostReceiptSourcesAsync');
     expect(source('landed-cost-purchase-sources.ts')).not.toContain('RD_LANDED_COST_RECEIPT_SOURCES');
     expect(source('landed-cost-purchase-sources.ts')).not.toContain("o.kind='purchase' JOIN commerce_warehouses");
+    // retire.commerce.next-read-family-27: the CRM order-source and quality
+    // origin-rows fragments are planned from their native kinds; the sync
+    // SQL consts are retired (consumers use the Async shells).
+    expect(source('crm-purchase-sources.ts')).toContain("'commerce_rd_crm_order_sources'");
+    expect(source('crm-purchase-sources.ts')).toContain('crmCommerceOrderSourcesAsync');
+    expect(source('crm-purchase-sources.ts')).not.toContain('RD_CRM_ORDER_SOURCES');
+    expect(source('crm-purchase-sources.ts')).not.toContain('SELECT ');
+    expect(source('quality-purchase-sources.ts')).toContain("'commerce_rd_quality_origin_rows'");
+    expect(source('quality-purchase-sources.ts')).toContain('commerceQualityOriginRowsAsync');
+    expect(source('quality-purchase-sources.ts')).not.toContain('RD_QUALITY_ORIGIN_ROWS');
+    expect(source('quality-purchase-sources.ts')).not.toContain('SELECT ');
+    expect(source('owner-source-locks.ts')).not.toContain('SELECT ');
     expect(source('pos-initial-physical-stock-sources.ts')).toContain("'commerce_rd_pos_initial_stock_source'");
     expect(source('pos-initial-physical-stock-sources.ts')).not.toContain('RD_POS_INITIAL_STOCK_SOURCE');
     for (const retired of ['RD_QUALITY_ORIGIN_ROW', 'RD_LANDED_COST_RECEIPT', 'RD_POS_INITIAL_STOCK_SOURCE']) {
