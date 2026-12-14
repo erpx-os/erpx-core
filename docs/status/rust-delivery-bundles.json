@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41493,
+    "revision": 41498,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -428117,22 +428117,61 @@
       {
         "goalId": "G4",
         "owner": "files",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T03:08:26.839Z",
-          "heartbeatAt": "2026-12-14T03:13:33.543Z",
-          "expiresAt": "2026-12-14T03:43:33.543Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "5f58954e8c063f92614aeeade432ef5baaa3093d",
+        "lastPushedSha": "5f58954e8c063f92614aeeade432ef5baaa3093d",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/files/server/src",
+            "result": "passed",
+            "sourceSha": "5f58954e8c063f92614aeeade432ef5baaa3093d",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Flat zero SELECT rulers before/after (W1091 census 182->181 files, 11090->11074 lines); 16-line barrel deleted, JSON contract unchanged; other nonzero measures unchanged."
+          },
+          {
+            "command": "files suites + cargo + audit",
+            "result": "passed",
+            "sourceSha": "5f58954e8c063f92614aeeade432ef5baaa3093d",
+            "note": "Audit 0 statements; vitest 24/25 (r48 legal-tree pin failure predates slice, legal tree already 0 at HEAD vs pin 3, untouched by diff); cargo erpx-files-server lib 635 passed with ERPX_BUN_BIN pinned (24 domain tests fail without env var, pre-existing)."
+          },
+          {
+            "command": "retirement:ts-statements modules/files/server/src",
+            "result": "passed",
+            "sourceSha": "5f58954e8c063f92614aeeade432ef5baaa3093d",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Flat zero SELECT rulers before/after (W1091 census 182->181 files, 11090->11074 lines); 16-line barrel deleted, JSON contract unchanged; other nonzero measures unchanged."
+          },
+          {
+            "command": "files suites + cargo + audit",
+            "result": "passed",
+            "sourceSha": "5f58954e8c063f92614aeeade432ef5baaa3093d",
+            "note": "Audit 0 statements; vitest 24/25 (r48 legal-tree pin failure predates slice, legal tree already 0 at HEAD vs pin 3, untouched by diff); cargo erpx-files-server lib 635 passed with ERPX_BUN_BIN pinned (24 domain tests fail without env var, pre-existing)."
+          },
+          {
+            "command": "retirement:ts-statements modules/files/server/src",
+            "result": "passed",
+            "sourceSha": "5f58954e8c063f92614aeeade432ef5baaa3093d",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Flat zero SELECT rulers before/after (W1091 census 182->181 files, 11090->11074 lines); 16-line barrel deleted, JSON contract unchanged; other nonzero measures unchanged."
+          },
+          {
+            "command": "files suites + cargo + audit",
+            "result": "passed",
+            "sourceSha": "5f58954e8c063f92614aeeade432ef5baaa3093d",
+            "note": "Audit 0 statements; vitest 24/25 (r48 legal-tree pin failure predates slice, legal tree already 0 at HEAD vs pin 3, untouched by diff); cargo erpx-files-server lib 635 passed with ERPX_BUN_BIN pinned (24 domain tests fail without env var, pre-existing)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -428152,8 +428191,13 @@
         "resources": [
           "owner:files"
         ],
-        "nextAction": "fam9 retained rows pruned (3 repointed to fam10, projection row dropped) per W1013",
-        "scope": "Revised split slice of retire.files.next-read-family-9 narrowed to the owner-projection TS barrel only (prep R8W930 at HEAD a07b5eb21ae19f4fdcbf52b7a6717b3b5fa0ff07, ledger revision 41269; supersedes the path list in R8W845 version B at its wider consumer proof). Census over modules/files/server/src/**/*.ts at this HEAD: 182 files, 11090 lines (splitlines count; 11089 newlines, domain/attachments/migration.ts has no trailing newline). SELECT measures all 0: substring SELECT-space 0, split-derived SELECT-space 0, substring SELECT-all 0, split-derived SELECT-token 0, bare SELECT lines 0, word SELECT 0, broad word union 0; also INSERT-space 0, bare INSERT lines 0, .query( 0, .execute( 0, executeCommand 0, String.fromCharCode 0, fetch( 0, .prepare( 1 comment mention at adapters/native-lane-21/client.ts:518, .batch( 40 across 8 files, statement.sql 4 all in native-files-command.ts. Slice target: owner-projection-dedupe-sql.ts (16 lines, exports at lines 14-16) re-exporting owner-projection-head-sources.json (3 keys attachments, attachmentLinks, attachmentSets; 3 SELECT-space, 0 binds each, 415/244/412 bytes). The JSON contract stays in this slice: owner_projection_head.rs binds it with include_str at lines 11-12 as Rust storage, so deleting the JSON would force a wider Rust storage edit plus inlining its texts into four TS consumers. Production consumers of the three constants in modules/files/server/src: zero. Complete non-generated consumer set at this HEAD: the barrel itself, owner_projection_head.rs test module only (TS_HELPER include_str of the barrel at line 52, token and export asserts at lines 92-103), tests/unit/files/owner-projection-native-head.test.ts (suite files.owner-projection-native-head.unit, imports lines 5-9, hash pins lines 23-25), tests/unit/legal/read-tail-r47-dedupe.test.ts (import line 6), tests/unit/legal/read-tail-r48-dedupe.test.ts (import line 6), tests/unit/people_payroll/read-tail-r55-dedupe.test.ts (import line 3), and tests/support/operations/staff-tasks-fixture.ts (import line 13, executed in fixture SQL at line 79). Generated apps/*/turbo.json input lists also name the barrel path; that sweep is held for the lead after deletion. The other three family-9 channels stay untouched here: native-files-command.ts (fetchPlan line 122, statement.sql returns lines 152-154 and 328-330, executeNativeBatch line 171, executeNativePlan line 332; nativeFilesRead 161 and nativeFilesReadAll 86 word occurrences over src plus tests/unit/files), native-files-lock.ts (nativeStatement line 26 over files-lock-plans.json, 7 keys, 1 SELECT-space with 2 binds; six consumer adapters), native-files-commit.ts (runEffects db.batch line 38; callers adapters/attachments/service.ts and adapters/document-derivatives.ts). Re-derive every ruler, anchor, hash and consumer at claim HEAD before editing; if the consumer set grows, stop and hand back."
+        "nextAction": "files fam9 barrel deletion W1091",
+        "scope": "Revised split slice of retire.files.next-read-family-9 narrowed to the owner-projection TS barrel only (prep R8W930 at HEAD a07b5eb21ae19f4fdcbf52b7a6717b3b5fa0ff07, ledger revision 41269; supersedes the path list in R8W845 version B at its wider consumer proof). Census over modules/files/server/src/**/*.ts at this HEAD: 182 files, 11090 lines (splitlines count; 11089 newlines, domain/attachments/migration.ts has no trailing newline). SELECT measures all 0: substring SELECT-space 0, split-derived SELECT-space 0, substring SELECT-all 0, split-derived SELECT-token 0, bare SELECT lines 0, word SELECT 0, broad word union 0; also INSERT-space 0, bare INSERT lines 0, .query( 0, .execute( 0, executeCommand 0, String.fromCharCode 0, fetch( 0, .prepare( 1 comment mention at adapters/native-lane-21/client.ts:518, .batch( 40 across 8 files, statement.sql 4 all in native-files-command.ts. Slice target: owner-projection-dedupe-sql.ts (16 lines, exports at lines 14-16) re-exporting owner-projection-head-sources.json (3 keys attachments, attachmentLinks, attachmentSets; 3 SELECT-space, 0 binds each, 415/244/412 bytes). The JSON contract stays in this slice: owner_projection_head.rs binds it with include_str at lines 11-12 as Rust storage, so deleting the JSON would force a wider Rust storage edit plus inlining its texts into four TS consumers. Production consumers of the three constants in modules/files/server/src: zero. Complete non-generated consumer set at this HEAD: the barrel itself, owner_projection_head.rs test module only (TS_HELPER include_str of the barrel at line 52, token and export asserts at lines 92-103), tests/unit/files/owner-projection-native-head.test.ts (suite files.owner-projection-native-head.unit, imports lines 5-9, hash pins lines 23-25), tests/unit/legal/read-tail-r47-dedupe.test.ts (import line 6), tests/unit/legal/read-tail-r48-dedupe.test.ts (import line 6), tests/unit/people_payroll/read-tail-r55-dedupe.test.ts (import line 3), and tests/support/operations/staff-tasks-fixture.ts (import line 13, executed in fixture SQL at line 79). Generated apps/*/turbo.json input lists also name the barrel path; that sweep is held for the lead after deletion. The other three family-9 channels stay untouched here: native-files-command.ts (fetchPlan line 122, statement.sql returns lines 152-154 and 328-330, executeNativeBatch line 171, executeNativePlan line 332; nativeFilesRead 161 and nativeFilesReadAll 86 word occurrences over src plus tests/unit/files), native-files-lock.ts (nativeStatement line 26 over files-lock-plans.json, 7 keys, 1 SELECT-space with 2 binds; six consumer adapters), native-files-commit.ts (runEffects db.batch line 38; callers adapters/attachments/service.ts and adapters/document-derivatives.ts). Re-derive every ruler, anchor, hash and consumer at claim HEAD before editing; if the consumer set grows, stop and hand back.",
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "goalId": "G4",
@@ -430052,13 +430096,20 @@
       {
         "goalId": "G4",
         "owner": "files",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.files.next-read-family-9"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T03:14:30.420Z",
+          "heartbeatAt": "2026-12-14T03:14:30.420Z",
+          "expiresAt": "2026-12-14T03:44:30.420Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -430894,13 +430945,20 @@
       {
         "goalId": "G4",
         "owner": "legal",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.legal.next-read-family-23"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T03:14:31.138Z",
+          "heartbeatAt": "2026-12-14T03:14:31.138Z",
+          "expiresAt": "2026-12-14T03:44:31.138Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -431438,20 +431496,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3544,
-      "migratedPackets": 3324,
+      "migratedPackets": 3325,
       "statusCounts": {
-        "pending": 68,
-        "in_progress": 8,
+        "pending": 66,
+        "in_progress": 9,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3324,
+        "migrated": 3325,
         "blocked": 141,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T03:14:15.674Z",
+    "updatedAt": "2026-12-14T03:14:31.147Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
