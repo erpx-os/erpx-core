@@ -21,7 +21,6 @@
     "./public/native-ecommerce-listing": "./src/public/native-ecommerce-listing.ts",
     "./public/native-ecommerce-checkout-page": "./src/public/native-ecommerce-checkout-page.ts",
     "./adapters/server/next-native-ecommerce-catalog": "./src/adapters/server/next-native-ecommerce-catalog.ts",
-    "./public/native-crm-command": "./src/public/native-crm-command.ts",
     "./public/native-crm-pipeline": "./src/public/native-crm-pipeline.ts",
     "./public/native-crm-pipeline-page": "./src/public/native-crm-pipeline-page.ts",
     "./adapters/server/next-native-crm-pipeline": "./src/adapters/server/next-native-crm-pipeline.ts",
@@ -129,7 +128,6 @@
     "./routes/holdings/[holdingSlug]/@record/customers-sales/marketing/records/marketing_campaign_sources/[id]/page": "./src/routes/holdings/[holdingSlug]/@record/customers-sales/marketing/records/marketing_campaign_sources/[id]/page.tsx",
     "./routes/holdings/[holdingSlug]/@record/customers-sales/marketing/[id]/[recordSection]/page": "./src/routes/holdings/[holdingSlug]/@record/customers-sales/marketing/[id]/[recordSection]/page.tsx",
     "./routes/holdings/[holdingSlug]/@record/customers-sales/marketing/[id]/page": "./src/routes/holdings/[holdingSlug]/@record/customers-sales/marketing/[id]/page.tsx",
-    "./routes/api/v1/holdings/[holdingSlug]/crm/route": "./src/routes/api/v1/holdings/[holdingSlug]/crm/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/marketing/route": "./src/routes/api/v1/holdings/[holdingSlug]/marketing/route.ts",
     "./public/native-commerce-orders-page": "./src/public/native-commerce-orders-page.ts"
   },

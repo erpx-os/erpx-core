@@ -1063,7 +1063,6 @@
         "src/app/api/v1/holdings/[holdingSlug]/media-publications/[publicationId]/approve/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/ecommerce/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/record-details/route.ts",
-        "src/app/api/v1/holdings/[holdingSlug]/crm/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/crm/activities/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/sanitization-attestation/route.ts",

@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "314834bf488813c6f1b1def74167356e76920437",
+  "sourceSha": "0d9f110b6b644982a339de29fad6341a2ba3b233",
   "generatedAt": "2026-12-14T22:10:07Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 167,
-    "remaining": 81,
+    "retired": 168,
+    "remaining": 80,
     "deleteReady": 0,
     "catchAlls": 32,
     "R3-ts-read": 122,
@@ -70,11 +70,11 @@
     },
     {
       "lane": "L07",
-      "handlers": 4,
+      "handlers": 3,
       "readyToDelete": 0,
       "classes": {
         "R2-native-exec": 1,
-        "R3-ts-read": 3
+        "R3-ts-read": 2
       }
     },
     {
@@ -5802,8 +5802,8 @@
           "methods": [
             "POST"
           ],
-          "executesSql": false,
-          "planOnly": true
+          "executesSql": true,
+          "planOnly": false
         },
         {
           "path": "/api/v1/holdings/{holding_slug}/crm/native-command",
@@ -5812,20 +5812,23 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/crm",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
-      "consumers": [
-        "apps/sales/src/app/api/v1/holdings/[holdingSlug]/crm/route.ts"
-      ],
-      "blockers": [
-        "GET crmDetail/crmWorkspace has no exact Rust route; only view=guest-history is native (and both apps override GET with nativeGuestHistoryGet).",
-        "POST retains TS create/identity/lead/opportunity writers beyond the native lead/opportunity command slice.",
-        "accounts_http.rs identity/changes is plan-only in this path; changeCRMIdentity still executes TS owner SQL.",
-        "No public Holding-host gateway entry for the bare /crm GET+POST; only Oasis-demo lead changes are gateway-routed."
-      ],
+      "consumers": [],
+      "blockers": [],
       "gatewayEntries": [
         "oasisdreamhouse-demo.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/crm/leads/{id}/changes",
-        "oasisdreamhouse-demo.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/crm/leads/{id}/opportunity/changes"
+        "oasisdreamhouse-demo.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/crm/leads/{id}/opportunity/changes",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/crm",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/crm"
       ],
       "deletionPlan": [
         "Decide whether the shared GET is still needed given both apps override it with nativeGuestHistoryGet; if so add a Rust detail/workspace read route.",
@@ -5833,7 +5836,7 @@
         "Add holding-host gateway entries and a route-gone test, then delete the shared handler and app re-exports."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L07",
@@ -12953,9 +12956,9 @@
     }
   ],
   "routeFiles": {
-    "current": 400,
-    "app": 318,
-    "handlers": 81,
+    "current": 398,
+    "app": 317,
+    "handlers": 80,
     "baseline": {
       "app": 1044,
       "handlers": 181,

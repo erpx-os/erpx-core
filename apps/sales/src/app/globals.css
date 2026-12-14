@@ -2988,7 +2988,6 @@
 @source "../../../../modules/sales/ui/src/public/native-sales-notification-commands.ts";
 @source "../../../../modules/sales/ui/src/public/native-sales-notification-reconciliation.ts";
 @source "../../../../modules/sales/ui/src/public/native-sales-pricing.ts";
-@source "../../../../modules/sales/ui/src/routes/api/v1/holdings/[holdingSlug]/crm/route.ts";
 @source "../../../../modules/sales/ui/src/routes/api/v1/holdings/[holdingSlug]/marketing/route.ts";
 @source "../../../../modules/sales/ui/src/routes/holdings/[holdingSlug]/@record/customers-sales/customers/directory/[id]/[recordSection]/page.tsx";
 @source "../../../../modules/sales/ui/src/routes/holdings/[holdingSlug]/@record/customers-sales/customers/directory/[id]/page.tsx";
