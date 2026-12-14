@@ -31355,6 +31355,33 @@
       ]
     },
     {
+      "id": "ecommerce.native-ecommerce-route-gone.unit",
+      "lane": "unit",
+      "owner": "ecommerce",
+      "modules": [
+        "ecommerce"
+      ],
+      "files": [
+        "tests/unit/ecommerce/native-ecommerce-route-gone.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Ecommerce holding route is native-owned in Rust; the TS handler must never return."
+      },
+      "apps": [
+        "sales"
+      ],
+      "packages": [
+        "@erpx/ecommerce-server",
+        "@erpx/sales-ui"
+      ]
+    },
+    {
       "lane": "unit",
       "owner": "ecommerce",
       "modules": [

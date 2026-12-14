@@ -810,7 +810,7 @@ const delivery: Record<string, ModuleDelivery> = {
     "stage": 5,
     "status": "flow_accepted",
     "ui": "platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/ecommerce/screen.tsx",
-    "api": "modules/sales/ui/src/routes/api/v1/holdings/[holdingSlug]/ecommerce/route.ts",
+    "api": "platform/composition/src/ecommerce_route.rs",
     "service": "modules/ecommerce/server/src/public/ecommerce.ts",
     "schema": "migrations/postgres/holding-write/0234_ecommerce.sql",
     "test": "tests/integration/ecommerce/ecommerce.test.ts",

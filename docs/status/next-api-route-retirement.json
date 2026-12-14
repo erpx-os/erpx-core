@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "fc88529efa990b09e0d8243be094268775ce353b",
-  "generatedAt": "2026-12-14T21:16:04Z",
+  "sourceSha": "a1614b41afa77199edc36d3d3fad0ebbb314cb62",
+  "generatedAt": "2026-12-14T21:42:42Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 158,
-    "remaining": 90,
+    "retired": 159,
+    "remaining": 89,
     "deleteReady": 0,
     "catchAlls": 34,
     "R3-ts-read": 122,
@@ -5650,25 +5650,32 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/ecommerce",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
         "apps/sales/src/app/api/v1/holdings/[holdingSlug]/ecommerce/route.ts"
       ],
-      "blockers": [
-        "GET has no Rust workspace/detail route; ecommerceDetail/ecommerceWorkspace still execute SQL in TypeScript.",
-        "POST retains TS writers for channel/cart/cart-line/checkout and non-listing changeEcommerce.",
-        "No public Holding-host gateway entry for /ecommerce; only native listing/review sub-paths are private-loopback.",
-        "No route-gone test with equivalent native payload."
+      "blockers": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/ecommerce",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/ecommerce"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "Add Rust owner routes for the ecommerce workspace/detail reads and the residual channel/cart/checkout writes.",
         "Move callers to the native slice, remove the TS fallback branch, add gateway entries.",
         "Delete the shared handler and both app re-exports after a route-gone test is registered."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L07",
@@ -12855,9 +12862,9 @@
     }
   ],
   "routeFiles": {
-    "current": 417,
-    "app": 327,
-    "handlers": 90,
+    "current": 415,
+    "app": 326,
+    "handlers": 89,
     "baseline": {
       "app": 1044,
       "handlers": 181,
