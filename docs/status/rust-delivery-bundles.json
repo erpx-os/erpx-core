@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41252,
+    "revision": 41267,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T02:15:20.708Z",
-      "expiresAt": "2026-12-14T02:45:20.708Z",
+      "heartbeatAt": "2026-12-14T02:21:43.341Z",
+      "expiresAt": "2026-12-14T02:51:43.341Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52314,8 +52314,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-14T02:15:20.708Z",
-          "expiresAt": "2026-12-14T02:45:20.708Z",
+          "heartbeatAt": "2026-12-14T02:21:43.341Z",
+          "expiresAt": "2026-12-14T02:51:43.341Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289763,8 +289763,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T02:15:20.708Z",
-          "expiresAt": "2026-12-14T02:45:20.708Z",
+          "heartbeatAt": "2026-12-14T02:21:43.341Z",
+          "expiresAt": "2026-12-14T02:51:43.341Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423073,13 +423073,20 @@
       {
         "goalId": "G4",
         "owner": "finance",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.finance.supplier-payment-correction-sql"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:18:18.612Z",
+          "heartbeatAt": "2026-12-14T02:21:43.341Z",
+          "expiresAt": "2026-12-14T02:51:43.341Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -423087,7 +423094,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.finance.workspace-queries-sql",
         "title": "Retire finance workspace list-query SQL (collections, workspace, field-outbox)",
         "kind": "migration",
@@ -423096,17 +423103,39 @@
           "modules/finance/server/src/adapters/finance-workspace.ts",
           "modules/finance/server/src/adapters/commerce-page-sources.ts",
           "modules/finance/server/src/adapters/crm-purchase-sources.ts",
-          "modules/finance/server/src/public/field-outbox-predicate.generated.ts",
-          "scripts/docs/generate-field-outbox-predicates.ts",
           "modules/finance/server/src/adapters/native_finance_read_sql.rs",
-          "tests/unit/finance/**"
+          "modules/finance/server/src/public/field-outbox-predicate.generated.ts",
+          "modules/finance/server/src/public/commerce-page-sources.ts",
+          "modules/finance/server/src/public/crm-purchase-sources.ts",
+          "modules/finance/server/package.json",
+          "scripts/docs/generate-field-outbox-predicates.ts",
+          "scripts/local/jobs.ts",
+          "tests/unit/finance/native-finance-read-plan.test.ts",
+          "tests/unit/finance/read-tail-r44-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r45-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r46-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r48-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r49-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r50-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r51-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r52-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r55-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r56-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r57-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r58-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r59-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r60-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r61-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r62-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r63-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r64-dedupe.test.ts"
         ],
         "resources": [
           "owner:finance",
           "owner:collaboration",
           "owner:operations"
         ],
-        "nextAction": "Decomposes retire.finance.next-sql-residual (79 split bound at b52fef8cf8): 14 SELECTs in finance-collections (3), finance-workspace (1), field-outbox-predicate.generated (8 on 1 line), commerce-page-sources (1), crm-purchase-sources (1). Existing finance_rd_collection_* and workspace kinds cover rows/cases, not proven for the page_key list statements, so plan new whole-statement kinds after byte checks; field-outbox has no HEAD finance_rd kind and is generated (copies in collaboration/operations), so repoint the generator instead of hand-editing the generated file. Held: cross-module generated copies need lead resource decision at stamp time. Re-derive at claim HEAD."
+        "nextAction": "Refined by prep R8W805 (census.py in that lane; ledger executionPlan sourceHead 4516ca047dc6f149594d1f0ed5be46680600dbcf, revision 41153, 4016 tasks; lead pins baseSha at claim). Entry verified: retire.finance.workspace-queries-sql index 3919, status pending, scopeRefinementRequired was true, dependsOn retire.finance.supplier-payment-correction-sql (migrated 9bdfc76d74), resources owner:finance/owner:collaboration/owner:operations. This row is the next pending finance task after the read-tail-fragments row (index 3918, families 14-16; fam16 packet R8W750); draft ids retire.finance.next-read-family-14..18 are not stamped (families end at -13 migrated, index 2408). Census modules/finance/server/src/**/*.ts: 533 files, 58 split in 21 files, 60 word in 23 files, 53 true (5 split comments, 2 word-only comments). Task share 14 true = family-17 (6) + family-18 (8). Family-17 first landing: finance-collections.ts 3 (line 73 invoice list sha256 54c31262 bind4, line 82 case list x2 sha256 7ffe9b59 bind3 with inner EXISTS), finance-workspace.ts 1 (lines 56-58 payment-records template, clauses built lines 51-54, scope line 59), commerce-page-sources.ts 1 (line 2 parties sha256 6e295e60 bind3), crm-purchase-sources.ts 1 (line 6 fragment sha256 20d0e6b8 bind0). Five new collision-free kinds: finance_rd_collection_invoices_paged (4), finance_rd_collection_cases_paged (3), finance_rd_workspace_payment_records_paged (guarded, 6 binds [companyId, searchOrEmpty, pattern, pattern, statusOrEmpty, statusOrEmpty]), finance_rd_commerce_parties_paged (3), finance_rd_crm_customer_sources (0 fragment); serve via nativeFinanceReadStatement into readListPage/parties plan with byte-identical scope/cursor/descending/limit; collections nativeFinanceReadFirst count stays 8 (native-finance-read-plan.test.ts:3008); registry 1329 pub const and READS.len() 1107 at native_finance_read_sql.rs:17491 become 1112 (1111 if the CRM fragment kind is sequenced later), 28 plan pins move together; census pins expect(total).toBe(58) x39 in 19 finance suites move to the claim-HEAD total minus landed delta (52 after family-17 alone against the current tree). Consumer edits outside the paths above need lead resources at stamp: modules/commerce/server/src/adapters/commerce-pages.ts:121 await the parties plan and commerce.ts:27 dead import removal with orderPartyJoin (zero consumers today) under owner:commerce; CRM fragment sequencing (option a same-claim purchases.ts splices or option b delete the sync literal at retire.crm.next-read-family-18 closure) plus tests/unit/sales/native-followup-source.test.ts repoint when the sync export changes. Family-18 second landing: add finance to the retired set in scripts/docs/generate-field-outbox-predicates.ts:3, delete field-outbox-predicate.generated.ts (8 on line 2, 3008 bytes) and its package.json:516 export, inline the owner field_outbox_quarantine.sql text verbatim in scripts/local/jobs.ts under financeCustomerOutbox (sole importer jobs.ts:2, composition line 37 unchanged), no new kind; open decisions: operations sibling copy in-claim or follow-on, and generator realignment for collaboration/field-service. removalCondition: finance-collections.ts, finance-workspace.ts, commerce-page-sources.ts and crm-purchase-sources.ts carry zero SELECT-space occurrences, each former statement served by its paged/fragment kind above with unchanged result shape, scopes and cursor semantics for commerce and CRM consumers; the generated field-outbox file and its export are deleted and scripts/local/jobs.ts carries the verbatim owner predicate; finance split total falls by exactly 6 after the family-17 landing and by exactly 8 more after family-18 (58 to 44 against the prep tree, re-derived at claim HEAD). Serialize on native_finance_read_sql.rs and native-finance-read-plan.test.ts against families 14-16; never reintroduce the counted substring in comments or strings of edited TS. Re-derive census, hashes and registry length at claim HEAD before editing."
       },
       {
         "goalId": "G4",
@@ -423218,8 +423247,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:17:15.959Z",
-          "heartbeatAt": "2026-12-14T02:17:15.959Z",
-          "expiresAt": "2026-12-14T02:47:15.959Z",
+          "heartbeatAt": "2026-12-14T02:21:43.341Z",
+          "expiresAt": "2026-12-14T02:51:43.341Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426308,8 +426337,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:36.450Z",
-          "heartbeatAt": "2026-12-14T02:15:20.708Z",
-          "expiresAt": "2026-12-14T02:45:20.708Z",
+          "heartbeatAt": "2026-12-14T02:21:43.341Z",
+          "expiresAt": "2026-12-14T02:51:43.341Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426721,13 +426750,20 @@
       {
         "goalId": "G4",
         "owner": "talent",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.talent.caller-unit-planned-reads"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:25:46.528Z",
+          "heartbeatAt": "2026-12-14T02:25:46.528Z",
+          "expiresAt": "2026-12-14T02:55:46.528Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -426735,7 +426771,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.talent.detail-page-planned-reads",
         "title": "Retire talent detail-page bridge reads (direct native planned reads)",
         "kind": "migration",
@@ -426746,7 +426782,7 @@
         "resources": [
           "owner:talent"
         ],
-        "nextAction": "R8W687 census at a6521153a4: sub-slice of pending retire.talent.detail-page-composition. public/native-talent-detail-page.ts (186 lines) holds the last 2 talent-owner bridge async reads: nativeTalentReadAll talent_rd_recruiter_references (line 162) and nativeTalentReadFirst talent_rd_consume_hire_handoff_receipt (line 171). Convert both to executeNativeAll/executeNativeFirst over await nativeTalentPlan from @erpx/platform-runtime-server/public/native-plan, the exact W632 caller-unit pattern; keep binds, row shapes, TalentDetailView and the fetch/validation/composition untouched. removalCondition: zero nativeTalentReadFirst/nativeTalentReadAll invocations remain in the file, both kinds and bind tuples byte-identical, talent unit pins pass at claim HEAD. Stamp this slice before retire.talent.detail-page-composition is claimed; the two tasks touch the same file. Re-derive counts at claim HEAD."
+        "nextAction": "Lead: stamped paths suffice per R8W923 (detail-page file + tests glob); swap two bridge reads to nativeTalentPlan+executeNativeAll/First, binds unchanged; flip exec-read assertions only."
       },
       {
         "goalId": "G4",
@@ -426992,8 +427028,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:51:24.011Z",
-          "heartbeatAt": "2026-12-14T02:15:20.708Z",
-          "expiresAt": "2026-12-14T02:45:20.708Z",
+          "heartbeatAt": "2026-12-14T02:21:43.341Z",
+          "expiresAt": "2026-12-14T02:51:43.341Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427379,8 +427415,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:17:14.682Z",
-          "heartbeatAt": "2026-12-14T02:17:14.682Z",
-          "expiresAt": "2026-12-14T02:47:14.682Z",
+          "heartbeatAt": "2026-12-14T02:21:43.341Z",
+          "expiresAt": "2026-12-14T02:51:43.341Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427882,21 +427918,37 @@
       {
         "goalId": "G4",
         "owner": "customer_authority",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [
           "retire.customer_authority.next-read-family-3"
         ],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "baseSha": "dae6657fc59d0df7b84d38e9ee03954d6638a94a",
+        "implementedCommit": "dae6657fc59d0df7b84d38e9ee03954d6638a94a",
+        "lastPushedSha": "dae6657fc59d0df7b84d38e9ee03954d6638a94a",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/customer-authority/server/src",
+            "result": "passed",
+            "sourceSha": "dae6657fc59d0df7b84d38e9ee03954d6638a94a",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Verify-only flat zero (R8W914): sole execution site native-owner-read.ts:218 nativeStatement on Rust-planned {sql,values}; word/split 0 in stamped slice; audit 0. Sibling portal-tail 0->0 satisfies flatZeroOk."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit tests/unit/customer_authority (33 TS suites)",
+            "result": "passed",
+            "sourceSha": "dae6657fc59d0df7b84d38e9ee03954d6638a94a",
+            "note": "128 tests passed (R8W914); cargo lib 96 passed."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.customer_authority.next-read-family-4",
         "title": "Retire customer-authority HTTP read transport and TS bridge (next-read family 4)",
         "kind": "migration",
@@ -427921,18 +427973,25 @@
         "resources": [
           "owner:customer_authority"
         ],
-        "nextAction": "Census at HEAD a6521153a4e94d5980b3a756d9434c360d607ec4 (R8W685): adapters/native-owner-read.ts (268 lines) is the strict HTTP read transport: 1 fetch POST to the mounted customer-access command-plan route, env config ERPX_NATIVE_CUSTOMER_AUTHORITY_READ_CONFIG, 8 exported planning/execution/guard entrypoints, 1 nativeStatement site; 30 rd kinds and 5 gd kinds, 32 read/guard/execute call sites in 14 in-owner caller adapters. The Rust route (access_http.rs) already resolves every kind; TS still plans over HTTP and executes on caller units. removalCondition: Delete the TS bridge and its in-owner callers only after the native route serves every external consumer directly (collaboration staff notifications, work-projection work items, files attachment service/policy/portal facts/customer-portal files, commercial package obligations, customer-360 package obligations, platform executive evidence/metrics), the route/client is switched in each owning module, and no live TS caller or fallback remains. Split by consumer group at claim if the lead allows; re-derive call-site and kind counts at claim HEAD."
+        "nextAction": "Migrated zero-delta at dae6657fc59d0df7b84d38e9ee03954d6638a94a; see checks."
       },
       {
         "goalId": "G4",
         "owner": "customer_authority",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.customer_authority.next-read-family-4"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:25:45.036Z",
+          "heartbeatAt": "2026-12-14T02:25:45.036Z",
+          "expiresAt": "2026-12-14T02:55:45.036Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -428067,22 +428126,37 @@
       {
         "goalId": "G4",
         "owner": "procurement",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:17:13.402Z",
-          "heartbeatAt": "2026-12-14T02:17:13.402Z",
-          "expiresAt": "2026-12-14T02:47:13.402Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "dae6657fc59d0df7b84d38e9ee03954d6638a94a",
+        "implementedCommit": "dae6657fc59d0df7b84d38e9ee03954d6638a94a",
+        "lastPushedSha": "dae6657fc59d0df7b84d38e9ee03954d6638a94a",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/procurement/server/src",
+            "result": "passed",
+            "sourceSha": "dae6657fc59d0df7b84d38e9ee03954d6638a94a",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-census closure (R8W911): stamped slice split/word 0, true-executed 0, audit 0; transports retained-live per packet (selection: contract property, selects prose). Sibling after=0 stamps satisfy flatZeroOk."
+          },
+          {
+            "command": "cargo test -p erpx-procurement-server --lib",
+            "result": "passed",
+            "sourceSha": "dae6657fc59d0df7b84d38e9ee03954d6638a94a",
+            "note": "156 passed (R8W911). Vitest read-plan+r23: 43 passed, 2 pre-existing finance_parties drift failures outside stamp."
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "dae6657fc59d0df7b84d38e9ee03954d6638a94a",
+            "note": "TS_SQL_EXECUTION_AUDIT:0."
+          }
+        ],
         "retainedLegacy": [
           {
             "path": "modules/procurement/server/src/adapters/executive-metric-projections.ts",
@@ -428109,7 +428183,7 @@
         "resources": [
           "owner:procurement"
         ],
-        "nextAction": "Refined by prep R8W853 (census.py, census.json, census.tsv in that lane; HEAD ref 817d4b15fe656c5dd9f4f97085a2723937b9726b read from the ref file, ledger revision 41206 updatedAt 2026-12-14T01:58:41.299Z, sourceHead 4516ca047dc6f149594d1f0ed5be46680600dbcf, lastPushedSha 639a7544b7e0013b9780112cb13790ed4239cddc; revision moved 41205 to 41206 during prep, so recheck revision, holders and HEAD at stamp and re-pin baseSha). Ledger entry exists at index 4013, pending, claim null, 21-key sibling shape (this lane file carries 20 keys; the held-reason key is left for the lead stamp). Sequence fam1 to fam5 at indexes 2380, 3921, 4011, 4012, 4013: fam1, fam2 and fam3 migrated (fam3 landed after the a6521153a4 census bound in R8W686), fam4 pending with exact-path overlap on tests/unit/procurement/** only. Census at HEAD over modules/procurement/server/src/**/*.ts: 74 files, 2062 lines; split SELECT 1 (comment at commerce-source-locks.ts:5, fam4 scope), word-CI 4 (that comment plus English error strings at application/rfqs.ts:63, domain/rfqs.ts:69, domain/supplier-payments.ts:20), substr-CI 39 in 10 files; true-executed 0. INSERT INTO, DELETE FROM, UPDATE..SET, WITH RECURSIVE, LOCK TABLE, FOR UPDATE, FOR SHARE, executeCommand, .prepare(, String.fromCharCode all 0. Bridge nativeProcurement* occurrences 175 (ReadFirst 56, ReadAll 43, Guard 23, Statement 18, Lock 9, ReadPlan 7, Fragment 6, WriteStatement 5, LockStatement 3, Commit 3, WriteOf 2); distinct TS kind tokens 146 (132 without the stmt_ set), 0 missing from Rust text over 90 rs files. nativeStatement( occurs only bridge-internal at native-procurement-read.ts:130,146. nativeProcurementReadPlan (definition :106, internal calls :119,156,190,231) has exactly one outside-bridge consumer in the whole tree: executive-metric-projections.ts import :10 and call sites :21-22, with 0 hits outside the bridge and that file over modules, platform, apps and tests production code (tests pin it at native-procurement-read-plan.test.ts:10,888,976 and read-tail-r46-dedupe.test.ts:82). Transport 1: executive-metric-projections.ts (34 lines) selects one of four Rust kinds (native_read_sql.rs consts :1490,1506,1522,1538, bind_count 8, same positional binds) by breakdown, sends 8 values at :17, keeps planned.values as plannedValues (:23) for nativeMetricSources attribution (:33; platform native-reads.ts:159 validates values at :166 and posts them at :173), and fails closed with PROCUREMENT_NATIVE_READ_UNAVAILABLE for any other metric id (:25-31). Sole production importer is the platform dispatcher (metrics.ts:25 as owner3 via public barrel modules/procurement/server/src/public/executive-metric-projections.ts:1; readers map :127, metricOwner invoice-match-exceptions to procurement :128). Tests pinning it: native-procurement-read-plan.test.ts:1095-1122 (source contains the four kinds, no TS literal, and the same kinds driven through nativeProcurementReadAll) and read-tail-r23-dedupe.test.ts:35. Transport 2: native-supplier-bill-policy-read.ts (172 lines) is a bespoke GET fetch at :144 to /api/v1/holdings/<holding>/supplier-bills/policy (url :139) against the mounted owner route (supplier_bill_policy_http.rs:135, composition mount private_development_api.rs:13062), with fail-closed config parsing (:62-86,111-118) and context-echo validation (:157-163); no TS SQL. Export chain supplier-bills.ts:69 to public/native/supplier-bills.ts:1; production callers are workplace presenters (supplier-bills/screen.tsx:8,13 and commerce/orders/[id]/screen.tsx:44,207), plus type-only use in supplier-bill-console.tsx:14,23. verify.procurement.supplier-bill-policy-public is done (index 2759) and cutover.procurement.supplier-bill-policy-route is migrated (index 2760). Held lead decision (unchanged from the ledger draft): close fam5 as zero-census closure (before 0, after 0) with both entries retained-live under the removalConditions in retainedLegacy (the fam3 precedent migrated with a self-bound retained entry), or split a descriptor follow-up id at stamp. The split grain widens scope beyond the current allowedPaths: a bridge PlanAll or read-execute shape needs modules/procurement/server/src/adapters/native-procurement-read.ts, and policy caller-unit execution or presenter bridge-shape consumption needs composition and platform/workplace paths; widening is a lead stamp decision, not assumed here. Open evidence question for the metric pair: whether planned.values can differ from the TS-sent values for these four bind_count-8 kinds (Rust comments at native_read_sql.rs:1489 state same positional binds); if identity is proven, rows plus the local values may serve nativeMetricSources without a new bridge shape. Proposed guard at claim (not run in prep): bun scripts/testing/ts-sql-execution-audit.ts; bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/procurement; cargo test -p erpx-procurement-server --lib; retirement:ts-statements over modules/procurement/server/src/**/*.ts recording before 0 and after 0 (flat zero) with sourceSha set to the implementing commit. Re-derive census, consumer lines and holders at claim HEAD before editing; sequence shared tests/unit/procurement/** edits against fam4 (index 4012, pending)."
+        "nextAction": "Migrated zero-delta at dae6657fc59d0df7b84d38e9ee03954d6638a94a; see checks."
       },
       {
         "id": "retire.legal.next-read-family-21-pin-sweep",
@@ -428225,20 +428299,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3505,
-      "migratedPackets": 3294,
+      "migratedPackets": 3296,
       "statusCounts": {
-        "pending": 59,
-        "in_progress": 7,
+        "pending": 55,
+        "in_progress": 9,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3294,
+        "migrated": 3296,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:17:37.329Z",
+    "updatedAt": "2026-12-14T02:25:46.539Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
