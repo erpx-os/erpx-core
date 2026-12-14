@@ -34833,7 +34833,8 @@
         "tests/unit/files/native-attachment-cutover.test.ts",
         "tests/unit/files/attachment-sets-route-gone.test.ts",
         "tests/unit/files/ordinary-attachment-content-route-gone.test.ts",
-        "tests/unit/files/attachment-sets-native-create.test.ts"
+        "tests/unit/files/attachment-sets-native-create.test.ts",
+        "tests/unit/files/project-attachment-upload-content-route-gone.test.ts"
       ],
       "fixture": "none",
       "requires": {

@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "6a64d5155cf6f31ea43af9dfc64226b5db52f9ba",
+  "sourceSha": "4f0b6cf48729f4ea3ed45f241214b78c04bce811",
   "generatedAt": "2026-12-14T22:10:07Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 162,
-    "remaining": 86,
+    "retired": 163,
+    "remaining": 85,
     "deleteReady": 0,
     "catchAlls": 33,
     "R3-ts-read": 122,
@@ -2444,8 +2444,16 @@
       ],
       "class": "R5-provider",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/attachment-sets/{set_id}/uploads/{upload_id}/content",
+          "methods": [
+            "PUT"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
         {
           "path": "/api/v1/holdings/{holding_slug}/project-attachments/attachment-sets|attachment-sets/{set_id}/files|uploads/{upload_id}/content",
           "methods": [
@@ -2465,13 +2473,10 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No gateway entry found in tracked config: ERPX_DEV_NATIVE_PATHS has no entry for this public path; native routes exist only on the private loopback service.",
-        "File content stream upload: R5 unless native byte ingestion and checksum/scan semantics are proven end-to-end.",
-        "Public path /attachment-sets/{setId}/uploads/{uploadId}/content has no exact Rust route; only /project-attachments/uploads/{upload_id}/content with TS URL rewriting.",
-        "TS reads projectAttachmentTarget via native plan before accepting bytes."
+      "blockers": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|PUT|/api/v1/holdings/{holdingSlug}/attachment-sets/{setId}/uploads/{uploadId}/content"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "delete handler file",
         "delete all app re-export route files",
@@ -2479,7 +2484,7 @@
         "add gateway entry and native-route parity test before removal"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L04",
@@ -12859,9 +12864,9 @@
     }
   ],
   "routeFiles": {
-    "current": 409,
+    "current": 408,
     "app": 323,
-    "handlers": 86,
+    "handlers": 85,
     "baseline": {
       "app": 1044,
       "handlers": 181,
