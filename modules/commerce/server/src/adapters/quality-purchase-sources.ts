@@ -17,12 +17,13 @@ const returned=`FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_i
  JOIN commerce_return_lines line ON line.return_id=r.id JOIN commerce_fulfillment_lines fl ON fl.id=line.fulfillment_line_id AND fl.fulfillment_id=f.id
  JOIN commerce_order_lines ol ON ol.id=fl.order_line_id AND ol.order_id=o.id AND ol.product_id=line.product_id AND ol.item_type<>'service'
  JOIN command_receipts receipt ON receipt.record_id=r.id AND receipt.operation='commerce.return.approve' AND receipt.actor_id=r.approved_by AND receipt.authority_json::jsonb->>'companyId'=r.company_id`;
-const untrackedReturnOrigins=`SELECT 'customer-return'::text kind,'quality-return-'||receipt.command_id||'-'||line.ordinal::text hold_id,r.company_id,r.branch_id,o.warehouse_id,line.product_id,NULL::text lot_id,line.id source_id,r.id owner_id,line.quantity_milli,line.value_minor,r.approved_by created_by ${returned}
- WHERE r.kind='customer_return' AND r.status IN ('approved','posted') AND NOT EXISTS(SELECT 1 FROM commerce_return_lot_allocations allocation WHERE allocation.return_line_id=line.id)`;
-const trackedReturnOrigins=`SELECT 'customer-return'::text kind,'quality-return-'||receipt.command_id||'-'||line.ordinal::text||'-'||allocation.lot_ordinal::text hold_id,r.company_id,r.branch_id,o.warehouse_id,line.product_id,allocation.lot_id,allocation.id source_id,r.id owner_id,allocation.quantity_milli,allocation.value_minor,r.approved_by created_by ${returned}
+const returnOriginsHead=(hold:string,lot:string,p:string,tail:string)=>`SELECT 'customer-return'::text kind,'quality-return-'||receipt.command_id||'-'||line.ordinal::text${hold} hold_id,r.company_id,r.branch_id,o.warehouse_id,line.product_id,${lot},${p}.id source_id,r.id owner_id,${p}.quantity_milli,${p}.value_minor,r.approved_by created_by ${returned}${tail}`;
+const untrackedReturnOrigins=returnOriginsHead('',"NULL::text lot_id","line",`
+ WHERE r.kind='customer_return' AND r.status IN ('approved','posted') AND NOT EXISTS(SELECT 1 FROM commerce_return_lot_allocations allocation WHERE allocation.return_line_id=line.id)`);
+const trackedReturnOrigins=returnOriginsHead("||'-'||allocation.lot_ordinal::text","allocation.lot_id","allocation",`
  JOIN (SELECT *,row_number() OVER (PARTITION BY return_line_id ORDER BY id)-1 lot_ordinal FROM commerce_return_lot_allocations) allocation ON allocation.return_line_id=line.id
  JOIN inventory_fulfillment_lot_allocations original ON original.id=allocation.fulfillment_allocation_id AND original.fulfillment_line_id=fl.id AND original.lot_id=allocation.lot_id
- WHERE r.kind='customer_return' AND r.status IN ('approved','posted')`;
+ WHERE r.kind='customer_return' AND r.status IN ('approved','posted')`);
 export const commerceQualityOriginRows=`${receiptOrigins} UNION ALL ${untrackedReturnOrigins} UNION ALL ${trackedReturnOrigins}`;
 export async function commerceQualityHoldOrigin(database:SqlDatabase,hold:QualityHoldOrigin):Promise<CommerceQualityOrigin|null>{
  const kind=hold.sourceType==='goods_receipt'?'receipt':hold.sourceType==='customer_return'?'customer-return':null;if(!kind)return null;

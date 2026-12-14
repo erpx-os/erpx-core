@@ -118,10 +118,19 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
     expect(finance).toContain('supplierBatchHead("company_id,id"');
   });
 
+  test('quality return-origin heads live once', () => {
+    const quality = read('quality-purchase-sources.ts');
+    expect(textCopies('const returnOriginsHead=')).toBe(1);
+    expect(quality).toContain('returnOriginsHead(\'\',"NULL::text lot_id","line",');
+    expect(quality).toContain('returnOriginsHead("||\'-\'||allocation.lot_ordinal::text","allocation.lot_id","allocation",');
+    expect(textCopies('line.ordinal::text hold_id,r.company_id')).toBe(0);
+    expect(textCopies('lot_ordinal::text hold_id,r.company_id')).toBe(0);
+  });
+
   test('exports and SELECT census are preserved at the deduped total', () => {
     expect(read('finance-owned-snapshot-sources.ts')).toContain('export function financeOwnedSnapshotSources');
     expect(read('workflow-final-owner-projections.ts')).toContain('export function workflowFinalOwnerProjections');
     expect(read('projection-source-dedupe-sql.ts')).toContain('export const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL');
-    expect(count(src, /SELECT /g)).toBe(55);
+    expect(count(src, /SELECT /g)).toBe(54);
   });
 });

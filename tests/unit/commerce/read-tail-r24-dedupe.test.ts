@@ -230,7 +230,7 @@ describe('Commerce read-tail r24 fulfillment guard-head retirement', () => {
       }
     };
     walk(src);
-    expect(total).toBe(65);
+    expect(total).toBe(54);
     expect((read('commerce.ts').match(/SELECT /g) ?? []).length).toBe(0);
     expect((read('ecommerce-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
     expect((read('workflow-flow-routing-facts.ts').match(/SELECT /g) ?? []).length).toBe(0);
