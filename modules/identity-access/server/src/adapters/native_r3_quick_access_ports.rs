@@ -43,7 +43,9 @@ impl AccountQuickAccessArea {
 
 /// Retired route `areaFrom`: only the three exact area strings are accepted;
 /// everything else fails closed with 404 `NOT_FOUND`.
-pub fn parse_account_quick_access_area(value: &str) -> Result<AccountQuickAccessArea, BusinessError> {
+pub fn parse_account_quick_access_area(
+    value: &str,
+) -> Result<AccountQuickAccessArea, BusinessError> {
     match value {
         "my-access" => Ok(AccountQuickAccessArea::MyAccess),
         "security" => Ok(AccountQuickAccessArea::Security),
@@ -225,8 +227,13 @@ pub fn account_quick_access_available_ids_str(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorkspaceScope {
     Platform,
-    Holding { holding_slug: String },
-    Branch { holding_slug: String, branch_slug: String },
+    Holding {
+        holding_slug: String,
+    },
+    Branch {
+        holding_slug: String,
+        branch_slug: String,
+    },
     Department {
         holding_slug: String,
         department_slug: String,
@@ -287,7 +294,11 @@ pub fn workspace_base(scope: &WorkspaceScope) -> String {
 /// Exact port of `workspaceHref(scope, destination = "home")` for validated
 /// slugs: `canonicalUiHref` rewrites nothing on `<base>/home`.
 pub fn workspace_href(scope: &WorkspaceScope, destination: &str) -> String {
-    format!("{}/{}", workspace_base(scope), destination.trim_start_matches('/'))
+    format!(
+        "{}/{}",
+        workspace_base(scope),
+        destination.trim_start_matches('/')
+    )
 }
 
 /// Result of `parseHoldingWorkspace`: a holding scope plus the destination
@@ -306,10 +317,7 @@ fn truthy(value: Option<&str>) -> bool {
 /// Exact port of `parseHoldingWorkspace`. The TypeScript function never
 /// returns null: unknown shapes fall back to the holding scope. Empty-string
 /// segments are falsy and skipped by the branch checks, as in TypeScript.
-pub fn parse_holding_workspace(
-    holding_slug: &str,
-    segments: &[&str],
-) -> ParsedHoldingWorkspace {
+pub fn parse_holding_workspace(holding_slug: &str, segments: &[&str]) -> ParsedHoldingWorkspace {
     let owned = |segment: &str| segment.to_owned();
     if segments.first() == Some(&"branches") && truthy(segments.get(1).copied()) {
         let branch_slug = owned(segments[1]);
@@ -362,7 +370,9 @@ pub fn requested_holding_scope(
         return WorkspaceScope::Department {
             holding_slug: holding_slug.to_owned(),
             department_slug: department_slug.unwrap().to_owned(),
-            branch_slug: branch_slug.filter(|value| !value.is_empty()).map(str::to_owned),
+            branch_slug: branch_slug
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
         };
     }
     if kind == Some("branch") && truthy(branch_slug) {
@@ -446,9 +456,13 @@ pub fn work_role_scope_from_return_path(
     from: Option<&str>,
 ) -> Result<WorkspaceScope, BusinessError> {
     let from = safe_return_path(from).ok_or_else(invalid_return_path)?;
-    let url = Url::parse(&format!("https://erpx.invalid{from}"))
-        .map_err(|_| invalid_return_path())?;
-    let parts: Vec<&str> = url.path().split('/').filter(|part| !part.is_empty()).collect();
+    let url =
+        Url::parse(&format!("https://erpx.invalid{from}")).map_err(|_| invalid_return_path())?;
+    let parts: Vec<&str> = url
+        .path()
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
     if parts.first() != Some(&"holdings") || !truthy(parts.get(1).copied()) {
         return Err(invalid_return_path());
     }
@@ -544,12 +558,10 @@ where
     if selection.expires_at <= now_ms {
         return None;
     }
-    options
-        .iter()
-        .find(|option| {
-            id_of(option) == selection.assignment_id
-                && version_of(option) == selection.assignment_version
-        })
+    options.iter().find(|option| {
+        id_of(option) == selection.assignment_id
+            && version_of(option) == selection.assignment_version
+    })
 }
 
 #[cfg(test)]
@@ -686,15 +698,17 @@ mod tests {
         );
         let with_workspace =
             account_quick_access_items(AccountQuickAccessArea::Security, true, true);
-        assert_eq!(ids(&with_workspace), ["authenticator", "access", "workspace"]);
+        assert_eq!(
+            ids(&with_workspace),
+            ["authenticator", "access", "workspace"]
+        );
         assert_eq!(with_workspace[2].href, "/");
         assert_eq!(with_workspace[2].description, None);
     }
 
     #[test]
     fn quick_access_items_work_role_matrix() {
-        let neither =
-            account_quick_access_items(AccountQuickAccessArea::WorkRole, false, false);
+        let neither = account_quick_access_items(AccountQuickAccessArea::WorkRole, false, false);
         assert_eq!(ids(&neither), ["access", "security"]);
         assert_eq!(
             neither[0],
@@ -718,8 +732,7 @@ mod tests {
                 tone: "violet",
             }
         );
-        let roles_only =
-            account_quick_access_items(AccountQuickAccessArea::WorkRole, false, true);
+        let roles_only = account_quick_access_items(AccountQuickAccessArea::WorkRole, false, true);
         assert_eq!(ids(&roles_only), ["choose-role", "access", "security"]);
         assert_eq!(
             roles_only[0],
@@ -1029,13 +1042,12 @@ mod tests {
 
     #[test]
     fn quick_access_work_role_option_href_validation() {
-        let candidate = |kind: &str, branch: Option<&str>, department: Option<&str>| {
-            WorkRoleOptionCandidate {
+        let candidate =
+            |kind: &str, branch: Option<&str>, department: Option<&str>| WorkRoleOptionCandidate {
                 scope_kind: kind.to_owned(),
                 branch_slug: branch.map(str::to_owned),
                 department_slug: department.map(str::to_owned),
-            }
-        };
+            };
         assert_eq!(
             work_role_option_href("acme", &candidate("holding", None, None)),
             Ok("/holdings/acme/home".to_owned())
@@ -1050,10 +1062,7 @@ mod tests {
             Ok("/holdings/acme/branches/north/home".to_owned())
         );
         assert_eq!(
-            work_role_option_href(
-                "acme",
-                &candidate("department", Some("north"), Some("ops"))
-            ),
+            work_role_option_href("acme", &candidate("department", Some("north"), Some("ops"))),
             Ok("/holdings/acme/branches/north/departments/ops/home".to_owned())
         );
         assert_eq!(
@@ -1101,13 +1110,7 @@ mod tests {
             None
         );
         assert_eq!(
-            find_selected_work_role_option(
-                &options,
-                None,
-                0,
-                |option| option.0,
-                |option| option.1,
-            ),
+            find_selected_work_role_option(&options, None, 0, |option| option.0, |option| option.1,),
             None
         );
         let wrong_version = WorkRoleSelection {

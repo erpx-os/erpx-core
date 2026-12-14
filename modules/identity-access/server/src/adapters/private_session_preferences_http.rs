@@ -17,7 +17,11 @@ use crate::domain::account_auth::SESSION_LIFETIME_MS;
 use crate::domain::environment::valid_environment;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, body::to_bytes, header, routing::{patch, post}, serde_json,
+    StatusCode,
+    body::to_bytes,
+    header,
+    routing::{patch, post},
+    serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::{PgConnection, Row};
@@ -246,7 +250,10 @@ pub fn session_preference_command_router(
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), target.command)
+                .insert(
+                    (target.host.clone(), target.holding_slug.clone()),
+                    target.command,
+                )
                 .is_some()
         {
             return Err(BusinessError::invalid(
@@ -270,14 +277,22 @@ pub fn session_preference_command_router(
             "/api/v1/holdings/{holding_slug}/account/session-preferences",
             patch(save),
         )
-        .with_state(Arc::new(SessionPreferenceState { targets: configured })))
+        .with_state(Arc::new(SessionPreferenceState {
+            targets: configured,
+        })))
 }
 
 async fn command_actor(
     state: &SessionPreferenceState,
     headers: &HeaderMap,
     slug: &str,
-) -> Result<(SessionPreferenceActor, Arc<dyn SessionPreferenceCommandPort>), BusinessError> {
+) -> Result<
+    (
+        SessionPreferenceActor,
+        Arc<dyn SessionPreferenceCommandPort>,
+    ),
+    BusinessError,
+> {
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)?;
@@ -400,7 +415,9 @@ fn bounded_key(value: Option<&serde_json::Value>) -> Option<String> {
 
 fn parse_change(body: &serde_json::Value) -> Result<SessionPreferenceChange, BusinessError> {
     let object = body.as_object().ok_or_else(invalid_shortcuts)?;
-    let expected_version = object.get("expectedVersion").and_then(|value| value.as_i64());
+    let expected_version = object
+        .get("expectedVersion")
+        .and_then(|value| value.as_i64());
     let pinned = match object.get("pinnedIds") {
         Some(serde_json::Value::Null) | None => None,
         Some(value) => Some(bounded_ids(Some(value), MAX_PINS).ok_or_else(invalid_shortcuts)?),
@@ -494,9 +511,13 @@ fn binding_row(row: &sqlx::postgres::PgRow) -> Result<BindingRow, BusinessError>
     Ok(BindingRow {
         audience: row.try_get("audience").map_err(|_| persistence())?,
         environment: row.try_get("environment").map_err(|_| persistence())?,
-        parent_session_id: row.try_get("parent_session_id").map_err(|_| persistence())?,
+        parent_session_id: row
+            .try_get("parent_session_id")
+            .map_err(|_| persistence())?,
         authenticated_at: row.try_get("authenticated_at").map_err(|_| persistence())?,
-        absolute_expires_at: row.try_get("absolute_expires_at").map_err(|_| persistence())?,
+        absolute_expires_at: row
+            .try_get("absolute_expires_at")
+            .map_err(|_| persistence())?,
     })
 }
 
@@ -615,7 +636,9 @@ async fn device_session_selected(
     .map_err(persistence_of)?;
     Ok(match row {
         Some(row) => {
-            let active: Option<String> = row.try_get("active_session_id").map_err(|_| persistence())?;
+            let active: Option<String> = row
+                .try_get("active_session_id")
+                .map_err(|_| persistence())?;
             active.as_deref() == Some(session_id)
         }
         // No device row: the retained `deviceSessionSelected` treats the
@@ -731,7 +754,9 @@ mod tests {
     use super::*;
 
     struct Probe {
-        seen: std::sync::Arc<std::sync::Mutex<Vec<(SessionPreferenceActor, SessionPreferenceCommand)>>>,
+        seen: std::sync::Arc<
+            std::sync::Mutex<Vec<(SessionPreferenceActor, SessionPreferenceCommand)>>,
+        >,
         reply: Result<SessionPreferenceResult, BusinessError>,
     }
 
@@ -802,9 +827,7 @@ mod tests {
     #[test]
     fn command_targets_are_exact_and_distinct() {
         assert!(session_preference_command_router(vec![target(probe())]).is_ok());
-        assert!(
-            session_preference_command_router(vec![target(probe()), target(probe())]).is_err()
-        );
+        assert!(session_preference_command_router(vec![target(probe()), target(probe())]).is_err());
         assert!(session_preference_command_router(vec![]).is_err());
         assert!(
             session_preference_command_router(vec![SessionPreferenceTarget {
@@ -829,7 +852,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let body = change().to_string();
         let post = |extra: &str| {
@@ -856,7 +880,10 @@ mod tests {
             ok.2,
             serde_json::json!({"data":{"pinnedIds":["roles"],"version":1}})
         );
-        assert!(ok.1.to_ascii_lowercase().contains("cache-control: private, no-store"));
+        assert!(
+            ok.1.to_ascii_lowercase()
+                .contains("cache-control: private, no-store")
+        );
         let recorded = seen.lock().unwrap().clone();
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].0.user_id, "user-1");
@@ -883,7 +910,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let body = scope().to_string();
         let response = http(
@@ -905,7 +933,9 @@ mod tests {
     #[test]
     fn scope_and_change_validation_is_strict_and_bounded() {
         assert_eq!(
-            parse_scope(&serde_json::json!({"surface":"","contextKey":"account"})).unwrap_err().code,
+            parse_scope(&serde_json::json!({"surface":"","contextKey":"account"}))
+                .unwrap_err()
+                .code,
             "INVALID_SCOPE"
         );
         assert_eq!(
@@ -916,7 +946,9 @@ mod tests {
         );
         let mut long = "a".repeat(201);
         assert_eq!(
-            parse_scope(&serde_json::json!({"surface":long,"contextKey":"account"})).unwrap_err().code,
+            parse_scope(&serde_json::json!({"surface":long,"contextKey":"account"}))
+                .unwrap_err()
+                .code,
             "INVALID_SCOPE"
         );
         long = "a".repeat(201);

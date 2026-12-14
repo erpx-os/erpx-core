@@ -14,9 +14,7 @@
 //! arguments. No HTTP route exists for this read in the identity
 //! owner: Organization's member-directory application consumes these
 //! ports behind its own route, mirroring `records_principal_search`.
-use super::control_read_plan::{
-    PC_MEMBER_DIRECTORY_MEMBER_IDS, PC_USER_ID_NAME_EMAIL_JSON, plan,
-};
+use super::control_read_plan::{PC_MEMBER_DIRECTORY_MEMBER_IDS, PC_USER_ID_NAME_EMAIL_JSON, plan};
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
@@ -97,7 +95,10 @@ where
         .await
         .map_err(|_| unavailable())?;
     rows.into_iter()
-        .map(|row| row.try_get::<String, _>("user_id").map_err(|_| unavailable()))
+        .map(|row| {
+            row.try_get::<String, _>("user_id")
+                .map_err(|_| unavailable())
+        })
         .collect()
 }
 
@@ -124,7 +125,10 @@ pub async fn company_directory_member_ids_on(
     member_ids_with(&mut *holding, company_id, branch_id, include_inactive, now).await
 }
 
-async fn accounts_with<'c, E>(control: E, ids: &[String]) -> Result<Vec<DirectoryAccount>, BusinessError>
+async fn accounts_with<'c, E>(
+    control: E,
+    ids: &[String],
+) -> Result<Vec<DirectoryAccount>, BusinessError>
 where
     E: Executor<'c, Database = Postgres>,
 {
@@ -226,10 +230,7 @@ mod tests {
         assert!(member_ids_binds("co-1", Some(""), false, 5).is_err());
         assert!(member_ids_binds("co-1", None, false, -1).is_err());
         assert!(accounts_bind(&vec!["u1".to_owned(), "u2".to_owned()]).is_ok());
-        assert_eq!(
-            accounts_bind(&["u1".to_owned()]).unwrap(),
-            r#"["u1"]"#
-        );
+        assert_eq!(accounts_bind(&["u1".to_owned()]).unwrap(), r#"["u1"]"#);
         let oversized = vec!["x".repeat(5000)];
         assert!(accounts_bind(&oversized).is_err());
     }

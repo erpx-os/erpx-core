@@ -13,7 +13,9 @@ use crate::{
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgRequestLease, PgTransactionError, PgUnitOfWork, SessionLock, TransactionOptions,
 };
-use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind, HoldingId, RecordId, UserId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, FailureKind, HoldingId, RecordId, UserId,
+};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -307,7 +309,8 @@ impl HoldingWorkContextInspector {
     {
         self.with_holding_account_and_control(host, proof, sources, move |c, _, account| {
             work(c, account)
-        }).await
+        })
+        .await
     }
 
     /// Borrow the retained Control connection for read-only owner lookups
@@ -328,8 +331,12 @@ impl HoldingWorkContextInspector {
                 &'c mut sqlx::PgConnection,
                 &'c HoldingAccountScope,
             ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<
-                'c, Output, BusinessError,
-            > + Send + Sync + 'static,
+                'c,
+                Output,
+                BusinessError,
+            > + Send
+            + Sync
+            + 'static,
     {
         let Some(RequestAudience::Holding { audience }) = self.policy.audience(host) else {
             return Err(missing().into());

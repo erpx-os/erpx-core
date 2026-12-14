@@ -13,7 +13,9 @@ use crate::{
     },
     domain::{account_auth::RequestAudience, directory::*},
 };
-use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgRequestLease, PgTransactionError};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgRequestLease, PgTransactionError,
+};
 use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind, HoldingId};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Postgres, Row, Transaction};

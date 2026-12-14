@@ -7,7 +7,9 @@ use crate::{
     },
     domain::directory::*,
 };
-use erpx_platform_runtime_server::public::postgres::{PgRequestLease, PgUnitOfWork, TransactionOptions};
+use erpx_platform_runtime_server::public::postgres::{
+    PgRequestLease, PgUnitOfWork, TransactionOptions,
+};
 use sqlx::PgConnection;
 use std::sync::Arc;
 struct SnapshotWork {

@@ -793,10 +793,8 @@ impl PositionGpoRepository for PgPositionGpo<'_> {
                             .is_some_and(|id| effective_ids.contains(id))
                 })
                 .collect();
-            let mut by_position: BTreeMap<String, Vec<Value>> = visible_ids
-                .into_iter()
-                .map(|id| (id, Vec::new()))
-                .collect();
+            let mut by_position: BTreeMap<String, Vec<Value>> =
+                visible_ids.into_iter().map(|id| (id, Vec::new())).collect();
             for row in effective {
                 let position_id = row
                     .get("positionId")

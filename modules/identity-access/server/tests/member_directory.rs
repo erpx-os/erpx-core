@@ -52,7 +52,10 @@ fn binds_keep_retained_ts_order() {
             Value::Null,
         ]
     );
-    assert_eq!(accounts_bind(&["a".into(), "b".into()]).unwrap(), r#"["a","b"]"#);
+    assert_eq!(
+        accounts_bind(&["a".into(), "b".into()]).unwrap(),
+        r#"["a","b"]"#
+    );
 }
 
 #[test]

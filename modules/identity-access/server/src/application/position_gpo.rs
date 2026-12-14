@@ -8,14 +8,14 @@ use crate::domain::iam_roles::IamRoleActor;
 use crate::domain::position_gpo::{
     CONFIG_RETRY_OPERATION, ClaimRow, ConfigRetryInput, ConfigRow, ConnectionRow, DesiredRow,
     DirectoryState, FreshMfa, GpoAction, GpoAuthority, HolderRow, INTERRUPTED_AFTER_MS, Inventory,
-    JobRetryInput, JobRow, JobStateRow, MappingRow, NOT_REQUIRED_OPERATION, OwnershipRow,
-    PUBLISH_OPERATION, PolicyRow, PositionFacts, PositionGpoInput, PreviewResult, PublishInput,
-    RuleStatusRow, UNMAP_OPERATION, UnmapInput, UnmapPublishInput, can_manage_gpo_rules,
-    config_blocked, config_changed, connection_required, delivery_id, idempotency_conflict,
-    inventory_filters, inventory_links, inventory_object, job_changed, mapping_changed,
-    membership_key, position_not_found, preview_changed, readback_invalid, readback_required,
-    require_gpo_read, revision_id, same_ids, target_invalid, task_changed, version_conflict,
-    waiting_key, write_not_ready, NotRequiredInput,
+    JobRetryInput, JobRow, JobStateRow, MappingRow, NOT_REQUIRED_OPERATION, NotRequiredInput,
+    OwnershipRow, PUBLISH_OPERATION, PolicyRow, PositionFacts, PositionGpoInput, PreviewResult,
+    PublishInput, RuleStatusRow, UNMAP_OPERATION, UnmapInput, UnmapPublishInput,
+    can_manage_gpo_rules, config_blocked, config_changed, connection_required, delivery_id,
+    idempotency_conflict, inventory_filters, inventory_links, inventory_object, job_changed,
+    mapping_changed, membership_key, position_not_found, preview_changed, readback_invalid,
+    readback_required, require_gpo_read, revision_id, same_ids, target_invalid, task_changed,
+    version_conflict, waiting_key, write_not_ready,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::{Value, json};

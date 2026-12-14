@@ -18,7 +18,11 @@ use crate::adapters::private_session_preferences_http::{
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, body::to_bytes, header, routing::{get, post}, serde_json,
+    StatusCode,
+    body::to_bytes,
+    header,
+    routing::{get, post},
+    serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use hex::encode;
@@ -204,10 +208,7 @@ async fn leases(c: &mut PgConnection) -> Result<(), BusinessError> {
         "LOCK TABLE admin_provider_contexts,iam_receipts,iam_audit IN SHARE ROW EXCLUSIVE MODE",
         "LOCK TABLE \"user\",session,sso_session_bindings,platform_assignments,iam_roles,iam_role_revisions,iam_members,iam_identities,iam_connections,iam_revoked_sessions,iam_emergency_sessions,account_workspace_preferences IN SHARE MODE",
     ] {
-        sqlx::query(statement)
-            .execute(&mut *c)
-            .await
-            .map_err(p)?;
+        sqlx::query(statement).execute(&mut *c).await.map_err(p)?;
     }
     Ok(())
 }
@@ -296,13 +297,8 @@ async fn snapshot(
             continue;
         }
         let label: String = role.try_get("name").map_err(p)?;
-        let role_revision = i64::from(
-            role.try_get::<i32, _>("published_revision")
-                .map_err(p)?,
-        );
-        let permissions: Value = role
-            .try_get("permissions_json")
-            .map_err(p)?;
+        let role_revision = i64::from(role.try_get::<i32, _>("published_revision").map_err(p)?);
+        let permissions: Value = role.try_get("permissions_json").map_err(p)?;
         let grantable: Value = role.try_get("grantable_json").map_err(p)?;
         let member = sqlx::query(
             "SELECT m.status member_status,m.login_policy,m.version identity_version, \
@@ -486,19 +482,16 @@ pub async fn select_provider_context(
     if input.account_key != before.account_key {
         return Err(changed());
     }
-    let receipt = sqlx::query(
-        "SELECT company_id,actor_id,request_hash,result FROM iam_receipts WHERE id=$1",
-    )
-    .bind(key)
-    .fetch_optional(&mut *c)
-    .await
-    .map_err(p)?;
+    let receipt =
+        sqlx::query("SELECT company_id,actor_id,request_hash,result FROM iam_receipts WHERE id=$1")
+            .bind(key)
+            .fetch_optional(&mut *c)
+            .await
+            .map_err(p)?;
     if let Some(receipt) = receipt {
         let company: String = receipt.try_get("company_id").map_err(p)?;
         let actor_id: String = receipt.try_get("actor_id").map_err(p)?;
-        let stored_hash: String = receipt
-            .try_get("request_hash")
-            .map_err(p)?;
+        let stored_hash: String = receipt.try_get("request_hash").map_err(p)?;
         if company != "platform" || actor_id != actor.user_id || stored_hash != request_hash {
             return Err(idempotency_conflict());
         }
@@ -525,8 +518,7 @@ pub async fn select_provider_context(
         }
         return Ok(before);
     }
-    if input.expected_context != before.context_key || input.expected_revision != before.revision
-    {
+    if input.expected_context != before.context_key || input.expected_revision != before.revision {
         return Err(changed());
     }
     let Some(choice) = before
@@ -875,11 +867,21 @@ fn target<'a>(
         .ok_or_else(|| BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."))
 }
 
-fn actor(state: &ProviderContextState, headers: &HeaderMap, slug: &str) -> Result<(ProviderContextActor, Arc<dyn ProviderContextPort>), BusinessError> {
+fn actor(
+    state: &ProviderContextState,
+    headers: &HeaderMap,
+    slug: &str,
+) -> Result<(ProviderContextActor, Arc<dyn ProviderContextPort>), BusinessError> {
     let port = target(state, headers, slug)?.clone();
     let public_host = unique_header(headers, PREFERENCE_HOST)?
         .filter(|value| !value.is_empty() && value.len() <= 253)
-        .ok_or_else(|| BusinessError::new(FailureKind::Forbidden, "ORIGIN_FORBIDDEN", "Use the registered application origin."))?;
+        .ok_or_else(|| {
+            BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the registered application origin.",
+            )
+        })?;
     let origin = unique_header(headers, ORIGIN)?.filter(|value| !value.is_empty());
     if let Some(origin) = origin {
         let origin_host = url::Url::parse(origin).ok().and_then(|parsed| {
@@ -899,7 +901,13 @@ fn actor(state: &ProviderContextState, headers: &HeaderMap, slug: &str) -> Resul
     }
     let user_id = unique_header(headers, CONTEXT_USER)?
         .filter(|value| !value.is_empty() && value.len() <= 200)
-        .ok_or_else(|| BusinessError::new(FailureKind::Unauthenticated, "SIGN_IN_REQUIRED", "Sign in to Administration."))?;
+        .ok_or_else(|| {
+            BusinessError::new(
+                FailureKind::Unauthenticated,
+                "SIGN_IN_REQUIRED",
+                "Sign in to Administration.",
+            )
+        })?;
     let session_id = unique_header(headers, CONTEXT_SESSION)?
         .filter(|value| !value.is_empty() && value.len() <= 200)
         .ok_or_else(session_revoked)?;

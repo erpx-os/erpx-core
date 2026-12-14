@@ -17,13 +17,22 @@ use crate::{
     domain::account_profile::{AccountProfile, valid_user_id},
 };
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Query, Request, Response, Router, State,
-    StatusCode, body::to_bytes, header, routing::{get, patch}, serde_json,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Query, Request, Response, Router,
+    State, StatusCode,
+    body::to_bytes,
+    header,
+    routing::{get, patch},
+    serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use hex::encode;
 use sha2::{Digest, Sha256};
-use std::{collections::{BTreeMap, HashMap}, future::Future, pin::Pin, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+};
 
 const KEY_HEADER: &str = "accountKey";
 
@@ -298,10 +307,7 @@ async fn current(
 /// JSON content type (415), 2048-byte bound (413), JSON syntax (422), then
 /// the owner command validation, account key and transaction. The command
 /// port's business errors surface verbatim.
-async fn save(
-    State(state): State<Arc<PreferencesState>>,
-    request: Request,
-) -> Response {
+async fn save(State(state): State<Arc<PreferencesState>>, request: Request) -> Response {
     let result = async move {
         let host = unique_header(request.headers(), header::HOST)?
             .filter(|value| !value.is_empty())
@@ -336,8 +342,7 @@ async fn save(
         let bytes = to_bytes(request.into_body(), 2048)
             .await
             .map_err(|_| request_too_large())?;
-        let body: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|_| invalid_json())?;
+        let body: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid_json())?;
         let command = parse_preference_command(&body)?;
 
         let key = account_preference_key(&user_id);
@@ -373,7 +378,10 @@ mod tests {
         application::account_profile::AccountProfileFuture,
         domain::account_profile::{AccountPreferences, ProfileRecord},
     };
-    use axum::{body::{Body, to_bytes}, http::Request as HttpRequest};
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request as HttpRequest,
+    };
     use std::sync::Mutex;
     use tower::ServiceExt;
 
@@ -408,7 +416,10 @@ mod tests {
             user_id: &'a str,
             command: PreferenceCommand,
         ) -> PreferencesCommandFuture<'a> {
-            self.seen.lock().unwrap().push((user_id.to_owned(), command));
+            self.seen
+                .lock()
+                .unwrap()
+                .push((user_id.to_owned(), command));
             let result = self.result.clone();
             Box::pin(async move { result })
         }
@@ -474,10 +485,7 @@ mod tests {
         }
     }
 
-    fn router(
-        session: Session,
-        reader: Arc<dyn AccountProfileReader>,
-    ) -> Router {
+    fn router(session: Session, reader: Arc<dyn AccountProfileReader>) -> Router {
         native_l15_preferences_router(vec![target(session, reader, ok_command())]).unwrap()
     }
 
@@ -486,18 +494,18 @@ mod tests {
         if let Some(origin) = origin {
             builder = builder.header(header::ORIGIN, origin);
         }
-        router.oneshot(builder.body(Body::empty()).unwrap()).await.unwrap()
+        router
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
     }
 
-    const USER_KEY: &str =
-        "113fd15ac4a7a2ea23d256f170ad6445c75f6f62304f11db519faddb20f54cb9";
+    const USER_KEY: &str = "113fd15ac4a7a2ea23d256f170ad6445c75f6f62304f11db519faddb20f54cb9";
     const HOST: &str = "acme.example.test";
     const ORIGIN: &str = "https://acme.example.test";
 
     fn patch_body() -> String {
-        format!(
-            r#"{{"accountKey":"{USER_KEY}","expectedVersion":7,"appearance":"dark"}}"#
-        )
+        format!(r#"{{"accountKey":"{USER_KEY}","expectedVersion":7,"appearance":"dark"}}"#)
     }
 
     async fn patch(
@@ -544,17 +552,22 @@ mod tests {
         assert!(native_l15_preferences_router(vec![]).is_err());
         let t = target(session(Some("user-1")), reader.clone(), ok_command());
         assert!(native_l15_preferences_router(vec![t]).is_ok());
-        assert!(native_l15_preferences_router(vec![
-            target(session(Some("user-1")), reader.clone(), ok_command()),
-            target(session(Some("user-1")), reader, ok_command()),
-        ])
-        .is_err());
+        assert!(
+            native_l15_preferences_router(vec![
+                target(session(Some("user-1")), reader.clone(), ok_command()),
+                target(session(Some("user-1")), reader, ok_command()),
+            ])
+            .is_err()
+        );
     }
 
     #[tokio::test]
     async fn read_returns_the_exact_public_envelope_and_headers() {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let reader = Arc::new(Reader { record: Some(record()), seen: seen.clone() });
+        let reader = Arc::new(Reader {
+            record: Some(record()),
+            seen: seen.clone(),
+        });
         let response = get(
             router(session(Some("user-1")), reader),
             "/api/v1/account/preferences",
@@ -563,9 +576,15 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
         assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
-        assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(
+            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
         let body = to_bytes(response.into_body(), 8192).await.unwrap();
         assert_eq!(
             &body[..],
@@ -603,7 +622,10 @@ mod tests {
 
     #[tokio::test]
     async fn absent_user_fails_closed() {
-        let reader = Arc::new(Reader { record: None, seen: Arc::new(Mutex::new(Vec::new())) });
+        let reader = Arc::new(Reader {
+            record: None,
+            seen: Arc::new(Mutex::new(Vec::new())),
+        });
         let response = get(
             router(session(Some("user-1")), reader),
             "/api/v1/account/preferences",
@@ -622,15 +644,25 @@ mod tests {
         });
         let app = router(session(Some("user-1")), reader.clone());
         assert_eq!(
-            get(app.clone(), "/api/v1/account/preferences", "other.example.test", None)
-                .await
-                .status(),
+            get(
+                app.clone(),
+                "/api/v1/account/preferences",
+                "other.example.test",
+                None
+            )
+            .await
+            .status(),
             StatusCode::NOT_FOUND
         );
         assert_eq!(
-            get(app.clone(), "/api/v1/account/preferences", "acme.example.test", Some("https://evil.example.test"))
-                .await
-                .status(),
+            get(
+                app.clone(),
+                "/api/v1/account/preferences",
+                "acme.example.test",
+                Some("https://evil.example.test")
+            )
+            .await
+            .status(),
             StatusCode::NOT_FOUND
         );
         let anonymous = router(session(None), reader.clone());
@@ -642,7 +674,10 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
         let stale = get(
             app,
             "/api/v1/account/preferences?accountKey=stale",
@@ -660,9 +695,11 @@ mod tests {
         command: Arc<dyn PreferencesCommandPort>,
     ) -> (Router, Arc<Mutex<Vec<String>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let reader = Arc::new(Reader { record: Some(record()), seen: seen.clone() });
-        let app = native_l15_preferences_router(vec![target(session, reader, command)])
-            .unwrap();
+        let reader = Arc::new(Reader {
+            record: Some(record()),
+            seen: seen.clone(),
+        });
+        let app = native_l15_preferences_router(vec![target(session, reader, command)]).unwrap();
         (app, seen)
     }
 
@@ -679,9 +716,15 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
         assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
-        assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(
+            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
         assert_eq!(
             body_text(response).await,
             br#"{"data":{"key":"113fd15ac4a7a2ea23d256f170ad6445c75f6f62304f11db519faddb20f54cb9","preference":{"language":"th","appearance":"dark","version":8}}}"#.to_vec()
@@ -739,8 +782,14 @@ mod tests {
     async fn patch_session_content_type_size_and_json_fail_closed() {
         let (command, command_seen) = command_ok();
         let (app, _) = patch_router(session(None), command);
-        let response = patch(app, HOST, Some(ORIGIN), Some("application/json"), &patch_body())
-            .await;
+        let response = patch(
+            app,
+            HOST,
+            Some(ORIGIN),
+            Some("application/json"),
+            &patch_body(),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
             body_text(response).await,
@@ -750,8 +799,14 @@ mod tests {
 
         let (command, command_seen) = command_ok();
         let (app, _) = patch_router(session(Some("user-1")), command);
-        let response = patch(app.clone(), HOST, Some(ORIGIN), Some("text/plain"), &patch_body())
-            .await;
+        let response = patch(
+            app.clone(),
+            HOST,
+            Some(ORIGIN),
+            Some("text/plain"),
+            &patch_body(),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
         assert_eq!(
             body_text(response).await,
@@ -759,12 +814,19 @@ mod tests {
         );
 
         let oversized = "x".repeat(2049);
-        let response = patch(app.clone(), HOST, Some(ORIGIN), Some("application/json"), &oversized)
-            .await;
+        let response = patch(
+            app.clone(),
+            HOST,
+            Some(ORIGIN),
+            Some("application/json"),
+            &oversized,
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(
             body_text(response).await,
-            br#"{"error":{"code":"REQUEST_TOO_LARGE","message":"This request is too large."}}"#.to_vec()
+            br#"{"error":{"code":"REQUEST_TOO_LARGE","message":"This request is too large."}}"#
+                .to_vec()
         );
 
         let response = patch(app, HOST, Some(ORIGIN), Some("application/json"), "{").await;
@@ -787,8 +849,14 @@ mod tests {
             r#"{"accountKey":"not-hex","expectedVersion":7,"appearance":"dark"}"#,
             r#"[1,2]"#,
         ] {
-            let response = patch(app.clone(), HOST, Some(ORIGIN), Some("application/json"), body)
-                .await;
+            let response = patch(
+                app.clone(),
+                HOST,
+                Some(ORIGIN),
+                Some("application/json"),
+                body,
+            )
+            .await;
             assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
             assert_eq!(
                 body_text(response).await,
@@ -797,9 +865,8 @@ mod tests {
         }
 
         let stale_key = "0".repeat(64);
-        let body = format!(
-            r#"{{"accountKey":"{stale_key}","expectedVersion":7,"appearance":"dark"}}"#
-        );
+        let body =
+            format!(r#"{{"accountKey":"{stale_key}","expectedVersion":7,"appearance":"dark"}}"#);
         let response = patch(app, HOST, Some(ORIGIN), Some("application/json"), &body).await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
         assert_eq!(

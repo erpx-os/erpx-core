@@ -5,7 +5,9 @@
 //! `serde_json::Value` objects carrying the exact camelCase aliases of the
 //! retired plan statements, so the projection stays byte-compatible with
 //! the former `people-access.ts` output.
-use crate::domain::permission_catalog::{PermissionAvailability, PermissionCatalog, PermissionNamespace};
+use crate::domain::permission_catalog::{
+    PermissionAvailability, PermissionCatalog, PermissionNamespace,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -38,7 +40,11 @@ fn string_list(value: &Value) -> Vec<String> {
         })
         .unwrap_or_default()
 }
-fn has_permission(catalog: &PermissionCatalog, scope: &PeopleSnapshotScope, permission: &str) -> bool {
+fn has_permission(
+    catalog: &PermissionCatalog,
+    scope: &PeopleSnapshotScope,
+    permission: &str,
+) -> bool {
     let Some(definition) = catalog.definition(permission) else {
         return false;
     };
@@ -98,9 +104,11 @@ pub fn classify_subjects(
         .filter(|row| row.get("person_id").is_none_or(Value::is_null))
     {
         let user_id = text(row, "user_id");
-        let linked = user_id
-            .as_deref()
-            .is_some_and(|id| subjects.iter().any(|s| text(s, "userId").as_deref() == Some(id)));
+        let linked = user_id.as_deref().is_some_and(|id| {
+            subjects
+                .iter()
+                .any(|s| text(s, "userId").as_deref() == Some(id))
+        });
         if linked {
             continue;
         }
@@ -122,7 +130,11 @@ pub fn classify_subjects(
     }
     for subject in &mut subjects {
         let kind = text(subject, "kind").unwrap_or_default();
-        let classification = if kind == "internal" { "employee".to_owned() } else { kind.clone() };
+        let classification = if kind == "internal" {
+            "employee".to_owned()
+        } else {
+            kind.clone()
+        };
         subject
             .as_object_mut()
             .expect("subject object")
@@ -133,12 +145,18 @@ pub fn classify_subjects(
             linked.insert(user_id);
         }
         if let Some(person_id) = &person_id {
-            for person in internal.iter().filter(|p| text(p, "personId").as_deref() == Some(person_id.as_str())) {
+            for person in internal
+                .iter()
+                .filter(|p| text(p, "personId").as_deref() == Some(person_id.as_str()))
+            {
                 if let Some(user_id) = text(person, "userId") {
                     linked.insert(user_id);
                 }
             }
-            for member in members.iter().filter(|m| text(m, "person_id").as_deref() == Some(person_id.as_str())) {
+            for member in members
+                .iter()
+                .filter(|m| text(m, "person_id").as_deref() == Some(person_id.as_str()))
+            {
                 if let Some(user_id) = text(member, "user_id") {
                     linked.insert(user_id);
                 }
@@ -155,7 +173,10 @@ pub fn classify_subjects(
             }
         };
         let object = subject.as_object_mut().expect("subject object");
-        object.insert("linkedUserIds".into(), json!(linked.into_iter().collect::<Vec<_>>()));
+        object.insert(
+            "linkedUserIds".into(),
+            json!(linked.into_iter().collect::<Vec<_>>()),
+        );
         object.insert("accountSource".into(), account_source);
     }
     let _ = scope;
@@ -320,7 +341,11 @@ mod tests {
             company_id: "company-1".into(),
             assignment_id: "assignment-1".into(),
             scope_kind: "holding".into(),
-            permissions: vec!["iam.read".into(), "iam.access.apply".into(), "people.relationships.manage".into()],
+            permissions: vec![
+                "iam.read".into(),
+                "iam.access.apply".into(),
+                "people.relationships.manage".into(),
+            ],
             grantable_permissions: vec!["iam.read".into(), "iam.access.apply".into()],
             now: 1_000,
         }
@@ -328,8 +353,11 @@ mod tests {
 
     #[test]
     fn classifies_employee_and_links_member_accounts() {
-        let internal = vec![json!({"personId":"person-1","name":"Ada","email":"ada@example.test","userId":"user-1","departmentId":"dept-1","status":"active"})];
-        let members = vec![json!({"user_id":"user-2","person_id":"person-1","login_policy":"directory"})];
+        let internal = vec![
+            json!({"personId":"person-1","name":"Ada","email":"ada@example.test","userId":"user-1","departmentId":"dept-1","status":"active"}),
+        ];
+        let members =
+            vec![json!({"user_id":"user-2","person_id":"person-1","login_policy":"directory"})];
         let (subjects, missing) = classify_subjects(&scope(), &internal, &[], &members, &[], &[]);
         assert_eq!(subjects.len(), 1);
         assert_eq!(subjects[0]["id"], "employee:person-1");
@@ -341,7 +369,9 @@ mod tests {
 
     #[test]
     fn missing_assignment_user_becomes_hashed_control_account() {
-        let assignments = vec![json!({"id":"a1","userId":"ghost","roleId":"r1","scopeKind":"holding","scopeNodeId":null,"validUntil":5,"version":1,"active":true})];
+        let assignments = vec![
+            json!({"id":"a1","userId":"ghost","roleId":"r1","scopeKind":"holding","scopeNodeId":null,"validUntil":5,"version":1,"active":true}),
+        ];
         let (subjects, missing) = classify_subjects(&scope(), &[], &[], &[], &[], &assignments);
         assert_eq!(missing, vec!["ghost".to_owned()]);
         let rendered = render_access_snapshot(

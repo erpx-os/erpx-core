@@ -567,7 +567,10 @@ mod tests {
             error.message,
             "Verify your authenticator before this sensitive change."
         );
-        assert_eq!(review_error("FRESH_MFA_REQUIRED").kind, FailureKind::Conflict);
+        assert_eq!(
+            review_error("FRESH_MFA_REQUIRED").kind,
+            FailureKind::Conflict
+        );
     }
 
     #[test]
@@ -603,22 +606,30 @@ mod tests {
             "iam.review"
         );
         let propose = source_authorization(DirectorySourceAdministrationAction::Propose);
-        assert!(propose
-            .permission
-            .is_satisfied_by(&BTreeSet::from(["iam.directory.manage".to_owned()])));
-        assert!(!propose
-            .permission
-            .is_satisfied_by(&BTreeSet::from(["iam.review".to_owned()])));
+        assert!(
+            propose
+                .permission
+                .is_satisfied_by(&BTreeSet::from(["iam.directory.manage".to_owned()]))
+        );
+        assert!(
+            !propose
+                .permission
+                .is_satisfied_by(&BTreeSet::from(["iam.review".to_owned()]))
+        );
         assert_eq!(propose.module, None);
         assert_eq!(propose.destination, "iam/connections");
         assert!(propose.api);
         let decide = source_authorization(DirectorySourceAdministrationAction::Decide);
-        assert!(decide
-            .permission
-            .is_satisfied_by(&BTreeSet::from(["iam.review".to_owned()])));
-        assert!(!decide
-            .permission
-            .is_satisfied_by(&BTreeSet::from(["iam.directory.manage".to_owned()])));
+        assert!(
+            decide
+                .permission
+                .is_satisfied_by(&BTreeSet::from(["iam.review".to_owned()]))
+        );
+        assert!(
+            !decide
+                .permission
+                .is_satisfied_by(&BTreeSet::from(["iam.directory.manage".to_owned()]))
+        );
         assert_eq!(decide.module, None);
         assert_eq!(decide.destination, "iam/connections");
         assert!(decide.api);
@@ -627,12 +638,16 @@ mod tests {
     #[test]
     fn directory_admin_connection_authorization_is_exact_manage_in_iam_module() {
         let request = connection_authorization();
-        assert!(request
-            .permission
-            .is_satisfied_by(&BTreeSet::from(["iam.directory.manage".to_owned()])));
-        assert!(!request
-            .permission
-            .is_satisfied_by(&BTreeSet::from(["iam.review".to_owned()])));
+        assert!(
+            request
+                .permission
+                .is_satisfied_by(&BTreeSet::from(["iam.directory.manage".to_owned()]))
+        );
+        assert!(
+            !request
+                .permission
+                .is_satisfied_by(&BTreeSet::from(["iam.review".to_owned()]))
+        );
         assert_eq!(request.module.as_deref(), Some("iam"));
         assert_eq!(request.destination, "iam/connections");
         assert!(request.api);

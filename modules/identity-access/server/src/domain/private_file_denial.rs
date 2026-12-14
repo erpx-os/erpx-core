@@ -46,7 +46,8 @@ pub struct PrivateFileDenialActor {
 
 impl PrivateFileDenialActor {
     pub fn parse(raw: &Value) -> Result<Self, BusinessError> {
-        let actor: Self = serde_json::from_value(raw.clone()).map_err(|_| witness_request_invalid())?;
+        let actor: Self =
+            serde_json::from_value(raw.clone()).map_err(|_| witness_request_invalid())?;
         actor.validate()
     }
 
@@ -125,7 +126,9 @@ mod tests {
         let mut anonymous = actor();
         anonymous["sessionId"] = Value::Null;
         assert_eq!(
-            PrivateFileDenialActor::parse(&anonymous).unwrap().session_id,
+            PrivateFileDenialActor::parse(&anonymous)
+                .unwrap()
+                .session_id,
             None
         );
     }
@@ -140,7 +143,10 @@ mod tests {
         assert_ne!(hash, witness_hash(&first, "{}"));
         let mut other = actor();
         other["userId"] = json!("user-2");
-        assert_ne!(hash, witness_hash(&PrivateFileDenialActor::parse(&other).unwrap(), image));
+        assert_ne!(
+            hash,
+            witness_hash(&PrivateFileDenialActor::parse(&other).unwrap(), image)
+        );
         assert_eq!(witness_hash(&first, ""), "");
     }
 }

@@ -652,9 +652,14 @@ pub fn same_ids(left: &[String], right: &[String]) -> bool {
 /// Read parity with the Organization GPO overview: any Organization or
 /// Directory read permission may inspect the payload.
 pub fn gpo_read_allowed(actor: &IamRoleActor) -> bool {
-    ["iam.read", "people.read", "people.manage", "organization.manage"]
-        .iter()
-        .any(|permission| actor.has(permission))
+    [
+        "iam.read",
+        "people.read",
+        "people.manage",
+        "organization.manage",
+    ]
+    .iter()
+    .any(|permission| actor.has(permission))
 }
 
 pub fn require_gpo_read(actor: &IamRoleActor) -> Result<(), BusinessError> {

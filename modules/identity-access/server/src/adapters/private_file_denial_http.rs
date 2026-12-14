@@ -66,14 +66,21 @@ fn configuration_invalid() -> BusinessError {
     )
 }
 
-fn unique_header(headers: &HeaderMap, name: header::HeaderName) -> Result<Option<&str>, BusinessError> {
+fn unique_header(
+    headers: &HeaderMap,
+    name: header::HeaderName,
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
         return Err(malformed("PRIVATE_FILE_DENIAL_REQUEST_INVALID"));
     }
     first
-        .map(|value| value.to_str().map_err(|_| malformed("PRIVATE_FILE_DENIAL_REQUEST_INVALID")))
+        .map(|value| {
+            value
+                .to_str()
+                .map_err(|_| malformed("PRIVATE_FILE_DENIAL_REQUEST_INVALID"))
+        })
         .transpose()
 }
 
@@ -192,11 +199,14 @@ pub fn private_file_denial_http_router(
             return Err(configuration_invalid());
         }
     }
-    Ok(Router::new().route(
-        "/api/v1/holdings/{holding_slug}/identity-access/private-file-denial-witness",
-        post(witness),
-    )
-    .with_state(std::sync::Arc::new(StateInner { targets: configured })))
+    Ok(Router::new()
+        .route(
+            "/api/v1/holdings/{holding_slug}/identity-access/private-file-denial-witness",
+            post(witness),
+        )
+        .with_state(std::sync::Arc::new(StateInner {
+            targets: configured,
+        })))
 }
 
 async fn witness(
@@ -255,16 +265,20 @@ mod tests {
         };
         assert!(private_file_denial_http_router(vec![target()]).is_ok());
         assert!(private_file_denial_http_router(vec![target(), target()]).is_err());
-        assert!(private_file_denial_http_router(vec![PrivateFileDenialHttpTarget {
-            origin: "http://acme.example.test".into(),
-            ..target()
-        }])
-        .is_err());
-        assert!(private_file_denial_http_router(vec![PrivateFileDenialHttpTarget {
-            holding_slug: "Acme".into(),
-            ..target()
-        }])
-        .is_err());
+        assert!(
+            private_file_denial_http_router(vec![PrivateFileDenialHttpTarget {
+                origin: "http://acme.example.test".into(),
+                ..target()
+            }])
+            .is_err()
+        );
+        assert!(
+            private_file_denial_http_router(vec![PrivateFileDenialHttpTarget {
+                holding_slug: "Acme".into(),
+                ..target()
+            }])
+            .is_err()
+        );
     }
 
     #[test]

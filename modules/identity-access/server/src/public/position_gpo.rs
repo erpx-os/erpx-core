@@ -25,9 +25,9 @@ pub use crate::domain::iam_roles::IamRoleActor;
 pub use crate::domain::position_gpo::{
     CONFIG_RETRY_OPERATION, ConfigRetryInput, ConnectionRow, DesiredRow, FreshMfa, GpoAction,
     GpoAuthority, HolderRow, Inventory, InventoryObject, JOB_RETRY_OPERATION, JobRetryInput,
-    JobRow, MappingRow, NOT_REQUIRED_OPERATION, PUBLISH_OPERATION, PositionGpoInput, PublishInput,
-    UNMAP_OPERATION, UnmapInput, UnmapPublishInput, can_manage_gpo_rules, delivery_id,
-    gpo_read_allowed, inventory_filters, inventory_links, inventory_object, membership_key,
-    present_gpo_task, preview_token, require_gpo_read, rule_source_id, sha256_hex, task_status,
-    waiting_key, NotRequiredInput,
+    JobRow, MappingRow, NOT_REQUIRED_OPERATION, NotRequiredInput, PUBLISH_OPERATION,
+    PositionGpoInput, PublishInput, UNMAP_OPERATION, UnmapInput, UnmapPublishInput,
+    can_manage_gpo_rules, delivery_id, gpo_read_allowed, inventory_filters, inventory_links,
+    inventory_object, membership_key, present_gpo_task, preview_token, require_gpo_read,
+    rule_source_id, sha256_hex, task_status, waiting_key,
 };
