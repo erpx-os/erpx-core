@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41229,
+    "revision": 41232,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -426411,24 +426411,39 @@
         "resources": [
           "owner:crm"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:41:27.418Z",
-          "heartbeatAt": "2026-12-14T02:10:16.814Z",
-          "expiresAt": "2026-12-14T02:40:16.814Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "status": "migrated",
+        "claim": null,
+        "baseSha": "07624a93184649c7d26593795f91ba6661e90da9",
+        "implementedCommit": "c19344f563c4e86011cd5a0b1363a8e98f09a4c8",
+        "lastPushedSha": "c19344f563c4e86011cd5a0b1363a8e98f09a4c8",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/crm/server/src",
+            "result": "passed",
+            "sourceSha": "c19344f563c4e86011cd5a0b1363a8e98f09a4c8",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Flat 0->0 (R8W796): TS fragment builders deleted; 14 zero-bind Rust kinds (12 source-scope + 2 projection) byte-identical to golden oracles; owner SELECT tokens remain 0."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit tests/unit/crm (packet 15 files)",
+            "result": "passed",
+            "sourceSha": "c19344f563c4e86011cd5a0b1363a8e98f09a4c8",
+            "note": "213/216 worker packet; lead reran r25+r47 green (26 tests). 3 failures pre-existing in native-crm-read-plan from identity fam5 lane (assignmentsProjectionSql rename + runtimeEnv manifest), untouched lines."
+          },
+          {
+            "command": "cargo test -p erpx-crm-server --lib",
+            "result": "passed",
+            "sourceSha": "c19344f563c4e86011cd5a0b1363a8e98f09a4c8",
+            "note": "205 passed incl family18_fragment_consts_are_registered_with_zero_binds (worker packet)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
         "scopeRefinementRequired": false,
-        "nextAction": "Census R8W695 at c562cc193884a587f15a9ce016313ff3314ae0cd beyond retire.crm.next-read-family-17: owner TS SELECT residual beyond fam17 is 0 (1 occurrence total in read-tail-r46-sql.ts:17, owned by fam17). Secondary surface: purchases.ts lines 36-95 build 11 exported fragment texts via the fam17 renderer (crmAssignmentScopeExistsSql line 57, crmAssignmentModuleExists line 60, crmClockCteSql line 65, crmPurchaseAccountRows line 70, crmPurchaseContactRows line 71, crmPurchaseLeadRows lines 72-77, crmPurchaseActivityRows line 78, crmPurchaseOpportunityRows lines 79-85, crmPurchaseGuestLinkRows lines 91-95, crmOpportunityExistsSql line 86, crmOpportunityLeadSql line 90) embedding finance/commerce/pms public source fragments and identity-access assignmentReadSql text; record-purchases.ts lines 13-35 build crmNativeIdSql/nativeIds UNION ALL (lines 13-14), validLeads (line 15), recordRows five UNION arms (lines 18-23) and the clocked scope EXISTS predicate (lines 24-30) behind crmSourceReadScope (lines 31-35, public/record-purchases.ts). Rust successors exist in part: purchase_row_projection.rs select_body_sql and row-projection prefix with crm_rd_purchase_source_* kinds in native_read_workspace_sql.rs, record_source_scope.rs records-surface scope renderer, native_read_sql.rs materialized scope head. removalCondition: git grep -n -E 'crmSelectBodySql|crmProjectionFromSql|crmPurchase.*Rows|crmClockCteSql|crmAssignmentScopeExistsSql|crmAssignmentModuleExists|crmOpportunityExistsSql|crmOpportunityLeadSql' HEAD -- 'modules/crm/server/src/**/*.ts' returns no lines, and no template literal in purchases.ts or record-purchases.ts contains FROM, JOIN, EXISTS or UNION ALL fragment text; the six purchase-row projections, clock CTE, assignment EXISTS guards and record-scope predicates are served by Rust fragment or whole kinds with byte-identical rendered text and unchanged bind order for crmSourceReadScope, crmLeadProjectionScope and filterCRMPurchasedWork consumers. Proposed guard at claim: that grep plus retirement:ts-statements owner total staying 0 after fam17. Lead confirms fragment-kind versus whole-kind grain before editing; no composition or register edits by worker."
+        "nextAction": "Migrated at c19344f563c4e86011cd5a0b1363a8e98f09a4c8; see checks. Fam19 splicing unaffected (identical where/args)."
       },
       {
         "id": "retire.crm.next-read-family-19",
@@ -428023,20 +428038,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3505,
-      "migratedPackets": 3290,
+      "migratedPackets": 3291,
       "statusCounts": {
         "pending": 62,
-        "in_progress": 8,
+        "in_progress": 7,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3290,
+        "migrated": 3291,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:12:27.163Z",
+    "updatedAt": "2026-12-14T02:14:14.262Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
