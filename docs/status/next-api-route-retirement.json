@@ -1,8 +1,8 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "6172b1bb1ca7b36501c0fa4badc602233fba0a25",
-  "generatedAt": "2026-12-14T11:52:16Z",
+  "sourceSha": "5a5fb584e1127f64ed48cd000c6f0128ebcc1cc4",
+  "generatedAt": "2026-12-14T12:43:40Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
@@ -5442,17 +5442,24 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/customer-followups",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [],
       "blockers": [
-        "R2: GET still binds/executes owner SQL in TypeScript via customerFollowupWorkspace (nativeSalesPlan/nativeSalesReadAll + db.prepare); Rust followups router is POST-only, so no exact GET Rust route exists.",
-        "No public Holding-host gateway entry for this path; only the private native POST slice is mounted.",
-        "No test proves deletion of the shared route with an equivalent native GET payload."
+        "HTTP handler deleted (native GET workspace + POST router mounted, gateway pinned); TS in-process consumers still execute followup reads via followups.ts (sales-views workspace, workplace presenter detail, executive crm-evidence rows, customers work). Cut consumers to the native routes, then delete the read branch."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/customer-followups",
-        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/customer-followups"
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/customer-followups",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/customer-followups/{}"
       ],
       "deletionPlan": [
         "Add a Rust owner GET workspace route that executes the followup workspace SQL and returns the full payload.",
@@ -12638,9 +12645,9 @@
     }
   ],
   "routeFiles": {
-    "current": 470,
+    "current": 469,
     "app": 368,
-    "handlers": 102,
+    "handlers": 101,
     "baseline": {
       "app": 1044,
       "handlers": 181,
