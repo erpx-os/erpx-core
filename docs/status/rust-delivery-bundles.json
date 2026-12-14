@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41334,
+    "revision": 41337,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T02:35:13.476Z",
-      "expiresAt": "2026-12-14T03:05:13.476Z",
+      "heartbeatAt": "2026-12-14T02:36:12.599Z",
+      "expiresAt": "2026-12-14T03:06:12.599Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52314,8 +52314,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:28:47.222Z",
-          "heartbeatAt": "2026-12-14T02:35:13.476Z",
-          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "heartbeatAt": "2026-12-14T02:36:12.599Z",
+          "expiresAt": "2026-12-14T03:06:12.599Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289763,8 +289763,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T02:35:13.476Z",
-          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "heartbeatAt": "2026-12-14T02:36:12.599Z",
+          "expiresAt": "2026-12-14T03:06:12.599Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423290,8 +423290,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:31.450Z",
-          "heartbeatAt": "2026-12-14T02:35:13.476Z",
-          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "heartbeatAt": "2026-12-14T02:36:12.599Z",
+          "expiresAt": "2026-12-14T03:06:12.599Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424352,8 +424352,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:34.213Z",
-          "heartbeatAt": "2026-12-14T02:35:13.476Z",
-          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "heartbeatAt": "2026-12-14T02:36:12.599Z",
+          "expiresAt": "2026-12-14T03:06:12.599Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424523,8 +424523,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:33:01.958Z",
-          "heartbeatAt": "2026-12-14T02:35:13.476Z",
-          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "heartbeatAt": "2026-12-14T02:36:12.599Z",
+          "expiresAt": "2026-12-14T03:06:12.599Z",
           "generation": 356
         },
         "baseSha": null,
@@ -425675,8 +425675,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:35:10.216Z",
-          "heartbeatAt": "2026-12-14T02:35:13.476Z",
-          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "heartbeatAt": "2026-12-14T02:36:12.599Z",
+          "expiresAt": "2026-12-14T03:06:12.599Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426395,8 +426395,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:34:09.591Z",
-          "heartbeatAt": "2026-12-14T02:35:13.476Z",
-          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "heartbeatAt": "2026-12-14T02:36:12.599Z",
+          "expiresAt": "2026-12-14T03:06:12.599Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426583,8 +426583,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:36.450Z",
-          "heartbeatAt": "2026-12-14T02:35:13.476Z",
-          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "heartbeatAt": "2026-12-14T02:36:12.599Z",
+          "expiresAt": "2026-12-14T03:06:12.599Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426703,8 +426703,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:35:08.013Z",
-          "heartbeatAt": "2026-12-14T02:35:13.476Z",
-          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "heartbeatAt": "2026-12-14T02:36:12.599Z",
+          "expiresAt": "2026-12-14T03:06:12.599Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427388,8 +427388,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:32:26.285Z",
-          "heartbeatAt": "2026-12-14T02:35:13.476Z",
-          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "heartbeatAt": "2026-12-14T02:36:12.599Z",
+          "expiresAt": "2026-12-14T03:06:12.599Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427658,8 +427658,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:32:18.911Z",
-          "heartbeatAt": "2026-12-14T02:35:13.476Z",
-          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "heartbeatAt": "2026-12-14T02:36:12.599Z",
+          "expiresAt": "2026-12-14T03:06:12.599Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427948,8 +427948,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:32.856Z",
-          "heartbeatAt": "2026-12-14T02:35:13.476Z",
-          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "heartbeatAt": "2026-12-14T02:36:12.599Z",
+          "expiresAt": "2026-12-14T03:06:12.599Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428753,8 +428753,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:34.925Z",
-          "heartbeatAt": "2026-12-14T02:35:13.476Z",
-          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "heartbeatAt": "2026-12-14T02:36:12.599Z",
+          "expiresAt": "2026-12-14T03:06:12.599Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428815,8 +428815,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:31:48.386Z",
-          "heartbeatAt": "2026-12-14T02:35:13.476Z",
-          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "heartbeatAt": "2026-12-14T02:36:12.599Z",
+          "expiresAt": "2026-12-14T03:06:12.599Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428863,8 +428863,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:33:00.562Z",
-          "heartbeatAt": "2026-12-14T02:35:13.476Z",
-          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "heartbeatAt": "2026-12-14T02:36:12.599Z",
+          "expiresAt": "2026-12-14T03:06:12.599Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428964,8 +428964,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:35:11.730Z",
-          "heartbeatAt": "2026-12-14T02:35:13.476Z",
-          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "heartbeatAt": "2026-12-14T02:36:12.599Z",
+          "expiresAt": "2026-12-14T03:06:12.599Z",
           "generation": 356
         },
         "baseSha": null,
@@ -429000,6 +429000,77 @@
           "Named runtime dedupe suites stay green with byte oracles unchanged; only dead-export and source-containment pins flip. Census over platform/runtime/server/src stays split 0, executeCommand 0 true, word 2 (held regex probes)."
         ],
         "nextAction": "Add-payload drafted in R8W939 (no pending retire.shared, retire.platform*, or retire.runtime row exists to refine: 5 of 5, 30 of 30, and 30 of 30 migrated at pin a29733773ad4633e2ccc8808805cca720e31730b, ledger revision 41283; literal modules/shared/server/src is absent and platform/shared/server/src is 6 pure contract files with zero SQL). Census at pin over platform/runtime/server/src/**/*.ts: 175 files, 13558 lines, split SELECT-space 0, word 2 (regex probes at native-runtime-control-plane.ts:200 and runtime/postgres.ts:224), substring 2, wordCI 7 prose and probes, executeCommand 0, true executed 0. Lead stamps claim and baseSha, re-censuses at base, rechecks ledger revision and holders, decides held items H1-H8 in the R8W939 packet (naming and owner, reports.ts overlap with the held recovery row, guard probes, jobs.ts, CRM-stamped public files, projection columns, shared contracts, generic builders), then claims owner:runtime for the thirteen allowed paths."
+      },
+      {
+        "id": "retire.marketing.next-read-family-4",
+        "goalId": "G4",
+        "owner": "marketing",
+        "kind": "migration",
+        "title": "marketing next read family 4: record-purchases scope segments to the select-head contract",
+        "status": "pending",
+        "scopeRefinementRequired": true,
+        "dependsOn": [
+          "retire.marketing.next-read-family-3"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "resources": [
+          "owner:marketing"
+        ],
+        "allowedPaths": [
+          "modules/marketing/server/src/adapters/marketing-select-head.json",
+          "modules/marketing/server/src/adapters/marketing_select_head.rs",
+          "modules/marketing/server/src/public/marketing_select_head.rs",
+          "modules/marketing/server/src/adapters/record-purchases.ts",
+          "tests/unit/marketing/**"
+        ],
+        "scope": "Move the record-purchases scope composer (held item H1 in the R8W933 packet) into the Rust-owned select-head contract: the EXISTS scope-where template with frame, id, company, visible, history, authority and membership tokens, plus the records, staff and inbox surface descriptors and the relevant source-type list. Extend marketing_select_head.rs and its public re-export with segment accessors, and rewrite adapters/record-purchases.ts to fill contract segments under its existing exports. The clocked frame call, the source-row guard call, the source-id union and the purchased-work filter stay in place; every render and bind order stays byte-identical, and the builder delegates and bridge files stay held.",
+        "deliverables": [
+          "marketing-select-head.json carries the fam4 record-scope segments beside selectHead and beside the fam3 segments; marketing_select_head.rs exposes them and its in-crate tests pin every segment byte for byte, with the JSON length assertion re-pinned.",
+          "record-purchases.ts carries no inline scope-composer or surface-descriptor literals; marketingSourceReadScope and filterMarketingPurchasedWork keep their names, shapes and renders byte-identical (10 scope binds in unchanged order), and the public barrel is unchanged.",
+          "Named marketing suites stay green with byte oracles unchanged and no containment pin flipped by design; census over modules/marketing/server/src stays split 0, word 0, substring 0, true executed 0."
+        ],
+        "nextAction": "Add-payload drafted in R8W970. Ledger verified at census pin aaf34a331daf4cc44872515785d0cb447abfb5c9 (revision 41317): retire.marketing.next-read-family-3 exists and stands in_progress under muse-lead, so this family depends on it and serializes on the shared contract files; no retire.marketing.next-read-family-4 row exists. Census at pin over modules/marketing/server/src/**/*.ts: 67 files, 2355 lines, split SELECT-space 0, word 0, substring 0, case-insensitive word 12 prose hits, executeCommand 1 comment-only hit, true executed 0. Lead stamps claim and baseSha only after fam3 lands, re-censuses at base, decides the contract growth form (fam4 assumes the same JSON file; swap the path if a sibling file is chosen), then applies refine-ready.json from this packet and claims owner:marketing for the five allowed paths."
+      },
+      {
+        "goalId": "G4",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [
+          "retire.finance.read-tail-fragments-sql"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.finance.next-read-family-14",
+        "owner": "finance",
+        "title": "Finance notification read scope to native kinds (document-purchases slice)",
+        "allowedPaths": [
+          "modules/finance/server/src/adapters/document-purchases.ts",
+          "modules/finance/server/src/adapters/native_finance_read_sql.rs",
+          "modules/finance/server/src/adapters/native-finance-read.ts",
+          "tests/unit/finance/**"
+        ],
+        "resources": [
+          "owner:finance"
+        ],
+        "nextAction": "Stamp-ready ADD payload from R8W949 at HEAD f946c803594bf96ba83bb2fcc3c1688cf9d87502 (ledger read read-only at revision 41318, 4023 tasks, moving during prep; retire.finance.next-read-family-14 absent, 0 rows and no dependsOn holders; fam1 unsuffixed plus fam2-fam13 all migrated, so 14 is the next unused finance family number). Sequence: retire.finance.workspace-queries-sql landed partial at e85edf7bb8b918afd3918986784c4342446f379e (R8W915 impl lane, R8-224 stamp; split 58 to 46); retire.finance.read-tail-fragments-sql is still pending and unclaimed at HEAD, so this family depends on it, since both rows stamp document-purchases.ts and native_finance_read_sql.rs under owner:finance. Census at HEAD over modules/finance/server/src/**/*.ts from committed blobs: 532 files, 28400 lines, split ruler (SELECT plus space) 46, word ruler 48, substring ruler 49, executeCommand 0; at the R8W908 prep base c19344f563c4e86011cd5a0b1363a8e98f09a4c8 the split reading was 58, and the delta is exactly the 12 hits landed by the workspace row. Slice: financeNotificationReadScope in adapters/document-purchases.ts lines 248-310, 11 true split hits at lines 260, 261, 262, 263, 264, 274, 281, 287, 288 and 295 (twice), unchanged at HEAD. Keep the exported shape byte-identical for collaboration consumers (adapters/inbox.ts:26 and :168 surface inbox; adapters/staff-notifications.ts:25, :133 and :137 surface staff; via public/document-purchases.ts:1): {clock, where, args, alternatives}, binds exact (currentArgs 6, enforced args 12, shadow args 6), alternatives union equal to the unsplit predicate. Reuse the six existing finance_rd_document_notification_* kinds in native_finance_read_sql.rs (const lines 11488, 11562, 11613, 11664, 11667, 11670) and the native-finance-read bridge; add native kinds for the seven template shapes (per-kind document wrapper, initial row, known initial, initial allowed, current-assignment scope bind, per-kind exists builder, marker wrapper, row wrapper, valid-initial predicate, allowed-branch probe) with caller-fed slots for alias, kind table, id, company, type column and owner and purchase fragments exactly as today. Cross-owner fragment sources stay caller-fed slots, never frozen literals: purchasedCapabilityPredicate and packageClockSql (commercial public purchased-capability-sql), assignmentReadSql (identity-access), scheduledFeaturePredicate (pms), and owner record sources (commerce, inventory, maintenance, manufacturing, pms, people-payroll) plus same-file ownerPredicate and initial-stock predicates consumed as strings. Oracle first: extend tests/unit/finance/initial-stock-journal-filter.test.ts notification matrix across both surfaces and enforced, shadow and disabled modes with byte equality of clock, where, args and every alternative against the pre-edit TS builder. Stamp arithmetic at HEAD: direct sequence split 46 to 35 (word 48 to 37, substring 49 to 38, true 41 to 30); sequenced after the fragments row lands first, split 17 to 6 with remainder S4/S5 2 true plus 4 prose splits held outside this slice; pin sweep 39 toBe(46) pins in 19 finance suites, re-derived at claim HEAD. Guards at claim: three rulers over modules/finance/server/src/**/*.ts before and after, cargo test -p erpx-finance-server --lib, the initial-stock suite plus pin suites then the full tests/unit/finance set, bun run typecheck, bun run structure:check. Worker edits only stamped paths; no composition, register, ledger or Git writes."
       }
     ],
     "migrationProgress": {
@@ -429008,10 +429079,10 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3512,
+      "totalPackets": 3514,
       "migratedPackets": 3303,
       "statusCounts": {
-        "pending": 48,
+        "pending": 50,
         "in_progress": 16,
         "ready_for_integration": 3,
         "integrating": 0,
@@ -429022,7 +429093,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:36:06.936Z",
+    "updatedAt": "2026-12-14T02:36:59.808Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
