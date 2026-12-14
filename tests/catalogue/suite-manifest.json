@@ -100808,6 +100808,32 @@
       ]
     },
     {
+      "id": "people_payroll.leave-admin-route-gone.unit",
+      "lane": "unit",
+      "owner": "people_payroll",
+      "modules": [
+        "people_payroll"
+      ],
+      "files": [
+        "tests/unit/people_payroll/leave-admin-route-gone.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": false,
+        "reason": "Leave-admin route-gone, native route and gateway assertions."
+      },
+      "apps": [
+        "people"
+      ],
+      "packages": [
+        "@erpx/platform-contracts"
+      ]
+    },
+    {
       "id": "people_payroll.leave-self-service.unit",
       "lane": "unit",
       "owner": "people_payroll",

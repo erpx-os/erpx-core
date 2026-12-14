@@ -943,7 +943,6 @@
         "src/app/api/v1/holdings/[holdingSlug]/attachments/[id]/content/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/attachment-links/[linkId]/content/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/attachment-links/[linkId]/withdraw/route.ts",
-        "src/app/api/v1/holdings/[holdingSlug]/leave/admin/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/leave/summary/route.ts",
         "src/app/api/v1/me/page-layouts/[pageKey]/route.ts",
         "src/app/api/v1/account/preferences/route.ts",

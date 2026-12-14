@@ -3780,7 +3780,6 @@
 @source "../../../../platform/workplace/src/routes/manifest.ts";
 @source "../../../../platform/workplace/src/routes/not-found.tsx";
 @source "../../../../products/people/ui/src/lib/holding-write.ts";
-@source "../../../../products/people/ui/src/routes/api/v1/holdings/[holdingSlug]/leave/admin/route.ts";
 @source "../../../../products/people/ui/src/routes/api/v1/holdings/[holdingSlug]/people/access/[[...path]]/route.ts";
 @source "../../../../products/people/ui/src/routes/api/v1/holdings/[holdingSlug]/people/evaluation/[[...path]]/route.ts";
 @source "../../../../products/people/ui/src/routes/api/v1/holdings/[holdingSlug]/people/explorer-detail/route.ts";
