@@ -3,6 +3,8 @@ pub(crate) mod destruction_sources;
 pub(crate) mod document_extraction;
 pub(crate) mod document_processing;
 pub(crate) mod legal_wave3;
+pub(crate) mod operations;
+pub(crate) mod operations_write;
 #[cfg(feature = "pdf-verifier")]
 pub(crate) mod pdf_validation;
 pub(crate) mod pdf_verification;

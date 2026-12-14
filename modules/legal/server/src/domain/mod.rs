@@ -4,6 +4,8 @@ pub(crate) mod document_extraction;
 pub(crate) mod document_processing;
 pub(crate) mod legal_records;
 pub(crate) mod legal_wave3;
+pub(crate) mod operations;
+pub(crate) mod operations_write;
 pub(crate) mod pdf_validation;
 pub(crate) mod pdf_verification;
 pub(crate) mod processing;

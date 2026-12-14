@@ -117,6 +117,7 @@ pub mod legal_portal_purchases_sources;
 pub mod legal_purchases_sources;
 pub mod legal_read_plan;
 pub mod native_read_http;
+pub mod operations;
 pub mod legal_read_tail_r16;
 pub mod legal_read_tail_r25;
 pub mod legal_read_tail_r29;
