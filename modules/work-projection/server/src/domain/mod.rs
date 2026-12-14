@@ -17,4 +17,6 @@ pub mod work_card_preferences;
 pub mod work_card_selection;
 pub mod work_navigation;
 pub mod work_navigation_wire;
+pub mod work_reports;
+pub mod work_summary;
 pub mod workspace_preference;
