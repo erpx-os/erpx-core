@@ -687,6 +687,10 @@ pub mod inventory_count_http;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod inventory_count_reads;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod inventory_initial_physical_commands;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod inventory_initial_physical_reads;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod inventory_landed_cost_commands;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod inventory_owner_commands_http;

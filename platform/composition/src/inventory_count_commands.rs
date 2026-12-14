@@ -1391,3 +1391,126 @@ impl IdentifierSource for Ids {
         RecordId::new(uuid::Uuid::new_v4().to_string()).expect("generated UUID")
     }
 }
+
+/// On-connection generic count transition helpers for the native
+/// initial-physical command backend (D1 verdict A). The owner unit
+/// (`transition_initial_physical_pg`) runs the marked/Finance guards
+/// and the replay probe first; these helpers execute the same
+/// Authority/TransitionEffects ledger unit the generic router uses,
+/// without re-entering the authorizer or classifying service writers.
+/// The wire body is rebuilt from the owner-validated input, so the
+/// receipt fingerprint is self-consistent within the native path.
+fn initial_transition_request(
+    key: &str,
+    id: &str,
+    action: CountAction,
+    input: &erpx_inventory_server::public::native_initial_physical_commands::CountActionInput,
+) -> Result<WorkflowRequest, Error> {
+    let mut body = serde_json::json!({
+        "expectedVersion": input.expected_version,
+        "attachmentSetIds": input.attachment_set_ids,
+    });
+    if let Some(reason) = &input.reason {
+        body["reason"] = serde_json::json!(reason);
+    }
+    Ok(WorkflowRequest {
+        key: key.to_owned(),
+        operation: format!("inventory.count.{}", action_name(action)),
+        record_id: id.to_owned(),
+        input: CommandJson::from_serializable(&body)?,
+    })
+}
+
+fn initial_wire_input(
+    input: &erpx_inventory_server::public::native_initial_physical_commands::CountActionInput,
+) -> CountTransitionInput {
+    CountTransitionInput {
+        expected_version: input.expected_version,
+        attachment_set_ids: input.attachment_set_ids.clone(),
+        reason: input.reason.clone(),
+    }
+}
+
+pub(crate) async fn initial_count_transition_replayed<C: Clock + Sync>(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    company: CompanyId,
+    clock: &C,
+    key: &str,
+    id: &str,
+    action: CountAction,
+    input: &erpx_inventory_server::public::native_initial_physical_commands::CountActionInput,
+) -> Result<bool, Error> {
+    let request = initial_transition_request(key, id, action, input)?;
+    let wire_input = initial_wire_input(input);
+    let mut authority = Authority {
+        current,
+        request: &request,
+        clock,
+        catalogue: current_package_catalogue()?,
+        purchase: None,
+        transition: true,
+        permission: action_permission(action),
+    };
+    let mut effects = TransitionEffects {
+        current,
+        company: &company,
+        clock,
+        request: &request,
+        id,
+        action,
+        input: &wire_input,
+        record: None,
+        plan: None,
+        effects: None,
+        journal: None,
+        evidence: None,
+    };
+    let mut ids = Ids;
+    let outcome = PgCommandLedger::new(company, connection, &mut authority, clock, &mut ids)
+        .replay(&request, &mut effects)
+        .await?;
+    Ok(outcome.is_some())
+}
+
+pub(crate) async fn execute_initial_count_transition_on_connection<C: Clock + Sync>(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    company: CompanyId,
+    clock: &C,
+    key: &str,
+    id: &str,
+    action: CountAction,
+    input: &erpx_inventory_server::public::native_initial_physical_commands::CountActionInput,
+) -> Result<CommandJson, Error> {
+    let request = initial_transition_request(key, id, action, input)?;
+    let wire_input = initial_wire_input(input);
+    let mut authority = Authority {
+        current,
+        request: &request,
+        clock,
+        catalogue: current_package_catalogue()?,
+        purchase: None,
+        transition: true,
+        permission: action_permission(action),
+    };
+    let mut effects = TransitionEffects {
+        current,
+        company: &company,
+        clock,
+        request: &request,
+        id,
+        action,
+        input: &wire_input,
+        record: None,
+        plan: None,
+        effects: None,
+        journal: None,
+        evidence: None,
+    };
+    let mut ids = Ids;
+    let outcome = PgCommandLedger::new(company, connection, &mut authority, clock, &mut ids)
+        .execute(&request, &mut effects)
+        .await?;
+    Ok(outcome.result)
+}

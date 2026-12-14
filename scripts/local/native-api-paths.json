@@ -692,6 +692,30 @@
       "path": "stock-counts/{id}/{action}"
     },
     {
+      "method": "GET",
+      "path": "stock-counts/initial-physical"
+    },
+    {
+      "method": "POST",
+      "path": "stock-counts/initial-physical"
+    },
+    {
+      "method": "GET",
+      "path": "stock-counts/initial-physical/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "stock-counts/initial-physical/{id}/flow"
+    },
+    {
+      "method": "POST",
+      "path": "stock-counts/initial-physical/{id}/flow"
+    },
+    {
+      "method": "POST",
+      "path": "stock-counts/initial-physical/{id}/{action}"
+    },
+    {
       "method": "POST",
       "path": "landed-costs"
     },

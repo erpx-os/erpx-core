@@ -10,9 +10,9 @@
 //! composition-side behind
 //! [`InventoryInitialPhysicalReadHttpBackend`], exactly like the
 //! retained count-read mount — this router never authorizes by
-//! itself. The seed handler returns the retained proof capture
-//! `{input, seed}`; the lead chains it into the native generic
-//! create/seed command (the 201 receipt) at mount time.
+//! itself. At Stage-B the seed handler returns the chained create
+//! receipt (composition validates it with `require_seed_receipt`)
+//! at the retained create status 201; every other handler stays 200.
 
 use crate::adapters::native_initial_physical_reads::domain::{
     FLOW_PATH, InitialSelection, RECORD_PATH, SeedInput, WORKSPACE_PATH, flow_query_invalid,
@@ -150,6 +150,20 @@ fn error_response(error: BusinessError) -> Response {
 
 fn bounded(body: serde_json::Value) -> Response {
     let mut response = (StatusCode::OK, Json(body)).into_response();
+    for (name, value) in [
+        (header::CACHE_CONTROL, "private, no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+fn bounded_created(body: serde_json::Value) -> Response {
+    let mut response = (StatusCode::CREATED, Json(body)).into_response();
     for (name, value) in [
         (header::CACHE_CONTROL, "private, no-store"),
         (header::REFERRER_POLICY, "no-referrer"),
@@ -411,7 +425,7 @@ async fn seed(
     }
     .await;
     match result {
-        Ok(body) => bounded(body),
+        Ok(body) => bounded_created(body),
         Err(error) => error_response(error),
     }
 }
@@ -626,7 +640,7 @@ mod tests {
             Some(&seed_body()),
         )
         .await;
-        assert_eq!(reply.status, 200, "{}", reply.head);
+        assert_eq!(reply.status, 201, "{}", reply.head);
         assert_eq!(reply.json["data"]["seed"]["kind"], "initial");
         assert_eq!(reply.json["data"]["seed"]["proof"]["countId"], "count-actual-key");
         assert_eq!(reply.json["data"]["input"]["lines"][0]["productId"], "product-1");

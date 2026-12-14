@@ -14989,6 +14989,8 @@ async fn assemble_checked(
             let mut landed_cost_targets = Vec::new();
             let mut landed_cost_detail_targets = Vec::new();
             let mut count_read_targets = Vec::new();
+            let mut initial_read_targets = Vec::new();
+            let mut initial_command_targets = Vec::new();
             let mut reorder_read_targets = Vec::new();
             let mut reorder_targets = Vec::new();
             let mut transit_read_targets = Vec::new();
@@ -15010,6 +15012,9 @@ async fn assemble_checked(
                     )
                     .map_err(|_| "PRIVATE_API_INVENTORY_AVAILABILITY_CONFIGURATION_INVALID")?,
                 );
+                let mut initial_commands: Vec<
+                    (CompanyId, Arc<InventoryCountCommand<SharedClock>>),
+                > = Vec::new();
                 for company in companies {
                     targets.push(InventoryAvailabilityHttpTarget {
                         host: holding.host.clone(),
@@ -15059,22 +15064,24 @@ async fn assemble_checked(
                                 files.clone(),
                             )
                         });
+                    let initial_count_command = Arc::new(InventoryCountCommand {
+                        authorizer: authorizer.clone(),
+                        holding: holding_id.clone(),
+                        company: company.clone(),
+                        catalogue: catalogue.clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        environment: service_initial_count
+                            .as_ref()
+                            .map(|(environment, _)| environment.clone()),
+                        files_features: service_initial_count
+                            .as_ref()
+                            .map(|(_, files)| files.clone()),
+                    });
+                    initial_commands.push((company.clone(), initial_count_command.clone()));
                     count_targets.push(InventoryCountHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
-                        command: Arc::new(InventoryCountCommand {
-                            authorizer: authorizer.clone(),
-                            holding: holding_id.clone(),
-                            company: company.clone(),
-                            catalogue: catalogue.clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            environment: service_initial_count
-                                .as_ref()
-                                .map(|(environment, _)| environment.clone()),
-                            files_features: service_initial_count
-                                .as_ref()
-                                .map(|(_, files)| files.clone()),
-                        }),
+                        command: initial_count_command,
                     });
                     transfer_targets.push(InventoryTransferHttpTarget {
                         host: holding.host.clone(),
@@ -15171,6 +15178,37 @@ async fn assemble_checked(
                         }),
                     },
                 );
+                initial_read_targets.push(
+                    erpx_inventory_server::public::native_initial_physical_reads::InitialPhysicalReadTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        backend: Arc::new(crate::inventory_initial_physical_reads::InventoryInitialPhysicalReadBackend {
+                            policy: config.policy.clone(),
+                            scopes: Arc::new(FieldServiceReadScopeHeaders),
+                            authorizer: authorizer.clone(),
+                            holding: holding_id.clone(),
+                            companies: companies.iter().cloned().collect(),
+                            catalogue: catalogue.clone(),
+                            clock: Arc::new(SharedClock(clock.clone())),
+                            commands: initial_commands,
+                        }),
+                    },
+                );
+                initial_command_targets.push(
+                    erpx_inventory_server::public::native_initial_physical_commands::InitialPhysicalCommandTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        backend: Arc::new(crate::inventory_initial_physical_commands::InventoryInitialPhysicalCommandBackend {
+                            policy: config.policy.clone(),
+                            scopes: Arc::new(FieldServiceReadScopeHeaders),
+                            authorizer: authorizer.clone(),
+                            holding: holding_id.clone(),
+                            companies: companies.iter().cloned().collect(),
+                            catalogue: catalogue.clone(),
+                            clock: Arc::new(SharedClock(clock.clone())),
+                        }),
+                    },
+                );
             }
             router = router.merge(
                 inventory_availability_http_router(
@@ -15218,6 +15256,14 @@ async fn assemble_checked(
                     .map_err(|_| "PRIVATE_API_INVENTORY_COUNT_CONFIGURATION_INVALID")?,
                 );
             }
+            if !initial_command_targets.is_empty() {
+                router = router.merge(
+                    erpx_inventory_server::public::native_initial_physical_commands::router(
+                        initial_command_targets,
+                    )
+                    .map_err(|_| "PRIVATE_API_INVENTORY_COUNT_CONFIGURATION_INVALID")?,
+                );
+            }
             if !transfer_targets.is_empty() {
                 router = router.merge(
                     inventory_transfer_http_router(
@@ -15251,6 +15297,14 @@ async fn assemble_checked(
                 router = router.merge(
                     erpx_inventory_server::public::native_count_reads::router(
                         count_read_targets,
+                    )
+                    .map_err(|_| "PRIVATE_API_INVENTORY_COUNT_READ_CONFIGURATION_INVALID")?,
+                );
+            }
+            if !initial_read_targets.is_empty() {
+                router = router.merge(
+                    erpx_inventory_server::public::native_initial_physical_reads::router(
+                        initial_read_targets,
                     )
                     .map_err(|_| "PRIVATE_API_INVENTORY_COUNT_READ_CONFIGURATION_INVALID")?,
                 );
