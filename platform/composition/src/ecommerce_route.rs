@@ -8,6 +8,7 @@ use crate::commerce::{ComposedCommerceOrders, commerce_actor};
 use crate::ecommerce::{EcommerceConfiguration, ecommerce_actor};
 use crate::ecommerce::context as work_context;
 use erpx_commerce_server::public::commerce_returns::request_return;
+use erpx_commerce_server::public::native_return_lines::{PgCommerceReturnLineRead, read_lines};
 use erpx_commerce_server::public::order::{
     CommerceOrderActor, CommerceOrderSaveRepository, OrderAction, OrderKind,
     PgCommerceOrders, SaveOrderCommand,
@@ -83,6 +84,46 @@ fn unavailable() -> BusinessError {
         "ECOMMERCE_UNAVAILABLE",
         "The Ecommerce workspace is unavailable.",
     )
+}
+
+/// `?` -> `$n` renumbering for owner read-plan statements executed on a
+/// `PgConnection` (byte-copy of `commerce_invoicing.rs:442`).
+fn renumbered(plan_sql: &str) -> String {
+    let mut out = String::with_capacity(plan_sql.len() + 8);
+    let mut index = 0usize;
+    for ch in plan_sql.chars() {
+        if ch == '?' {
+            index += 1;
+            out.push('$');
+            out.push_str(&index.to_string());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Execute one landed owner read plan (single order bind) on this connection
+/// and keep every column as JSON via `to_jsonb(source)`, the
+/// `PgDetailLinkRead` row shape (`native_detail_links/postgres.rs`).
+async fn order_section(
+    connection: &mut PgConnection,
+    statement: &str,
+    order_id: &str,
+) -> Result<Value, Error> {
+    let sql = format!(
+        "SELECT to_jsonb(source) FROM ({}) source",
+        renumbered(statement)
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(order_id)
+        .fetch_all(&mut *connection)
+        .await?;
+    let mut values = Vec::with_capacity(rows.len());
+    for row in &rows {
+        values.push(row.try_get::<Value, _>(0)?);
+    }
+    Ok(Value::Array(values))
 }
 
 fn request_invalid() -> BusinessError {
@@ -1335,11 +1376,45 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteReadService<C> {
                         let checkout_branch: String = row.try_get("branch_id")?;
                         let checkout_department: Option<String> = row.try_get("department_id")?;
                         let scoped = scoped_actor(current, checkout_branch, checkout_department)?;
-                        let order = {
+                        let mut order = {
                             let mut reads = PgCommerceOrders::new(&mut *connection);
                             order_detail(&scoped, &sales_order_id, &mut reads, now).await?
                         }
                         .to_wire();
+                        // TS `getOrder` sections the checkout UI reads
+                        // (`ecommerce-checkout-controls.tsx:18,68-103`):
+                        // fulfillments (Finance plan), fulfillmentLines
+                        // (Commerce return-line reader), lotAllocations
+                        // (Inventory plan). Plans resolved by kind string,
+                        // the `executive_generation_worker` precedent.
+                        let fulfillments_statement =
+                            erpx_finance_server::public::native_finance_read::read_statement(
+                                "finance_rd_commerce_fulfillment_list",
+                            )
+                            .ok_or_else(|| PgTransactionError::Business(unavailable()))?;
+                        order["fulfillments"] =
+                            order_section(connection, fulfillments_statement.sql, &sales_order_id)
+                                .await?;
+                        let fulfillment_lines = read_lines(
+                            &PgCommerceReturnLineRead::new(pool.clone()),
+                            scoped.company_id.as_str(),
+                            &sales_order_id,
+                        )
+                        .await
+                        .map_err(PgTransactionError::Business)?;
+                        order["fulfillmentLines"] = Value::Array(
+                            fulfillment_lines
+                                .into_iter()
+                                .map(|line| line.into_value())
+                                .collect(),
+                        );
+                        let lots_statement =
+                            erpx_inventory_server::public::native_command::read_statement(
+                                "inventory_rd_commerce_return_allocations_returned",
+                            )
+                            .ok_or_else(|| PgTransactionError::Business(unavailable()))?;
+                        order["lotAllocations"] =
+                            order_section(connection, lots_statement.sql, &sales_order_id).await?;
                         let links =
                             read_detail_links(&PgDetailLinkRead::new(pool), &checkout_id).await?;
                         let purchase =
