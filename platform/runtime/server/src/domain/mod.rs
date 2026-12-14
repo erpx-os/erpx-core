@@ -1,4 +1,6 @@
 pub(crate) mod jobs;
+pub(crate) mod executive_events;
+pub(crate) mod executive_ezze;
 pub(crate) mod outbox_families;
 pub(crate) mod migration;
 pub(crate) mod native_command;

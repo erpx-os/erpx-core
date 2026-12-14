@@ -6190,6 +6190,8 @@ async fn assemble_checked(
         let mut executive_generation_targets = Vec::new();
         let mut executive_report_targets = Vec::new();
         let mut executive_report_read_targets = Vec::new();
+        let mut executive_events_targets = Vec::new();
+        let mut executive_ezze_targets = Vec::new();
         let executive_generation_provider = Arc::new(
             erpx_agent_server::public::guided_intake_ports::AiProviderEnv {
                 production: std::env::var("NODE_ENV").as_deref() == Ok("production"),
@@ -9198,6 +9200,27 @@ async fn assemble_checked(
                     authorizer: authorizer.clone(),
                     pool: pools[i + 1].clone(),
                 });
+                executive_events_targets.push(crate::executive_reports::ExecutiveEventsTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    holding: holding.registration.holding_id.clone(),
+                    company: company.clone(),
+                    policy: config.policy.clone(),
+                    scopes: Arc::new(FinanceJournalReadScopeHeaders),
+                    authorizer: authorizer.clone(),
+                    pool: pools[i + 1].clone(),
+                    clock: clock.clone(),
+                });
+                executive_ezze_targets.push(crate::executive_reads::ExecutiveReadsTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    holding: holding.registration.holding_id.clone(),
+                    company: company.clone(),
+                    policy: config.policy.clone(),
+                    scopes: Arc::new(FinanceJournalReadScopeHeaders),
+                    authorizer: authorizer.clone(),
+                    pool: pools[i + 1].clone(),
+                });
                 let customer_360_backend: Arc<
                     crate::customer_360::Customer360Backend<SharedClock>,
                 > = Arc::new(crate::customer_360::Customer360Backend::new(
@@ -11094,6 +11117,22 @@ async fn assemble_checked(
                     .map_err(|_| "PRIVATE_API_EXECUTIVE_READS_CONFIGURATION_INVALID")?,
             );
         }
+        if !executive_ezze_targets.is_empty() {
+            if let Some(origin) = executive_ezze_targets
+                .iter()
+                .find(|target| target.host == "ezze-dev.jesadakorn.com")
+                .map(|target| format!("https://{}", target.host))
+            {
+                let backend =
+                    crate::executive_reads::executive_ezze_backend(executive_ezze_targets)
+                        .map_err(|_| "PRIVATE_API_EXECUTIVE_EZZE_CONFIGURATION_INVALID")?;
+                router = router.merge(
+                    erpx_platform_runtime_server::public::executive_ezze::executive_ezze_router(
+                        backend, origin,
+                    ),
+                );
+            }
+        }
         if !executive_generation_targets.is_empty() {
             router = router.merge(
                 crate::executive_generation::executive_generation_router(
@@ -11114,6 +11153,18 @@ async fn assemble_checked(
                     executive_report_read_targets,
                 )
                 .map_err(|_| "PRIVATE_API_EXECUTIVE_REPORT_READS_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !executive_events_targets.is_empty() {
+            let backend =
+                crate::executive_reports::executive_events_backend(executive_events_targets)
+                    .map_err(|_| "PRIVATE_API_EXECUTIVE_EVENTS_CONFIGURATION_INVALID")?;
+            router = router.merge(
+                erpx_platform_runtime_server::public::executive_events::executive_events_router(
+                    backend,
+                    erpx_platform_runtime_server::public::executive_events::EventsTiming::default(
+                    ),
+                ),
             );
         }
         if !quality_targets.is_empty() {

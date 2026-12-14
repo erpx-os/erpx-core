@@ -257,6 +257,14 @@
     },
     {
       "method": "GET",
+      "path": "executive/{id}/events"
+    },
+    {
+      "method": "POST",
+      "path": "executive/ezze-demo"
+    },
+    {
+      "method": "GET",
       "path": "supplier-promises/{id}"
     },
     {

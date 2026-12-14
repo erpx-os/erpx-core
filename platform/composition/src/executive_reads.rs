@@ -39,6 +39,10 @@ use erpx_platform_runtime_server::public::{
     },
     postgres::{DatabasePool, PgTransactionError, PgWorkFuture},
 };
+use erpx_platform_runtime_server::public::executive_ezze::{
+    ExecutiveEzzeBackend, ExecutiveEzzeFuture, ExecutiveEzzeReads, EzzeActor,
+    EzzeMetrics as DemoEzzeMetrics,
+};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, HoldingId};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -619,6 +623,204 @@ impl ExecutiveReadsHttpBackend for EzzeReadsBackend {
             .await?;
             let data = serde_json::to_value(narrative).map_err(|_| unavailable())?;
             Ok(ExecutiveReadsHttpReply { data, context })
+        })
+    }
+}
+
+// -- Ezze demo wrapper backend for `executive_ezze_router` ---------------------
+// `resolve_actor` authorizes once and caches the verified reads beside
+// the projected `EzzeActor`; the envelope reads receive only the
+// actor, so they re-find their target, pool and context echo through
+// the cache keyed by (user, assignment, revision).
+
+#[derive(Clone)]
+struct EzzeDemoEntry {
+    target: ExecutiveReadsTarget,
+    runtime_actor: ExecutiveWorkContext,
+    context: Value,
+    host: String,
+}
+
+pub struct EzzeDemoBackend {
+    targets: BTreeMap<(String, String), ExecutiveReadsTarget>,
+    narrative: Arc<EzzeNarrativeHttpTransport>,
+    cache: std::sync::Mutex<std::collections::HashMap<(String, String, i64), EzzeDemoEntry>>,
+}
+
+pub fn executive_ezze_backend(
+    targets: Vec<ExecutiveReadsTarget>,
+) -> Result<Arc<dyn ExecutiveEzzeBackend>, BusinessError> {
+    let mut configured = BTreeMap::new();
+    for target in targets {
+        if target.host.is_empty()
+            || target.holding_slug.is_empty()
+            || configured
+                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .is_some()
+        {
+            return Err(unavailable());
+        }
+    }
+    Ok(Arc::new(EzzeDemoBackend {
+        targets: configured,
+        narrative: Arc::new(EzzeNarrativeHttpTransport::new()?),
+        cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+    }))
+}
+
+fn ezze_actor(runtime_actor: &ExecutiveWorkContext, context: &Value) -> EzzeActor {
+    let texts = |key: &str| -> Vec<String> {
+        context
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    EzzeActor {
+        holding_id: runtime_actor.holding_id.clone(),
+        user_id: runtime_actor.user_id.clone(),
+        company_id: runtime_actor.company_id.clone(),
+        branch_id: runtime_actor.branch_id.clone(),
+        department_id: runtime_actor.department_id.clone(),
+        scope_kind: context["assignmentScopeKind"]
+            .as_str()
+            .unwrap_or("holding")
+            .to_owned(),
+        branch_slug: context["branchSlug"].as_str().map(str::to_owned),
+        department_slug: context["departmentSlug"].as_str().map(str::to_owned),
+        assignment_id: context["assignmentId"].as_str().unwrap_or_default().to_owned(),
+        assignment_version: context["assignmentVersion"].as_i64().unwrap_or(0),
+        revision: context["revision"].as_i64().unwrap_or(0),
+        role: runtime_actor.role.clone(),
+        assignment_scope: runtime_actor.assignment_scope.clone(),
+        modules: texts("modules"),
+        permissions: texts("permissions"),
+        iam_present: true,
+    }
+}
+
+fn work_context_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "WORK_CONTEXT_CHANGED",
+        "The Work context changed.",
+    )
+}
+
+fn demo_lower_error(error: BusinessError) -> BusinessError {
+    if error.code == "EZZE_DEMO_ACCESS_REQUIRED"
+        || !matches!(error.kind, FailureKind::Unavailable)
+    {
+        error
+    } else {
+        BusinessError::new(
+            FailureKind::Unavailable,
+            "NATIVE_EXECUTIVE_READS_UNAVAILABLE",
+            error.message,
+        )
+    }
+}
+
+impl EzzeDemoBackend {
+    fn entry(&self, actor: &EzzeActor) -> Result<EzzeDemoEntry, BusinessError> {
+        let key = (
+            actor.user_id.clone(),
+            actor.assignment_id.clone(),
+            actor.revision,
+        );
+        self.cache
+            .lock()
+            .map_err(|_| unavailable())?
+            .get(&key)
+            .cloned()
+            .ok_or_else(work_context_changed)
+    }
+}
+
+impl ExecutiveEzzeReads for EzzeDemoBackend {
+    fn metrics_envelope<'a>(&'a self, actor: &'a EzzeActor) -> ExecutiveEzzeFuture<'a, Value> {
+        Box::pin(async move {
+            let entry = self.entry(actor)?;
+            let metrics = read_ezze_metrics(
+                entry.target.pool.raw(),
+                &entry.runtime_actor,
+                Some(&entry.host),
+            )
+            .await
+            .map_err(demo_lower_error)?;
+            let data = serde_json::to_value(metrics).map_err(|_| unavailable())?;
+            Ok(json!({"data": data, "context": entry.context}))
+        })
+    }
+
+    fn narrative_envelope<'a>(
+        &'a self,
+        actor: &'a EzzeActor,
+        metrics: &'a DemoEzzeMetrics,
+    ) -> ExecutiveEzzeFuture<'a, Value> {
+        Box::pin(async move {
+            let entry = self.entry(actor)?;
+            let metrics = EzzeMetrics {
+                sales_count: metrics.sales_count,
+                sales_minor: metrics.sales_minor,
+                staff_count: metrics.staff_count,
+                receivable_count: metrics.receivable_count,
+                receivable_minor: metrics.receivable_minor,
+                payable_count: metrics.payable_count,
+                payable_minor: metrics.payable_minor,
+                updated_at: metrics.updated_at,
+            };
+            let narrative = generate_ezze_narrative(
+                &entry.runtime_actor,
+                Some(&entry.host),
+                &metrics,
+                &*self.narrative,
+            )
+            .await
+            .map_err(demo_lower_error)?;
+            let data = serde_json::to_value(narrative).map_err(|_| unavailable())?;
+            Ok(json!({"data": data, "context": entry.context}))
+        })
+    }
+}
+
+impl ExecutiveEzzeBackend for EzzeDemoBackend {
+    fn resolve_actor<'a>(
+        &'a self,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> ExecutiveEzzeFuture<'a, EzzeActor> {
+        Box::pin(async move {
+            let host = unique_request_header(headers, "host")?.ok_or_else(missing)?;
+            let target = self
+                .targets
+                .get(&(host.to_owned(), holding_slug.to_owned()))
+                .ok_or_else(missing)?;
+            let (runtime_actor, context) =
+                authorize(target, headers, "executive/ezze-demo").await?;
+            let actor = ezze_actor(&runtime_actor, &context);
+            let entry = EzzeDemoEntry {
+                target: target.clone(),
+                runtime_actor,
+                context,
+                host: host.to_owned(),
+            };
+            let key = (
+                actor.user_id.clone(),
+                actor.assignment_id.clone(),
+                actor.revision,
+            );
+            let _ = self.cache
+                .lock()
+                .map_err(|_| unavailable())?
+                .insert(key, entry);
+            Ok(actor)
         })
     }
 }

@@ -24,6 +24,7 @@ owned-process = ["dep:nix", "dep:rustix", "dep:tempfile", "dep:sysinfo"]
 tempfile = { workspace = true, optional = true }
 erpx-platform-shared-server.workspace = true
 axum.workspace = true
+futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 semver = "=1.0.28"

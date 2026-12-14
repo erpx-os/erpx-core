@@ -26,8 +26,8 @@ use crate::executive_report_commands::{
 };
 use erpx_collaboration_server::public::executive_report_http::{
     ExecutiveActor, ExecutiveReportBackend, ExecutiveReportFuture, ExecutiveReportHttpTarget,
-    ExecutiveReportPorts, IamRoleInfo, IamSnapshot, Filters, metric_key, missing,
-    pg_executive_report_backend, previous_period,
+    ExecutiveReportPorts, Filters, IamRoleInfo, IamSnapshot, PgExecutiveReportBackend, metric_key,
+    missing, pg_executive_report_backend, previous_period,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
@@ -41,6 +41,10 @@ use erpx_identity_access_server::public::{
     selected_command_authority::require_selected_actor_current,
 };
 use erpx_platform_runtime_server::public::executive_connections::active_executive_engagement;
+use erpx_platform_runtime_server::public::executive_events::{
+    DISTRIBUTE_PERMISSION, EventsActor, ExecutiveEventsBackend, ExecutiveEventsBackendFuture,
+    ExecutiveEventsFuture, ExecutiveEventsPort, ReportAccessView,
+};
 use erpx_platform_runtime_server::public::{
     http_support::{
         HeaderMap, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode, header,
@@ -1643,6 +1647,183 @@ pub fn executive_report_read_target(
     }
 }
 
+// -- Executive events backend for `executive_events_router` -------------------
+// One dispatcher backend over every Holding target (the owner router is
+// single-backend, unlike the collaboration read router's target list):
+// `resolve_actor` dispatches on the Host header and stashes the host in
+// the opaque actor value so per-tick facts re-find their target without
+// headers. Facts reuse the read ports above; access reuses the
+// collaboration service on the same pool.
+use sqlx::Row as _;
+
+pub struct ExecutiveEventsTarget {
+    pub host: String,
+    pub holding_slug: String,
+    pub holding: HoldingId,
+    pub company: CompanyId,
+    pub policy: Arc<AccountPolicy>,
+    pub scopes: Arc<dyn BusinessScopeSlugs>,
+    pub authorizer: Arc<HoldingWorkAuthorizer>,
+    pub pool: DatabasePool,
+    pub clock: Arc<dyn Clock + Send + Sync>,
+}
+
+struct ExecutiveEventsEntry {
+    ports: Arc<ExecutiveReportReadPorts>,
+    service: Arc<PgExecutiveReportBackend>,
+    pool: DatabasePool,
+}
+
+pub fn executive_events_backend(
+    targets: Vec<ExecutiveEventsTarget>,
+) -> Result<Arc<dyn ExecutiveEventsBackend>, BusinessError> {
+    let mut configured: BTreeMap<(String, String), ExecutiveEventsEntry> = BTreeMap::new();
+    for target in targets {
+        if target.host.is_empty() || target.holding_slug.is_empty() {
+            return Err(unavailable());
+        }
+        let ports = Arc::new(ExecutiveReportReadPorts::new(
+            target.host.clone(),
+            target.holding_slug.clone(),
+            target.holding,
+            target.company,
+            target.policy,
+            target.scopes,
+            target.authorizer,
+            target.pool.clone(),
+            target.clock,
+        ));
+        let service = Arc::new(pg_executive_report_backend(
+            target.pool.clone(),
+            ports.clone(),
+        ));
+        if configured
+            .insert(
+                (target.host.clone(), target.holding_slug.clone()),
+                ExecutiveEventsEntry {
+                    ports,
+                    service,
+                    pool: target.pool,
+                },
+            )
+            .is_some()
+        {
+            return Err(unavailable());
+        }
+    }
+    Ok(Arc::new(ExecutiveEventsBackendImpl {
+        targets: configured,
+    }))
+}
+
+struct ExecutiveEventsBackendImpl {
+    targets: BTreeMap<(String, String), ExecutiveEventsEntry>,
+}
+
+impl ExecutiveEventsBackendImpl {
+    fn entry_for_actor(
+        &self,
+        actor: &EventsActor,
+    ) -> Result<(&ExecutiveEventsEntry, ExecutiveActor), BusinessError> {
+        let parsed: ExecutiveActor =
+            serde_json::from_value(actor.work.clone()).map_err(|_| unavailable())?;
+        let host = actor
+            .work
+            .get("host")
+            .and_then(Value::as_str)
+            .ok_or_else(unavailable)?;
+        let entry = self
+            .targets
+            .get(&(host.to_owned(), parsed.holding_slug.clone()))
+            .ok_or_else(missing_target)?;
+        Ok((entry, parsed))
+    }
+}
+
+impl ExecutiveEventsPort for ExecutiveEventsBackendImpl {
+    fn report_access<'a>(
+        &'a self,
+        actor: &'a EventsActor,
+        report_id: &'a str,
+    ) -> ExecutiveEventsFuture<'a, ReportAccessView> {
+        Box::pin(async move {
+            let (entry, parsed) = self.entry_for_actor(actor)?;
+            let access = entry.service.report_access(&parsed, report_id).await?;
+            Ok(ReportAccessView {
+                report_version: access.report.version,
+                share_version: access.share.as_ref().map(|share| share.version),
+                distribution_publisher_json: access
+                    .share
+                    .filter(|share| share.mode == "distribution")
+                    .map(|share| share.publisher_json),
+            })
+        })
+    }
+
+    fn require_distributor<'a>(
+        &'a self,
+        actor: &'a EventsActor,
+        publisher_json: &'a str,
+    ) -> ExecutiveEventsFuture<'a, ()> {
+        Box::pin(async move {
+            let (entry, _viewer) = self.entry_for_actor(actor)?;
+            let publisher: ExecutiveActor =
+                serde_json::from_str(publisher_json).map_err(|_| author_required())?;
+            entry
+                .ports
+                .require_author(&publisher, DISTRIBUTE_PERMISSION)
+                .await
+        })
+    }
+
+    fn work_revisions<'a>(
+        &'a self,
+        actor: &'a EventsActor,
+    ) -> ExecutiveEventsFuture<'a, Value> {
+        Box::pin(async move {
+            let (entry, _parsed) = self.entry_for_actor(actor)?;
+            let rows = sqlx::query(
+                "SELECT table_name,revision FROM work_cache_revisions ORDER BY table_name",
+            )
+            .fetch_all(entry.pool.raw())
+            .await
+            .map_err(|_| unavailable())?;
+            let mut revisions = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let table_name: String =
+                    row.try_get("table_name").map_err(|_| unavailable())?;
+                let revision: i64 = row.try_get("revision").map_err(|_| unavailable())?;
+                revisions.push(json!({"table_name": table_name, "revision": revision}));
+            }
+            Ok(Value::Array(revisions))
+        })
+    }
+}
+
+impl ExecutiveEventsBackend for ExecutiveEventsBackendImpl {
+    fn resolve_actor<'a>(
+        &'a self,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> ExecutiveEventsBackendFuture<'a, EventsActor> {
+        Box::pin(async move {
+            let host = unique_request_header(headers, "host")?.ok_or_else(missing_target)?;
+            let entry = self
+                .targets
+                .get(&(host.to_owned(), holding_slug.to_owned()))
+                .ok_or_else(missing_target)?;
+            let resolved = entry
+                .ports
+                .resolve_actor(headers, host, holding_slug)
+                .await?;
+            let mut work = serde_json::to_value(&resolved).map_err(|_| unavailable())?;
+            if let Some(object) = work.as_object_mut() {
+                object.insert("host".to_owned(), json!(host));
+            }
+            Ok(EventsActor { work })
+        })
+    }
+}
 #[cfg(test)]
 mod read_tests {
     use super::*;
@@ -1777,6 +1958,14 @@ mod read_tests {
                 )
                 .route(
                     "/api/v1/holdings/{holding_slug}/executive/{report_id}/revoke",
+                    post(sibling_ok),
+                )
+                .route(
+                    "/api/v1/holdings/{holding_slug}/executive/{report_id}/events",
+                    get(sibling_ok),
+                )
+                .route(
+                    "/api/v1/holdings/{holding_slug}/executive/ezze-demo",
                     post(sibling_ok),
                 )
         }
