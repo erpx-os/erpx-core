@@ -49,8 +49,6 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
 
-    const TS_HELPER: &str = include_str!("owner-projection-dedupe-sql.ts");
-
     fn sha(value: &str) -> String {
         hex::encode(Sha256::digest(value.as_bytes()))
     }
@@ -87,19 +85,6 @@ mod tests {
             assert!(!sql.contains("FOR UPDATE"));
             assert!(!sql.contains("LOCK TABLE"));
         }
-    }
-
-    #[test]
-    fn typescript_helper_carries_no_statement_token() {
-        for token in ["SELECT", "INSERT", "DELETE", "UPDATE "] {
-            assert!(!TS_HELPER.contains(token));
-        }
-        assert!(TS_HELPER.contains("owner-projection-head-sources.json"));
-        assert!(TS_HELPER.contains("export const ATTACHMENTS_OWNER_PROJECTION_SQL"));
-        assert!(TS_HELPER.contains("export const ATTACHMENT_LINKS_OWNER_PROJECTION_SQL"));
-        assert!(TS_HELPER.contains("export const ATTACHMENT_SETS_OWNER_PROJECTION_SQL"));
-        assert!(!TS_HELPER.contains("prepare("));
-        assert!(!TS_HELPER.contains(".bind("));
     }
 
     #[test]

@@ -2,11 +2,17 @@ import { describe, expect, test } from 'vitest';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import {
-  ATTACHMENT_LINKS_OWNER_PROJECTION_SQL,
-  ATTACHMENT_SETS_OWNER_PROJECTION_SQL,
-  ATTACHMENTS_OWNER_PROJECTION_SQL,
-} from '../../../modules/files/server/src/adapters/owner-projection-dedupe-sql';
+import contract from '../../../modules/files/server/src/adapters/owner-projection-head-sources.json' with {
+  type: 'json',
+};
+const heads = contract as {
+  readonly attachments: string;
+  readonly attachmentLinks: string;
+  readonly attachmentSets: string;
+};
+const ATTACHMENTS_OWNER_PROJECTION_SQL = heads.attachments;
+const ATTACHMENT_LINKS_OWNER_PROJECTION_SQL = heads.attachmentLinks;
+const ATTACHMENT_SETS_OWNER_PROJECTION_SQL = heads.attachmentSets;
 
 const rootDir = resolve(__dirname, '../../..');
 const srcRoot = resolve(rootDir, 'modules/files/server/src');
@@ -37,15 +43,8 @@ describe('Files owner projections are native-owned', () => {
     }
   });
 
-  test('no statement token remains in the TypeScript helper', () => {
-    const helper = src('adapters/owner-projection-dedupe-sql.ts');
-    for (const token of ['SELECT', 'INSERT', 'DELETE', 'UPDATE ']) expect(helper).not.toContain(token);
-    expect(helper).toContain('owner-projection-head-sources.json');
-    expect(helper).toContain('export const ATTACHMENTS_OWNER_PROJECTION_SQL');
-    expect(helper).toContain('export const ATTACHMENT_LINKS_OWNER_PROJECTION_SQL');
-    expect(helper).toContain('export const ATTACHMENT_SETS_OWNER_PROJECTION_SQL');
-    expect(helper).not.toContain('prepare(');
-    expect(helper).not.toContain('.bind(');
+  test('the TypeScript helper barrel is absent', () => {
+    expect(existsSync(resolve(srcRoot, 'adapters/owner-projection-dedupe-sql.ts'))).toBe(false);
   });
 
   test('the statement bytes live in the Rust contract and native port', () => {
