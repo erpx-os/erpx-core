@@ -14,8 +14,9 @@ import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-avail
  * inbox surfaces). This wrapper keeps the mode gate, shadow telemetry and
  * fact resolution in TS and delegates only fragment rendering to the
  * learning command-plan owner route, fail-closed on any invalid reply.
- * The route and its config are lead-held (see lane R8W678 report); until
- * the handler lands, enforced reads fail closed with 503 here. */
+ * The route is mounted by the learning HTTP router; its config stays
+ * deployment-provisioned, and enforced reads fail closed with 503 here
+ * while either is missing. */
 const OWNER_CONFIG = 'ERPX_NATIVE_LEARNING_OWNER_READ_CONFIG';
 const RESERVED_PORTS = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
 const CAPS = ['learn.courses', 'learn.assignments', 'learn.results', 'learn.certificates'] as const;

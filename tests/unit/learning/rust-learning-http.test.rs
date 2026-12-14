@@ -1069,3 +1069,34 @@ async fn executive_metric_forwards_current_context_and_keeps_access_gate_distinc
     );
     assert_eq!(seen_len(&seen), before);
 }
+
+#[tokio::test]
+async fn command_plan_renders_source_scope_without_backend() {
+    const HOST: &str = "acme.example.test";
+    const PATH: &str = "/api/v1/holdings/acme/learning/command-plan";
+    const BODY: &str = r#"{"sourceScope":{"surface":"inbox","actor":{"companyId":"company-1","branchId":null,"departmentId":null,"assignmentId":"assignment-1","userId":"user-1","role":"employee","permissions":["records.read"],"modules":["learning"],"historyCourses":true,"historyAssignments":true,"historyResults":false,"historyCertificates":true},"scheduled":"TRUE"}}"#;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let router = learning_http_router(vec![target(HOST, "acme", seen.clone(), false)]).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = tokio::spawn(async move {
+        let _ = serve(listener, router).await;
+    });
+
+    let (status, body, _) = http(addr, post(PATH, HOST, None, BODY)).await;
+    assert_eq!(status, 200);
+    let statements = body["data"]["statements"].as_array().expect("one statement");
+    assert_eq!(statements.len(), 1);
+    let values = statements[0]["values"].as_array().expect("binds");
+    assert_eq!(values.len(), 9);
+    assert_eq!(values[0], serde_json::Value::Null);
+    assert_eq!(values[2], serde_json::Value::Null);
+    assert!(seen.lock().unwrap().is_empty());
+
+    let (status, _, _) = http(addr, post(PATH, "unknown.example.test", None, BODY)).await;
+    assert_eq!(status, 404);
+    let (status, _, _) = http(addr, post(&format!("{PATH}?probe=1"), HOST, None, BODY)).await;
+    assert_eq!(status, 422);
+    let (status, _, _) = http(addr, get(PATH, HOST)).await;
+    assert_eq!(status, 405);
+}

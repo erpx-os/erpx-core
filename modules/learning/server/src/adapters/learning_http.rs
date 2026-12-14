@@ -8,6 +8,7 @@
 use super::native_lane_31::{
     CompletionBreakdown, LearningMetricProjection, LearningMetricSourceSelection, OverdueBreakdown,
 };
+use super::record_scope::{LearningRecordScopeActor, LearningSourceScopeSurface, learning_source_read_scope_for_surface};
 use crate::domain::eligibility_facts::{BenefitConsumptionCommand, EligibilityQuery};
 use crate::domain::learning::{
     AssignmentAction, AssignmentChange, AssignmentRequest, Attendance, CertificateRevocation,
@@ -28,6 +29,7 @@ use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
 
 const BODY_LIMIT: usize = 32 * 1024;
+const PLAN_BODY_LIMIT: usize = 64 * 1024;
 
 /// Mirrors the retained bridge `Number.isSafeInteger` bound for metric ranges.
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
@@ -454,6 +456,92 @@ fn strict_key(headers: &HeaderMap) -> Result<String, BusinessError> {
     Ok(value.to_owned())
 }
 
+// Mirrors Benefits `command_http.rs` plan helpers: bounded actor facts
+// only; no SQL crosses the wire. Learning adds `scope_bool` because the
+// TS wrapper sends the four history flags as required booleans.
+fn scope_text(value: &Value, key: &str) -> Result<Option<String>, BusinessError> {
+    match value.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if text.len() <= 512 => Ok(Some(text.clone())),
+        _ => Err(malformed()),
+    }
+}
+fn scope_required(value: &Value, key: &str) -> Result<String, BusinessError> {
+    scope_text(value, key)?
+        .filter(|text| !text.is_empty() && text.len() <= 256)
+        .ok_or_else(malformed)
+}
+fn scope_strings(value: &Value, key: &str) -> Result<Vec<String>, BusinessError> {
+    let items = value
+        .get(key)
+        .and_then(Value::as_array)
+        .filter(|items| items.len() <= 256)
+        .ok_or_else(malformed)?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let text = item
+            .as_str()
+            .filter(|text| text.len() <= 256)
+            .ok_or_else(malformed)?;
+        out.push(text.to_owned());
+    }
+    Ok(out)
+}
+fn scope_bool(value: &Value, key: &str) -> Result<bool, BusinessError> {
+    match value.get(key) {
+        Some(Value::Bool(flag)) => Ok(*flag),
+        _ => Err(malformed()),
+    }
+}
+fn plan_source_scope(scope: &Value) -> Result<Value, BusinessError> {
+    let surface = scope_required(scope, "surface")?;
+    let scheduled = scope
+        .get("scheduled")
+        .and_then(Value::as_str)
+        .filter(|text| text.len() <= 32768)
+        .ok_or_else(malformed)?
+        .to_owned();
+    let actor = scope
+        .get("actor")
+        .filter(|value| value.is_object())
+        .ok_or_else(malformed)?;
+    let facts = LearningRecordScopeActor {
+        company_id: scope_required(actor, "companyId")?,
+        branch_id: scope_text(actor, "branchId")?,
+        department_id: scope_text(actor, "departmentId")?,
+        assignment_id: scope_required(actor, "assignmentId")?,
+        user_id: scope_required(actor, "userId")?,
+        role: scope_required(actor, "role")?,
+        permissions: scope_strings(actor, "permissions")?,
+        modules: scope_strings(actor, "modules")?,
+        history_courses: scope_bool(actor, "historyCourses")?,
+        history_assignments: scope_bool(actor, "historyAssignments")?,
+        history_results: scope_bool(actor, "historyResults")?,
+        history_certificates: scope_bool(actor, "historyCertificates")?,
+        scheduled,
+    };
+    let surface = match surface.as_str() {
+        "records" => LearningSourceScopeSurface::Records,
+        "staff" => LearningSourceScopeSurface::Staff,
+        "inbox" => LearningSourceScopeSurface::Inbox,
+        _ => return Err(malformed()),
+    };
+    let (sql, binds) = learning_source_read_scope_for_surface(&facts, surface);
+    let values: Vec<Value> = binds
+        .iter()
+        .map(|bind| match bind {
+            Some(text) => serde_json::json!(text),
+            None => Value::Null,
+        })
+        .collect();
+    Ok(serde_json::json!({"statements": [{"sql": sql, "values": values}]}))
+}
+fn plan_read_body(body: &[u8]) -> Result<Value, BusinessError> {
+    let value: Value = serde_json::from_slice(body).map_err(|_| malformed())?;
+    let scope = value.get("sourceScope").ok_or_else(malformed)?;
+    plan_source_scope(scope)
+}
+
 pub fn learning_http_router(targets: Vec<LearningHttpTarget>) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
@@ -487,6 +575,10 @@ pub fn learning_http_router(targets: Vec<LearningHttpTarget>) -> Result<Router, 
         .route(
             "/api/v1/holdings/{holding_slug}/learning/executive-metric",
             post(read_executive_metric),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/learning/command-plan",
+            post(plan_read),
         )
         .route(
             "/api/v1/holdings/{holding_slug}/learning/courses",
@@ -572,6 +664,26 @@ async fn read_executive_metric(
     .await;
     match result {
         Ok(reply) => bounded(reply.value()),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn plan_read(
+    State(state): State<Arc<LearningHttpState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let result = async move {
+        ensure_no_query(&request)?;
+        target(&state, request.headers(), &slug)?;
+        let body = to_bytes(request.into_body(), PLAN_BODY_LIMIT)
+            .await
+            .map_err(|_| malformed())?;
+        plan_read_body(&body)
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(serde_json::json!({"data": data})),
         Err(error) => error_response(error),
     }
 }
@@ -1275,5 +1387,124 @@ mod tests {
             String::from_utf8(bytes.to_vec()).unwrap(),
             r#"{"error":{"code":"LEARNING_REQUEST_INVALID","message":"Review the Learning course, assignment or result."}}"#
         );
+    }
+    fn plan_actor(scheduled: &str) -> LearningRecordScopeActor {
+        LearningRecordScopeActor {
+            company_id: "company-1".to_owned(),
+            branch_id: Some("branch-1".to_owned()),
+            department_id: None,
+            assignment_id: "assignment-1".to_owned(),
+            user_id: "user-1".to_owned(),
+            role: "employee".to_owned(),
+            permissions: vec!["records.read".to_owned()],
+            modules: vec!["learning".to_owned()],
+            history_courses: true,
+            history_assignments: true,
+            history_results: false,
+            history_certificates: true,
+            scheduled: scheduled.to_owned(),
+        }
+    }
+
+    fn plan_scope_body(surface: &str, scheduled: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "sourceScope": {
+                "surface": surface,
+                "scheduled": scheduled,
+                "actor": {
+                    "companyId": "company-1",
+                    "branchId": "branch-1",
+                    "departmentId": null,
+                    "assignmentId": "assignment-1",
+                    "userId": "user-1",
+                    "role": "employee",
+                    "permissions": ["records.read"],
+                    "modules": ["learning"],
+                    "historyCourses": true,
+                    "historyAssignments": true,
+                    "historyResults": false,
+                    "historyCertificates": true,
+                },
+            },
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn plans_source_scope_per_surface_with_ts_bind_order() {
+        for (name, surface) in [
+            ("records", LearningSourceScopeSurface::Records),
+            ("staff", LearningSourceScopeSurface::Staff),
+            ("inbox", LearningSourceScopeSurface::Inbox),
+        ] {
+            let (sql, binds) = learning_source_read_scope_for_surface(&plan_actor("TRUE"), surface);
+            let reply = plan_read_body(&plan_scope_body(name, "TRUE")).expect("source scope plan");
+            let statements = reply["statements"].as_array().expect("one statement");
+            assert_eq!(statements.len(), 1, "{name}");
+            assert_eq!(statements[0]["sql"], sql, "{name}");
+            let expected: Vec<Value> = binds
+                .iter()
+                .map(|bind| match bind {
+                    Some(text) => serde_json::json!(text),
+                    None => Value::Null,
+                })
+                .collect();
+            assert_eq!(statements[0]["values"], serde_json::json!(expected), "{name}");
+            let values = statements[0]["values"].as_array().expect("binds");
+            assert_eq!(values.len(), 9, "{name}");
+            assert!(!values.contains(&serde_json::json!("company-1")), "{name}");
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_source_scope_facts() {
+        assert!(plan_read_body(&plan_scope_body("unknown", "TRUE")).is_err());
+        let mutate = |change: &dyn Fn(&mut Value)| {
+            let mut value: Value = serde_json::from_slice(&plan_scope_body("staff", "TRUE")).unwrap();
+            change(&mut value);
+            plan_read_body(&serde_json::to_vec(&value).unwrap()).is_err()
+        };
+        assert!(mutate(&|value| {
+            value["sourceScope"]["actor"].as_object_mut().unwrap().remove("companyId");
+        }));
+        assert!(mutate(&|value| {
+            value["sourceScope"]["actor"]["permissions"] = serde_json::json!([1]);
+        }));
+        assert!(mutate(&|value| {
+            value["sourceScope"]["actor"]["modules"] = serde_json::json!("learning");
+        }));
+        assert!(mutate(&|value| {
+            value["sourceScope"]["actor"]["historyCourses"] = serde_json::json!("true");
+        }));
+        assert!(mutate(&|value| {
+            value["sourceScope"].as_object_mut().unwrap().remove("scheduled");
+        }));
+        assert!(mutate(&|value| {
+            value["sourceScope"].as_object_mut().unwrap().remove("actor");
+        }));
+        assert!(plan_read_body(&plan_scope_body("staff", &"x".repeat(32769))).is_err());
+        assert!(plan_read_body(&serde_json::to_vec(&serde_json::json!({"kind": "x"})).unwrap()).is_err());
+        assert!(plan_read_body(b"{not-json").is_err());
+    }
+
+    #[test]
+    fn odd_scheduled_renders_false_literal_not_error() {
+        let reply = plan_read_body(&plan_scope_body("inbox", "true")).expect("odd scheduled still plans");
+        let sql = reply["statements"][0]["sql"].as_str().expect("sql");
+        assert!(sql.ends_with("AND FALSE))"), "{sql}");
+        assert!(!sql.contains("true"));
+        let eng = "(SELECT (FALSE OR (EXISTS(SELECT 1))) FROM (SELECT learning_source.company_id::text company_id) engineering_subject)";
+        let reply = plan_read_body(&plan_scope_body("inbox", eng)).expect("eng scheduled plans");
+        assert!(reply["statements"][0]["sql"].as_str().expect("sql").contains(eng));
+        let bogus = "(SELECT (FALSE OR (TRUE); DROP TABLE x) FROM (SELECT learning_source.company_id::text company_id) engineering_subject)";
+        let reply = plan_read_body(&plan_scope_body("inbox", bogus)).expect("bogus scheduled still plans");
+        assert!(reply["statements"][0]["sql"].as_str().expect("sql").ends_with("AND FALSE))"));
+        let inner = "x".repeat(30_000);
+        let eng_long = format!("(SELECT (FALSE OR ({inner})) FROM (SELECT learning_source.company_id::text company_id) engineering_subject)");
+        assert!(eng_long.len() <= 32768);
+        let reply = plan_read_body(&plan_scope_body("inbox", &eng_long)).expect("max scheduled plans");
+        let sql = reply["statements"][0]["sql"].as_str().expect("sql");
+        assert!(sql.contains(&eng_long));
+        assert!(sql.len() <= 64_000);
     }
 }

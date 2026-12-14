@@ -14,9 +14,9 @@
 //! gate. The point-read kind dispatch behind
 //! `requireLearningWorkspaceRecordRead` (`LEARNING_RD_RECORD_READ_*` and
 //! `LEARNING_RD_NATIVE_SOURCE_IDENTITY` in `native_plan_sql`) stays in
-//! TypeScript. HTTP exposure of the staff/inbox entry points is held by
-//! the lead (the learning command-plan handler sits outside fam2); until
-//! it lands, TS callers fail closed on the owner-read transport.
+//! TypeScript. HTTP exposure is the backend-free `command-plan` handler
+//! in `learning_http.rs` (`plan_read`); TS callers still fail closed if
+//! the owner-read transport config is unset or the route is unreachable.
 //!
 //! Input contract for composition wiring:
 //! - Enforced mode only. The caller checks
