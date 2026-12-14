@@ -2,7 +2,8 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import {assetSourcePredicate} from "@erpx/assets-server/public/record-purchases";
 import "server-only";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
-import { nativeMaintenanceReadAll } from './native-maintenance-plan';
+import { executeNativeAll } from "@erpx/platform-runtime-server/public/native-plan";
+import { maintenancePlan } from './finance-record-sources';
 type Row = {
     id: string;
     source_kind: string;
@@ -18,7 +19,7 @@ type Row = {
  * only from `assetSourcePredicate` for the same actor, so their shapes move
  * together: TRUE/FALSE with no binds, or the eight-bind scope predicate whose
  * purchase arm is TRUE under shadow and the clock EXISTS under enforcement.
- * Any other shape plans kind '' and fails closed in the bridge. */
+ * Any other shape plans kind '' and fails closed in the plan transport. */
 const calendarFactsKind = (work: { where: string; args: readonly unknown[] }, plan: { where: string; args: readonly unknown[] }): string => {
     if (work.where === 'TRUE' && plan.where === 'TRUE' && work.args.length === 0 && plan.args.length === 0) return 'maintenance_rd_calendar_facts_true';
     if (work.where === 'FALSE' && plan.where === 'FALSE' && work.args.length === 0 && plan.args.length === 0) return 'maintenance_rd_calendar_facts_false';
@@ -48,6 +49,6 @@ export function calendarMaintenanceMaintenanceFacts(db: SqlDatabase,actor?:WorkC
             value11: number;
         }) => {
             const work=actor?await assetSourcePredicate(db,actor,"s","maintenance_work"):{where:"TRUE",args:[]},plan=actor?await assetSourcePredicate(db,actor,"s","maintenance_plan"):{where:"TRUE",args:[]};
-            return (await nativeMaintenanceReadAll<Row>(calendarFactsKind(work,plan),[facts.value1, facts.value2, facts.value2, facts.value3, facts.value3, facts.value4, facts.value5, facts.value6, facts.value7, facts.value8, facts.value8, facts.value9, facts.value9, facts.value10, facts.value10,...work.args,...plan.args, facts.value11],db,actor)).results;
+            return (await executeNativeAll<Row>(db, await maintenancePlan(calendarFactsKind(work,plan),[facts.value1, facts.value2, facts.value2, facts.value3, facts.value3, facts.value4, facts.value5, facts.value6, facts.value7, facts.value8, facts.value8, facts.value9, facts.value9, facts.value10, facts.value10,...work.args,...plan.args, facts.value11],'read',actor))).results;
         } };
 }

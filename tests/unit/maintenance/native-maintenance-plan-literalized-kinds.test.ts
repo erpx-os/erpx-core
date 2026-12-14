@@ -4,7 +4,7 @@ import { describe, expect, test } from 'vitest';
 
 const srcRoot = resolve(__dirname, '../../../modules/maintenance/server/src');
 const src = (f: string) => readFileSync(resolve(srcRoot, f), 'utf8');
-const bridge = src('adapters/native-maintenance-plan.ts');
+const plan = src('adapters/finance-record-sources.ts');
 const attachment = src('adapters/attachment-read-sources.ts');
 const work = src('adapters/work.ts');
 const pkg = src('adapters/package-obligations.ts');
@@ -59,20 +59,21 @@ const literalized: ReadonlyArray<readonly [string, string, string, string, strin
 
 describe('native Maintenance plan kinds literalized at their sole consumers', () => {
     test('the literalized const exports are gone and consumers pass literals', () => {
+        expect(() => src('adapters/native-maintenance-plan.ts')).toThrow();
         for (const [name, , consumer, quoted] of literalized) {
-            expect(bridge, name).not.toContain(name);
+            expect(plan, name).not.toContain(name);
             expect(consumer, name).not.toContain(name);
             expect(consumer, name).toContain(quoted);
             expect(consumer.match(new RegExp(quoted.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) ?? [], name).toHaveLength(1);
         }
     });
 
-    test('the bridge keeps literal bind-count keys for every literalized kind', () => {
+    test('the plan transport keeps literal bind-count keys for every literalized kind', () => {
         for (const [name, literal, , , bindEntry] of literalized) {
-            expect(bridge, name).toContain(bindEntry);
-            expect(bridge.match(new RegExp(`'${literal}'`, 'g')) ?? [], name).toHaveLength(1);
+            expect(plan, name).toContain(bindEntry);
+            expect(plan.match(new RegExp(`'${literal}'`, 'g')) ?? [], name).toHaveLength(1);
         }
         // 37 exported const kinds before the lane623 cutover.
-        expect(bridge.match(/^export const /gm) ?? []).toHaveLength(0);
+        expect(plan.match(/^export const /gm) ?? []).toHaveLength(0);
     });
 });

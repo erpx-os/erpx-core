@@ -64,7 +64,7 @@ describe('maintenance read-tail r31 alias-row head reuse', () => {
     const calendar = await src('calendar-maintenance-facts.ts');
     expect((JSON.parse(await src('read-head-sources.json')) as { aliasRows: string }).aliasRows).toBe('SELECT {alias}.*{tail}');
     expect(calendar).toContain('maintenance_rd_calendar_facts_true');
-    expect(calendar).toContain('nativeMaintenanceReadAll');
+    expect(calendar).toContain('maintenancePlan');
     expect(calendar.match(/SELECT/g)).toBeNull();
     expect(calendar).not.toContain('  SELECT s.*,');
     expect(calendar).not.toContain('LOCK TABLE');
@@ -81,17 +81,17 @@ describe('maintenance read-tail r31 alias-row head reuse', () => {
     expect(texts[0]).not.toContain('export const factRow=');
     expect(texts[0]).not.toContain('LOCK TABLE');
     expect(texts[1]).not.toContain('settlementRefSource');
-    expect(texts[1]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_settlement_refs",[])');
+    expect(texts[1]).toContain('maintenanceLockEffect(database,"maintenance_lk_settlement_refs",[])');
     // r23: projection-lookup.ts / read-head-sources.ts retired (zero callers);
     // the row-projection and subquery heads live only in the Rust contract.
     await expect(src('projection-lookup.ts')).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(src('read-head-sources.ts')).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(texts[2]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
+    expect(texts[2]).toContain('maintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
     expect(texts[3]).not.toContain('const journalLineSum=');
-    expect(texts[3]).toContain('nativeMaintenancePlan("maintenance_rd_finance_journal_sources", [], route)');
-    expect(texts[3]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_finance_sources",[])');
+    expect(texts[3]).toContain('maintenancePlan("maintenance_rd_finance_journal_sources", [], \'read\', route)');
+    expect(texts[3]).toContain('maintenanceLockEffect(database,"maintenance_lk_finance_sources",[])');
     expect(texts[4]).toContain('maintenance_rd_exec_metric_asset_downtime_open_default');
-    expect(texts[4]).toContain('nativeMaintenancePlan');
+    expect(texts[4]).toContain('maintenancePlan');
     expect(texts[5]).not.toContain('SELECT');
     expect(texts[5]).toContain('maintenance_rd_work_downtime');
     for (const text of texts) {
@@ -151,7 +151,7 @@ describe('maintenance next-read-family zero-residual reconciliation', () => {
 
   it('plans all 20 executive-metric kinds natively with mirrored bind counts', async () => {
     const executive = await src('executive-metric-projections.ts');
-    const plan = await src('native-maintenance-plan.ts');
+    const plan = await src('finance-record-sources.ts');
     const rust = await src('native_read_sql.rs');
     const kinds: Array<[string, number]> = [
       ['maintenance_rd_exec_metric_open_work_orders_open_branch', 5],
@@ -181,7 +181,7 @@ describe('maintenance next-read-family zero-residual reconciliation', () => {
       expect(rust).toContain(kind);
       expect(plan).toContain(`'${kind}': ${binds},`);
     }
-    expect(executive).toContain('nativeMaintenancePlan(kind, values, a)');
+    expect(executive).toContain('maintenancePlan(kind, values, \'read\', a)');
     expect(executive.match(/SELECT/g)).toBeNull();
   });
 });

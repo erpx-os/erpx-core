@@ -351,8 +351,8 @@ describe('Maintenance finance record source fixed SQL',()=>{
  it('plans both journal-line balance witnesses through the native registry',async()=>{
   const {readFile}=await import('node:fs/promises');
   const source=await readFile(new URL(file,import.meta.url),'utf8');
-  expect(source).toContain('nativeMaintenancePlan("maintenance_rd_finance_journal_sources", [], route)');
-  expect(source).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_finance_sources",[])');
+  expect(source).toContain('maintenancePlan("maintenance_rd_finance_journal_sources", [], \'read\', route)');
+  expect(source).toContain('maintenanceLockEffect(database,"maintenance_lk_finance_sources",[])');
   expect(source).not.toContain('const journalLineSum=');
   expect(source).not.toContain('subqueryHead');
   expect(source.match(/SELECT/g)).toBeNull();
@@ -375,10 +375,11 @@ describe('Maintenance package settlement native cutover',()=>{
   const {readFile}=await import('node:fs/promises');
   const source=await readFile(new URL(file,import.meta.url),'utf8');
   expect(source).toContain('maintenance_rd_package_facts');
-  expect(source).toContain('nativeMaintenanceReadAll<{kind:string;id:string;version:number;state:string;pending:boolean}>');
+  expect(source).toContain('executeNativeAll<{kind:string;id:string;version:number;state:string;pending:boolean}>');
+  expect(source).toContain('maintenancePlan("maintenance_rd_package_facts"');
   expect(source).not.toContain('database.prepare(`WITH scope');
   expect(source).not.toContain('LOCK TABLE');
-  expect(source).toContain('nativeMaintenanceLock(database,"maintenance_lk_package_sources"');
+  expect(source).toContain('executeNativeRun(database,await maintenancePlan("maintenance_lk_package_sources",[],\'lock\',{companyId}))');
   expect(source).not.toContain('maintenancePackageSettlementSources');
   expect(source).not.toContain('ownerSourceSql');
   expect(source).not.toContain('aliasRowsSql');
@@ -403,8 +404,8 @@ describe('Maintenance native read and guard plans',()=>{
   for(const kind of ['maintenance_rd_work_items','maintenance_rd_work_assets','maintenance_rd_work_consumptions','maintenance_rd_work_history','maintenance_rd_work_downtime']){
    expect(source).toContain(kind);
   }
-  expect(source).toContain("nativeMaintenanceReadAll<Work>('maintenance_rd_work_items',[a.userId,...args(a)],write,a)");
-  expect(source).toContain("nativeMaintenanceReadAll<MaintenanceDowntimeEvidenceRow>('maintenance_rd_work_downtime',values,write,a)");
+  expect(source).toContain("executeNativeAll<Work>(write,await maintenancePlan('maintenance_rd_work_items',[a.userId,...args(a)],'read',a))");
+  expect(source).toContain("executeNativeAll<MaintenanceDowntimeEvidenceRow>(write,await maintenancePlan('maintenance_rd_work_downtime',values,'read',a))");
   expect(source).toContain('input.query||null');
   expect(source).toContain('input.cursor?.endedAt??null');
   expect(source).toContain('input.cursor?.id??null');
@@ -420,12 +421,13 @@ describe('Maintenance native read and guard plans',()=>{
   const operational=await readFile(new URL(`${dir}attachments-operational-facts.ts`,import.meta.url),'utf8');
   expect(image).not.toMatch(/SELECT|jsonb_build_object|\.prepare\(/);
   expect(image).toContain('maintenance_rd_attachment_image');
-  expect(image).toContain('nativeMaintenanceReadFirst<string>');
+  expect(image).toContain('executeNativeFirst<string>');
+  expect(image).toContain('maintenancePlan(');
   expect(service).not.toMatch(/UPDATE|EXISTS\(SELECT|\.prepare\(/);
   expect(service).toContain('maintenance_gd_attachment_work');
   expect(service).toContain('maintenance_wr_attachment_work_version');
-  expect(service).toContain('nativeMaintenanceGuard(');
-  expect(service).toContain('nativeMaintenanceWrite(');
+  expect(service).toContain('maintenanceGuard(');
+  expect(service).toContain('maintenanceWrite(');
   expect(operational).not.toMatch(/UPDATE|EXISTS\(SELECT|\.prepare\(/);
   expect(operational).toContain('versionGuard:');
   expect(operational).toContain('return null;');
@@ -435,9 +437,9 @@ describe('Maintenance native read and guard plans',()=>{
   const settlement=await readFile(new URL(`${dir}asset-settlement-refs.ts`,import.meta.url),'utf8');
   const finance=await readFile(new URL(`${dir}finance-record-sources.ts`,import.meta.url),'utf8');
   const purchase=await readFile(new URL(`${dir}purchase-sources.ts`,import.meta.url),'utf8');
-  expect(settlement).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_settlement_refs",[])');
-  expect(finance).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_finance_sources",[])');
-  expect(purchase).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
+  expect(settlement).toContain('maintenanceLockEffect(database,"maintenance_lk_settlement_refs",[])');
+  expect(finance).toContain('maintenanceLockEffect(database,"maintenance_lk_finance_sources",[])');
+  expect(purchase).toContain('maintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
   const assetsPurchases=await readFile(new URL('../../../modules/assets/server/src/adapters/purchases.ts',import.meta.url),'utf8');
   const assetsObligations=await readFile(new URL('../../../modules/assets/server/src/adapters/package-obligations.ts',import.meta.url),'utf8');
   const finances=await readFile(new URL('../../../modules/finance/server/src/adapters/document-purchases.ts',import.meta.url),'utf8');
@@ -460,9 +462,9 @@ describe('Maintenance native read and guard plans',()=>{
   const calendar=await readFile(new URL(`${dir}calendar-maintenance-facts.ts`,import.meta.url),'utf8');
   const executive=await readFile(new URL(`${dir}executive-metric-projections.ts`,import.meta.url),'utf8');
   expect(calendar).toContain('maintenance_rd_calendar_facts_true');
-  expect(calendar).toContain('nativeMaintenanceReadAll');
+  expect(calendar).toContain('maintenancePlan');
   expect(executive).toContain('maintenance_rd_exec_metric_open_work_orders_open_default');
-  expect(executive).toContain('nativeMaintenancePlan');
+  expect(executive).toContain('maintenancePlan');
  });
  it('retirement:ts-statements stays strictly below the pre-cutover baseline',async()=>{
   const {readdirSync,readFileSync}=await import('node:fs');
@@ -528,7 +530,7 @@ describe('Maintenance parenthesized subquery head reuse fixed SQL',()=>{
  it('keeps the Finance journal source byte-identical in the native registry',async()=>{
   const {readFileSync}=await import('node:fs');
   const finance=readFileSync(new URL(`${dir}finance-record-sources.ts`,import.meta.url),'utf8');
-  expect(finance).toContain('nativeMaintenancePlan("maintenance_rd_finance_journal_sources", [], route)');
+  expect(finance).toContain('maintenancePlan("maintenance_rd_finance_journal_sources", [], \'read\', route)');
   expect(finance.match(/SELECT/g)).toBeNull();
   // The byte-identical statement (sha256 2cedd9f3...) is pinned in the Rust
   // registry test; TS only plans the closed kind with zero binds.
@@ -544,10 +546,10 @@ describe('Maintenance parenthesized subquery head reuse fixed SQL',()=>{
   const calendar=readFileSync(new URL(`${dir}calendar-maintenance-facts.ts`,import.meta.url),'utf8');
   const finance=readFileSync(new URL(`${dir}finance-record-sources.ts`,import.meta.url),'utf8');
   expect(calendar).toContain('maintenance_rd_calendar_facts_true');
-  expect(calendar).toContain('nativeMaintenanceReadAll');
+  expect(calendar).toContain('maintenancePlan');
   expect(calendar.match(/SELECT/g)).toBeNull();
   expect(calendar).not.toContain('subqueryHead');
-  expect(finance).toContain('nativeMaintenancePlan("maintenance_rd_finance_journal_sources", [], route)');
+  expect(finance).toContain('maintenancePlan("maintenance_rd_finance_journal_sources", [], \'read\', route)');
   expect(finance).not.toContain('subqueryHead');
   expect(finance).not.toContain('journalLineSum');
   expect(finance.match(/SELECT/g)).toBeNull();
@@ -555,7 +557,7 @@ describe('Maintenance parenthesized subquery head reuse fixed SQL',()=>{
    expect(text).not.toMatch(/INSERT\s+INTO|DELETE\s+FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|pg_advisory/i);
   }
   expect(calendar).not.toContain('LOCK TABLE');
-  expect(finance).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_finance_sources",[])');
+  expect(finance).toContain('maintenanceLockEffect(database,"maintenance_lk_finance_sources",[])');
  });
 });
 
@@ -608,9 +610,10 @@ describe('native Maintenance plan transport',()=>{
  it('executes an owner-planned read with the registered SQL and values',async()=>{
   const sql='SELECT * FROM maintenance_work_events WHERE work_order_id=? ORDER BY version';
   planFetch=vi.spyOn(globalThis,'fetch').mockResolvedValue(planOk(sql,['work-1'],'read'));
-  const {nativeMaintenanceReadAll}=await import('../../../modules/maintenance/server/src/adapters/native-maintenance-plan');
+  const {maintenancePlan}=await import('../../../modules/maintenance/server/src/adapters/finance-record-sources');
+  const {executeNativeAll}=await import('@erpx/platform-runtime-server/public/native-plan');
   const {seen,database}=planDb();
-  const result=await nativeMaintenanceReadAll('maintenance_rd_work_history',['work-1'],database as never,{companyId:'company'});
+  const result=await executeNativeAll(database as never, await maintenancePlan('maintenance_rd_work_history',['work-1'],'read',{companyId:'company'}));
   expect(result.results).toEqual([{id:'row'}]);
   expect(seen).toEqual([{sql,values:['work-1'],method:'all'}]);
   const [url,init]=planFetch.mock.calls[0] as [URL,RequestInit];
@@ -626,10 +629,11 @@ describe('native Maintenance plan transport',()=>{
   planFetch=vi.spyOn(globalThis,'fetch')
    .mockResolvedValueOnce(planOk(readSql,['work-1','company'],'read'))
    .mockResolvedValueOnce(planOk(lockSql,[],'lock'));
-  const {nativeMaintenanceLock,nativeMaintenanceReadFirst}=await import('../../../modules/maintenance/server/src/adapters/native-maintenance-plan');
+  const {maintenancePlan}=await import('../../../modules/maintenance/server/src/adapters/finance-record-sources');
+  const {executeNativeFirst,executeNativeRun}=await import('@erpx/platform-runtime-server/public/native-plan');
   const {seen,database}=planDb();
-  await nativeMaintenanceReadFirst('maintenance_rd_attachment_image',['work-1','company'],database as never,{companyId:'company'},'image');
-  await nativeMaintenanceLock(database as never,'maintenance_lk_package_sources',[],{companyId:'company'});
+  await executeNativeFirst(database as never, await maintenancePlan('maintenance_rd_attachment_image',['work-1','company'],'read',{companyId:'company'}),'image');
+  await executeNativeRun(database as never, await maintenancePlan('maintenance_lk_package_sources',[],'lock',{companyId:'company'}));
   expect(seen).toEqual([
    {sql:readSql,values:['work-1','company'],method:'first'},
    {sql:lockSql,values:[],method:'run'},
@@ -643,28 +647,27 @@ describe('native Maintenance plan transport',()=>{
    .mockResolvedValueOnce(planOk(guardSql,['work-1','company',3],'guard'))
    .mockResolvedValueOnce(planOk(writeSql,[1000,'work-1',3],'write'));
   planWorkflow.assertionPlan.mockReturnValue({withContext:()=>({run:vi.fn().mockResolvedValue({results:[],success:true,meta:{changes:1,duration:0}})})});
-  const {nativeMaintenanceGuard,nativeMaintenanceWrite}=await import('../../../modules/maintenance/server/src/adapters/native-maintenance-plan');
+  const {maintenanceGuard,maintenanceWrite}=await import('../../../modules/maintenance/server/src/adapters/finance-record-sources');
   const {seen,database}=planDb();
-  const guard=nativeMaintenanceGuard(database as never,'key','attachment-owner-0','maintenance_gd_attachment_work',['work-1','company',3],{companyId:'company'}) as unknown as {withContext(context:unknown):{run():Promise<unknown>}};
+  const guard=maintenanceGuard(database as never,'key','attachment-owner-0','maintenance_gd_attachment_work',['work-1','company',3],{companyId:'company'}) as unknown as {withContext(context:unknown):{run():Promise<unknown>}};
   await guard.withContext({db:database,companyId:'company'}).run();
   expect(planWorkflow.assertionPlan).toHaveBeenCalledWith(database,'key','attachment-owner-0',{sql:guardSql,values:['work-1','company',3]});
-  const write=nativeMaintenanceWrite(database as never,'maintenance_wr_attachment_work_version',[1000,'work-1',3],{companyId:'company'}) as unknown as {withContext(context:unknown):{run():Promise<unknown>}};
+  const write=maintenanceWrite(database as never,'maintenance_wr_attachment_work_version',[1000,'work-1',3],{companyId:'company'}) as unknown as {withContext(context:unknown):{run():Promise<unknown>}};
   await write.withContext({db:database,companyId:'company'}).run();
   expect(seen).toEqual([{sql:writeSql,values:[1000,'work-1',3],method:'run'}]);
  });
 
  it('fails closed before execution for missing config, wrong binds and substituted values',async()=>{
-  const {nativeMaintenanceReadAll}=await import('../../../modules/maintenance/server/src/adapters/native-maintenance-plan');
-  const {database}=planDb();
-  await expect(nativeMaintenanceReadAll('maintenance_rd_work_history',[],database as never)).rejects.toMatchObject({status:422,code:'MAINTENANCE_PLAN_BINDS_INVALID'});
-  await expect(nativeMaintenanceReadAll('maintenance_rd_work_items',['user'],database as never)).rejects.toMatchObject({status:422});
+  const {maintenancePlan}=await import('../../../modules/maintenance/server/src/adapters/finance-record-sources');
+  await expect(maintenancePlan('maintenance_rd_work_history',[],'read')).rejects.toMatchObject({status:422,code:'MAINTENANCE_PLAN_BINDS_INVALID'});
+  await expect(maintenancePlan('maintenance_rd_work_items',['user'],'read')).rejects.toMatchObject({status:422});
   planFetch=vi.spyOn(globalThis,'fetch').mockResolvedValue(planOk('SELECT 1',['other'],'read'));
-  await expect(nativeMaintenanceReadAll('maintenance_rd_work_history',['work-1'],database as never)).rejects.toMatchObject({status:503,code:'NATIVE_MAINTENANCE_PLAN_UNAVAILABLE'});
+  await expect(maintenancePlan('maintenance_rd_work_history',['work-1'],'read')).rejects.toMatchObject({status:503,code:'NATIVE_MAINTENANCE_PLAN_UNAVAILABLE'});
   planFetch.mockResolvedValue(new Response('{}',{status:422}));
-  await expect(nativeMaintenanceReadAll('maintenance_rd_work_history',['work-1'],database as never)).rejects.toMatchObject({status:422});
+  await expect(maintenancePlan('maintenance_rd_work_history',['work-1'],'read')).rejects.toMatchObject({status:422});
   vi.unstubAllEnvs();
   delete process.env.ERPX_NATIVE_MAINTENANCE_CONFIG;
-  await expect(nativeMaintenanceReadAll('maintenance_rd_work_history',['work-1'],database as never)).rejects.toMatchObject({status:503,code:'NATIVE_MAINTENANCE_PLAN_UNAVAILABLE'});
+  await expect(maintenancePlan('maintenance_rd_work_history',['work-1'],'read')).rejects.toMatchObject({status:503,code:'NATIVE_MAINTENANCE_PLAN_UNAVAILABLE'});
  });
 
  it('executes the three cross-owner lock getters with byte-identical LK SQL (retire.maintenance.lock-getters)',async()=>{

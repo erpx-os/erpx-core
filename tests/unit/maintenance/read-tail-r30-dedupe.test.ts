@@ -57,14 +57,14 @@ describe('maintenance read-tail r30 alias-row head delegation', () => {
     const texts = await Promise.all(names.map(src));
     expect(texts[0]).not.toContain('maintenancePackageSettlementSources');
     expect(texts[1]).not.toContain('settlementRefSource');
-    expect(texts[1]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_settlement_refs",[])');
+    expect(texts[1]).toContain('maintenanceLockEffect(database,"maintenance_lk_settlement_refs",[])');
     expect(texts[2]).toContain('maintenance_rd_calendar_facts_true');
-    expect(texts[2]).toContain('nativeMaintenanceReadAll');
+    expect(texts[2]).toContain('maintenancePlan');
     // r23: projection-lookup.ts / read-head-sources.ts retired (zero callers);
     // heads are rendered only by the Rust read_head port from the JSON contract.
     await expect(src('projection-lookup.ts')).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(src('read-head-sources.ts')).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(texts[3]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
+    expect(texts[3]).toContain('maintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
     expect(texts[4]).not.toContain('SELECT');
     for (const text of texts) {
       expect(text).not.toMatch(/INSERT\s+INTO|DELETE\s+FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|pg_advisory/i);

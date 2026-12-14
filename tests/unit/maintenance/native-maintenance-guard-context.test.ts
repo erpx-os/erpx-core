@@ -59,10 +59,10 @@ vi.mock('@erpx/collaboration-server/adapters/native-collaboration-command', () =
 }));
 
 import {
-  nativeMaintenanceGuard,
-  nativeMaintenanceLockEffect,
-  nativeMaintenanceWrite,
-} from '../../../modules/maintenance/server/src/adapters/native-maintenance-plan';
+  maintenanceGuard,
+  maintenanceLockEffect,
+  maintenanceWrite,
+} from '../../../modules/maintenance/server/src/adapters/finance-record-sources';
 import { nativeCollaborationCommit } from '../../../modules/collaboration/server/src/adapters/native-command-commit';
 import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 
@@ -104,7 +104,7 @@ function fakeDb(label: string) {
 
 const asDb = (db: ReturnType<typeof fakeDb>) => db as unknown as SqlDatabase;
 const guard = (database: ReturnType<typeof fakeDb>, key = 'orig-key') =>
-  nativeMaintenanceGuard(asDb(database), key, 'attachment-owner-0', 'maintenance_gd_attachment_work', VALUES, { companyId: 'company-1' }) as unknown as Guard;
+  maintenanceGuard(asDb(database), key, 'attachment-owner-0', 'maintenance_gd_attachment_work', VALUES, { companyId: 'company-1' }) as unknown as Guard;
 const actor = { companyId: 'company-1' } as unknown as Parameters<typeof nativeCollaborationCommit>[1];
 
 const bodies: Array<{ kind?: string; values?: unknown[] }> = [];
@@ -139,7 +139,7 @@ afterEach(() => {
   else process.env.ERPX_NATIVE_MAINTENANCE_CONFIG = originalConfig;
 });
 
-describe('nativeMaintenanceGuard caller context', () => {
+describe('maintenanceGuard caller context', () => {
   it('forwards withContext({holdingId, companyId, db, key, now}) to the Workflow assertion so it runs on the caller unit', async () => {
     const captured = fakeDb('captured');
     const caller = fakeDb('caller');
@@ -212,7 +212,7 @@ describe('nativeMaintenanceGuard caller context', () => {
   });
 });
 
-describe('nativeMaintenanceGuard through the Collaboration guard flush', () => {
+describe('maintenanceGuard through the Collaboration guard flush', () => {
   it('runs on the flush caller unit (not the creation database) via withContext', async () => {
     const captured = fakeDb('captured');
     const caller = fakeDb('caller');
@@ -238,26 +238,26 @@ describe('nativeMaintenanceGuard through the Collaboration guard flush', () => {
   });
 });
 
-describe('nativeMaintenanceWrite and nativeMaintenanceLockEffect caller context', () => {
+describe('maintenanceWrite and maintenanceLockEffect caller context', () => {
   it('execute on the withContext db (merged, later override wins) and fall back to the creation db', async () => {
     const captured = fakeDb('captured');
     const first = fakeDb('first');
     const second = fakeDb('second');
-    const write = nativeMaintenanceWrite(asDb(captured), 'maintenance_wr_attachment_work_version', WRITE_VALUES, { companyId: 'company-1' }) as unknown as Guard;
+    const write = maintenanceWrite(asDb(captured), 'maintenance_wr_attachment_work_version', WRITE_VALUES, { companyId: 'company-1' }) as unknown as Guard;
     await write.withContext({ holdingId: 'holding-9', companyId: 'company-1', db: asDb(first), now: 1 }).withContext({ db: asDb(second) }).run();
     expect(second.prepared).toEqual([WRITE_SQL]);
     expect(first.prepared).toEqual([]);
     expect(captured.prepared).toEqual([]);
 
-    await nativeMaintenanceWrite(asDb(captured), 'maintenance_wr_attachment_work_version', WRITE_VALUES, { companyId: 'company-1' }).run();
+    await maintenanceWrite(asDb(captured), 'maintenance_wr_attachment_work_version', WRITE_VALUES, { companyId: 'company-1' }).run();
     expect(captured.prepared).toEqual([WRITE_SQL]);
 
-    const lock = nativeMaintenanceLockEffect(asDb(captured), 'maintenance_lk_package_sources', [], { companyId: 'company-1' }) as unknown as Guard;
+    const lock = maintenanceLockEffect(asDb(captured), 'maintenance_lk_package_sources', [], { companyId: 'company-1' }) as unknown as Guard;
     await lock.withContext({ holdingId: 'holding-9', companyId: 'company-1', db: asDb(first) }).withContext({ db: asDb(second) }).run();
     expect(second.prepared).toEqual([WRITE_SQL, LOCK_SQL]);
     expect(first.prepared).toEqual([]);
 
-    await nativeMaintenanceLockEffect(asDb(captured), 'maintenance_lk_package_sources', [], { companyId: 'company-1' }).run();
+    await maintenanceLockEffect(asDb(captured), 'maintenance_lk_package_sources', [], { companyId: 'company-1' }).run();
     expect(captured.prepared).toEqual([WRITE_SQL, LOCK_SQL]);
   });
 });

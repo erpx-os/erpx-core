@@ -30,7 +30,7 @@ describe('maintenance read-tail r29 descriptor-head delegation', () => {
     expect(texts[0].match(/SELECT/g)).toBeNull();
     expect(texts[0]).not.toContain('renderHead(heads.settlementRef');
     expect((JSON.parse(await src('read-head-sources.json')) as { settlementRef: string }).settlementRef).toBe('SELECT {columns} FROM {source}{tail}');
-    expect(texts[0]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_settlement_refs",[])');
+    expect(texts[0]).toContain('maintenanceLockEffect(database,"maintenance_lk_settlement_refs",[])');
     // r23: projection-lookup.ts / read-head-sources.ts retired (zero callers);
     // the canonical heads live only in the Rust-owned JSON contract.
     await expect(src('projection-lookup.ts')).rejects.toMatchObject({ code: 'ENOENT' });
@@ -42,12 +42,12 @@ describe('maintenance read-tail r29 descriptor-head delegation', () => {
     expect(texts[2]).not.toContain('export const scopedSourceCte=');
     expect(texts[2]).not.toContain('LOCK TABLE');
     expect(texts[3]).not.toContain('const journalLineSum=');
-    expect(texts[3]).toContain('nativeMaintenancePlan("maintenance_rd_finance_journal_sources", [], route)');
-    expect(texts[4]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
+    expect(texts[3]).toContain('maintenancePlan("maintenance_rd_finance_journal_sources", [], \'read\', route)');
+    expect(texts[4]).toContain('maintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
     expect(texts[5]).toContain('maintenance_rd_calendar_facts_true');
-    expect(texts[5]).toContain('nativeMaintenanceReadAll');
+    expect(texts[5]).toContain('maintenancePlan');
     expect(texts[6]).toContain('maintenance_rd_exec_metric_asset_downtime_open_default');
-    expect(texts[6]).toContain('nativeMaintenancePlan');
+    expect(texts[6]).toContain('maintenancePlan');
     for (const text of texts) {
       expect(text).not.toMatch(/INSERT\s+INTO|FOR\s+UPDATE|FOR\s+SHARE|pg_advisory/i);
     }

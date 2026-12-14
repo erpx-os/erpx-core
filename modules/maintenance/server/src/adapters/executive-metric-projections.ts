@@ -7,13 +7,13 @@ import type { WorkContext } from "@erpx/identity-access-server/public/authorizat
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 import { specs } from '@erpx/platform-runtime-server/public/executive/metric-projection-contract';
 import type { MetricSnapshot, RawMetricRow } from '@erpx/platform-runtime-server/public/executive/metric-projection-contract';
-import { nativeMaintenancePlan } from './native-maintenance-plan';
+import { maintenancePlan } from './finance-record-sources';
 /** Native executive metric projection. The owner registry resolves each closed
  * (metric, source-mode, collapsed-breakdown) kind to the exact statement the
  * retired TypeScript composition rendered; this module composes no SQL. The
  * breakdown dispatch collapses every Breakdown value except branch/department
  * (and asset for downtime) onto the default label, so an unhandled metric or
- * source shape plans kind '' and fails closed in the bridge. */
+ * source shape plans kind '' and fails closed in the plan transport. */
 export async function readExecutiveMetricProjection(sourceDb: SqlDatabase, a: WorkContext, id: MetricId, f: Filters, breakdown: Breakdown): Promise<MetricSnapshot> {
     const spec = specs[id], scopeArgs = [a.companyId, a.branchId, a.branchId, a.departmentId, a.departmentId];
     const source=await assetMetricSource(sourceDb,a,id);
@@ -56,7 +56,7 @@ export async function readExecutiveMetricProjection(sourceDb: SqlDatabase, a: Wo
                 : '';
         values = [from, to,...source.args, ...scopeArgs, to, from];
     }
-    const planned = await nativeMaintenancePlan(kind, values, a);
+    const planned = await maintenancePlan(kind, values, 'read', a);
     const raw = (await executeNativeAll<RawMetricRow>(sourceDb, planned)).results;
     return { raw, referenceAtOverride, source: async (group, reported) => {await assetMetricSource(sourceDb,a,id);return nativeMetricSources(a, { metric: id, owner: "maintenance", kind: kind, values: [...planned.values], selection: group, raw: raw, description: `${spec.dateBasis} · ${f.from} to ${f.to} · ${f.currency}`, reported: reported });}, watermarks: async () => [] };
 }

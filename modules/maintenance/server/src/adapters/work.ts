@@ -12,21 +12,20 @@ import {hasModuleAccess} from '@erpx/platform-catalogue/module-access';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {availableServiceSpares} from '@erpx/inventory-server/public/inventory-consumption';
 import {nativeMaintenanceOrgNodes} from './native-org-nodes';
-import {
- nativeMaintenanceReadAll,
-} from './native-maintenance-plan';
+import {executeNativeAll} from '@erpx/platform-runtime-server/public/native-plan';
+import {maintenancePlan} from './finance-record-sources';
 const args=(a:WorkContext)=>[a.companyId,a.branchId,a.branchId,a.departmentId,a.departmentId];
 function access(a:WorkContext,write=false){requirePermission(a,write?'records.write':'records.read');if(!hasModuleAccess(a.modules,'maintenance'))throw new ApiError(403,'MODULE_FORBIDDEN','Your current role cannot access maintenance.');}
 function bindRepository(write:SqlDatabase,a:WorkContext,canReadParts=true):MaintenanceRepository {
  return {
-  items:async()=>(await nativeMaintenanceReadAll<Work>('maintenance_rd_work_items',[a.userId,...args(a)],write,a)).results,
-  assets:async()=>(await nativeMaintenanceReadAll<Row>('maintenance_rd_work_assets',args(a),write,a)).results,
+  items:async()=>(await executeNativeAll<Work>(write,await maintenancePlan('maintenance_rd_work_items',[a.userId,...args(a)],'read',a))).results,
+  assets:async()=>(await executeNativeAll<Row>(write,await maintenancePlan('maintenance_rd_work_assets',args(a),'read',a))).results,
   nodes:async()=>nativeMaintenanceOrgNodes(a),
   spares:branchId=>canReadParts?availableServiceSpares(write,a,branchId):Promise.resolve({stock:[],lots:[]}),
-  consumptions:async id=>canReadParts?(await nativeMaintenanceReadAll<Row>('maintenance_rd_work_consumptions',[id],write,a)).results:[],
-  history:async id=>(await nativeMaintenanceReadAll<Row>('maintenance_rd_work_history',[id],write,a)).results,
+  consumptions:async id=>canReadParts?(await executeNativeAll<Row>(write,await maintenancePlan('maintenance_rd_work_consumptions',[id],'read',a))).results:[],
+  history:async id=>(await executeNativeAll<Row>(write,await maintenancePlan('maintenance_rd_work_history',[id],'read',a))).results,
   async downtime(input){const values:unknown[]=[...args(a),input.to,input.from,input.query||null,input.cursor?.endedAt??null,input.cursor?.id??null,input.recordId||null,input.recordId?1:Math.max(1,Math.min(51,input.limit+1))];
- return (await nativeMaintenanceReadAll<MaintenanceDowntimeEvidenceRow>('maintenance_rd_work_downtime',values,write,a)).results;
+ return (await executeNativeAll<MaintenanceDowntimeEvidenceRow>(write,await maintenancePlan('maintenance_rd_work_downtime',values,'read',a))).results;
  }
  };
 }

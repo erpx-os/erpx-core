@@ -24,9 +24,10 @@ describe('maintenance read-tail r28 native facts cutover', () => {
   it('removes the local facts UNION and delegates the read and lock to native kinds', async () => {
     const source = await src('package-obligations.ts');
     expect(source).toContain('maintenance_rd_package_facts');
-    expect(source).toContain('nativeMaintenanceReadAll');
+    expect(source).toContain('executeNativeAll');
+    expect(source).toContain('maintenancePlan');
     expect(source).toContain('maintenance_lk_package_sources');
-    expect(source).toContain('nativeMaintenanceLock');
+    expect(source).toContain('executeNativeRun');
     expect(source).not.toContain('export const factRow=');
     expect(source).not.toContain('export const scopedSourceCte=');
     expect(source).not.toContain('factRow(');
@@ -39,11 +40,11 @@ describe('maintenance read-tail r28 native facts cutover', () => {
     const names = ['asset-settlement-refs.ts', 'work.ts', 'purchase-sources.ts', 'finance-record-sources.ts'];
     const texts = await Promise.all(names.map(src));
     expect(texts[0]).not.toContain('settlementRefSource');
-    expect(texts[0]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_settlement_refs",[])');
+    expect(texts[0]).toContain('maintenanceLockEffect(database,"maintenance_lk_settlement_refs",[])');
     expect(texts[1]).not.toContain('SELECT');
     expect(texts[1]).toContain('maintenance_rd_work_items');
-    expect(texts[2]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
-    expect(texts[3]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_finance_sources",[])');
+    expect(texts[2]).toContain('maintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
+    expect(texts[3]).toContain('maintenanceLockEffect(database,"maintenance_lk_finance_sources",[])');
     // r23: the last TS head renderer (projection-lookup.ts) and its contract
     // loader (read-head-sources.ts) are retired with zero production callers;
     // the Rust read_head port owns the JSON contract templates.
