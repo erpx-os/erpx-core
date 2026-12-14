@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41192,
+    "revision": 41196,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -426566,7 +426566,7 @@
         "owner": "brand",
         "title": "Brand next-read metric port family (0 TS SQL verbs at census HEAD)",
         "kind": "migration",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -426578,7 +426578,14 @@
         "resources": [
           "owner:brand"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T01:51:24.011Z",
+          "heartbeatAt": "2026-12-14T01:51:24.011Z",
+          "expiresAt": "2026-12-14T02:21:24.011Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -427008,24 +427015,109 @@
         "resources": [
           "owner:identity_access"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:24:55.102Z",
-          "heartbeatAt": "2026-12-14T01:44:44.788Z",
-          "expiresAt": "2026-12-14T02:14:44.788Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "status": "migrated",
+        "claim": null,
+        "baseSha": "3541f29f09b5a2d5beb967d2b4e8033a003b5330",
+        "implementedCommit": "8ace70832e517fc96f9592d7713a05f2f5301424",
+        "lastPushedSha": "8ace70832e517fc96f9592d7713a05f2f5301424",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/identity_access",
+            "result": "passed",
+            "sourceSha": "8ace70832e517fc96f9592d7713a05f2f5301424"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "8ace70832e517fc96f9592d7713a05f2f5301424"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/identity-access/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "8ace70832e517fc96f9592d7713a05f2f5301424",
+            "before": 30,
+            "after": 18,
+            "residual": [
+              {
+                "path": "8ace70832e517fc96f9592d7713a05f2f5301424:modules/identity-access/server/src/adapters/collaboration-messaging-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.next-read-family-6",
+                "removalCondition": "Bound follow-up identity family removes at its claim (Train R8-209)."
+              },
+              {
+                "path": "8ace70832e517fc96f9592d7713a05f2f5301424:modules/identity-access/server/src/adapters/collaboration-social-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.next-read-family-6",
+                "removalCondition": "Bound follow-up identity family removes at its claim (Train R8-209)."
+              },
+              {
+                "path": "8ace70832e517fc96f9592d7713a05f2f5301424:modules/identity-access/server/src/adapters/directory-lookup.ts",
+                "writes": 2,
+                "removalTaskId": "retire.identity_access.next-read-family-6",
+                "removalCondition": "Bound follow-up identity family removes at its claim (Train R8-209)."
+              },
+              {
+                "path": "8ace70832e517fc96f9592d7713a05f2f5301424:modules/identity-access/server/src/adapters/iam-probe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.next-read-family-6",
+                "removalCondition": "Bound follow-up identity family removes at its claim (Train R8-209)."
+              },
+              {
+                "path": "8ace70832e517fc96f9592d7713a05f2f5301424:modules/identity-access/server/src/adapters/organization-channel-assignment-projection.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.next-read-family-6",
+                "removalCondition": "Bound follow-up identity family removes at its claim (Train R8-209)."
+              },
+              {
+                "path": "8ace70832e517fc96f9592d7713a05f2f5301424:modules/identity-access/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.next-read-family-6",
+                "removalCondition": "Bound follow-up identity family removes at its claim (Train R8-209)."
+              },
+              {
+                "path": "8ace70832e517fc96f9592d7713a05f2f5301424:modules/identity-access/server/src/adapters/queued-social-source-authority.ts",
+                "writes": 3,
+                "removalTaskId": "retire.identity_access.next-read-family-6",
+                "removalCondition": "Bound follow-up identity family removes at its claim (Train R8-209)."
+              },
+              {
+                "path": "8ace70832e517fc96f9592d7713a05f2f5301424:modules/identity-access/server/src/adapters/read-tail-family-r34.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.next-read-family-6",
+                "removalCondition": "Bound follow-up identity family removes at its claim (Train R8-209)."
+              },
+              {
+                "path": "8ace70832e517fc96f9592d7713a05f2f5301424:modules/identity-access/server/src/adapters/read-tail-family-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.next-read-family-6",
+                "removalCondition": "Bound follow-up identity family removes at its claim (Train R8-209)."
+              },
+              {
+                "path": "8ace70832e517fc96f9592d7713a05f2f5301424:modules/identity-access/server/src/adapters/read-tail-family-r36.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.next-read-family-6",
+                "removalCondition": "Bound follow-up identity family removes at its claim (Train R8-209)."
+              },
+              {
+                "path": "8ace70832e517fc96f9592d7713a05f2f5301424:modules/identity-access/server/src/adapters/record-source-authority.ts",
+                "writes": 4,
+                "removalTaskId": "retire.identity_access.next-read-family-6",
+                "removalCondition": "Bound follow-up identity family removes at its claim (Train R8-209)."
+              },
+              {
+                "path": "8ace70832e517fc96f9592d7713a05f2f5301424:modules/identity-access/server/src/public/native-session-list.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.next-read-family-6",
+                "removalCondition": "Bound follow-up identity family removes at its claim (Train R8-209)."
+              }
+            ]
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
         "scopeRefinementRequired": false,
-        "nextAction": "R8W699 census at c562cc193884a587f15a9ce016313ff3314ae0cd (committed blobs, modules/identity-access/server/src/**/*.ts): 12 split SELECT in 7 files beyond the W642/W608 owner-write defect class (platform-owner-projection-sources x3, people-payroll-final-owner-projections x3, read-tail-family-r37 x2, people-package-obligation-sources/r48/r49/r50 x1 each). Follow the pc_* control-read precedent: move exact statement bytes to Rust-owned control_read_plan.rs kinds with PLAN_SHAS/BINDS entries in native-control-read-plan.ts, keep exported map/const shapes, budget a byte check at claim. Identity public-barrel importers at HEAD are narrow (organization.ts, platform-administration release-predicate.ts for platform-owner; same-basename files in sibling owners are their own copies, verify by import specifier at claim); r37/r48/r49/r50 splice inside identity adapters only. removalCondition: git grep -o -I 'SELECT ' HEAD -- the 7 adapter paths returns no lines (12 before, 0 after) with comment-aware true count 0, statements served by Rust-planned pc_* kinds with unchanged binds and consumer shapes, dedupe pins at tests/unit/identity_access/read-tail-r48/r49/r50-dedupe.test.ts re-derived. Re-derive counts at claim HEAD before stamping; package.json adapter/public exports for platform-owner, people-payroll-final and people-package-obligation stay or prune with the shim decision at refine."
+        "nextAction": "Migrated Train R8-209; sync-splicer cutover held lead"
       },
       {
         "id": "retire.identity_access.next-read-family-6",
@@ -427696,20 +427788,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3505,
-      "migratedPackets": 3281,
+      "migratedPackets": 3282,
       "statusCounts": {
-        "pending": 63,
+        "pending": 62,
         "in_progress": 16,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3281,
+        "migrated": 3282,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:50:49.940Z",
+    "updatedAt": "2026-12-14T01:51:24.023Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
