@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
-import { executeNativeRun } from '@erpx/platform-runtime-server/public/native-plan';
+import { nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import { currentHoldingId } from '@erpx/platform-runtime-server/public/runtime/holding-scope';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
@@ -409,8 +409,8 @@ export async function nativePpLedger(
  * descriptor executes it on the caller's already-open unit. */
 export function nativePpGuard(kind: string, key: string, step: string, values: readonly unknown[]): SqlStatement {
   const bound = [...values];
-  const context: { companyId?: string; now?: number; db?: SqlDatabase } = {};
-  const run = async (): Promise<SqlResult<Record<string, unknown>>> => {
+  const context: { companyId?: string; now?: number; db?: SqlDatabase; key?: string; holdingId?: string } = {};
+  const plan = async (): Promise<{ sql: string; values: unknown[] }> => {
     const config = configuration();
     const companyId = context.companyId || config.holdings[0]?.companyId || '';
     if (!identifier(kind) || !/^[A-Za-z0-9:_.-]{8,180}$/.test(key) || !identifier(step)) return unavailable();
@@ -437,16 +437,24 @@ export function nativePpGuard(kind: string, key: string, step: string, values: r
       }
       return unavailable();
     }
+    return { sql: data.sql, values: data.values };
+  };
+  const planStatement = async (): Promise<SqlStatement> => {
     const database = callerUnit.getStore()?.database ?? context.db;
     if (!database) return unavailable();
-    const statement = await executeNativeRun(database, { sql: data.sql, values: data.values });
+    return nativeStatement(database, await plan());
+  };
+  const run = async (): Promise<SqlResult<Record<string, unknown>>> => {
+    const statement = await planStatement().then(statement => statement.run());
     return { results: [], success: true, meta: { changes: Number(statement.meta?.changes ?? 1), duration: 0 } };
   };
   const statement: SqlStatement & {
     __nativeWrite: true;
-    withContext(next: { companyId?: string; now?: number; db?: SqlDatabase }): SqlStatement;
+    planStatement: typeof planStatement;
+    withContext(next: { companyId?: string; now?: number; db?: SqlDatabase; key?: string; holdingId?: string }): SqlStatement;
   } = {
     __nativeWrite: true,
+    planStatement,
     withContext(next) { Object.assign(context, next); return statement; },
     bind(...extra: unknown[]): SqlStatement { bound.push(...extra); return statement; },
     async first<T = Record<string, unknown>>(): Promise<T | null> { await run(); return null; },

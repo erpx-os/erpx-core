@@ -3514,7 +3514,7 @@ impl crate::collaboration_wf1a7::OwnerWriteExecutor for Wf1a7Executor {
 /// this backend admits a request only when its Company exists as a company
 /// node in that Holding's pool, and delegating to the unchanged
 /// DB-free system planner. Unseeded Companies keep the router's fail-closed
-/// 404 shape. An empty Company id keeps the planner's existing fallback.
+/// 404 shape. An empty or 'system' Company id keeps the planner's existing fallback.
 struct TestSystemNotificationBackend {
     pool: DatabasePool,
 }
@@ -3531,7 +3531,7 @@ impl erpx_collaboration_server::public::notification_statement_http::StatementBa
     {
         Box::pin(async move {
             let company_id = request.input.company_id.clone();
-            if !company_id.is_empty() {
+            if !company_id.is_empty() && company_id != "system" {
                 let exists: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM organization_nodes WHERE id = $1 AND kind = 'company')",
                 )
@@ -15444,6 +15444,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 || path.ends_with("/workflow/wave3-command")
                 || path.ends_with("/customer-authority/wave3-command")
                 || path.ends_with("/collaboration/notification-statement")
+                || path.ends_with("/collaboration/owner-write")
                 || path.ends_with("/technology/position-gpo")
                 || finance_expansion
                 || path.ends_with("/finance/owner-write")

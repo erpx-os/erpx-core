@@ -21,7 +21,7 @@ const PINNED: Record<string, readonly [sha: string, length: number]> = {
   profile_posts_department: ['1de3e806eeff10a602036affca23399340bf9d94e2a23c405e510fadcf7951fc', 7484],
   profile_posts_branch_assignment: ['3f1db8243ddae6913c8c45f345cdcaba8d085bf89c20163817b2082f6ebff9be', 7574],
   profile_posts_branch: ['c90c53040587f3eaea4b0584f839474423c64a35c20d6e4c5de2766674e993de', 7450],
-  messaging_attachment_witness: ['7f255dc6e946c95eb91d4b3ad6ee82ffe36cb52ca624300263026b8d45516e10', 506],
+  messaging_attachment_witness: ['9a7b5f03308284886ca0b47ea682b3d821dfbfdab50304a57af119a219028a3a', 505],
   messaging_purchase_image_team: ['2ef418d0a34a8dacf531494f82746ce338f5d18b2c278d83c8f78dee9b0ad8d3', 698],
   messaging_purchase_image_company: ['c930b1eb94e165cf7dc45ae014b26f1d02275f0b49f2548c9d8868e7121b09d2', 795],
   messaging_purchase_image_room: ['c1daab40eac07204e3f65d955d0e9a47fc814d5e41154358e05d2bdabc64fb45', 787],

@@ -127,7 +127,14 @@ export async function nativeCollaborationCommit<Result>(
       ...guards,
     ], actor, key);
   } catch (error) {
-    throw financialConstraintError(error) ?? error;
+    const constraint = financialConstraintError(error);
+    if (constraint) throw constraint;
+    if (errorCode(error) === '23514') {
+      const conflict = new BusinessRuleError(409, 'CONFLICT', 'The record changed, a reference is unavailable, or this value already exists. Refresh and review again.');
+      conflict.cause = error;
+      throw conflict;
+    }
+    throw error;
   }
 
   const kind = writes.length ? writes[0].kind : 'collab_ledger_noop';

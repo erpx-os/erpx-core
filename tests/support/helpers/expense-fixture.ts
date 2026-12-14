@@ -252,7 +252,8 @@ async function setupNativeExpenseSession(actor: WorkContext): Promise<NativeExpe
     if (eq > 0) jar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
   }
   const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}, callOrigin = origin) => {
-    const result = await nativeExpenseHttp(base, path, { method, host: target.host, origin: callOrigin, cookie: nativeCookieString(jar), headers, body, jar });
+    const withKey = method === "POST" && !Object.keys(headers).some(name => name.toLowerCase() === "idempotency-key") ? { ...headers, "idempotency-key": key() } : headers;
+    const result = await nativeExpenseHttp(base, path, { method, host: target.host, origin: callOrigin, cookie: nativeCookieString(jar), headers: withKey, body, jar });
     if (result.status < 200 || result.status >= 300) throw nativeExpenseError(result.status || 503, String(result.json?.error?.code ?? "NATIVE_EXPENSE_CONFIRM_FAILED"), String(result.json?.error?.message ?? "Native expense confirm request failed."));
     return result.json?.data as Record<string, unknown> | undefined;
   };

@@ -505,6 +505,19 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
       companyId: 'acme-co',
     })),
   });
+  // Projects command-plan reads (native-projects-read.ts): without this
+  // publication the ambient .env.local config points at the live dev PDA,
+  // so leased runs fail closed PROJECTS_NATIVE_READ_UNAVAILABLE.
+  process.env.ERPX_NATIVE_PROJECTS_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    timeoutMs: 10_000,
+    holdings: holdings.map(slot => ({
+      host: HOLDING_HOSTS[slot.id],
+      origin: `https://${HOLDING_HOSTS[slot.id]}`,
+      holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+      holdingId: slot.id,
+    })),
+  });
   // The Position GPO transport (native-position-gpo) reads
   // ERPX_NATIVE_IDENTITY_ACCESS_CONFIG by holdingId. Without this publication
   // the ambient .env.local value wins and the overview GET goes to the
