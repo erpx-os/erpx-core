@@ -1,6 +1,4 @@
 import { z } from "zod";
-import { currentSession } from "@erpx/identity-access-server/public/authorization";
-import { createCustomerPortalSessionApplication } from "@erpx/customer-360-server/public/verified-portal-account";
 import { createAuth, invitationVerificationOutcome } from "@erpx/identity-access-server/public/auth";
 import { configuredProductHandoff, configuredProductOrigin, productHostForHost } from "@erpx/platform-runtime-ui/lib/product-hosts";
 import { requestPublicOrigin } from "@erpx/manage-erpx-server/public/public-origin";
@@ -71,9 +69,13 @@ export async function POST(request: Request) {
         return new Response(response.body,{status:response.status,statusText:response.statusText,headers:outputHeaders});
       }catch(error){await releaseReservation();throw error;}
     }
-    const {session}=await currentSession(),application=createCustomerPortalSessionApplication({error:(status,code,message)=>new ApiError(status,code,message)});
-    application.verify(session.user);
+    /** Thin forward: the native accept owner verifies the Control session
+     * proof and its email-verified re-proof inside its transaction, so no
+     * TS session read or actor policy remains here. A missing session
+     * cookie mirrors the native ingress 401 instead of degrading to a
+     * transport failure in the bounded client. */
     const cookie=request.headers.get("cookie")??"";
+    if(!cookie)throw new ApiError(401,"CUSTOMER_PORTAL_SESSION_REQUIRED","Sign in again to accept this invitation.");
     const client=enrollment();
     const accepted=await native(()=>client.accept(input.token,cookie));
     const portalPath=`/customer-portal/${encodeURIComponent(accepted.holdingSlug)}`;
