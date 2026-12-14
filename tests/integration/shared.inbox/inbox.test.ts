@@ -4,6 +4,7 @@ import {env,applyMigrations} from "../../support/runtime-env";
 import {seedExpenseCompany} from "../../../fixtures/expenses/company";
 import {calendarCommand} from "@erpx/work-projection-server/public/calendar/index";
 import {publishInboxEvent,inboxPage,changeInboxState,sendNotice,markStaffNotificationRead} from "@erpx/collaboration-server/public/inbox";
+import {changeInboxStateNative} from "../../support/helpers/inbox-fixture";
 import {nativeInboxSummarySSR} from "@erpx/collaboration-server/public/native-inbox-page";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
@@ -31,7 +32,7 @@ it("pages past inaccessible deliveries and counts only visible unread items",asy
   expect(summary.unread).toBeGreaterThanOrEqual(1);
   expect(summary.categories.work).toBe(0);
   const visible=page.items.find(item=>item.message==="Meeting changed")!;
-  await changeInboxState(db,f.claimant,visible.id,{read:true});
+  await changeInboxStateNative(f.claimant,visible.id,{read:true});
   expect((await inboxPage(db,f.claimant,{view:"unread"})).items.some(item=>item.id===visible.id)).toBe(false);
 });
 it("sends a named notice without exposing recipient read state to the sender",async()=>{
