@@ -1,6 +1,7 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
+import { nativeConfiguration, type NativeHolding, type NativeSettings } from '@erpx/platform-runtime-server/public/native-http';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 
 /**
@@ -10,38 +11,12 @@ import type { WorkContext } from '@erpx/identity-access-server/public/authorizat
  * statement inside the caller's unit with the receipt/audit/outbox ledger. A
  * missing transport or invalid reply fails closed.
  */
-type Holding = Readonly<{ origin: string; holdingSlug: string; holdingId: string; companyId: string }>;
-type Settings = Readonly<{ privateBaseUrl: string; timeoutMs: number; holdings: readonly Holding[] }>;
 type Reply = Readonly<{ data?: { kind?: unknown; rows?: unknown }; error?: { code?: string; message?: string } }>;
 type NativeCrmResult = Readonly<{ rows: Record<string, unknown>[]; rowCount: number; kind: string }>;
 
 const unavailable = (): never => { throw new ApiError(503, 'CRM_NATIVE_COMMAND_UNAVAILABLE', 'The native crm service is unavailable.'); };
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const identifier = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && new TextEncoder().encode(v).length <= 200;
-const reservedPorts = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
-
-function configuration(): Settings {
-  const raw = process.env.ERPX_NATIVE_CRM_CONFIG;
-  if (!raw) return unavailable();
-  let value: unknown;
-  try { value = JSON.parse(raw); } catch { return unavailable(); }
-  if (!record(value) || typeof value.privateBaseUrl !== 'string' || !Array.isArray(value.holdings)) return unavailable();
-  const timeoutMs = value.timeoutMs;
-  if (typeof timeoutMs !== 'number' || !Number.isSafeInteger(timeoutMs) || timeoutMs < 250 || timeoutMs > 30000) return unavailable();
-  let base: URL;
-  try { base = new URL(value.privateBaseUrl); } catch { return unavailable(); }
-  const port = Number(base.port);
-  if (base.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(base.hostname) || !base.port || reservedPorts.has(port) || (port >= 3200 && port <= 3299) || base.username || base.password || value.privateBaseUrl !== base.origin) return unavailable();
-  const holdings = value.holdings.map((item: unknown) => {
-    if (!record(item) || typeof item.origin !== 'string' || typeof item.holdingSlug !== 'string' || typeof item.holdingId !== 'string' || typeof item.companyId !== 'string') return unavailable();
-    let origin: URL;
-    try { origin = new URL(item.origin); } catch { return unavailable(); }
-    if (origin.protocol !== 'https:' || item.origin !== origin.origin || origin.username || origin.password || !identifier(item.companyId) || !/^[a-z0-9_-]+$/.test(item.holdingSlug)) return unavailable();
-    return { origin: item.origin, holdingSlug: item.holdingSlug, holdingId: item.holdingId, companyId: item.companyId };
-  });
-  if (holdings.length < 1 || holdings.length > 64) return unavailable();
-  return { privateBaseUrl: value.privateBaseUrl, holdings, timeoutMs };
-}
 
 function reply(value: unknown): NativeCrmResult {
   if (!record(value)) return unavailable();
@@ -54,7 +29,7 @@ function keyFor(kind: string, values: readonly unknown[]): string {
   return 'CRM_NATIVE:native:' + createHash('sha256').update(kind).update('\u0000').update(JSON.stringify(values)).digest('hex');
 }
 
-function target(config: Settings, holding: Holding, companyId: string): Record<string, string> {
+function target(config: NativeSettings, holding: NativeHolding, companyId: string): Record<string, string> {
   return {
     host: new URL(holding.origin).host,
     origin: holding.origin,
@@ -88,7 +63,7 @@ async function post(url: URL, headers: Record<string, string>, body: string, tim
 async function CRM_NATIVECommand(
   actor: WorkContext, kind: string, values: unknown[], key = keyFor(kind, values), now = Date.now(),
 ): Promise<NativeCrmResult> {
-  const config = configuration();
+  const config = nativeConfiguration(process.env.ERPX_NATIVE_CRM_CONFIG, unavailable);
   const holding = config.holdings.find(h => h.holdingSlug === actor.holdingSlug && h.holdingId === actor.holdingId);
   if (!holding || !identifier(kind) || !/^[A-Za-z0-9:_.-]{8,180}$/.test(key)) return unavailable();
   const headers = target(config, holding, actor.companyId);

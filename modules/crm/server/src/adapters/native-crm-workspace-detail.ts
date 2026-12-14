@@ -1,7 +1,7 @@
 import 'server-only';
 import { headers } from 'next/headers';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
-import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
+import { nativeConfiguration, nativeRequest, type NativeHolding } from '@erpx/platform-runtime-server/public/native-http';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import type { Row } from '@erpx/commerce-server/public/commerce';
 
@@ -14,9 +14,6 @@ import type { Row } from '@erpx/commerce-server/public/commerce';
  * readers: missing or invalid configuration, an unregistered Holding or
  * a malformed reply fails closed with 503.
  */
-type Holding = Readonly<{ origin: string; holdingSlug: string; holdingId: string; companyId: string }>;
-type Settings = Readonly<{ privateBaseUrl: string; timeoutMs: number; holdings: readonly Holding[] }>;
-
 type CrmPurchaseControls = Readonly<{
   newWork: boolean;
   settleExisting: boolean;
@@ -63,34 +60,6 @@ const unavailable = (): never => {
 };
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const identifier = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && new TextEncoder().encode(v).length <= 200;
-const reservedPorts = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
-
-function configuration(raw: string | undefined): Settings {
-  if (!raw) return unavailable();
-  let value: unknown;
-  try { value = JSON.parse(raw); } catch { return unavailable(); }
-  if (!record(value) || typeof value.privateBaseUrl !== 'string' || !Array.isArray(value.holdings)) return unavailable();
-  if (typeof value.timeoutMs !== 'number' || !Number.isSafeInteger(value.timeoutMs) || value.timeoutMs < 250 || value.timeoutMs > 30_000) return unavailable();
-  let base: URL;
-  try { base = new URL(value.privateBaseUrl); } catch { return unavailable(); }
-  const port = Number(base.port);
-  if (
-    base.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(base.hostname) || !base.port ||
-    reservedPorts.has(port) || (port >= 3200 && port <= 3299) || base.username || base.password ||
-    value.privateBaseUrl !== base.origin
-  ) return unavailable();
-  const holdings = value.holdings.map((item: unknown) => {
-    if (!record(item) || typeof item.origin !== 'string' || typeof item.holdingSlug !== 'string' ||
-        typeof item.holdingId !== 'string' || typeof item.companyId !== 'string') return unavailable();
-    let origin: URL;
-    try { origin = new URL(item.origin); } catch { return unavailable(); }
-    if (origin.protocol !== 'https:' || item.origin !== origin.origin || origin.username || origin.password ||
-        !identifier(item.companyId) || !/^[a-z0-9_-]+$/.test(item.holdingSlug)) return unavailable();
-    return { origin: item.origin, holdingSlug: item.holdingSlug, holdingId: item.holdingId, companyId: item.companyId };
-  });
-  if (holdings.length < 1 || holdings.length > 64) return unavailable();
-  return { privateBaseUrl: base.origin, timeoutMs: value.timeoutMs, holdings };
-}
 
 function rows(value: unknown): value is Row[] {
   return Array.isArray(value) && value.every(record);
@@ -136,10 +105,10 @@ function detailView(value: unknown): CrmDetailView {
 }
 
 async function read(actor: WorkContext, path: string): Promise<Record<string, unknown>> {
-  const matches = (h: Holding) => h.holdingSlug === actor.holdingSlug && h.holdingId === actor.holdingId && h.companyId === actor.companyId;
+  const matches = (h: NativeHolding) => h.holdingSlug === actor.holdingSlug && h.holdingId === actor.holdingId && h.companyId === actor.companyId;
   const rawWorkspace = process.env.ERPX_NATIVE_CRM_WORKSPACE_DETAIL_CONFIG;
-  const workspace = rawWorkspace === undefined ? undefined : configuration(rawWorkspace);
-  const config = workspace?.holdings.some(matches) ? workspace : configuration(process.env.ERPX_NATIVE_CRM_CONFIG);
+  const workspace = rawWorkspace === undefined ? undefined : nativeConfiguration(rawWorkspace, unavailable);
+  const config = workspace?.holdings.some(matches) ? workspace : nativeConfiguration(process.env.ERPX_NATIVE_CRM_CONFIG, unavailable);
   const holding = config.holdings.find(matches);
   if (!holding) return unavailable();
   const url = new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}${path}`, config.privateBaseUrl);

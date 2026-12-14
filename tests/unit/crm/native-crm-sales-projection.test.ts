@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 const transport = vi.hoisted(() => vi.fn());
 vi.mock('next/headers', () => ({ headers: async () => new Headers({ cookie: '__Host-erpx-product=fixture' }) }));
-vi.mock('@erpx/platform-runtime-server/public/native-http', () => ({ nativeRequest: transport }));
+vi.mock('@erpx/platform-runtime-server/public/native-http', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@erpx/platform-runtime-server/public/native-http')>()),
+  nativeRequest: transport,
+}));
 
 import {
   nativeCrmSalesOpenOpportunities,

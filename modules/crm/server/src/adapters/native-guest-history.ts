@@ -1,6 +1,6 @@
 import 'server-only';
 import { ApiError, errorResponse } from '@erpx/platform-runtime-server/public/http';
-import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
+import { nativeConfiguration, nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
 import { requireWorkContext } from '@erpx/identity-access-server/public/authorization';
 import { canonicalDestinationLinks } from '@erpx/work-projection-ui/lib/destination-links';
 
@@ -14,13 +14,9 @@ import { canonicalDestinationLinks } from '@erpx/work-projection-ui/lib/destinat
  * configuration, an unregistered Holding, a malformed query/reply or any owner
  * failure fails closed.
  */
-type Holding = Readonly<{ host: string; origin: string; holdingSlug: string; holdingId: string; companyId: string }>;
-type Settings = Readonly<{ privateBaseUrl: string; timeoutMs: number; holdings: readonly Holding[] }>;
-
 const MAX_COOKIE = 8192;
 const MAX_STAYS = 200;
 const VIEW = 'guest-history';
-const reservedPorts = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && new TextEncoder().encode(v).length <= max;
 const slugValue = (v: unknown): v is string => text(v, 128) && /^[a-z0-9_-]+$/.test(v);
@@ -31,34 +27,6 @@ const unavailable = (): never => {
 const invalid = (): never => {
   throw new ApiError(422, 'CRM_GUEST_HISTORY_REQUEST_INVALID', 'Use one bounded CRM contact guest-history read.');
 };
-
-function configuration(): Settings {
-  const raw = process.env.ERPX_NATIVE_CRM_CONFIG;
-  if (!raw) return unavailable();
-  let value: unknown;
-  try { value = JSON.parse(raw); } catch { return unavailable(); }
-  if (!record(value) || typeof value.privateBaseUrl !== 'string' || !Array.isArray(value.holdings)) return unavailable();
-  if (typeof value.timeoutMs !== 'number' || !Number.isSafeInteger(value.timeoutMs) || value.timeoutMs < 250 || value.timeoutMs > 30_000) return unavailable();
-  let base: URL;
-  try { base = new URL(value.privateBaseUrl); } catch { return unavailable(); }
-  const port = Number(base.port);
-  if (
-    base.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(base.hostname) || !base.port ||
-    reservedPorts.has(port) || (port >= 3200 && port <= 3299) || base.username || base.password ||
-    value.privateBaseUrl !== base.origin
-  ) return unavailable();
-  const holdings = value.holdings.map((item: unknown) => {
-    if (!record(item) || typeof item.origin !== 'string' || typeof item.holdingSlug !== 'string' ||
-        typeof item.holdingId !== 'string' || typeof item.companyId !== 'string') return unavailable();
-    let origin: URL;
-    try { origin = new URL(item.origin); } catch { return unavailable(); }
-    if (origin.protocol !== 'https:' || item.origin !== origin.origin || origin.username || origin.password ||
-        !slugValue(item.holdingSlug) || !text(item.companyId, 200) || !text(item.holdingId, 200)) return unavailable();
-    return { host: origin.host, origin: item.origin, holdingSlug: item.holdingSlug, holdingId: item.holdingId, companyId: item.companyId };
-  });
-  if (holdings.length < 1 || holdings.length > 64) return unavailable();
-  return { privateBaseUrl: base.origin, timeoutMs: value.timeoutMs, holdings };
-}
 
 const stayFields = ['guest_id', 'reservation_id', 'reservation_state', 'stay_id', 'stay_state', 'arrival', 'departure', 'property_id'];
 function stay(value: unknown): boolean {
@@ -81,7 +49,7 @@ export async function nativeGuestHistoryGet(request: Request, context: { params:
     const query = new URL(request.url).searchParams;
     if (query.size !== 2 || query.getAll('view').length !== 1 || query.get('view') !== VIEW ||
         query.getAll('id').length !== 1 || !text(query.get('id'), 200) || /[\u0000-\u001f\u007f]/.test(query.get('id')!)) return invalid();
-    const config = configuration();
+    const config = nativeConfiguration(process.env.ERPX_NATIVE_CRM_CONFIG, unavailable, { strictId: true });
     const host = request.headers.get('host');
     const holding = config.holdings.find(h => h.host === host && h.holdingSlug === slug);
     if (!holding) return unavailable();

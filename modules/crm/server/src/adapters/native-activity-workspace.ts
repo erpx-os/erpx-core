@@ -1,9 +1,8 @@
 import 'server-only';
-import { Agent, request } from 'node:http';
-import { Readable } from 'node:stream';
 import { headers } from 'next/headers';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
+import { nativeConfiguration, nativeRequest, type NativeHoldingOptionalCompany } from '@erpx/platform-runtime-server/public/native-http';
 
 /**
  * Strict owner transport for the native CRM activity workspace/work GET reads.
@@ -83,15 +82,10 @@ type NativeCrmWorkItem = Readonly<{
   actionKind?: 'work' | undefined;
 }>;
 
-type NativeCrmActivityWorkspaceConfiguration = Readonly<{
-  privateBaseUrl: string;
-  timeoutMs: number;
-  holdings: readonly Readonly<{
-    origin: string;
-    holdingSlug: string;
-    holdingId: string;
-    companyId?: string | undefined;
-  }>[];
+type NativeCrmActivitySettings = Readonly<{
+  base: URL;
+  holdings: ReadonlyMap<string, NativeHoldingOptionalCompany>;
+  timeout: number;
 }>;
 
 type NativeCrmActivityWorkspaceTransport = (
@@ -131,7 +125,6 @@ const sameSet = (left: readonly string[], right: unknown) =>
   right.every((item) => typeof item === 'string') &&
   new Set(left).size === new Set(right).size &&
   left.every((item) => (right as string[]).includes(item));
-const reservedPorts = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
 
 const ACTIVITY_KEYS = [
   'id', 'company_id', 'lead_id', 'activity_type', 'subject', 'details', 'owner_id',
@@ -332,57 +325,9 @@ function context(value: unknown, actor: WorkContext): void {
     return failure('NATIVE_CRM_ACTIVITY_CONTEXT_CHANGED');
 }
 
-function configuration(raw: NativeCrmActivityWorkspaceConfiguration) {
-  let base: URL;
-  try {
-    base = new URL(raw.privateBaseUrl);
-  } catch {
-    return failure('NATIVE_CRM_ACTIVITY_CONFIGURATION_INVALID');
-  }
-  const port = Number(base.port);
-  if (
-    base.protocol !== 'http:' ||
-    !['127.0.0.1', '[::1]'].includes(base.hostname) ||
-    !base.port ||
-    reservedPorts.has(port) ||
-    (port >= 3200 && port <= 3299) ||
-    base.username ||
-    base.password ||
-    raw.privateBaseUrl !== base.origin ||
-    !integer(raw.timeoutMs, 250) ||
-    raw.timeoutMs > 30000 ||
-    raw.holdings.length < 1 ||
-    raw.holdings.length > 64
-  )
-    return failure('NATIVE_CRM_ACTIVITY_CONFIGURATION_INVALID');
-  const holdings = new Map<string, NativeCrmActivityWorkspaceConfiguration['holdings'][number]>();
-  for (const holding of raw.holdings) {
-    let origin: URL;
-    try {
-      origin = new URL(holding.origin);
-    } catch {
-      return failure('NATIVE_CRM_ACTIVITY_CONFIGURATION_INVALID');
-    }
-    if (
-      origin.protocol !== 'https:' ||
-      holding.origin !== origin.origin ||
-      origin.username ||
-      origin.password ||
-      !identifier(holding.holdingId) ||
-      (holding.companyId !== undefined && !identifier(holding.companyId)) ||
-      !text(holding.holdingSlug, 128) ||
-      !/^[a-z0-9_-]+$/.test(holding.holdingSlug) ||
-      holdings.has(origin.host)
-    )
-      return failure('NATIVE_CRM_ACTIVITY_CONFIGURATION_INVALID');
-    holdings.set(origin.host, holding);
-  }
-  return { base, holdings, timeout: raw.timeoutMs };
-}
-
 function call(
   transport: NativeCrmActivityWorkspaceTransport,
-  settings: ReturnType<typeof configuration>,
+  settings: NativeCrmActivitySettings,
   incoming: Pick<Headers, 'get'>,
   actor: WorkContext,
   path: string,
@@ -499,85 +444,24 @@ async function boundedJson(response: Response): Promise<unknown> {
   }
 }
 
-/** Fresh bounded socket; bypasses patched fetch/HMR and ambient proxies. */
-function directHttp(
-  method: 'GET' | 'POST',
-  url: URL,
-  headers: Headers,
-  body: string | undefined,
-  signal: AbortSignal,
-): Promise<Response> {
-  return new Promise((resolve, reject) => {
-    const agent = new Agent({
-      keepAlive: false,
-      maxSockets: 1,
-      maxTotalSockets: 1,
-      proxyEnv: {} as import('node:http').ProxyEnv,
-    });
-    const outgoing = request(
-      url,
-      { method, agent, headers: { ...Object.fromEntries(headers) }, signal, maxHeaderSize: 8192 },
-      (incoming) => {
-        incoming.once('close', () => agent.destroy());
-        try {
-          const status = incoming.statusCode ?? 502;
-          const values = new Headers();
-          for (let index = 0; index < incoming.rawHeaders.length; index += 2)
-            values.append(incoming.rawHeaders[index]!, incoming.rawHeaders[index + 1]!);
-          resolve(
-            new Response(Readable.toWeb(incoming) as unknown as ReadableStream<Uint8Array>, {
-              status: status >= 200 && status <= 599 ? status : 502,
-              headers: values,
-            }),
-          );
-        } catch (error) {
-          incoming.destroy();
-          agent.destroy();
-          reject(error);
-        }
-      },
-    );
-    outgoing.once('error', (error) => {
-      agent.destroy();
-      reject(error);
-    });
-    outgoing.end(body);
-  });
-}
-
-function nativeCrmActivityWorkspaceConfiguration(
-  raw: string,
-): NativeCrmActivityWorkspaceConfiguration {
-  let value: unknown;
-  try {
-    value = JSON.parse(raw);
-  } catch {
-    return failure('NATIVE_CRM_ACTIVITY_CONFIGURATION_INVALID');
-  }
-  if (
-    !record(value) ||
-    !text(value.privateBaseUrl) ||
-    !integer(value.timeoutMs) ||
-    !Array.isArray(value.holdings) ||
-    !value.holdings.every(
-      (holding: unknown) =>
-        record(holding) &&
-        text(holding.origin) &&
-        text(holding.holdingSlug) &&
-        text(holding.holdingId) &&
-        (holding.companyId === undefined || text(holding.companyId)),
-    )
-  )
-    return failure('NATIVE_CRM_ACTIVITY_CONFIGURATION_INVALID');
-  return value as unknown as NativeCrmActivityWorkspaceConfiguration;
-}
-
 function createNativeCrmActivityWorkspaceClient(
-  raw: NativeCrmActivityWorkspaceConfiguration,
-  transport: NativeCrmActivityWorkspaceTransport = (url, headers, signal) =>
-    directHttp('GET', url, headers, undefined, signal),
+  raw: string,
+  transport?: NativeCrmActivityWorkspaceTransport,
 ) {
-  const settings = configuration(raw);
+  const parsed = nativeConfiguration(
+    raw,
+    () => failure('NATIVE_CRM_ACTIVITY_CONFIGURATION_INVALID'),
+    { companyRequired: false, strictId: true, uniqueHost: true },
+  );
+  const settings: NativeCrmActivitySettings = {
+    base: parsed.base,
+    holdings: new Map(parsed.holdings.map((holding) => [holding.host, holding])),
+    timeout: parsed.timeoutMs,
+  };
+  const send: NativeCrmActivityWorkspaceTransport =
+    transport ??
+    ((url, headers, signal) =>
+      nativeRequest(url, { method: 'GET', headers: Object.fromEntries(headers.entries()), signal }, settings.timeout));
   const read = async (
     incoming: Pick<Headers, 'get'>,
     actor: WorkContext,
@@ -589,7 +473,7 @@ function createNativeCrmActivityWorkspaceClient(
     if (!identifier(actor.userId) || !identifier(actor.holdingSlug)) {
       throw new ApiError(409, 'WORK_CONTEXT_CHANGED', 'Your work role changed. Reload and review before retrying.');
     }
-    const response = await call(transport, settings, incoming, actor, path, query, signal).catch(
+    const response = await call(send, settings, incoming, actor, path, query, signal).catch(
       (error: unknown) => {
         if (error instanceof NativeCrmActivityWorkspaceError) throw error;
         return failure('NATIVE_CRM_ACTIVITY_UNAVAILABLE');
@@ -663,9 +547,7 @@ export async function nativeCrmActivityWorkspace(
       'The native CRM activity workspace is unavailable.',
     );
   try {
-    return await createNativeCrmActivityWorkspaceClient(
-      nativeCrmActivityWorkspaceConfiguration(raw),
-    ).workspace(await headers(), actor, leadId);
+    return await createNativeCrmActivityWorkspaceClient(raw).workspace(await headers(), actor, leadId);
   } catch (error) {
     const failure = failurePolicy(error);
     if (failure) throw new ApiError(failure.status, failure.code, failure.message);
@@ -684,9 +566,7 @@ export async function nativeCrmActivityWork(
       'The native CRM activity workspace is unavailable.',
     );
   try {
-    return await createNativeCrmActivityWorkspaceClient(
-      nativeCrmActivityWorkspaceConfiguration(raw),
-    ).work(await headers(), actor);
+    return await createNativeCrmActivityWorkspaceClient(raw).work(await headers(), actor);
   } catch (error) {
     const failure = failurePolicy(error);
     if (failure) throw new ApiError(failure.status, failure.code, failure.message);

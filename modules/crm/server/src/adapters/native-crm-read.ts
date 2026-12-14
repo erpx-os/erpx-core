@@ -2,6 +2,7 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { executeNativeBatch, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
+import { nativeConfiguration } from '@erpx/platform-runtime-server/public/native-http';
 import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
@@ -16,48 +17,15 @@ import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtim
  * carry no receipt/audit/outbox ledger. Missing configuration or any configured
  * failure fails closed with no TypeScript fallback.
  */
-type Holding = Readonly<{ origin: string; holdingSlug: string; holdingId: string; companyId: string }>;
-type Settings = Readonly<{ privateBaseUrl: string; timeoutMs: number; holdings: readonly Holding[] }>;
-
 const unavailable = (): never => {
   throw new ApiError(503, 'CRM_NATIVE_READ_UNAVAILABLE', 'The native CRM read service is unavailable.');
 };
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
-const identifier = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && new TextEncoder().encode(v).length <= 200;
-const reservedPorts = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
-
-function configuration(): Settings {
-  const raw = process.env.ERPX_NATIVE_CRM_CONFIG;
-  if (!raw) return unavailable();
-  let value: unknown;
-  try { value = JSON.parse(raw); } catch { return unavailable(); }
-  if (!record(value) || typeof value.privateBaseUrl !== 'string' || !Array.isArray(value.holdings)) return unavailable();
-  if (typeof value.timeoutMs !== 'number' || !Number.isSafeInteger(value.timeoutMs) || value.timeoutMs < 250 || value.timeoutMs > 30_000) return unavailable();
-  let base: URL;
-  try { base = new URL(value.privateBaseUrl); } catch { return unavailable(); }
-  const port = Number(base.port);
-  if (
-    base.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(base.hostname) || !base.port ||
-    reservedPorts.has(port) || (port >= 3200 && port <= 3299) || base.username || base.password ||
-    value.privateBaseUrl !== base.origin
-  ) return unavailable();
-  const holdings = value.holdings.map((item: unknown) => {
-    if (!record(item) || typeof item.origin !== 'string' || typeof item.holdingSlug !== 'string' ||
-        typeof item.holdingId !== 'string' || typeof item.companyId !== 'string') return unavailable();
-    let origin: URL;
-    try { origin = new URL(item.origin); } catch { return unavailable(); }
-    if (origin.protocol !== 'https:' || item.origin !== origin.origin || origin.username || origin.password ||
-        !identifier(item.companyId) || !/^[a-z0-9_-]+$/.test(item.holdingSlug)) return unavailable();
-    return { origin: item.origin, holdingSlug: item.holdingSlug, holdingId: item.holdingId, companyId: item.companyId };
-  });
-  if (holdings.length < 1 || holdings.length > 64) return unavailable();
-  return { privateBaseUrl: base.origin, timeoutMs: value.timeoutMs, holdings };
-}
 
 /** Plan an owner statement (read, guard condition or lock) in Rust. Only the
  * kind and routing-scoped values cross the wire; no caller SQL is accepted. */
 async function plan(kind: string, values: readonly unknown[], route: 'command-plan' | 'lock-plan' = 'command-plan'): Promise<Readonly<{ sql: string; values: readonly unknown[] }>> {
-  const config = configuration();
+  const config = nativeConfiguration(process.env.ERPX_NATIVE_CRM_CONFIG, unavailable);
   const holding = config.holdings[0]!;
   const key = (route === 'lock-plan' ? 'crm-lock-' : 'crm-read-') + createHash('sha256').update(kind).update('\u0000').update(JSON.stringify(values)).digest('hex').slice(0, 32);
   const url = new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/crm/${route}`, config.privateBaseUrl);
