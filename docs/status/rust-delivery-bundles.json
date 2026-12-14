@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41120,
+    "revision": 41124,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -424782,11 +424782,18 @@
       {
         "goalId": "G4",
         "owner": "maintenance",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T01:29:40.402Z",
+          "heartbeatAt": "2026-12-14T01:29:40.402Z",
+          "expiresAt": "2026-12-14T01:59:40.402Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -426321,11 +426328,18 @@
       {
         "goalId": "G4",
         "owner": "files",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T01:29:38.962Z",
+          "heartbeatAt": "2026-12-14T01:29:38.962Z",
+          "expiresAt": "2026-12-14T01:59:38.962Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -426346,7 +426360,7 @@
         ],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.files.next-read-family-8",
         "title": "files caller-supplied prepare channel for PMS booking publication ids",
         "kind": "migration",
@@ -427219,8 +427233,8 @@
       "totalPackets": 3505,
       "migratedPackets": 3269,
       "statusCounts": {
-        "pending": 77,
-        "in_progress": 13,
+        "pending": 75,
+        "in_progress": 15,
         "ready_for_integration": 3,
         "integrating": 0,
         "migrated": 3269,
@@ -427230,7 +427244,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:29:19.646Z",
+    "updatedAt": "2026-12-14T01:29:40.411Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
