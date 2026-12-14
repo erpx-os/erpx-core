@@ -81,6 +81,23 @@ impl AccountRepository for ProbeRepository {
     fn sign_out(&self, _: DeviceProof, _: RequestAudience, _: i64) -> AccountFuture<'_, ()> {
         Box::pin(async { Ok(()) })
     }
+    fn list_sessions(
+        &self,
+        _: DeviceProof,
+        _: RequestAudience,
+        _: i64,
+    ) -> AccountFuture<'_, Vec<ListedSession>> {
+        Box::pin(async { panic!("list-sessions was not expected") })
+    }
+    fn update_user(
+        &self,
+        _: DeviceProof,
+        _: RequestAudience,
+        _: UserProfileUpdate,
+        _: i64,
+    ) -> AccountFuture<'_, AccountUser> {
+        Box::pin(async { panic!("update-user was not expected") })
+    }
 }
 pub fn probe() -> (
     Arc<AccountAuthentication>,
@@ -229,18 +246,14 @@ fn session_digest_interconverts_native_and_oracle_product_wires() {
     let source = SystemAuthenticationSecrets;
     let native_wire = OpaqueSecret::new("0123456789abcdef".repeat(4)).unwrap();
     assert_eq!(
-        source
-            .digest(SecretPurpose::Session, &native_wire)
-            .as_str(),
+        source.digest(SecretPurpose::Session, &native_wire).as_str(),
         "77b6759adc214ee2a3f9deabdd98e65abf4033910263ea89767fa03ef7f4c905"
     );
     let oracle_wire_text = format!("{}Ab3", "Ab3_-".repeat(8));
     assert_eq!(oracle_wire_text.len(), 43);
     let oracle_wire = OpaqueSecret::presented_session(oracle_wire_text.clone()).unwrap();
     assert_eq!(
-        source
-            .digest(SecretPurpose::Session, &oracle_wire)
-            .as_str(),
+        source.digest(SecretPurpose::Session, &oracle_wire).as_str(),
         "C2nI53ndwuRmYtfEG2rEuf2qm2bXxqyeEp_DUV7HKas"
     );
     // Other purposes keep the labelled hex form even for a product-shaped
@@ -257,8 +270,17 @@ fn session_digest_interconverts_native_and_oracle_product_wires() {
         source.digest(SecretPurpose::Session, &tampered),
         source.digest(SecretPurpose::Session, &oracle_wire)
     );
-    for malformed in ["", "short", &"a".repeat(44), &"a".repeat(63), &"A".repeat(64)] {
-        assert!(OpaqueSecret::presented_session(malformed.to_owned()).is_err(), "{malformed:?}");
+    for malformed in [
+        "",
+        "short",
+        &"a".repeat(44),
+        &"a".repeat(63),
+        &"A".repeat(64),
+    ] {
+        assert!(
+            OpaqueSecret::presented_session(malformed.to_owned()).is_err(),
+            "{malformed:?}"
+        );
     }
     assert!(OpaqueSecret::presented_session(format!("{}+", "a".repeat(42))).is_err());
 }
