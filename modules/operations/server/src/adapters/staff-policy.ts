@@ -1,4 +1,3 @@
-import { finalRootOwnerProjectionSources as identity_accessProjectionSources } from "@erpx/identity-access-server/public/final-root-owner-projection-sources";
 import { finalRootOwnerProjectionSources as organizationProjectionSources } from "@erpx/organization-server/public/final-root-owner-projection-sources";
 import { finalRootOwnerProjectionSources as people_payrollProjectionSources } from "@erpx/people-payroll-server/public/final-root-owner-projection-sources";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
@@ -14,7 +13,6 @@ import { StaffPolicyIdentityAccessFacts } from '@erpx/identity-access-server/pub
 import { StaffPolicyOrganizationFacts } from '@erpx/organization-server/public/operations-staff-policy-facts';
 import { nativeSystemNotificationStatement } from '@erpx/collaboration-server/public/native/native-system-notification';
 import {operationsOwnerVersionExists} from './identity-policy-version-guard';
-import {operationsProjectSourceExists} from './project-source-exists';
 import {operationsJoinSourceExists} from './join-source-exists';
 import {nativeOperationsReadAll} from './native-operations-read';
 export type { StaffActor } from '@erpx/operations-server/domain/staff-policy';
@@ -22,16 +20,6 @@ export type { RecordScope } from '@erpx/operations-server/domain/staff-policy';
 export type { StaffPerson } from '@erpx/operations-server/domain/staff-policy';
 export type { RouteStep } from '@erpx/operations-server/domain/staff-policy';
 export type { ApprovalRoute } from '@erpx/operations-server/domain/staff-policy';
-const staffSelect = (datePredicate: string) => `SELECT p.id person_id,p.user_id,p.legal_name,e.id engagement_id,e.version engagement_version,
-  e.company_id,e.branch_id,e.department_id,e.worker_type,e.start_date,e.end_date,e.manager_person_id,e.level_id,l.name level_name,l.rank level_rank,l.level_number,e.position_id,pos.is_ceo,pos.roster_required,e.self_service_top_level
-  FROM (${people_payrollProjectionSources.hr_people}) p JOIN (${people_payrollProjectionSources.hr_engagements}) e ON e.person_id=p.id AND e.company_id=p.company_id
-  LEFT JOIN (${organizationProjectionSources.staff_levels}) l ON l.id=e.level_id AND l.company_id=e.company_id
-  LEFT JOIN (${organizationProjectionSources.organization_positions}) pos ON pos.id=e.position_id AND pos.company_id=e.company_id AND pos.active=1
-  WHERE p.company_id=? AND p.status='active' AND p.merged_into_id IS NULL AND p.user_id IS NOT NULL
-  AND e.status='active' ${datePredicate}
-  AND ${operationsProjectSourceExists(identity_accessProjectionSources.assignments,'a',`a.user_id=p.user_id AND a.company_id=p.company_id
-    AND a.revoked_at IS NULL AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(a.user_id,a.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND a.valid_from<=? AND a.valid_until>?`)}`;
-export const activeStaffSelect = staffSelect("AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))");
 /** Route-snapshot checks staged downstream through the workflow public
  *  routeCheckAssertion helper, whose Rust planner admits only its closed
  *  ROUTE_CHECK_CONDITIONS byte-for-byte and fails closed on any other

@@ -902,7 +902,7 @@ describe('Operations read-tail r41 retirement',()=>{
     walk(root);
     // r42 deduped the social task-origin EXISTS family and r43 deduped the
     // command-receipt version guard; the r41 BEFORE=110 baseline is unchanged.
-    expect(space).toBe(4);
+    expect(space).toBe(2);
     expect(space).toBeLessThan(110);
   });
 });
@@ -941,7 +941,7 @@ describe('Operations read-tail r42 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(4);
+    expect(space).toBe(2);
     expect(space).toBeLessThan(110);
   });
 });
@@ -976,7 +976,7 @@ describe('Operations read-tail r43 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(4);
+    expect(space).toBe(2);
     expect(space).toBeLessThan(109);
   });
 });
@@ -1018,7 +1018,7 @@ describe('Operations read-tail r44 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(4);
+    expect(space).toBe(2);
     expect(space).toBeLessThan(108);
   });
 });
@@ -1066,7 +1066,7 @@ describe('Operations read-tail r45 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(4);
+    expect(space).toBe(2);
     expect(space).toBeLessThan(107);
   });
 });
@@ -1108,7 +1108,7 @@ describe('Operations read-tail r46 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(4);
+    expect(space).toBe(2);
     expect(space).toBeLessThan(106);
   });
 });

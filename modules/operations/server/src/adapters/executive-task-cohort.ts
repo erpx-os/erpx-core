@@ -4,22 +4,11 @@ import "server-only";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import {participantSql} from '@erpx/workflow-server/public/approval-participant-projection';
 import {socialPostScope} from '@erpx/collaboration-server/public/social-source-policy';
-import {nativeOperationsFragment,OPERATIONS_FRAGMENT_EXECUTIVE_DELEGATION_WINDOW,OPERATIONS_FRAGMENT_TASK_COMPLETION_APPROVER,OPERATIONS_FRAGMENT_TASK_START_APPROVER} from './native-operations-plan';
+import {nativeOperationsFragment,OPERATIONS_FRAGMENT_EXECUTIVE_COHORT_OVERDUE_ALERT_T,OPERATIONS_FRAGMENT_EXECUTIVE_DELEGATION_WINDOW,OPERATIONS_FRAGMENT_TASK_COMPLETION_APPROVER,OPERATIONS_FRAGMENT_TASK_START_APPROVER} from './native-operations-plan';
 import {operationsSocialTaskOriginExists} from './social-task-origin-exists';
 import {operationsProjectSourceExists} from './project-source-exists';
 import {operationsJoinSourceExists} from './join-source-exists';
-import {OPERATIONS_PROJECTION_FROM_SOURCE} from './read-tail-r58-sources';
-
-/** Canonical overdue-alert notification probe shared by the cohort visibility
- * and executive evidence readers. Projection/alias/separator text is
- * parameterized so each caller renders byte-identical SQL; binds unchanged. */
-const operationsOverdueAlertSql = (
-  projection: string,
-  alias: string,
-  whereSep = ' ',
-  andSep = ' ',
-) =>
-  `${OPERATIONS_PROJECTION_FROM_SOURCE(projection, collaborationProjectionSources.staff_notifications)} n${whereSep}WHERE n.company_id=${alias}.company_id AND n.user_id=? AND n.record_type='staff_task_alert'${andSep}AND n.record_id=${alias}.id AND n.record_version=${alias}.version${andSep}AND n.id LIKE 'staff-task-alert-overdue-%'`;
+import { ApiError } from "@erpx/platform-runtime-server/public/http";
 
 export const operationsMetrics = [
   "open-operations-exceptions",
@@ -90,8 +79,10 @@ export function operationsTaskCohort(
 
   const overdue = `${alias}.state NOT IN ('completed','cancelled') AND ${alias}.due_at<?`;
   if (metric === "operations-escalations") {
+    if (alias !== 't')
+      throw new ApiError(503, "OPERATIONS_NATIVE_PLAN_UNAVAILABLE", "The native Operations plan is unavailable.");
     return {
-      sql: `${overdue} AND EXISTS(${operationsOverdueAlertSql('1', alias, '\n        ', '\n          ')})`,
+      sql: `${overdue} AND EXISTS(${nativeOperationsFragment(OPERATIONS_FRAGMENT_EXECUTIVE_COHORT_OVERDUE_ALERT_T)})`,
       values: [referenceAt, actor.userId],
     };
   }

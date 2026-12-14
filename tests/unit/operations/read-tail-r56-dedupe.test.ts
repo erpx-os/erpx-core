@@ -81,7 +81,7 @@ describe('operations read-tail r56 bare select head is kind-fetch owned', () => 
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(4);
+    expect(total).toBe(2);
     expect(total).toBeLessThan(89);
   });
 });

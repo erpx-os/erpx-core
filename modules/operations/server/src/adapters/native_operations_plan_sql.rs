@@ -79,11 +79,11 @@ mod tests {
 
     #[test]
     fn contract_is_closed_bounded_and_lock_or_fixed_write_only() {
-        assert_eq!(fnv(OPERATIONS_CALLER_UNIT_PLANS_JSON), 0xd2f020923bb95b13);
+        assert_eq!(fnv(OPERATIONS_CALLER_UNIT_PLANS_JSON), 0x15dd5c9ce0cb38aa);
         let plans = plans();
         assert_eq!(plans.lock.len(), 10);
         assert_eq!(plans.write.len(), 1);
-        assert_eq!(plans.fragment.len(), 43);
+        assert_eq!(plans.fragment.len(), 44);
         for (kind, sql) in &plans.lock {
             assert!(kind.starts_with("operations_lock_"), "{kind}");
             assert!(sql.starts_with("LOCK TABLE "), "{kind}:{sql}");
@@ -157,6 +157,11 @@ mod tests {
             Some("SELECT sd.delegate_user_id FROM staff_task_delegations sd WHERE sd.task_id=t.id AND sd.company_id=t.company_id\n      AND sd.status='active' AND sd.starts_at<=? AND sd.expires_at>?\n      ORDER BY sd.created_at DESC,sd.id DESC LIMIT 1")
         );
         assert_eq!(fragment_plan_bind_count("operations_fragment_executive_delegation_window"), Some(2));
+        assert_eq!(
+            fragment_plan("operations_fragment_executive_cohort_overdue_alert_t"),
+            Some("SELECT 1 FROM (SELECT \"id\",\"company_id\",\"user_id\",\"record_type\",\"record_id\",\"record_version\",\"message\",\"created_at\",\"read_at\" FROM staff_notifications) n\n        WHERE n.company_id=t.company_id AND n.user_id=? AND n.record_type='staff_task_alert'\n          AND n.record_id=t.id AND n.record_version=t.version\n          AND n.id LIKE 'staff-task-alert-overdue-%'")
+        );
+        assert_eq!(fragment_plan_bind_count("operations_fragment_executive_cohort_overdue_alert_t"), Some(1));
         // Workforce actor-scope family (retired workforce-actor-scope-source
         // literals, byte-exact).
         assert_eq!(

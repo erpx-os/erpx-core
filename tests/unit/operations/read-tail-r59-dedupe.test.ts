@@ -71,22 +71,21 @@ describe('operations read-tail r59 alias-qualified select-all head retirement', 
     expect(routines).not.toContain('templateSelect');
   });
 
-  it('retires prior r53/r56 helpers and leaves viewer clock, native reads, locks and r55/r58 untouched', async () => {
-    const [scope, native, locks, r55, r58] = await Promise.all([
+  it('retires prior r53/r56/r58 helpers and leaves viewer clock, native reads, locks and r55 untouched', async () => {
+    const [scope, native, locks, r55] = await Promise.all([
       src('workforce-actor-scope-source.ts'), src('native-operations-read.ts'),
       src('project-source-locks.ts'),
       src('read-tail-r55-sources.ts'),
-      src('read-tail-r58-sources.ts'),
     ]);
     // TS splicer files are deleted outright; Rust kinds own the fragments.
     await expect(src('read-tail-r53-sources.ts')).rejects.toThrow();
     await expect(src('read-tail-r56-sources.ts')).rejects.toThrow();
+    await expect(src('read-tail-r58-sources.ts')).rejects.toThrow();
     expect(scope).toContain('operationsPurchasedActorScopeClockExists');
     expect(scope).not.toContain('OPERATIONS_VIEWER_CLOCK_SQL');
     expect(native).not.toContain('OPERATIONS_RD_');
     expect(locks).toContain('OPERATIONS_LOCK_PROJECT_TASK_SOURCE');
     expect(r55).toContain('OPERATIONS_EXISTS_HEAD');
-    expect(r58).toContain('OPERATIONS_PROJECTION_FROM_SOURCE');
   });
 
   it('retirement:ts-statements lowers the operations SELECT KPI from 65 to 64', async () => {
@@ -99,7 +98,7 @@ describe('operations read-tail r59 alias-qualified select-all head retirement', 
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(4);
+    expect(total).toBe(2);
     expect(total).toBeLessThan(65);
   });
 });

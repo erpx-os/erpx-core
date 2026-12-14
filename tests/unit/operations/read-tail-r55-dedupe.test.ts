@@ -171,7 +171,7 @@ describe('operations read-tail r55 EXISTS-head consolidation', () => {
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(4);
+    expect(total).toBe(2);
     expect(total).toBeLessThan(71);
   });
 });
@@ -194,6 +194,7 @@ describe('operations caller-unit fragment contract (W470)', () => {
       'operations_fragment_delegation_project_task_record_viewer',
       'operations_fragment_delegation_staff_task_t_floor_clock',
       'operations_fragment_delegation_work_task_file_source_viewer',
+      'operations_fragment_executive_cohort_overdue_alert_t',
       'operations_fragment_executive_delegation_window',
       'operations_fragment_exists_head',
       'operations_fragment_exists_head_open_nl4',

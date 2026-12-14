@@ -108,7 +108,7 @@ describe('operations read-tail r47 EXISTS-family dedupe', () => {
     ]);
     expect(obligations.match(/operationsProjectSourceExists\(/g) ?? []).toHaveLength(0);
     expect(obligations).toContain('operations_rd_work_operations_package_obligations');
-    expect(policy.match(/operationsProjectSourceExists\(/g)).toHaveLength(1);
+    expect(policy.match(/operationsProjectSourceExists\(/g) ?? []).toHaveLength(0);
     // The routine-source TS fragment producer is deleted; Rust RD kinds own it.
     expect(existsSync(new URL('../../../modules/operations/server/src/adapters/routine-source-read.ts', import.meta.url))).toBe(false);
     expect(handover.match(/operationsProjectSourceExists\(/g)).toHaveLength(1);
@@ -159,7 +159,7 @@ describe('operations read-tail r47 EXISTS-family dedupe', () => {
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(4);
+    expect(total).toBe(2);
     expect(total).toBeLessThan(105);
   });
 });
