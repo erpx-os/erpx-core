@@ -1,10 +1,8 @@
 import "server-only";
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
-import { nativeWorkflowReadAll } from "./native-workflow-read";
-import { nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
-import contract from './native-workflow-read-sources.json' with { type: 'json' };
+import { nativePlannedRead, nativeWorkflowReadAll } from "./native-workflow-read";
 
-export async function departmentOverrideReceiptOperation(db:SqlDatabase,key:string){return (await nativeStatement(db,{sql:contract.commandReceiptOperation,values:[key]}).first<{operation:string}>())?.operation??null;}
+export async function departmentOverrideReceiptOperation(db:SqlDatabase,key:string){return (await nativePlannedRead(db,'wf_native_read_command_receipt_operation',[key]).first<{operation:string}>())?.operation??null;}
 
 /** Owner-native read: the department approval queue statement is planned by the
  * mounted Workflow wave3 command planner (WF_NATIVE_DEPARTMENT_APPROVAL_QUEUE)

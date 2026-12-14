@@ -17,11 +17,11 @@ const commandReceiptsProjectionSql = (columns: readonly string[], separator = ',
 const flowRoutesSpacedSql = 'SELECT "company_id", "kind", "record_id", "version", "defaults_revision", "steps_json", "created_at" FROM flow_routes';
 const flowRoutesTightSql = 'SELECT "company_id","kind","record_id","version","defaults_revision","steps_json","created_at" FROM flow_routes';
 import { approverUnionProjectionSql } from '../../../modules/workflow/server/src/adapters/json-each-sources';
-import { fragments, fill } from '../../../modules/workflow/server/src/adapters/read-fragments';
-const approvalStepsStarSql = fragments.approvalStepsStar;
-const approvalInstancesStarWhereSql = fragments.approvalInstancesStarWhere;
+import fragments from '../../../modules/workflow/server/src/workflow-read-fragments-sql.json' with { type: 'json' };
+const approvalStepsStarSql = 'SELECT * FROM approval_steps';
+const approvalInstancesStarWhereSql = 'SELECT * FROM approval_instances WHERE ';
 const approvalStepsByInstanceSql = `${approvalStepsStarSql} WHERE instance_id=? ORDER BY ordinal`;
-const jsonEachSql = (expr: string) => fill(fragments.jsonEach, { expr });
+const jsonEachSql = (expr: string) => fragments.jsonEach.split('{expr}').join(expr);
 const jsonEachApproverPoolSql = (poolExpr: string) => jsonEachSql(`COALESCE(${poolExpr},'[]')`);
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -96,7 +96,7 @@ describe('read-tail r52 ordinal point-read bare-head fold', () => {
     expect(selectHeadSql).toBe('SELECT ');
     expect(fragments.selectHead).toBe('SELECT ');
     expect(shared.match(/export const selectHeadSql =/g) ?? []).toHaveLength(1);
-    expect(shared).toContain('fragments.selectHead');
+    expect(shared).toContain('contract.selectHead');
     expect(shared).not.toContain("'SELECT '");
     expect(approval.match(/export const approvalInstancesSql =/g) ?? []).toHaveLength(0);
     expect(approval.match(/export const approvalStepsSql =/g) ?? []).toHaveLength(0);

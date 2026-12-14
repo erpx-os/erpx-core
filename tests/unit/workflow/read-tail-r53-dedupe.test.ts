@@ -5,8 +5,8 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 import { selectHeadSql } from '../../../modules/workflow/server/src/adapters/closed-projection-sources';
 import { approverUnionProjectionSql } from '../../../modules/workflow/server/src/adapters/json-each-sources';
-import { fragments, fill } from '../../../modules/workflow/server/src/adapters/read-fragments';
-const jsonEachSql = (expr: string) => fill(fragments.jsonEach, { expr });
+import fragments from '../../../modules/workflow/server/src/workflow-read-fragments-sql.json' with { type: 'json' };
+const jsonEachSql = (expr: string) => fragments.jsonEach.split('{expr}').join(expr);
 const jsonEachApproverPoolSql = (poolExpr: string) => jsonEachSql(`COALESCE(${poolExpr},'[]')`);
 const approvalStepByOrdinalSql = (columns: string) => `${selectHeadSql}${columns} FROM approval_steps WHERE instance_id=? AND ordinal=?`;
 
@@ -58,14 +58,14 @@ describe('read-tail r53 approver-union bare-head fold', () => {
     expect(selectHeadSql).toBe('SELECT ');
     expect(fragments.selectHead).toBe('SELECT ');
     expect(shared.match(/export const selectHeadSql =/g) ?? []).toHaveLength(1);
-    expect(shared).toContain('fragments.selectHead');
+    expect(shared).toContain('contract.selectHead');
     expect(shared).not.toContain("'SELECT '");
     expect(union).toContain("import { selectHeadSql } from './closed-projection-sources'");
     expect(union.match(/`\$\{selectHeadSql\}\$\{variant/g) ?? []).toHaveLength(1);
     expect(union.match(/`SELECT \$\{variant/g) ?? []).toHaveLength(0);
     // jsonEachSql also renders from the contract; the union contributes no head.
     expect(union.match(/SELECT /g) ?? []).toHaveLength(0);
-    expect(union).toContain('fill(fragments.jsonEach');
+    expect(union).toContain("contract.jsonEach.split('{expr}')");
   });
 
   it('folds only a read-only head: no writes, locks, native kinds or cross-owner reads', async () => {

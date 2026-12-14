@@ -41,22 +41,22 @@ describe('command-receipt read-tail dedupe (r49)', () => {
       src('workflow-read-fragments-sql.json'),
     ]);
     // approvalIndex + expense/payroll subqueries now render from the native contract.
-    expect(flow).toContain('const approvalIndex = fragments.approvalIndex');
-    expect(flow).toContain('fill(fragments.expensePolicyExists');
-    expect(flow).toContain('fill(fragments.payrollPaymentBatch');
+    expect(flow).toContain('const approvalIndex = contract.approvalIndex');
+    expect(flow).toContain('contract.expensePolicyExists');
+    expect(flow).toContain('contract.payrollPaymentBatch');
     // Collaboration dead-letter count moved to the lane-32 native reader; the
     // switched owner adapter now carries no SQL. Finance request-AI month head
     // and the hospitality decision projection render from the native contract.
     expect(inbox).not.toContain('SELECT count(*)::int count FROM outbox_events');
     expect(inbox).toContain("from './native-lane-32/client'");
-    expect((JSON.parse(contract) as Record<string, string>).financeAiRequestUsage).toContain('{from}');
-    expect(hospitality).toContain('approval_decisions: fragments.approvalDecisions');
+    expect((JSON.parse(contract) as Record<string, string>).financeAiRequestUsage).toBeUndefined();
+    expect(hospitality).toContain('approval_decisions: contract.approvalDecisions');
     // Inventory history head moved to the native read in r39; the pin-only
     // project-worker evidence const is retired and finance source revision
     // renders from the contract.
-    expect(worker).not.toContain('fragments.projectWorkerAudit');
-    expect(worker).not.toContain('fragments.projectWorkerOutbox');
-    expect(aiRevision).toContain('fragments.financeSourceRevision');
+    expect(worker).not.toContain('contract.projectWorkerAudit');
+    expect(worker).not.toContain('contract.projectWorkerOutbox');
+    expect(aiRevision).toContain('contract.financeSourceRevision');
   });
 
   it('pins the per-file SELECT-head distribution after the r55 consumer move and lane586 literalization', async () => {

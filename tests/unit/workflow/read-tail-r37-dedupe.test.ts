@@ -9,8 +9,8 @@ vi.mock('../../../modules/workflow/server/src/adapters/native-workflow-read', ()
   nativeWorkflowReadFirst: vi.fn(async () => null),
 }));
 import { nativeWorkflowReadAll } from '../../../modules/workflow/server/src/adapters/native-workflow-read';
-import { fragments, fill } from '../../../modules/workflow/server/src/adapters/read-fragments';
-const jsonEachSql = (expr: string) => fill(fragments.jsonEach, { expr });
+import fragments from '../../../modules/workflow/server/src/workflow-read-fragments-sql.json' with { type: 'json' };
+const jsonEachSql = (expr: string) => fragments.jsonEach.split('{expr}').join(expr);
 const jsonEachApproverPoolSql = (poolExpr: string) => jsonEachSql(`COALESCE(${poolExpr},'[]')`);
 import { expenseApprovalReadBatch } from '../../../modules/workflow/server/src/adapters/approval-planning';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';

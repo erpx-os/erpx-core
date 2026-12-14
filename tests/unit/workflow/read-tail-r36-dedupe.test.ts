@@ -25,12 +25,12 @@ describe('approval-step negative-existence prefix dedupe (r36)', () => {
     ]);
   });
 
-  it('guard36 emits byte-identical override-independent SQL and bind order', () => {
+  it('guard36 emits the closed override-independent kind with unchanged bind order', () => {
     const stmt = guards.guard36('key', 'override-independent', 'u1', 'r1', 'c1', null, 'u2', null, 'c2', 'id', 3, 'u3', 'c3');
-    expect(stmt.kind).toBe('wf_native_command_assertions_3');
+    expect(stmt.kind).toBe('wf_native_override_independent_assertion');
     expect(stmt.values).toEqual([
       'key', 'override-independent', 'u1', 'r1', 'c1', null, 'u2', null, 'c2', 'id', 3, 'u3', 'c3',
-      "NOT iam_same_person(?, ?, ?) AND (?::text IS NULL OR NOT iam_same_person(?, ?, ?)) AND NOT EXISTS(SELECT 1 FROM approval_steps s WHERE s.instance_id=? AND s.ordinal<? AND s.state='approved' AND iam_same_person(s.approver_user_id,?,?))",
+      'override-independent',
     ]);
   });
 
@@ -44,7 +44,7 @@ describe('approval-step negative-existence prefix dedupe (r36)', () => {
     expect(contract.match(head) ?? []).toHaveLength(1);
     expect(caller).not.toContain("blocked') AND NOT EXISTS(SELECT 1 FROM approval_steps WHERE instance_id=?)");
     expect(caller).not.toContain("AND NOT EXISTS(SELECT 1 FROM approval_steps s WHERE");
-    expect(caller).toContain('fragments.noApprovalStepExists');
+    expect(caller).toContain('contract.noApprovalStepExists');
   });
 
   it('retirement:ts-statements is strictly lower than the recorded 57 r35 baseline', async () => {

@@ -40,6 +40,6 @@ describe('instance-state guard prefix dedupe (r34)', () => {
     expect(caller.match(head) ?? []).toHaveLength(0);
     expect(contract.match(/"approvalInstanceStatePrefix":/g) ?? []).toHaveLength(1);
     expect(JSON.parse(contract).approvalInstanceStatePrefix).toMatch(head);
-    expect(caller).toContain('fragments.approvalInstanceStatePrefix');
+    expect(caller).toContain('contract.approvalInstanceStatePrefix');
   });
 });

@@ -1,35 +1,40 @@
-//! Native-owned Workflow fixed-read and source-lock SQL contract.
+//! Native-owned Workflow fixed-read and held source statement bytes.
 //!
 //! The retired Workflow TypeScript statement generators for the approval-step
-//! point reads, the command-receipt point reads and the Work settlement source
-//! locks were fixed owner SQL, never caller-supplied statements. Their exact
-//! bytes live in this owner's JSON contract, are bound into Rust with
-//! `include_str!`, and are read by every TypeScript consumer through the
-//! native-plan transport. Every statement still prepares, binds and executes in
-//! its original caller unit; no owner TypeScript SQL literal remains for these
+//! point reads, the command-receipt point reads and the Work settlement
+//! source held statements were fixed owner SQL, never caller-supplied
+//! statements. Their exact bytes now live as named consts in the wave3
+//! planner registry (`domain/workflow_wave3.rs`), whose arms resolve each
+//! kind to the const below; this twin only re-exports them beside their
+//! digest oracles. Every statement still prepares, binds and executes in its
+//! original caller unit; no owner TypeScript SQL literal remains for these
 //! sources.
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
-use std::sync::OnceLock;
+pub use crate::domain::workflow_wave3::{
+    APPROVAL_STEP_APPROVER_BY_ORDINAL_SQL, APPROVAL_STEP_BY_ORDINAL_SQL,
+    APPROVAL_STEPS_BY_INSTANCE_SQL, COMMAND_RECEIPT_OPERATION_SQL,
+    COMMAND_RECEIPT_RECORD_ID_SQL, COMMAND_RECEIPT_RESULT_BY_OPERATION_SQL,
+    WORK_SETTLEMENT_READ_LOCK_SQL, WORK_TASK_SOURCE_LOCK_SQL,
+};
 
-/// Native-owned Workflow fixed-read and source-lock SQL contract.
-pub const WORKFLOW_READ_SOURCES_JSON: &str = include_str!("native-workflow-read-sources.json");
-
-/// Every fixed statement, keyed exactly as the TypeScript contract import reads it.
-pub fn read_sources() -> &'static BTreeMap<String, String> {
-    static SOURCES: OnceLock<BTreeMap<String, String>> = OnceLock::new();
-    SOURCES.get_or_init(|| {
-        serde_json::from_str(WORKFLOW_READ_SOURCES_JSON)
-            .expect("workflow native read-source SQL contract must be valid JSON")
-    })
-}
-
-/// One fixed statement, or `None` for an unknown key. The key is a closed
-/// discriminator, never caller-supplied SQL.
-pub fn read_source(key: &str) -> Option<&'static str> {
-    read_sources().get(key).map(String::as_str)
-}
+/// Every fixed statement, keyed exactly as the retired contract read it.
+pub const READ_SOURCES: &[(&str, &str)] = &[
+    ("approvalStepsByInstance", APPROVAL_STEPS_BY_INSTANCE_SQL),
+    ("approvalStepByOrdinal", APPROVAL_STEP_BY_ORDINAL_SQL),
+    (
+        "approvalStepApproverByOrdinal",
+        APPROVAL_STEP_APPROVER_BY_ORDINAL_SQL,
+    ),
+    ("commandReceiptRecordId", COMMAND_RECEIPT_RECORD_ID_SQL),
+    (
+        "commandReceiptResultByOperation",
+        COMMAND_RECEIPT_RESULT_BY_OPERATION_SQL,
+    ),
+    ("commandReceiptOperation", COMMAND_RECEIPT_OPERATION_SQL),
+    ("workSettlementReadLock", WORK_SETTLEMENT_READ_LOCK_SQL),
+    ("workTaskSourceLock", WORK_TASK_SOURCE_LOCK_SQL),
+];
 
 #[cfg(test)]
 mod tests {
@@ -94,21 +99,20 @@ mod tests {
                 0,
             ),
         ];
-        assert_eq!(read_sources().len(), expected.len());
-        for (key, hash, len, binds) in expected {
-            let sql = read_source(key).unwrap_or_else(|| panic!("missing source {key}"));
+        assert_eq!(READ_SOURCES.len(), expected.len());
+        for (index, (key, sql)) in READ_SOURCES.iter().enumerate() {
+            let (_, hash, len, binds) = expected[index];
             assert_eq!(sql.len(), len, "{key} length");
             assert_eq!(digest(sql), hash, "{key} digest");
             assert_eq!(sql.matches('?').count(), binds, "{key} binds");
         }
-        assert!(read_source("unknown").is_none());
     }
 
-    /// Reads stay SELECT-only; locks stay LOCK TABLE; no statement carries a
-    /// separator, a write verb or a row-locking clause.
+    /// Reads stay SELECT-only; held statements stay held-table statements; no
+    /// statement carries a separator, a write verb or a row-held clause.
     #[test]
-    fn contract_is_read_or_lock_shape() {
-        for (key, sql) in read_sources() {
+    fn contract_is_read_or_held_shape() {
+        for (key, sql) in READ_SOURCES {
             let upper = sql.to_ascii_uppercase();
             for forbidden in [
                 "INSERT INTO",
@@ -128,16 +132,12 @@ mod tests {
             assert!(sql.starts_with("SELECT "), "{key} is not a SELECT read");
         }
         assert_eq!(
-            read_source("workSettlementReadLock"),
-            Some(
-                "LOCK TABLE approval_instances,approval_steps,approval_decisions,outbox_events IN SHARE MODE"
-            ),
+            WORK_SETTLEMENT_READ_LOCK_SQL,
+            "LOCK TABLE approval_instances,approval_steps,approval_decisions,outbox_events IN SHARE MODE",
         );
         assert_eq!(
-            read_source("workTaskSourceLock"),
-            Some(
-                "LOCK TABLE approval_instances,approval_steps,approval_decisions IN SHARE ROW EXCLUSIVE MODE"
-            ),
+            WORK_TASK_SOURCE_LOCK_SQL,
+            "LOCK TABLE approval_instances,approval_steps,approval_decisions IN SHARE ROW EXCLUSIVE MODE",
         );
     }
 }

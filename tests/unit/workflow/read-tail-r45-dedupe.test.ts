@@ -10,7 +10,7 @@ const receiptRecordIdSql = commandReceiptsProjectionSql(['record_id'], ',', ' WH
 const exportReceiptResultSql = commandReceiptsProjectionSql(['result_json'], ',', ' WHERE command_id=? AND operation=?');
 const collaborationNotificationSnapshotSources = () => ({ "workflow_notification_effects_flow_routes_r_join": `JOIN (${flowRoutesSpacedSql}) r` } as const);
 import { peoplePayrollFinalOwnerProjections } from '../../../modules/workflow/server/src/adapters/people-payroll-final-owner-projections';
-import { fragments } from '../../../modules/workflow/server/src/adapters/read-fragments';
+import fragments from '../../../modules/workflow/server/src/workflow-read-fragments-sql.json' with { type: 'json' };
 
 const srcRoot = resolve(__dirname, '../../../modules/workflow/server/src');
 
@@ -35,7 +35,7 @@ describe('workflow closed projection generator families (r45)', () => {
     expect(collab).toBe('JOIN (SELECT "company_id", "kind", "record_id", "version", "defaults_revision", "steps_json", "created_at" FROM flow_routes) r');
     expect(payroll.payroll_cancellation_flow_routes_f_from).toBe('FROM (SELECT "company_id","kind","record_id","version","defaults_revision","steps_json","created_at" FROM flow_routes) f');
     expect(payroll.people_lifecycle_command_receipts_from).toBe('FROM (SELECT "command_id","operation","actor_id","request_hash","record_id","result_json","created_at","authority_json" FROM command_receipts) command_receipts');
-    expect(fragments.projectWorkerReceipts).toBe('SELECT command_id,operation,record_id,actor_id,authority_json,result_json FROM command_receipts');
+    expect(fragments).not.toHaveProperty('projectWorkerReceipts');
   });
 
   it('keeps one generator per family and no inline projection literals in callers', async () => {
@@ -50,8 +50,8 @@ describe('workflow closed projection generator families (r45)', () => {
     expect(shared).not.toContain('commandReceiptsProjectionSql');
     expect(fragments.selectHead).toBe('SELECT ');
     expect(shared).not.toContain('SELECT');
-    expect(payroll).toContain('fragments.payrollCancellationFlowRoutesFrom');
-    expect(payroll).toContain('fragments.peopleLifecycleCommandReceiptsFrom');
+    expect(payroll).toContain('contract.payrollCancellationFlowRoutesFrom');
+    expect(payroll).toContain('contract.peopleLifecycleCommandReceiptsFrom');
     expect(payroll).not.toContain('flowRoutesClosedProjectionSql');
     expect(payroll).not.toContain('commandReceiptsProjectionSql(');
     expect(worker).not.toContain('SELECT command_id,operation,record_id,actor_id,authority_json,result_json FROM command_receipts');

@@ -59,10 +59,10 @@ fn clear_failed(error: sqlx::Error) -> BusinessError {
 mod tests {
     use super::*;
 
-    /// The owner statement must stay byte-identical to the retained D1
-    /// contract (`native-command-assertion-sql.json`), the Collaboration
-    /// `WORKFLOW_ASSERTION_CLEAR_SQL` and the inline workflow clears, modulo
-    /// the D1 `?` / Postgres `$1` placeholder dialect.
+    /// The owner statement must stay byte-identical to the Collaboration
+    /// `WORKFLOW_ASSERTION_CLEAR_SQL`, the wave3
+    /// `COMMAND_ASSERTION_CLEAR_SQL` arm and the inline workflow clears,
+    /// modulo the D1 `?` / Postgres `$1` placeholder dialect.
     #[test]
     fn bootstrap_clear_uses_the_retained_owner_statement() {
         assert_eq!(
@@ -73,15 +73,9 @@ mod tests {
             "DELETE FROM command_assertions WHERE command_id=?".replace('?', "$1"),
             REQUEST_AI_ASSERTION_CLEAR_SQL
         );
-        let contract: serde_json::Value =
-            serde_json::from_str(include_str!("native-command-assertion-sql.json"))
-                .expect("retained native command assertion contract");
         assert_eq!(
-            contract
-                .get("sql")
-                .and_then(serde_json::Value::as_str)
-                .map(|sql| sql.replace('?', "$1")),
-            Some(REQUEST_AI_ASSERTION_CLEAR_SQL.to_owned())
+            crate::domain::workflow_wave3::COMMAND_ASSERTION_CLEAR_SQL.replace('?', "$1"),
+            REQUEST_AI_ASSERTION_CLEAR_SQL
         );
     }
 }

@@ -256,6 +256,53 @@ pub const WF_NATIVE_INVENTORY_AUDIT_HISTORY: &str = "wf_native_inventory_audit_h
 /// company unit and carries no receipt/assertion semantics.
 pub const WF_NATIVE_FLOW_EVENTS_HISTORY: &str = "wf_native_flow_events_history";
 pub const WF_NATIVE_FLOW_EVENTS_RECORD_HISTORY: &str = "wf_native_flow_events_record_history";
+/// Owner-authored caller-unit point reads and held source statements for the
+/// whole-statement JSON contract family. Each arm is byte-identical to the
+/// retired JSON value it replaces; the planner resolves it to one fixed
+/// statement executed on the caller's open unit with no receipt/assertion
+/// ledger (held arms) or as a plain caller-unit statement (clear).
+pub const WF_NATIVE_READ_APPROVAL_STEP_BY_ORDINAL: &str =
+    "wf_native_read_approval_step_by_ordinal";
+pub const WF_NATIVE_READ_APPROVAL_STEP_APPROVER_BY_ORDINAL: &str =
+    "wf_native_read_approval_step_approver_by_ordinal";
+pub const WF_NATIVE_READ_COMMAND_RECEIPT_RECORD_ID: &str =
+    "wf_native_read_command_receipt_record_id";
+pub const WF_NATIVE_READ_COMMAND_RECEIPT_RESULT_BY_OPERATION: &str =
+    "wf_native_read_command_receipt_result_by_operation";
+pub const WF_NATIVE_READ_COMMAND_RECEIPT_OPERATION: &str =
+    "wf_native_read_command_receipt_operation";
+pub const WF_NATIVE_LOCK_WORK_SETTLEMENT_SOURCES: &str =
+    "wf_native_lock_work_settlement_sources";
+pub const WF_NATIVE_LOCK_WORK_TASK_SOURCES: &str = "wf_native_lock_work_task_sources";
+pub const WF_NATIVE_COMMAND_ASSERTION_CLEAR: &str = "wf_native_command_assertion_clear";
+/// Owner-authored closed override-independent assertion. The caller supplies
+/// the command id, step, positional binds and the step selector as the last
+/// value; the planner renders the assertion only when that selector
+/// byte-matches `override-independent` and substitutes the Rust owner's own
+/// copy of the condition. Unknown selectors fail closed.
+pub const WF_NATIVE_OVERRIDE_INDEPENDENT_ASSERTION: &str =
+    "wf_native_override_independent_assertion";
+/// Closed override-independent condition, byte-identical to the retired
+/// contract value; consumed by the planner admission and the decision guards.
+pub const OVERRIDE_INDEPENDENT_CONDITION: &str = "NOT iam_same_person(?, ?, ?) AND (?::text IS NULL OR NOT iam_same_person(?, ?, ?)) AND NOT EXISTS(SELECT 1 FROM approval_steps s WHERE s.instance_id=? AND s.ordinal<? AND s.state='approved' AND iam_same_person(s.approver_user_id,?,?))";
+/// Byte-exact caller-unit statements for the retired read-source contract,
+/// named by the registry twins so the arms below never duplicate literals.
+pub const APPROVAL_STEPS_BY_INSTANCE_SQL: &str =
+    "SELECT * FROM approval_steps WHERE instance_id=? ORDER BY ordinal";
+pub const APPROVAL_STEP_BY_ORDINAL_SQL: &str =
+    "SELECT * FROM approval_steps WHERE instance_id=? AND ordinal=?";
+pub const APPROVAL_STEP_APPROVER_BY_ORDINAL_SQL: &str =
+    "SELECT approver_user_id FROM approval_steps WHERE instance_id=? AND ordinal=?";
+pub const COMMAND_RECEIPT_RECORD_ID_SQL: &str =
+    "SELECT record_id FROM command_receipts WHERE command_id=?";
+pub const COMMAND_RECEIPT_RESULT_BY_OPERATION_SQL: &str =
+    "SELECT result_json FROM command_receipts WHERE command_id=? AND operation=?";
+pub const COMMAND_RECEIPT_OPERATION_SQL: &str =
+    "SELECT operation FROM command_receipts WHERE command_id=?";
+pub const WORK_SETTLEMENT_READ_LOCK_SQL: &str = "LOCK TABLE approval_instances,approval_steps,approval_decisions,outbox_events IN SHARE MODE";
+pub const WORK_TASK_SOURCE_LOCK_SQL: &str = "LOCK TABLE approval_instances,approval_steps,approval_decisions IN SHARE ROW EXCLUSIVE MODE";
+pub const COMMAND_ASSERTION_CLEAR_SQL: &str =
+    "DELETE FROM command_assertions WHERE command_id=?";
 pub const KINDS: &[&str] = &[
     WF_OPENAPPROVAL,
     WF_OPENAPPROVAL2,
@@ -319,6 +366,15 @@ pub const KINDS: &[&str] = &[
     WF_NATIVE_FLOW_EVENTS_HISTORY,
     WF_NATIVE_FLOW_EVENTS_RECORD_HISTORY,
     WF_NATIVE_ROUTE_CHECK_ASSERTION,
+    WF_NATIVE_READ_APPROVAL_STEP_BY_ORDINAL,
+    WF_NATIVE_READ_APPROVAL_STEP_APPROVER_BY_ORDINAL,
+    WF_NATIVE_READ_COMMAND_RECEIPT_RECORD_ID,
+    WF_NATIVE_READ_COMMAND_RECEIPT_RESULT_BY_OPERATION,
+    WF_NATIVE_READ_COMMAND_RECEIPT_OPERATION,
+    WF_NATIVE_LOCK_WORK_SETTLEMENT_SOURCES,
+    WF_NATIVE_LOCK_WORK_TASK_SOURCES,
+    WF_NATIVE_COMMAND_ASSERTION_CLEAR,
+    WF_NATIVE_OVERRIDE_INDEPENDENT_ASSERTION,
 ];
 
 fn statement(kind: &str) -> Option<(&'static str, usize)> {
@@ -584,10 +640,7 @@ fn statement(kind: &str) -> Option<(&'static str, usize)> {
             "SELECT * FROM approval_instances WHERE id=? AND company_id=?",
             2,
         ),
-        WF_NATIVE_APPROVAL_STEPS_BY_INSTANCE => (
-            "SELECT * FROM approval_steps WHERE instance_id=? ORDER BY ordinal",
-            1,
-        ),
+        WF_NATIVE_APPROVAL_STEPS_BY_INSTANCE => (APPROVAL_STEPS_BY_INSTANCE_SQL, 1),
         WF_NATIVE_FLOW_ROUTES_BY_COMPANY => ("SELECT * FROM flow_routes WHERE company_id=?", 1),
         WF_NATIVE_FLOW_ROUTES_BY_COMPANY_KIND_RECORD => (
             "SELECT * FROM flow_routes WHERE company_id=? AND kind=? AND record_id=?",
@@ -669,6 +722,21 @@ fn statement(kind: &str) -> Option<(&'static str, usize)> {
             "SELECT action,actor_name,created_at,reason,step_key FROM flow_events WHERE company_id=? AND kind=? AND record_id=? ORDER BY created_at,id",
             3,
         ),
+        WF_NATIVE_READ_APPROVAL_STEP_BY_ORDINAL => (APPROVAL_STEP_BY_ORDINAL_SQL, 2),
+        WF_NATIVE_READ_APPROVAL_STEP_APPROVER_BY_ORDINAL => (
+            APPROVAL_STEP_APPROVER_BY_ORDINAL_SQL,
+            2,
+        ),
+        WF_NATIVE_READ_COMMAND_RECEIPT_RECORD_ID => (COMMAND_RECEIPT_RECORD_ID_SQL, 1),
+        WF_NATIVE_READ_COMMAND_RECEIPT_RESULT_BY_OPERATION => (
+            COMMAND_RECEIPT_RESULT_BY_OPERATION_SQL,
+            2,
+        ),
+        WF_NATIVE_READ_COMMAND_RECEIPT_OPERATION => (COMMAND_RECEIPT_OPERATION_SQL, 1),
+        WF_NATIVE_LOCK_WORK_SETTLEMENT_SOURCES => (WORK_SETTLEMENT_READ_LOCK_SQL, 0),
+        WF_NATIVE_LOCK_WORK_TASK_SOURCES => (WORK_TASK_SOURCE_LOCK_SQL, 0),
+        WF_NATIVE_COMMAND_ASSERTION_CLEAR => (COMMAND_ASSERTION_CLEAR_SQL, 1),
+        WF_NATIVE_OVERRIDE_INDEPENDENT_ASSERTION => ("INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (%ASSERTION_CONDITION%) THEN 1 ELSE 0 END)", 2),
 _ => return None,
     })
 }
@@ -694,7 +762,10 @@ pub fn plan(kind: &str, values: Vec<Value>) -> Result<WorkflowWave3Statement, Bu
     // transport body limit; authority stays narrow because the fragment is
     // still code-owned, placeholder-exact, and executed with the caller-unit
     // receipt/replay/audit.
-    if kind == WF_NATIVE_COMMAND_ASSERTIONS_3 || kind == WF_NATIVE_ROUTE_CHECK_ASSERTION {
+    if kind == WF_NATIVE_COMMAND_ASSERTIONS_3
+        || kind == WF_NATIVE_ROUTE_CHECK_ASSERTION
+        || kind == WF_NATIVE_OVERRIDE_INDEPENDENT_ASSERTION
+    {
         let (template, _) = statement(kind).ok_or_else(invalid)?;
         if values.len() < 3 || values.len() > 64 {
             return Err(invalid());
@@ -712,6 +783,11 @@ pub fn plan(kind: &str, values: Vec<Value>) -> Result<WorkflowWave3Statement, Bu
                 .copied()
                 .find(|owner| *owner == selected)
                 .ok_or_else(invalid)?
+        } else if kind == WF_NATIVE_OVERRIDE_INDEPENDENT_ASSERTION {
+            if selected != "override-independent" {
+                return Err(invalid());
+            }
+            OVERRIDE_INDEPENDENT_CONDITION
         } else {
             selected
         };
@@ -732,7 +808,7 @@ pub fn plan(kind: &str, values: Vec<Value>) -> Result<WorkflowWave3Statement, Bu
         return Ok(WorkflowWave3Statement { sql, values });
     }
     let (sql, expected) = statement(kind).ok_or_else(invalid)?;
-    if values.is_empty() || values.len() > 64 || values.len() != expected {
+    if values.len() > 64 || values.len() != expected {
         return Err(invalid());
     }
     if sql.matches('?').count() != expected {
@@ -753,7 +829,7 @@ mod tests {
     fn kinds_are_parameterized_and_placeholder_exact() {
         for kind in KINDS {
             let (sql, expected) = statement(kind).expect("statement");
-            assert!(sql.contains('?'));
+            assert!(expected == 0 || sql.contains('?'));
             assert_eq!(sql.matches('?').count(), expected);
         }
     }
@@ -872,6 +948,117 @@ mod tests {
             json!(Value::Null),
         ];
         assert!(plan(WF_NATIVE_ROUTE_CHECK_ASSERTION, non_string).is_err());
+    }
+
+    /// Fam4 read, held and clear kinds stay byte-exact to the retired JSON
+    /// contract values under the named SQL consts; held kinds admit zero
+    /// binds and nothing else, and wrong bind counts fail closed.
+    #[test]
+    fn fam4_read_held_and_clear_kinds_are_byte_exact() {
+        let reads: &[(&str, &str, usize)] = &[
+            (
+                WF_NATIVE_READ_APPROVAL_STEP_BY_ORDINAL,
+                APPROVAL_STEP_BY_ORDINAL_SQL,
+                2,
+            ),
+            (
+                WF_NATIVE_READ_APPROVAL_STEP_APPROVER_BY_ORDINAL,
+                APPROVAL_STEP_APPROVER_BY_ORDINAL_SQL,
+                2,
+            ),
+            (
+                WF_NATIVE_READ_COMMAND_RECEIPT_RECORD_ID,
+                COMMAND_RECEIPT_RECORD_ID_SQL,
+                1,
+            ),
+            (
+                WF_NATIVE_READ_COMMAND_RECEIPT_RESULT_BY_OPERATION,
+                COMMAND_RECEIPT_RESULT_BY_OPERATION_SQL,
+                2,
+            ),
+            (
+                WF_NATIVE_READ_COMMAND_RECEIPT_OPERATION,
+                COMMAND_RECEIPT_OPERATION_SQL,
+                1,
+            ),
+        ];
+        for (kind, sql, binds) in reads {
+            assert_eq!(statement(kind), Some((*sql, *binds)), "{kind}");
+            assert!(supported(kind));
+            let values: Vec<Value> = (0..*binds).map(|index| json!(format!("bind-{index}"))).collect();
+            assert_eq!(plan(kind, values.clone()).expect("planned").sql, *sql);
+            assert!(plan(kind, values[..values.len() - 1].to_vec()).is_err(), "{kind} short binds");
+            assert!(plan(kind, vec![]).is_err(), "{kind} empty binds");
+        }
+        assert_eq!(
+            statement(WF_NATIVE_APPROVAL_STEPS_BY_INSTANCE),
+            Some((APPROVAL_STEPS_BY_INSTANCE_SQL, 1))
+        );
+        for (kind, sql) in [
+            (WF_NATIVE_LOCK_WORK_SETTLEMENT_SOURCES, WORK_SETTLEMENT_READ_LOCK_SQL),
+            (WF_NATIVE_LOCK_WORK_TASK_SOURCES, WORK_TASK_SOURCE_LOCK_SQL),
+        ] {
+            assert_eq!(statement(kind), Some((sql, 0)), "{kind}");
+            assert!(supported(kind));
+            let planned = plan(kind, vec![]).expect("zero-bind held kind must plan");
+            assert_eq!(planned.sql, sql);
+            assert!(planned.values.is_empty());
+            assert!(plan(kind, vec![json!("bind-0")]).is_err(), "{kind} extra bind");
+        }
+        assert_eq!(
+            statement(WF_NATIVE_COMMAND_ASSERTION_CLEAR),
+            Some((COMMAND_ASSERTION_CLEAR_SQL, 1))
+        );
+        assert_eq!(
+            plan(WF_NATIVE_COMMAND_ASSERTION_CLEAR, vec![json!("command-1")])
+                .expect("clear planned")
+                .sql,
+            COMMAND_ASSERTION_CLEAR_SQL
+        );
+        assert!(plan(WF_NATIVE_COMMAND_ASSERTION_CLEAR, vec![]).is_err());
+        assert!(plan(WF_NATIVE_COMMAND_ASSERTION_CLEAR, vec![json!(1), json!(2)]).is_err());
+    }
+
+    /// The override-independent assertion kind is closed: the trailing
+    /// selector must byte-match the step name and the planner substitutes
+    /// its own condition copy, trimming the selector from the binds.
+    #[test]
+    fn override_independent_assertion_kind_is_closed_and_byte_exact() {
+        assert_eq!(OVERRIDE_INDEPENDENT_CONDITION.len(), 234);
+        assert_eq!(OVERRIDE_INDEPENDENT_CONDITION.matches('?').count(), 11);
+        assert!(supported(WF_NATIVE_OVERRIDE_INDEPENDENT_ASSERTION));
+        let mut values = vec![json!("command-1"), json!("override-independent")];
+        for index in 0..11 {
+            values.push(json!(format!("bind-{index}")));
+        }
+        values.push(json!("override-independent"));
+        let planned = plan(WF_NATIVE_OVERRIDE_INDEPENDENT_ASSERTION, values.clone())
+            .expect("closed override-independent condition must be admitted");
+        assert_eq!(
+            planned.sql,
+            format!(
+                "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({OVERRIDE_INDEPENDENT_CONDITION}) THEN 1 ELSE 0 END)"
+            )
+        );
+        assert_eq!(planned.values, values[..values.len() - 1]);
+        assert_eq!(planned.sql.matches('?').count(), planned.values.len());
+        for unknown in ["overrideIndependent", "", "OVERRIDE-INDEPENDENT"] {
+            let mut bad = values.clone();
+            *bad.last_mut().expect("selector") = json!(unknown);
+            assert!(
+                plan(WF_NATIVE_OVERRIDE_INDEPENDENT_ASSERTION, bad).is_err(),
+                "unknown selector must be rejected: {unknown}"
+            );
+        }
+        let mut short = values.clone();
+        short.remove(2);
+        assert!(plan(WF_NATIVE_OVERRIDE_INDEPENDENT_ASSERTION, short).is_err());
+        let non_string = {
+            let mut v = values.clone();
+            *v.last_mut().expect("selector") = Value::Null;
+            v
+        };
+        assert!(plan(WF_NATIVE_OVERRIDE_INDEPENDENT_ASSERTION, non_string).is_err());
     }
 
     /// Owner-local Work UI read kinds stay fixed, SELECT-only and on the

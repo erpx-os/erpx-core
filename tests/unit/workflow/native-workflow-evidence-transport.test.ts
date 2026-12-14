@@ -862,24 +862,18 @@ describe('workflow canonical replay receipt read tail (native read plan)', () =>
 });
 
 describe('workflow export receipt result_json dedupe (r32)', () => {
-  it('keeps one fixed SQL constant for the remaining export receipt reader', async () => {
-    const [financeSource, contractText] = await Promise.all([
-      readFile(
-        new URL(
-          '../../../modules/workflow/server/src/adapters/finance-command-receipts.ts',
-          import.meta.url,
-        ),
-        'utf8',
+  it('keeps one native planner kind for the remaining export receipt reader', async () => {
+    const financeSource = await readFile(
+      new URL(
+        '../../../modules/workflow/server/src/adapters/finance-command-receipts.ts',
+        import.meta.url,
       ),
-      readFile(
-        new URL('../../../modules/workflow/server/src/adapters/native-workflow-read-sources.json', import.meta.url),
-        'utf8',
-      ),
-    ]);
-    expect(financeSource).toContain('contract.commandReceiptResultByOperation');
+      'utf8',
+    );
+    expect(financeSource).toContain("'wf_native_read_command_receipt_result_by_operation'");
+    expect(financeSource).not.toContain('native-workflow-read-sources.json');
     expect(financeSource).not.toContain('exportReceiptResultSql');
     expect(financeSource).not.toContain("AND operation='finance.refund.export'");
-    expect((JSON.parse(contractText) as Record<string, string>).commandReceiptResultByOperation).toBe('SELECT result_json FROM command_receipts WHERE command_id=? AND operation=?');
   });
 
   it('leaves no orphan adapter/barrel or dangling export entry', async () => {
@@ -907,10 +901,28 @@ describe('workflow export receipt result_json dedupe (r32)', () => {
       return { db: { prepare } as never, prepare, bind, first };
     };
 
-    const refund = fakeDb();
-    expect(await financeCommandReceipts(refund.db).refundExport('refund-key')).toEqual(row);
-    expect(refund.prepare).toHaveBeenCalledWith(exportReceiptResultSql);
-    expect(refund.bind).toHaveBeenCalledWith('refund-key', 'finance.refund.export');
+    // Stub the wave3 planner transport: kind -> byte-oracle SQL, echoes binds.
+    const envKey = 'ERPX_NATIVE_WORKFLOW_WAVE3_CONFIG';
+    const savedEnv = process.env[envKey];
+    process.env[envKey] = JSON.stringify({
+      privateBaseUrl: 'http://127.0.0.1:44992', timeoutMs: 1000,
+      systemHoldingId: 'h001', holdings: [{ holdingId: 'h001', origin: 'https://acme.example.com' }],
+    });
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as { kind: string; values: unknown[] };
+      if (body.kind !== 'wf_native_read_command_receipt_result_by_operation') throw new Error(`unstubbed kind ${body.kind}`);
+      return new Response(JSON.stringify({ data: { sql: exportReceiptResultSql, values: body.values } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+    try {
+      const refund = fakeDb();
+      expect(await financeCommandReceipts(refund.db).refundExport('refund-key')).toEqual(row);
+      expect(refund.prepare).toHaveBeenCalledWith(exportReceiptResultSql);
+      expect(refund.bind).toHaveBeenCalledWith('refund-key', 'finance.refund.export');
+    } finally {
+      if (savedEnv === undefined) delete process.env[envKey];
+      else process.env[envKey] = savedEnv;
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -992,7 +1004,7 @@ describe('workflow flow-defaults/steps read tail (r42 native read plan)', () => 
     expect(source).not.toContain('SELECT steps_json FROM flow_routes WHERE company_id=?');
     expect(source).not.toContain('${flowDefaultsMaxRevisionSql} revision FROM flow_defaults');
     // Kept for guard25 (r24-r41 untouched); the literal now lives in the owner contract.
-    expect(source).toContain('const flowDefaultsMaxRevisionSql = fragments.flowDefaultsMaxRevision;');
+    expect(source).toContain('const flowDefaultsMaxRevisionSql = contract.flowDefaultsMaxRevision;');
     expect(source).toContain('(${flowDefaultsMaxRevisionSql} FROM flow_defaults WHERE company_id=?)=?');
   });
 

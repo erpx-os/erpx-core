@@ -9,9 +9,9 @@ vi.mock('../../../modules/workflow/server/src/adapters/native-workflow-read', ()
   nativeWorkflowReadFirst: vi.fn(async () => null),
 }));
 import { approverUnionProjectionSql } from '../../../modules/workflow/server/src/adapters/json-each-sources';
-import { fragments, fill } from '../../../modules/workflow/server/src/adapters/read-fragments';
-const jsonEachApproverPoolSql = (poolExpr: string) => fill(fragments.jsonEach, { expr: `COALESCE(${poolExpr},'[]')` });
-const workApprovalSettlementSources = { instances: `${fragments.approvalInstancesStarWhere}record_type='task'`, steps: fragments.approvalStepsStar, decisions: fragments.workSettlementDecisions, routineOutbox: fragments.workSettlementRoutineOutbox, routineAudits: fragments.workSettlementRoutineAudits } as const;
+import fragments from '../../../modules/workflow/server/src/workflow-read-fragments-sql.json' with { type: 'json' };
+const jsonEachApproverPoolSql = (poolExpr: string) => fragments.jsonEach.split('{expr}').join(`COALESCE(${poolExpr},'[]')`);
+const workApprovalSettlementSources = { instances: "SELECT * FROM approval_instances WHERE record_type='task'", steps: 'SELECT * FROM approval_steps', decisions: 'SELECT * FROM approval_decisions', routineOutbox: "SELECT * FROM outbox_events WHERE event_type='task.generated' AND aggregate_type='staff_task'", routineAudits: "SELECT * FROM audit_events WHERE action='routine.occurrence' AND record_type='staff_task'" } as const;
 import { participantSql } from '../../../modules/workflow/server/src/adapters/approval-participant-projection';
 import { nativeApprovalPlanningPorts } from '../../../modules/workflow/server/src/adapters/approval-planning';
 import { nativeFlowPlanningPorts } from '../../../modules/workflow/server/src/adapters/flow-planning-ports';
@@ -124,8 +124,8 @@ describe('r48 source retirement pins', () => {
     expect(union.match(/export const approverUnionProjectionSql/g) ?? []).toHaveLength(1);
     expect(union.match(/SELECT /g) ?? []).toHaveLength(0);
     expect(union).toContain("(variant: 'step' | 'plain')");
-    expect(union).toContain('fill(fragments.jsonEach');
-    expect(union).toContain('fragments.jsonEach');
+    expect(union).toContain("contract.jsonEach.split('{expr}')");
+    expect(union).toContain('contract.jsonEach');
     expect(planning).not.toContain('SELECT approver_user_id UNION');
     expect(planning).toContain("approverUnionProjectionSql('plain')");
     expect(participant).not.toContain('SELECT ast.approver_user_id user_id UNION');
@@ -134,7 +134,7 @@ describe('r48 source retirement pins', () => {
     expect(Object.values(fragments).filter(value => value.includes('EXISTS(SELECT 1 FROM {table}'))).toHaveLength(1);
     expect(routing).not.toContain('EXISTS(SELECT 1 FROM ${table}');
     expect(shared).not.toContain('EXISTS(SELECT 1 FROM ${table}');
-    expect(shared).toContain('fill(fragments.tableExistsGuard');
+    expect(shared).toContain('contract.tableExistsGuard');
     expect(routing).toContain("(target: 'route' | FlowKind): string");
     expect(routing).not.toContain('EXISTS(SELECT 1 FROM flow_routes WHERE');
     expect(routing).toContain("flowVersionGuardSql('route')");

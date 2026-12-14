@@ -87,7 +87,7 @@ describe('read-tail r50 table-EXISTS head fold', () => {
     const fragments = JSON.parse(await src('workflow-read-fragments-sql.json')) as Record<string, string>;
     expect(fragments.tableExistsGuard).toBe('EXISTS(SELECT 1 FROM {table} WHERE {tail}');
     expect(Object.values(fragments).filter(value => value.includes('EXISTS(SELECT 1 FROM {table}'))).toHaveLength(1);
-    expect(shared).toContain('fill(fragments.tableExistsGuard');
+    expect(shared).toContain('contract.tableExistsGuard');
     expect(shared).not.toContain('EXISTS(SELECT 1 FROM ${table}');
     expect(approvalSrc).not.toContain('EXISTS(SELECT 1 FROM ${table}');
     expect(flowSrc).not.toContain('EXISTS(SELECT 1 FROM ${table}');

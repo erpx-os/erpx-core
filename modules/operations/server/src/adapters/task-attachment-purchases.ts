@@ -129,7 +129,7 @@ export async function authorizeWorkTaskAttachmentPurchase(database:SqlDatabase,a
 export async function workTaskAttachmentSourceReadLocks(database:SqlDatabase,scopes:readonly WorkTaskAttachmentPurchase[]){
  if(!scopes.length||await appsPackageEnforcementMode()==='disabled')return [];
  const locks=[...new Set(scopes.map(scope=>scope.companyId))].sort().map(company=>companyPurchaseReadLocks(database,company));
- await database.batch([...locks.map(items=>items[0]),nativeOperationsLock(OPERATIONS_LOCK_TASK_ATTACHMENT_SOURCES,database),workTaskApprovalSourceLocks(database),await workTaskSocialSourceLocks(database),await workTaskSocialAudienceSourceLocks(database),projectSocialSourceReadLocks(database),socialPmsSourceReadLocks(database)]);
+ await database.batch([...locks.map(items=>items[0]),nativeOperationsLock(OPERATIONS_LOCK_TASK_ATTACHMENT_SOURCES,database),await workTaskApprovalSourceLocks(database),await workTaskSocialSourceLocks(database),await workTaskSocialAudienceSourceLocks(database),projectSocialSourceReadLocks(database),socialPmsSourceReadLocks(database)]);
  await lockQueuedCommandAuthority(database);await lockScheduledFeatureSources(database);fileUnits.add(database);
  return locks.flatMap(items=>items.slice(1));
 }

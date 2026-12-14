@@ -2,7 +2,10 @@
 //! Typed kind, bounded positional values, one Idempotency-Key and exact
 //! registered Holding Host/Origin for browser writes. Company-keyed variant is
 //! a private-API route for callers without a browser WorkContext.
-use crate::domain::workflow_wave3::{WorkflowWave3Statement, supported};
+use crate::domain::workflow_wave3::{
+    WF_NATIVE_LOCK_WORK_SETTLEMENT_SOURCES, WF_NATIVE_LOCK_WORK_TASK_SOURCES,
+    WorkflowWave3Statement, supported,
+};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
     body::to_bytes, header, routing::post, serde_json,
@@ -117,7 +120,16 @@ fn valid_origin(value: &str) -> bool {
 }
 fn decode(bytes: &[u8]) -> Result<WorkflowWave3CommandBody, BusinessError> {
     let body: WorkflowWave3CommandBody = serde_json::from_slice(bytes).map_err(|_| invalid())?;
-    if !supported(&body.kind) || body.values.is_empty() || body.values.len() > MAX_VALUES {
+    // Zero-bind held kinds plan with an empty value list; every other kind
+    // still requires at least one bind at the wire boundary.
+    let held = matches!(
+        body.kind.as_str(),
+        WF_NATIVE_LOCK_WORK_SETTLEMENT_SOURCES | WF_NATIVE_LOCK_WORK_TASK_SOURCES
+    );
+    if !supported(&body.kind)
+        || body.values.len() > MAX_VALUES
+        || (body.values.is_empty() && !held)
+    {
         return Err(invalid());
     }
     Ok(body)
@@ -449,6 +461,19 @@ mod tests {
             Arc::new(FakeBackend) as Arc<dyn WorkflowWave3Backend>,
         )])
         .is_ok());
+    }
+
+    #[test]
+    fn decode_admits_empty_values_only_for_zero_bind_held_kinds() {
+        for kind in [
+            WF_NATIVE_LOCK_WORK_SETTLEMENT_SOURCES,
+            WF_NATIVE_LOCK_WORK_TASK_SOURCES,
+        ] {
+            let body = format!(r#"{{"kind":"{kind}","values":[],"now":1}}"#);
+            assert!(decode(body.as_bytes()).is_ok(), "{kind}");
+        }
+        assert!(decode(br#"{"kind":"wf_command_receipt","values":[],"now":1}"#).is_err());
+        assert!(decode(br#"{"kind":"not_a_kind","values":[],"now":1}"#).is_err());
     }
 
     struct FakeBackend;

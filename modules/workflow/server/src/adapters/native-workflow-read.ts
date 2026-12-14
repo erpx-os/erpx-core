@@ -1,8 +1,8 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
-import { executeNativeAll, executeNativeFirst } from '@erpx/platform-runtime-server/public/native-plan';
-import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
+import { executeNativeAll, executeNativeFirst, executeNativeRun, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
+import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 
 /**
  * Strict owner transport for the mounted native Workflow `wave3-command`
@@ -13,7 +13,12 @@ import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/t
  * carry no receipt/audit/outbox ledger. Missing configuration or any failed
  * configured request fails closed with no TypeScript fallback.
  */
-type Settings = Readonly<{ privateBaseUrl: string; timeoutMs: number }>;
+type Settings = Readonly<{
+  privateBaseUrl: string;
+  timeoutMs: number;
+  systemHoldingId?: string;
+  holdings?: readonly Readonly<{ holdingId: string; origin: string }>[];
+}>;
 type Planned = { sql: string; values: unknown[] };
 
 const unavailable = (): never => {
@@ -37,7 +42,16 @@ function configuration(): Settings {
     reservedPorts.has(port) || (port >= 3200 && port <= 3299) || base.username || base.password ||
     value.privateBaseUrl !== base.origin
   ) return unavailable();
-  return { privateBaseUrl: base.origin, timeoutMs: value.timeoutMs };
+  const holdings = Array.isArray(value.holdings)
+    ? value.holdings.filter((item): item is Readonly<{ holdingId: string; origin: string }> =>
+        record(item) && typeof item.holdingId === 'string' && typeof item.origin === 'string')
+    : undefined;
+  return {
+    privateBaseUrl: base.origin,
+    timeoutMs: value.timeoutMs,
+    systemHoldingId: typeof value.systemHoldingId === 'string' ? value.systemHoldingId : undefined,
+    holdings,
+  };
 }
 
 /** Ask the owner to plan one read; only the typed kind, its positional values
@@ -98,4 +112,85 @@ export async function nativeWorkflowReadFirst<T>(
 ): Promise<T | null> {
   const statement = await plan(kind, values, companyId);
   return executeNativeFirst<T>(db, statement);
+}
+
+/**
+ * Plan one fixed owner statement through the system-scope wave3 route for
+ * config-free caller-unit ports (point reads, the assertion clear and the
+ * held source statements). No company id crosses the wire; the reply is
+ * validated to carry one owner-authored statement whose head matches the
+ * caller's expected verb family and whose placeholders exactly bind.
+ */
+async function planSystem(kind: string, values: readonly unknown[], head: RegExp): Promise<Planned> {
+  if (!/^[a-z0-9_]{3,80}$/.test(kind) || values.length > 64) return unavailable();
+  const config = configuration();
+  const holdingId = config.systemHoldingId;
+  const holding = holdingId ? config.holdings?.find(item => item.holdingId === holdingId) : undefined;
+  if (!holdingId || holdingId.length > 200 || !holding) return unavailable();
+  const url = `${config.privateBaseUrl}/api/v1/holdings/${encodeURIComponent(holdingId)}/workflow/wave3-command-by-holding`;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'cache-control': 'no-cache',
+        'idempotency-key': randomUUID(),
+        'x-erpx-context-holding': holdingId,
+      },
+      body: JSON.stringify({ kind, values, now: Date.now() }),
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(config.timeoutMs),
+    });
+  } catch { return unavailable(); }
+  if (response.status !== 200) {
+    void response.body?.cancel().catch(() => undefined);
+    return unavailable();
+  }
+  const payload = await response.json().catch((): unknown => null);
+  const data = record(payload) && record(payload.data) ? payload.data : null;
+  if (!data || typeof data.sql !== 'string' || !Array.isArray(data.values) || data.values.length > 64) return unavailable();
+  const planned = data.sql as string;
+  if (!head.test(planned) || /;\s*\S/.test(planned)) return unavailable();
+  if (planned.split('?').length - 1 !== data.values.length) return unavailable();
+  return { sql: planned, values: data.values };
+}
+
+/**
+ * Db-bound planned statement: planning is lazy on first use, then the fixed
+ * owner statement executes on the bound caller connection. This preserves
+ * the synchronous statement shape of the retired JSON-contract reads (callers
+ * still invoke `.first()` / `.all()` / `.run()` directly) and the caller-unit
+ * execution of the assertion clear, whose boundary runners accept sql-less
+ * run-capable statements. No planner configuration fails closed at first use.
+ */
+function plannedStatement(db: SqlDatabase, kind: string, values: readonly unknown[], head: RegExp): SqlStatement {
+  let planned: Promise<Planned> | undefined;
+  const planOnce = () => (planned ??= planSystem(kind, values, head));
+  const statement: SqlStatement = {
+    bind(...extra) { return plannedStatement(db, kind, [...values, ...extra], head); },
+    async first<T>(column?: string) { return executeNativeFirst<T>(db, await planOnce(), column); },
+    async all<T>() { return executeNativeAll<T>(db, await planOnce()); },
+    async run<T>() { return executeNativeRun<T>(db, await planOnce()); },
+    async raw<T>(options?: { columnNames?: boolean }) { return nativeStatement(db, await planOnce()).raw<T>(options); },
+  };
+  return statement;
+}
+
+/** Db-bound planned read for the config-free point-read ports. */
+export function nativePlannedRead(db: SqlDatabase, kind: string, values: readonly unknown[]): SqlStatement {
+  return plannedStatement(db, kind, values, /^\s*select\b/i);
+}
+
+/** Db-bound planned assertion clear on the caller's own unit. */
+export function nativePlannedClear(db: SqlDatabase, values: readonly unknown[]): SqlStatement {
+  return plannedStatement(db, 'wf_native_command_assertion_clear', values, /^\s*delete\b/i);
+}
+
+/** Plan one fixed held source statement and prepare it for the caller's open
+ * unit. The caller batches the returned statement, preserving lock order. */
+export async function nativePlannedLock(db: SqlDatabase, kind: string): Promise<SqlStatement> {
+  if (!/^wf_native_lock_[a-z0-9_]{1,100}$/.test(kind)) return unavailable();
+  return nativeStatement(db, await planSystem(kind, [], /^\s*lock\s+table\b/i));
 }

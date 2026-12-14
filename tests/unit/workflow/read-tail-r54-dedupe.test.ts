@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
-import { fragments } from '../../../modules/workflow/server/src/adapters/read-fragments';
+import fragments from '../../../modules/workflow/server/src/workflow-read-fragments-sql.json' with { type: 'json' };
 import { nativeApprovalPlanningPorts } from '../../../modules/workflow/server/src/adapters/approval-planning';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 
@@ -57,10 +57,10 @@ describe('read-tail r54 approval guard-head fold', () => {
     ]);
 
     const g36 = guards.guard36('key', 'override-independent', 'u1', 'r1', 'c1', null, 'u2', null, 'c2', 'id', 3, 'u3', 'c3');
-    expect(g36.kind).toBe('wf_native_command_assertions_3');
+    expect(g36.kind).toBe('wf_native_override_independent_assertion');
     expect(g36.values).toEqual([
       'key', 'override-independent', 'u1', 'r1', 'c1', null, 'u2', null, 'c2', 'id', 3, 'u3', 'c3',
-      `NOT iam_same_person(?, ?, ?) AND (?::text IS NULL OR NOT iam_same_person(?, ?, ?)) AND ${stepPrefix} s WHERE s.instance_id=? AND s.ordinal<? AND s.state='approved' AND iam_same_person(s.approver_user_id,?,?))`,
+      'override-independent',
     ]);
   });
 
@@ -72,7 +72,7 @@ describe('read-tail r54 approval guard-head fold', () => {
     expect(planning.match(/EXISTS\(SELECT 1 FROM approval_instances WHERE id=\? AND version=\? AND state='/g) ?? []).toHaveLength(0);
     expect(planning.match(/NOT EXISTS\(SELECT 1 FROM approval_steps/g) ?? []).toHaveLength(0);
     for (const key of Object.keys(heads)) {
-      expect(planning).toContain(`fragments.${key}`);
+      expect(planning).toContain(`contract.${key}`);
       expect(contract.match(new RegExp(`"${key}":`, 'g')) ?? []).toHaveLength(1);
     }
     expect(planning).toContain("pending' AND current_step=?)");

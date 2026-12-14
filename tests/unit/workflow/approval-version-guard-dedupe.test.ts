@@ -67,7 +67,7 @@ describe('approval record/version guard dedupe (r28)', () => {
     expect(Object.values(fragments).filter(value => value.includes('EXISTS(SELECT 1 FROM {table}'))).toHaveLength(1);
     expect(src).not.toContain('EXISTS(SELECT 1 FROM ${table}');
     expect(shared).not.toContain('EXISTS(SELECT 1 FROM ${table}');
-    expect(shared).toContain('fill(fragments.tableExistsGuard');
+    expect(shared).toContain('contract.tableExistsGuard');
     expect(src).toContain('tableExistsGuardSql(table, `id=? AND company_id=? AND ');
   });
 });
