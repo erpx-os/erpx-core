@@ -27,6 +27,8 @@ pub(crate) mod finance_setup;
 pub(crate) mod native_r3_posting_prereq;
 pub(crate) mod native_r3_posting_prereq_http;
 pub(crate) mod native_r3_posting_prereq_pg;
+pub(crate) mod pos_startup_prerequisites;
+pub(crate) mod pos_startup_prerequisites_pg;
 pub(crate) mod initial_history_marker_roots;
 pub(crate) mod journal_list;
 pub(crate) mod periods_list;

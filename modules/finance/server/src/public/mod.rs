@@ -226,5 +226,6 @@ pub mod native_lane_7;
 pub mod native_finance_lock_sql;
 
 pub mod pos_setup;
+pub mod pos_startup_prerequisites;
 
 pub mod assistant_quota_sql;
