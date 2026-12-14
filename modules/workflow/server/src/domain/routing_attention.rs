@@ -5,6 +5,7 @@
 //! by `modules/workflow/server/src/application/routing-attention.ts`. It owns
 //! no SQL, authority or flow resolution; the caller supplies owner rows and
 //! resolved flows.
+use crate::domain::flow_work::{EnrichedFlowFact, FlowViewFacts};
 use erpx_platform_shared_server::public::BusinessError;
 use serde::{Deserialize, Serialize};
 
@@ -252,6 +253,29 @@ pub struct RoutingAttentionFlow {
     pub route_version: i64,
 }
 
+impl RoutingAttentionFlow {
+    /// Project one resolved flow onto the attention subset, exactly
+    /// as the retained scan reads `FlowView`: `state`, `blocker`
+    /// (null reads as the empty string here; the scan keeps only
+    /// truthy blockers), `canManage`, the current step's
+    /// `action`/`teamName` (null when there is no current step),
+    /// `recordVersion` and `version`. `fact.can_manage` must
+    /// already carry the batch `companyAuthority` finalization
+    /// (see `resolve_enriched_one`); direct per-item producer
+    /// facts are pre-authority upper bounds.
+    pub fn from_enriched(fact: &EnrichedFlowFact, view: &FlowViewFacts) -> Self {
+        Self {
+            state: fact.state.clone().unwrap_or_default(),
+            blocker: fact.blocker.clone().unwrap_or_default(),
+            can_manage: fact.can_manage,
+            action: fact.current_action.clone(),
+            team: fact.current_team_name.clone(),
+            record_version: view.record_version,
+            route_version: view.route_version,
+        }
+    }
+}
+
 /// One returned attention item.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -381,5 +405,57 @@ mod tests {
         assert_eq!(row.display_title(), "INV-1");
         row.invoice_number = None;
         assert_eq!(row.display_title(), "id");
+    }
+
+    #[test]
+    fn attention_flow_projects_the_retained_flow_view_subset() {
+        use crate::domain::flow_work::EnrichedFlowFact;
+        let fact = EnrichedFlowFact {
+            can_act: false,
+            has_current: true,
+            current_action: Some("Approve".into()),
+            current_team_name: Some("People".into()),
+            current_primary: None,
+            blocker: Some("Select a primary.".into()),
+            step_primary_user_ids: Vec::new(),
+            history_actor_names: Vec::new(),
+            history_actor_user_ids: Vec::new(),
+            can_manage: true,
+            current_key: Some("review".into()),
+            state: Some("draft".into()),
+            route_blocked_reason: None,
+        };
+        let view = FlowViewFacts {
+            record_version: 7,
+            route_version: 2,
+            defaults_revision: 11,
+            history: Vec::new(),
+        };
+        assert_eq!(
+            RoutingAttentionFlow::from_enriched(&fact, &view),
+            RoutingAttentionFlow {
+                state: "draft".into(),
+                blocker: "Select a primary.".into(),
+                can_manage: true,
+                action: Some("Approve".into()),
+                team: Some("People".into()),
+                record_version: 7,
+                route_version: 2,
+            }
+        );
+        // No current step / no blocker: action and team stay null
+        // and the blocker reads empty (the scan skips it).
+        let cleared = EnrichedFlowFact {
+            current_action: None,
+            current_team_name: None,
+            blocker: None,
+            state: None,
+            ..fact
+        };
+        let projected = RoutingAttentionFlow::from_enriched(&cleared, &view);
+        assert_eq!(projected.action, None);
+        assert_eq!(projected.team, None);
+        assert_eq!(projected.blocker, "");
+        assert_eq!(projected.state, "");
     }
 }
