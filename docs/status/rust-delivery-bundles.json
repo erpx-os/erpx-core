@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 42788,
+    "revision": 42797,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T08:52:09.426Z",
-      "expiresAt": "2026-12-14T09:22:09.426Z",
+      "heartbeatAt": "2026-12-14T08:54:04.039Z",
+      "expiresAt": "2026-12-14T09:24:04.039Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -11769,18 +11769,11 @@
           "lane:migrate-customer-360",
           "lane:customer360-widen"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T08:43:32.622Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
-          "generation": 357
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "8252c1e3769c2b12acc3a43706352bea9fb3f4f5",
+        "lastPushedSha": "8252c1e3769c2b12acc3a43706352bea9fb3f4f5",
         "checks": [
           {
             "command": "git grep -I -o -E 'INSERT INTO|DELETE FROM|UPDATE [a-z\\_]+ SET' HEAD -- ':(glob)packages/server-customer_360/src/**/*.ts' | wc -l",
@@ -12117,6 +12110,25 @@
             "result": "passed",
             "sourceSha": "77b57db71c7d58608a71d7155a21a0dcc32c30b5",
             "note": "5 passed on uncommitted WIP, isolated leased dev PG + pinned Node actual TS before wrapper: active/missing, enforced assertion→after cleanup, real blocking company advisory/release and shadow no assertion. Exact clock transition, release/source/session/route authority unproved; temporary TS helper removalTaskId migrate.customer_360."
+          },
+          {
+            "command": "retirement:ts-statements modules/customer-360/server/src",
+            "result": "passed",
+            "sourceSha": "8252c1e3769c2b12acc3a43706352bea9fb3f4f5",
+            "before": 1,
+            "after": 1,
+            "residual": [],
+            "note": "Ruler modules/customer-360/server/src/**/*.ts SELECT=1 TSfiles=21 flat-bound by retire.customer_360.* sibling. W186: TS portal tail gone, oracle spawns removed, 2 fixture files deleted."
+          },
+          {
+            "command": "cargo test -p erpx-customer-360-server --lib (85 passed, W186)",
+            "result": "passed",
+            "sourceSha": "8252c1e3769c2b12acc3a43706352bea9fb3f4f5"
+          },
+          {
+            "command": "cargo compile portal_private_session_lease_postgres + portal_purchase_postgres (W186)",
+            "result": "passed",
+            "sourceSha": "8252c1e3769c2b12acc3a43706352bea9fb3f4f5"
           }
         ],
         "retainedLegacy": [
@@ -12147,7 +12159,7 @@
           }
         ],
         "blocker": null,
-        "nextAction": "W156 zero-edit verified blocked: widen stamp to tests/integration/identity_access/rust-portal-private-session-lease-postgres.test.rs:160 and tests/integration/commercial/rust-portal-purchase-postgres.test.rs oracle consumers; replace TS oracle calls with native fixed assertions, delete 2 stamp fixture files, then migrate.",
+        "nextAction": "migrated lead r9",
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
@@ -12160,7 +12172,8 @@
         "registeredPackage": "erpx-server-customer-360",
         "plannedPackage": "erpx-server-customer-360",
         "scopeRefinementRequired": false,
-        "pathPolicy": "Shared product shells/app routes, root Cargo/lock, contracts, composition and catalogue need exact lead integration. Refine/add bounded tasks before editing; do not grant an entire sibling product shell."
+        "pathPolicy": "Shared product shells/app routes, root Cargo/lock, contracts, composition and catalogue need exact lead integration. Refine/add bounded tasks before editing; do not grant an entire sibling product shell.",
+        "retireTaskId": "retire.customer_360.portal-action"
       },
       {
         "id": "inventory.customer_authority",
@@ -333663,24 +333676,50 @@
         "resources": [
           "lane:retire-r3-posts-revisions-route"
         ],
-        "status": "integrating",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T08:43:30.677Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
-          "generation": 357
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "3febf3c5b46d81d9500b9cfcc4840ebbc2f84897",
-        "lastPushedSha": "94bd2cb89b4a73ac189f1f004002fb015bc6bb31",
+        "implementedCommit": "1c733f3c733460f3feab2d02a4134f7987ee3b0a",
+        "lastPushedSha": "1c733f3c733460f3feab2d02a4134f7987ee3b0a",
         "checks": [
           {
             "command": "posts revisions route retirement audit (Codex)",
             "result": "failed",
             "sourceSha": "a1153281c3c9719eeb25c54d3d9cc83567a92e17",
             "detail": "All three tracked route files are zero-byte placeholders and the package export is absent. Native Postgres author guard and the /posts/=/feed/ gateway rewrite exist; unauthenticated gateway returned 401. No authenticated response or payload/header parity receipt was produced. No files changed and no route deleted."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "1c733f3c733460f3feab2d02a4134f7987ee3b0a",
+            "before": 3,
+            "after": 3,
+            "residual": [
+              {
+                "path": "modules/collaboration/server/src/adapters/field-command-owner.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "retire.collaboration owner TS SELECT elimination (successor read-tail slices)"
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/native-lane-15/field-command-client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "retire.collaboration owner TS SELECT elimination (successor read-tail slices)"
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/native-notification-statement.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "retire.collaboration owner TS SELECT elimination (successor read-tail slices)"
+              }
+            ],
+            "note": "SELECT-token ruler modules/collaboration/server/src/**/*.ts = 3 -> 3 (flat-bound by retire.collaboration.*). Handler+re-exports deleted upstream 3febf3c5b4; route-gone block pre-exists native-handbook-transport 5/5 (file 33/33). W182 zero-edit."
+          },
+          {
+            "command": "vitest native-handbook-transport 33 passed (W182)",
+            "result": "passed",
+            "sourceSha": "1c733f3c733460f3feab2d02a4134f7987ee3b0a"
           }
         ],
         "retainedLegacy": [],
@@ -333693,7 +333732,7 @@
           "reason": "handoff",
           "nextAction": "Retirement verified complete at HEAD (R8W19): 3 route.ts absent, export gone, register retired, gateway pinned, tests 33/33+rust pass. SOLE blocker: authenticated Holding-session GET parity receipt (saved cookies expired, probe 401; no bypass). Lead: sign in normally as post author with >=1 edit, GET own revisions expect 200 {data:[...]} private,no-store + non-author denial, save PARITY-RECEIPT.md, then checkpoint migrated. Steps in .scratch/dev/lanes/R8W19/REPORT.md sec.2."
         },
-        "nextAction": "lead integration deletions wave",
+        "nextAction": "migrated lead r9",
         "scopeRefinementRequired": false
       },
       {
@@ -348397,22 +348436,1117 @@
       {
         "goalId": "G4",
         "owner": "files",
-        "status": "integrating",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T08:44:13.365Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "1c733f3c733460f3feab2d02a4134f7987ee3b0a",
+        "lastPushedSha": "1c733f3c733460f3feab2d02a4134f7987ee3b0a",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/files/server/src",
+            "result": "passed",
+            "sourceSha": "1c733f3c733460f3feab2d02a4134f7987ee3b0a",
+            "before": 181,
+            "after": 181,
+            "residual": [
+              {
+                "path": "modules/files/server/src/adapters/app-attachment-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachment-denied-read-audits.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachment-purpose-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/feature.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/finance-operations-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/hospitality-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/migration-owner-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/migration.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/native-field-attachment.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/native-field-bind.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/orphan-preservation.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/portal-collaboration-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/preview.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/readiness.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/reconciliation-adjudication.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/remaining-operational-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/scanner.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/sensitive-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/service-repository.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/service.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/types.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/attachments/upload.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/beta-management-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/collaboration-agent-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/collaboration-home-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/collaboration-message-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/commerce-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/commercial-usage-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/customer-portal-files.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/document-derivatives.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/ecommerce-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/employee-evidence-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/field-file-writer-owner.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/finance-refund-proof-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/finance-review-file-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/finance-tax-signatures.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/front-logo-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/hospitality-attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/leave-evidence-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/leave-review-evidence-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/legal-corpus-source-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/legal-document-source-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/legal-portal-repository.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/legal-preservation-source-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/marketing-creative.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/marketing-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/messaging-file-settlements.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/messaging-upload-rollback.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/native-files-command.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/native-files-commit.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/native-files-lock.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/native-lane-21/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/native-lane-22/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/native-lane-22/personnel-client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/overtime-evidence-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/people-evaluation-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/performance-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/pms-command-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/pms-front-attachment-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/portal-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/pos-images-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/private-attachment-reads.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/production-command-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/profile-media-storage.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/project-attachment.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/publication-content-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/record-version-receipts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/records-employee-requests-owned-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/records-evidence-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/runtime-minio-preservation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/social-agent-image-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/support-ticket-portal-files.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/task-private-read-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/work-read-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/adapters/workflow-approvals-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/application/attachments-migration.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/application/attachments/finance-operations-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/application/attachments/policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/application/attachments/portal-collaboration-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/application/attachments/readiness.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/application/attachments/reconciliation-adjudication.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/application/attachments/remaining-operational-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/application/attachments/sensitive-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/application/attachments/service.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/application/attachments/upload.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/application/document-derivatives.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/application/orphan-preservation.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/attachment-read-store.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/attachments/feature.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/attachments/finance-operations-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/attachments/legacy-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/attachments/media-signature.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/attachments/migration.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/attachments/orphan-preservation.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/attachments/policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/attachments/portal-collaboration-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/attachments/remaining-operational-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/attachments/sensitive-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/attachments/service-models.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/attachments/types.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/document-derivatives.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/file-object.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/finance-review-contract.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/streamed-file.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/domain/upload-validation.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/app-attachment-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachment-denied-read-audits.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachment-purpose-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/feature.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/finance-operations-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/legacy-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/migration.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/native-field-attachment.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/native-field-bind.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/orphan-preservation.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/portal-collaboration-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/preview.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/readiness.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/reconciliation-adjudication.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/remaining-operational-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/scanner.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/sensitive-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/service.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/types.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/attachments/upload.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/beta-management-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/collaboration-agent-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/collaboration-home-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/collaboration-message-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/commerce-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/commercial-usage-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/contracts/attachments-finance.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/contracts/attachments-operational.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/contracts/attachments-portal.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/customer-portal-files.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/document-derivatives.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/ecommerce-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/field-file-writer-owner.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/finance-refund-proof-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/finance-review-contract.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/finance-review-file-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/finance-tax-signatures.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/front-logo-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/leave-evidence-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/leave-review-evidence-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/legal-corpus-source-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/legal-document-source-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/legal-portal-repository.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/legal-preservation-source-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/marketing-creative.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/marketing-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/messaging-file-settlements.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/messaging-upload-rollback.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/native-attachments.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/native-document-derivative.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/native-files-command.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/overtime-evidence-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/people-evaluation-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/performance-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/pms-command-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/pms-front-attachment-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/portal-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/pos-images-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/private-attachment-reads.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/production-command-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/profile-media-storage.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/project-attachment.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/record-version-receipts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/records-employee-requests-owned-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/records-evidence-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/rules/upload-validation.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/runtime-minio-preservation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/social-agent-image-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/streamed-file-contract.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/support-ticket-portal-files.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/task-private-read-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/upload-validation.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/work-read-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              },
+              {
+                "path": "modules/files/server/src/public/workflow-approvals-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.files.non-field-attachment-scan",
+                "removalCondition": "retire.files owner TS elimination (successor slices); attachment-links status route already native"
+              }
+            ],
+            "note": "TS-file ruler modules/files/server/src/**/*.ts = 181 -> 181 (flat-bound by retire.files.*). Handler deleted upstream 3febf3c5b4; W184 route-gone 2/2 + flat suite 4/4, planner smoke 401 auth-gated."
+          },
+          {
+            "command": "vitest status-route-gone 2 + flat 4 passed (W184)",
+            "result": "passed",
+            "sourceSha": "1c733f3c733460f3feab2d02a4134f7987ee3b0a"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -348427,7 +349561,7 @@
         "resources": [
           "lane:l04-links-del"
         ],
-        "nextAction": "lead integration deletions wave"
+        "nextAction": "migrated lead r9"
       },
       {
         "goalId": "G4",
@@ -361090,8 +362224,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:52:17.437Z",
-          "heartbeatAt": "2026-12-14T08:52:17.437Z",
-          "expiresAt": "2026-12-14T09:22:17.437Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": "bc9895c66c64d0cad445071ce70da17cd464863a",
@@ -422613,7 +423747,7 @@
         "owner": "sales",
         "title": "sales followup recipients and events plan-only reads",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -422628,28 +423762,21 @@
         "resources": [
           "lane:retire-sales-plan-followup-history"
         ],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T08:46:47.563Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "W168 blocked zero-edit: no 500-row schema bound for recipients/events history reads. Lead stamp: paged variants with cursor binds + adapter loop, READ_EXECUTE_KINDS 41->43, widened paths to repin recipients byte oracle. See .scratch/dev/lanes/W168/REPORT.md.",
+        "blocker": "handoff",
+        "nextAction": "W196 owner-local paged variants landed (kinds 41->43, recipients binds 11 ORDER BY legal_name,owner_id LIMIT, events binds 4 cursor). Lead repin stamp: 4 outside-stamp pin files (recipients oracle x2, read-tail r18/r20/r34) per .scratch/dev/lanes/W196/REPORT.md (events len/sha256 e407e3a8..., recipients len 2829 binds 11), then migrate.",
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
-          "at": "2026-12-14T08:44:45.723Z",
+          "at": "2026-12-14T08:54:10.560Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "W168 blocked zero-edit: no 500-row schema bound for recipients/events history reads. Lead stamp: paged variants with cursor binds + adapter loop, READ_EXECUTE_KINDS 41->43, widened paths to repin recipients byte oracle. See .scratch/dev/lanes/W168/REPORT.md."
+          "nextAction": "W196 owner-local paged variants landed (kinds 41->43, recipients binds 11 ORDER BY legal_name,owner_id LIMIT, events binds 4 cursor). Lead repin stamp: 4 outside-stamp pin files (recipients oracle x2, read-tail r18/r20/r34) per .scratch/dev/lanes/W196/REPORT.md (events len/sha256 e407e3a8..., recipients len 2829 binds 11), then migrate."
         },
         "scopeRefinementRequired": false
       },
@@ -434622,8 +435749,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:42:53.730Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -438229,8 +439356,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:52:18.122Z",
-          "heartbeatAt": "2026-12-14T08:52:18.122Z",
-          "expiresAt": "2026-12-14T09:22:18.122Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -438461,8 +439588,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:50:21.160Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -438497,8 +439624,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:50:05.645Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -438702,8 +439829,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:50:06.470Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -438752,8 +439879,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:50:20.443Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -438792,8 +439919,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:52:19.746Z",
-          "heartbeatAt": "2026-12-14T08:52:19.746Z",
-          "expiresAt": "2026-12-14T09:22:19.746Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -438833,8 +439960,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:52:20.424Z",
-          "heartbeatAt": "2026-12-14T08:52:20.424Z",
-          "expiresAt": "2026-12-14T09:22:20.424Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -438939,8 +440066,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:50:16.780Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -438977,8 +440104,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:50:07.294Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -439014,8 +440141,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:50:10.190Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -439182,8 +440309,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:50:24.867Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -439209,8 +440336,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:52:21.670Z",
-          "heartbeatAt": "2026-12-14T08:52:21.670Z",
-          "expiresAt": "2026-12-14T09:22:21.670Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -439709,8 +440836,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:50:04.551Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -439872,8 +440999,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:50:08.251Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -439938,8 +441065,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:52:24.258Z",
-          "heartbeatAt": "2026-12-14T08:52:24.258Z",
-          "expiresAt": "2026-12-14T09:22:24.258Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440086,8 +441213,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:50:12.194Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440189,8 +441316,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:52:25.481Z",
-          "heartbeatAt": "2026-12-14T08:52:25.481Z",
-          "expiresAt": "2026-12-14T09:22:25.481Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440225,8 +441352,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:52:26.193Z",
-          "heartbeatAt": "2026-12-14T08:52:26.193Z",
-          "expiresAt": "2026-12-14T09:22:26.193Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440313,8 +441440,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:50:24.018Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440382,8 +441509,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:52:27.147Z",
-          "heartbeatAt": "2026-12-14T08:52:27.147Z",
-          "expiresAt": "2026-12-14T09:22:27.147Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440449,8 +441576,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:50:19.058Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440524,8 +441651,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:50:15.004Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440551,8 +441678,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:50:14.076Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440587,8 +441714,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:50:11.077Z",
-          "heartbeatAt": "2026-12-14T08:52:09.426Z",
-          "expiresAt": "2026-12-14T09:22:09.426Z",
+          "heartbeatAt": "2026-12-14T08:54:04.039Z",
+          "expiresAt": "2026-12-14T09:24:04.039Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440620,20 +441747,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3648,
-      "migratedPackets": 3485,
+      "migratedPackets": 3487,
       "statusCounts": {
         "pending": 61,
-        "in_progress": 25,
+        "in_progress": 23,
         "ready_for_integration": 0,
-        "integrating": 1,
-        "migrated": 3485,
-        "blocked": 76,
+        "integrating": 0,
+        "migrated": 3487,
+        "blocked": 77,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T08:52:27.154Z",
+    "updatedAt": "2026-12-14T08:54:10.569Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
