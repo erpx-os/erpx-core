@@ -163,6 +163,7 @@ fn assignment_actor(current: &AuthorizedWorkContext) -> Result<AssignmentActor, 
         person_user_ids: iam.person_user_ids.clone(),
         emergency_until: iam.emergency_until,
         expires_at: current.expires_at(),
+        platform: false,
     })
 }
 

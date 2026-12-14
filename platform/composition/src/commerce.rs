@@ -2034,6 +2034,8 @@ impl CommerceReturnsSessionPort for CommerceReturnsSessionAdapter {
                 .resolve(request.host, request.holding_slug, request.headers)
                 .await?;
             Ok(CommerceReturnsActor {
+                holding_id: session.holding_id.clone(),
+                assignment_id: session.actor.assignment_id.clone(),
                 user_id: session.actor.user_id.clone(),
                 person_user_ids: session.person_user_ids.clone(),
                 company_id: session.actor.company_id.clone(),
