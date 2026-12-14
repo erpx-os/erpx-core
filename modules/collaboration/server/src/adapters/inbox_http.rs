@@ -20,7 +20,7 @@ const DEFAULT_PAGE: usize = 30;
 pub type InboxHttpFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InboxItemData {
     pub id: String,
@@ -258,7 +258,7 @@ pub async fn read_summary(
 /// Exact retained JS `String.prototype.trim` set (WhiteSpace +
 /// LineTerminator, including U+FEFF). Rust `char::is_whitespace` differs:
 /// it also trims U+0085, which JS keeps, and it keeps U+FEFF, which JS trims.
-fn js_trim(value: &str) -> &str {
+pub(crate) fn js_trim(value: &str) -> &str {
     value.trim_matches(|character: char| {
         matches!(
             character,
@@ -280,7 +280,7 @@ fn js_trim(value: &str) -> &str {
 /// Retained JS `slice(0, max)` over UTF-16 code units, with a split
 /// surrogate read back as U+FFFD, as the URL round trip in the retained
 /// proxy produces.
-fn utf16_window(value: &str, max: usize) -> String {
+pub(crate) fn utf16_window(value: &str, max: usize) -> String {
     let utf16: Vec<_> = value.encode_utf16().take(max).collect();
     String::from_utf16_lossy(&utf16)
 }

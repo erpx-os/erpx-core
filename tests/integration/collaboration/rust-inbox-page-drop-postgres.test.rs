@@ -30,24 +30,24 @@ impl InboxTargetPort for DropProbe {
     ) -> InboxTargetFuture<'a> {
         Box::pin(async move {
             match source_type {
-                "ok-type" => Ok(Some(InboxTarget {
+                "task" => Ok(Some(InboxTarget {
                     href: Some(format!("/ok/{source_id}")),
                     source: None,
                 })),
-                "denied-type" => Err(BusinessError::new(
+                "leave" => Err(BusinessError::new(
                     FailureKind::Forbidden,
                     "PERMISSION_REQUIRED",
                     "Your selected role does not grant this permission.",
                 )),
-                "gone-type" => Err(BusinessError::new(
+                "expense" => Err(BusinessError::new(
                     FailureKind::NotFound,
                     "GONE_NOT_FOUND",
                     "Gone.",
                 )),
-                // Unknown projection types drop like the retained
+                // Unsupported projection types drop like the retained
                 // TypeScript `else continue`, by exact code (kind stays
                 // Unavailable so port misconfiguration still fails loud).
-                "mystery-type" => Err(BusinessError::new(
+                "roster_week" => Err(BusinessError::new(
                     FailureKind::Unavailable,
                     "INBOX_TARGET_SOURCE_UNSUPPORTED",
                     "This Inbox source is not part of the retained projection.",
@@ -63,7 +63,8 @@ impl InboxTargetPort for DropProbe {
 }
 
 async fn seed(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let files = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
@@ -80,10 +81,10 @@ async fn seed(pool: &DatabasePool) {
          INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
          ('grant-1','user-1','reader','[]','co',0,9007199254740991,1,'holding'); \
          INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,category,preview,created_at) VALUES \
-         ('evt-ok','co','key-ok','ok-type','ok-1',1,'work','ok',3), \
-         ('evt-denied','co','key-denied','denied-type','denied-1',1,'work','denied',2), \
-         ('evt-gone','co','key-gone','gone-type','gone-1',1,'work','gone',1), \
-         ('evt-mystery','co','key-mystery','mystery-type','mystery-1',1,'work','mystery',4); \
+         ('evt-ok','co','key-ok','task','ok-1',1,'work','ok',3), \
+         ('evt-denied','co','key-denied','leave','denied-1',1,'work','denied',2), \
+         ('evt-gone','co','key-gone','expense','gone-1',1,'work','gone',1), \
+         ('evt-mystery','co','key-mystery','roster_week','mystery-1',1,'work','mystery',4); \
          INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES \
          ('del-ok','evt-ok','co','user-1',3), \
          ('del-denied','evt-denied','co','user-1',2), \
@@ -97,18 +98,25 @@ async fn seed(pool: &DatabasePool) {
 
 async fn page(
     pool: DatabasePool,
-) -> Result<erpx_collaboration_server::public::inbox::InboxPageData, PgTransactionError<BusinessError>> {
+) -> Result<
+    erpx_collaboration_server::public::inbox::InboxPageData,
+    PgTransactionError<BusinessError>,
+> {
     page_with_limit(pool, 10).await
 }
 
 async fn page_with_limit(
     pool: DatabasePool,
     limit: usize,
-) -> Result<erpx_collaboration_server::public::inbox::InboxPageData, PgTransactionError<BusinessError>> {
+) -> Result<
+    erpx_collaboration_server::public::inbox::InboxPageData,
+    PgTransactionError<BusinessError>,
+> {
     PgUnitOfWork::new(pool)
         .run_once(TransactionOptions::default(), move |connection| {
             Box::pin(async move {
-                let scope = InboxScope::new("co", "user-1", "grant-1", 1).map_err(PgTransactionError::Business)?;
+                let scope = InboxScope::new("co", "user-1", "grant-1", 1)
+                    .map_err(PgTransactionError::Business)?;
                 let mut targets = PgInboxTargets::with_delegate(None, None, DropProbe);
                 let mut unit = PgInboxUnit::new(connection, scope, &mut targets);
                 unit.notifications(InboxNotificationQuery {
@@ -130,7 +138,7 @@ async fn denied_rows_drop_instead_of_failing_the_page() {
         seed(&pool).await;
         let data = page(pool.clone()).await.unwrap();
         assert_eq!(data.items.len(), 1, "only the resolved row survives");
-        assert_eq!(data.items[0].source_type, "ok-type");
+        assert_eq!(data.items[0].source_type, "task");
         assert_eq!(data.items[0].source_id, "ok-1");
         assert_eq!(data.items[0].href.as_deref(), Some("/ok/ok-1"));
         assert!(!data.has_more);
@@ -145,8 +153,8 @@ async fn summary_counts_only_visible_rows() {
         let summary = PgUnitOfWork::new(pool.clone())
             .run_once(TransactionOptions::default(), move |connection| {
                 Box::pin(async move {
-                    let scope =
-                        InboxScope::new("co", "user-1", "grant-1", 1).map_err(PgTransactionError::Business)?;
+                    let scope = InboxScope::new("co", "user-1", "grant-1", 1)
+                        .map_err(PgTransactionError::Business)?;
                     let mut targets = PgInboxTargets::with_delegate(None, None, DropProbe);
                     let mut unit = PgInboxUnit::new(connection, scope, &mut targets);
                     unit.summary().await
@@ -163,11 +171,12 @@ async fn summary_counts_only_visible_rows() {
 }
 
 #[tokio::test]
-async fn unavailable_rows_still_fail_the_page() {    fixture::with_database(2, |pool| async move {
+async fn unavailable_rows_still_fail_the_page() {
+    fixture::with_database(2, |pool| async move {
         seed(&pool).await;
         sqlx::raw_sql(
             "INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,category,preview,created_at) VALUES \
-             ('evt-broken','co','key-broken','broken-type','broken-1',1,'work','broken',4); \
+             ('evt-broken','co','key-broken','overtime','broken-1',1,'work','broken',4); \
              INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES \
              ('del-broken','evt-broken','co','user-1',4)",
         )
@@ -197,12 +206,12 @@ async fn dropped_rows_refill_across_batches() {
         );
         for i in 0..101 {
             events.push_str(&format!(
-                "('evt-d{i}','co','key-d{i}','denied-type','denied-{i}',1,'work','denied',{t}),",
+                "('evt-d{i}','co','key-d{i}','leave','denied-{i}',1,'work','denied',{t}),",
                 t = 1000 - i
             ));
             deliveries.push_str(&format!("('del-d{i}','evt-d{i}','co','user-1',{t}),", t = 1000 - i));
         }
-        events.push_str("('evt-old','co','key-old','ok-type','old-1',1,'work','old',1);");
+        events.push_str("('evt-old','co','key-old','task','old-1',1,'work','old',1);");
         deliveries.push_str("('del-old','evt-old','co','user-1',1);");
         sqlx::raw_sql(Box::leak(format!("{events} {deliveries}").into_boxed_str()) as &'static str)
             .execute(pool.raw())

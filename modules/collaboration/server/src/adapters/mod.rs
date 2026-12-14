@@ -54,6 +54,7 @@ pub(crate) mod inbox_pg;
 pub(crate) mod inbox_targets;
 
 pub(crate) mod inbox_calendar;
+pub(crate) mod inbox_qualification;
 
 pub(crate) mod calendar_http;
 

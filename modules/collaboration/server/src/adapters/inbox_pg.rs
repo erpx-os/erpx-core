@@ -8,8 +8,14 @@ use crate::adapters::command_ledger::{Error, source_changed};
 use crate::adapters::inbox_http::{
     InboxCategoryCounts, InboxItemData, InboxPageData, InboxSummaryData,
 };
+use crate::adapters::inbox_qualification::{
+    CandidateFacts, CandidateVerdict, ResolveProofs, is_staff_notification_source_type,
+    qualify_candidate, qualify_page,
+};
 use crate::domain::field_inbox::FieldInboxCandidate;
-use erpx_platform_shared_server::public::{AssignmentId, BusinessError, CompanyId, FailureKind, UserId};
+use erpx_platform_shared_server::public::{
+    AssignmentId, BusinessError, CompanyId, FailureKind, UserId,
+};
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
 use std::future::Future;
@@ -57,8 +63,7 @@ pub trait InboxFieldTargetPort: Send {
 pub type InboxFieldTargetFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Option<InboxTarget>, Error>> + Send + 'a>>;
 
-pub type InboxFieldRecheckFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>>;
+pub type InboxFieldRecheckFuture<'a> = Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>>;
 
 /// Fail-closed resolver used when composition has not supplied owner targets.
 pub struct UnavailableInboxTargets;
@@ -245,8 +250,12 @@ impl<'c> PgInboxUnit<'c> {
         }
     }
 
-    /// Selected-assignment readers can resolve their notices and Calendar
-    /// deliveries without opening any business source delegate.
+    /// Personal-delivery readers evaluate the same owner-signed proofs as
+    /// every other read: notices and Calendar rows are proved on this
+    /// connection, and staff rows stand or fall with the bound port's
+    /// visible verdict. The flag only changes the port-unavailable case —
+    /// when composition bound no delegate for a staff source, that row
+    /// drops instead of failing the whole read.
     pub fn for_personal_deliveries(mut self) -> Self {
         self.personal_deliveries = true;
         self
@@ -332,15 +341,12 @@ impl<'c> PgInboxUnit<'c> {
                 let id: String = row.try_get(0)?;
                 batch_at = Some(at);
                 batch_id = Some(id);
-                let source_type: String = row.try_get(3)?;
-                let source_id: String = row.try_get(4)?;
-                let source_version: i64 = row.try_get(5)?;
-                if self
-                    .resolve_delivery_target(&row, &source_type, &source_id, source_version)
-                    .await?
-                    .is_some()
-                {
-                    let category: String = row.try_get(6)?;
+                let mut facts = candidate_facts(&row)?;
+                let Some(proofs) = self.proofs(&row, &mut facts).await? else {
+                    continue;
+                };
+                if !matches!(qualify_candidate(&facts, &proofs)?, CandidateVerdict::Drop) {
+                    let category = facts.category.clone();
                     count_category(&mut categories, &category, 1);
                 }
             }
@@ -416,18 +422,34 @@ impl<'c> PgInboxUnit<'c> {
                 break;
             }
             let full = rows.len() == 100;
+            let mut candidates: Vec<CandidateFacts> = Vec::new();
+            let mut proofs: Vec<ResolveProofs> = Vec::new();
             for row in rows {
                 let at: i64 = row.try_get(2)?;
                 let id: String = row.try_get(0)?;
                 batch_at = Some(at);
                 batch_id = Some(id);
-                if let Some(item) = self.item(row).await? {
-                    items.push(item);
-                    if items.len() > limit {
-                        has_more = true;
-                        break 'batches;
-                    }
+                let mut facts = candidate_facts(&row)?;
+                if let Some(proof) = self.proofs(&row, &mut facts).await? {
+                    candidates.push(facts);
+                    proofs.push(proof);
                 }
+            }
+            // A zero remaining page still probes one item: its presence is
+            // hasMore, and a legacy Field row in it still fails the read.
+            let remaining = limit.saturating_sub(items.len());
+            let outcome = qualify_page(&candidates, &proofs, remaining.max(1))?;
+            if outcome.has_more || (remaining == 0 && !outcome.accepted.is_empty()) {
+                has_more = true;
+            }
+            for verdict in outcome.accepted {
+                if items.len() >= limit {
+                    break;
+                }
+                items.push(verdict_item(verdict)?);
+            }
+            if has_more {
+                break 'batches;
             }
             if !full {
                 break;
@@ -460,131 +482,160 @@ impl<'c> PgInboxUnit<'c> {
         Ok(())
     }
 
-    async fn resolve_delivery_target(
+    /// Evaluate the owner-signed proofs for one candidate row on this
+    /// connection. `None` is a row the native Field owner does not claim:
+    /// it drops before qualification and never counts toward the page.
+    async fn proofs(
         &mut self,
         row: &sqlx::postgres::PgRow,
-        source_type: &str,
-        source_id: &str,
-        source_version: i64,
-    ) -> Result<Option<InboxTarget>, Error> {
-        if self.personal_deliveries
-            && !matches!(source_type, "notice" | "calendar_appointment" | "calendar_removed")
-        {
-            return Ok(None);
-        }
+        facts: &mut CandidateFacts,
+    ) -> Result<Option<ResolveProofs>, Error> {
         if row.try_get::<bool, _>("field_owned")? {
-            if let Some(field) = self.field.as_deref_mut() {
-                let candidate = FieldInboxCandidate {
-                    id: row.try_get("id")?,
-                    event_id: row.try_get("event_id")?,
-                    company_id: self.scope.company_id.as_str().into(),
-                    user_id: self.scope.user_id.as_str().into(),
-                    delivered_at: row.try_get("delivered_at")?,
-                    read_at: row.try_get("read_at")?,
-                    archived_at: row.try_get("archived_at")?,
-                    source_type: source_type.into(),
-                    source_id: source_id.into(),
-                    source_version,
-                    category: row.try_get("category")?,
-                    preview: row.try_get("preview")?,
-                };
-                candidate.validate()?;
-                return field.target(self.connection, source_type, source_id).await;
-            }
-        } else if source_type != "field_service_order" {
-            return self.resolve_target(source_type, source_id, source_version).await;
-        }
-        Err(BusinessError::new(
-            FailureKind::Unavailable,
-            "NATIVE_FIELD_INBOX_REQUIRED",
-            "This Field Inbox operation requires its native owner.",
-        )
-        .into())
-    }
-
-    /// Retained per-row destination proof shared by the page item and the
-    /// filtered summary walk: notices resolve locally, every other type
-    /// goes through the composition port with the per-row drop mapping.
-    async fn resolve_target(
-        &mut self,
-        source_type: &str,
-        source_id: &str,
-        source_version: i64,
-    ) -> Result<Option<InboxTarget>, Error> {
-        if source_type == "notice" {
-            let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM inbox_notices WHERE id=$1 AND company_id=$2)",
-            )
-            .bind(source_id)
-            .bind(self.scope.company_id.as_str())
-            .fetch_one(&mut *self.connection)
-            .await?;
-            if !exists {
+            let Some(field) = self.field.as_deref_mut() else {
+                return Err(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "NATIVE_FIELD_INBOX_REQUIRED",
+                    "This Field Inbox operation requires its native owner.",
+                )
+                .into());
+            };
+            let candidate = FieldInboxCandidate {
+                id: facts.id.clone(),
+                event_id: facts.event_id.clone(),
+                company_id: self.scope.company_id.as_str().into(),
+                user_id: self.scope.user_id.as_str().into(),
+                delivered_at: facts.delivered_at,
+                read_at: facts.read_at,
+                archived_at: facts.archived_at,
+                source_type: facts.source_type.clone(),
+                source_id: facts.source_id.clone(),
+                source_version: facts.source_version,
+                category: facts.category.clone(),
+                preview: facts.preview.clone(),
+            };
+            candidate.validate()?;
+            let (source_type, source_id) = (facts.source_type.clone(), facts.source_id.clone());
+            let Some(target) = field
+                .target(self.connection, &source_type, &source_id)
+                .await?
+            else {
                 return Ok(None);
-            }
-            return Ok(Some(InboxTarget::default()));
+            };
+            facts.native_field_item = Some(
+                serde_json::to_value(InboxItemData {
+                    id: facts.id.clone(),
+                    event_id: facts.event_id.clone(),
+                    category: facts.category.clone(),
+                    message: facts.preview.clone(),
+                    href: target.href,
+                    created_at: facts.delivered_at,
+                    read_at: facts.read_at,
+                    archived_at: facts.archived_at,
+                    source_type: facts.source_type.clone(),
+                    source_id: facts.source_id.clone(),
+                    source: target.source,
+                })
+                .map_err(|_| {
+                    BusinessError::new(
+                        FailureKind::Unavailable,
+                        "INBOX_TARGET_QUERY_FAILED",
+                        "The Inbox destination is unavailable.",
+                    )
+                })?,
+            );
+            return Ok(Some(ResolveProofs::default()));
         }
-        match self
-            .targets
-            .target(
-                &mut *self.connection,
-                self.scope.company_id.as_str(),
-                self.scope.user_id.as_str(),
-                source_type,
-                source_id,
-                source_version,
-            )
-            .await
-        {
-            Ok(target) => Ok(target),
-            // A denied source disappears from this projection; it must
-            // not interrupt the whole Inbox page. Mirrors the retained
-            // TypeScript per-row 403/404 catch. Unknown source types drop
-            // the same way the projection skips them (`else continue`),
-            // while storage, transaction, port and Unavailable errors
-            // still fail the page.
-            Err(error)
-                if matches!(
-                    error.kind,
-                    FailureKind::Forbidden | FailureKind::NotFound
-                ) || error.code == "INBOX_TARGET_SOURCE_UNSUPPORTED" =>
-            {
-                Ok(None)
+        match facts.source_type.as_str() {
+            "notice" => {
+                let exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM inbox_notices WHERE id=$1 AND company_id=$2)",
+                )
+                .bind(&facts.source_id)
+                .bind(self.scope.company_id.as_str())
+                .fetch_one(&mut *self.connection)
+                .await?;
+                Ok(Some(ResolveProofs {
+                    notice_exists: exists,
+                    ..ResolveProofs::default()
+                }))
             }
-            Err(error) => Err(error.into()),
+            "calendar_appointment" | "calendar_removed" => {
+                let appointment_row = sqlx::query(
+                    "SELECT id,version FROM calendar_appointments WHERE id=$1 AND company_id=$2",
+                )
+                .bind(&facts.source_id)
+                .bind(self.scope.company_id.as_str())
+                .fetch_optional(&mut *self.connection)
+                .await?;
+                let appointment = match appointment_row {
+                    Some(row) => Some((row.try_get("id")?, row.try_get("version")?)),
+                    None => None,
+                };
+                let invited = facts.source_type == "calendar_appointment"
+                    && sqlx::query_scalar::<_, i32>(
+                        "SELECT 1 FROM calendar_attendees \
+                          WHERE appointment_id=$1 AND company_id=$2 AND user_id=$3 \
+                          UNION ALL SELECT 1 FROM calendar_appointments \
+                          WHERE id=$4 AND company_id=$5 AND created_by=$6 LIMIT 1",
+                    )
+                    .bind(&facts.source_id)
+                    .bind(self.scope.company_id.as_str())
+                    .bind(self.scope.user_id.as_str())
+                    .bind(&facts.source_id)
+                    .bind(self.scope.company_id.as_str())
+                    .bind(self.scope.user_id.as_str())
+                    .fetch_optional(&mut *self.connection)
+                    .await?
+                    .is_some();
+                Ok(Some(ResolveProofs {
+                    appointment,
+                    invited,
+                    ..ResolveProofs::default()
+                }))
+            }
+            source_type if is_staff_notification_source_type(source_type) => {
+                // `field_service_order` is staff-listed but qualification
+                // throws for it before the visible proof is read; the
+                // legacy row reaches the same 503 with default proofs.
+                if source_type == "field_service_order" {
+                    return Ok(Some(ResolveProofs::default()));
+                }
+                let (source_type, source_id) = (facts.source_type.clone(), facts.source_id.clone());
+                let visible = match self
+                    .targets
+                    .target(
+                        &mut *self.connection,
+                        self.scope.company_id.as_str(),
+                        self.scope.user_id.as_str(),
+                        &source_type,
+                        &source_id,
+                        facts.source_version,
+                    )
+                    .await
+                {
+                    Ok(target) => target.map(|target| (target.href, target.source)),
+                    // A denied source disappears from this projection; it
+                    // must not interrupt the whole Inbox page. Mirrors the
+                    // retained TypeScript per-row 403/404 catch. Personal
+                    // readers also drop a source no bound delegate owns,
+                    // while every other read fails closed on it.
+                    Err(error)
+                        if matches!(error.kind, FailureKind::Forbidden | FailureKind::NotFound)
+                            || error.code == "INBOX_TARGET_SOURCE_UNSUPPORTED"
+                            || (self.personal_deliveries
+                                && error.code == "INBOX_TARGET_PORT_UNAVAILABLE") =>
+                    {
+                        None
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                Ok(Some(ResolveProofs {
+                    visible,
+                    ..ResolveProofs::default()
+                }))
+            }
+            _ => Ok(Some(ResolveProofs::default())),
         }
-    }
-
-    async fn item(&mut self, row: sqlx::postgres::PgRow) -> Result<Option<InboxItemData>, Error> {
-        let id: String = row.try_get(0)?;
-        let event_id: String = row.try_get(1)?;
-        let delivered_at: i64 = row.try_get(2)?;
-        let read_at: Option<i64> = row.try_get(3)?;
-        let archived_at: Option<i64> = row.try_get(4)?;
-        let source_type: String = row.try_get(5)?;
-        let source_id: String = row.try_get(6)?;
-        let source_version: i64 = row.try_get(7)?;
-        let category: String = row.try_get(8)?;
-        let preview: String = row.try_get(9)?;
-        let Some(target) = self
-            .resolve_delivery_target(&row, &source_type, &source_id, source_version)
-            .await?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(InboxItemData {
-            id,
-            event_id,
-            category,
-            message: preview,
-            href: target.href,
-            created_at: delivered_at,
-            read_at,
-            archived_at,
-            source_type,
-            source_id,
-            source: target.source,
-        }))
     }
 
     /// Active People rows in this Company.
@@ -671,6 +722,44 @@ impl<'c> PgInboxUnit<'c> {
             "acceptedCount": recipient_count,
             "completedCount": row.try_get::<i64, _>("completed_count")?,
         })))
+    }
+}
+
+/// Delivery/event columns shared by the page and summary queries, read by
+/// name because the two selects order them differently.
+fn candidate_facts(row: &sqlx::postgres::PgRow) -> Result<CandidateFacts, Error> {
+    Ok(CandidateFacts {
+        id: row.try_get("id")?,
+        event_id: row.try_get("event_id")?,
+        delivered_at: row.try_get("delivered_at")?,
+        read_at: row.try_get("read_at")?,
+        archived_at: row.try_get("archived_at")?,
+        source_type: row.try_get("source_type")?,
+        source_id: row.try_get("source_id")?,
+        source_version: row.try_get("source_version")?,
+        category: row.try_get("category")?,
+        preview: row.try_get("preview")?,
+        native_field_item: None,
+    })
+}
+
+fn verdict_item(verdict: CandidateVerdict) -> Result<InboxItemData, Error> {
+    match verdict {
+        CandidateVerdict::Item(item) => Ok(item),
+        CandidateVerdict::Native(value) => serde_json::from_value(value).map_err(|_| {
+            BusinessError::new(
+                FailureKind::Unavailable,
+                "INBOX_TARGET_QUERY_FAILED",
+                "The Inbox destination is unavailable.",
+            )
+            .into()
+        }),
+        CandidateVerdict::Drop => Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "INBOX_TARGET_QUERY_FAILED",
+            "The Inbox destination is unavailable.",
+        )
+        .into()),
     }
 }
 
