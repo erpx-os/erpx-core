@@ -16,6 +16,7 @@ erpx-platform-runtime-server.workspace = true
 erpx-commercial-server.workspace = true
 erpx-benefits-server.workspace = true
 sqlx.workspace = true
+uuid.workspace = true
 
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
