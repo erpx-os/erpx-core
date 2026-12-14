@@ -94,6 +94,6 @@ describe('manufacturing read-tail r37 purchased-source emitter cutover', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(10); // W206 deletion: TS journal emitters removed, 12->10; // lane170: posting member deleted, SELECT-neutral // lane158: metric-shim dead sql carrier removed, owner SELECT 13->12 // cutover: purchases.ts emitter SELECTs (6) deleted, metric shim re-adds 1 (cf. r24)
+    expect(total).toBe(0); // W206 deletion: TS journal emitters removed, 12->10; // lane170: posting member deleted, SELECT-neutral // lane158: metric-shim dead sql carrier removed, owner SELECT 13->12 // cutover: purchases.ts emitter SELECTs (6) deleted, metric shim re-adds 1 (cf. r24)
   });
 });

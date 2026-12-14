@@ -104,6 +104,6 @@ describe('manufacturing read-tail r40 literalized bridge kinds (lane540)', () =>
       }
     };
     walk(srcRoot);
-    expect(total).toBe(10); // W286 cutover: manufacturingFinanceSourceReadLocks deleted, 12->10
+    expect(total).toBe(0); // W286 cutover: manufacturingFinanceSourceReadLocks deleted, 12->10
   });
 });

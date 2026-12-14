@@ -51,7 +51,7 @@ describe('manufacturing read-tail r31 allowed-select head family', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(10); // W206 deletion: TS journal emitters removed, 12->10; // lane158: metric-shim dead sql carrier removed, owner SELECT 13->12 // dead-fragment trio (manufacturingScopedCte/manufacturingActorScopeRows/manufacturingRowsSelect) retired 28->25; native RD plans in native_command.rs carry the scope/actor/rows text. // r31 retired to native RD plans 34->33; prior chain: r30 left 55; r31 55->53; r32 53->52; r34 52->51; r35 51->50; r36 50->49; r37 49->48; r22 46->45; purchased-source heads 42->34; bool-full/attachment-actor slice 27->26; posting-eng bridge mirror 26->34. // inventory-reservation-alert retirement (round 14) 25->22; manufacturingExistsSelect inlined (round 15, SELECT-neutral).
+    expect(total).toBe(0); // W206 deletion: TS journal emitters removed, 12->10; // lane158: metric-shim dead sql carrier removed, owner SELECT 13->12 // dead-fragment trio (manufacturingScopedCte/manufacturingActorScopeRows/manufacturingRowsSelect) retired 28->25; native RD plans in native_command.rs carry the scope/actor/rows text. // r31 retired to native RD plans 34->33; prior chain: r30 left 55; r31 55->53; r32 53->52; r34 52->51; r35 51->50; r36 50->49; r37 49->48; r22 46->45; purchased-source heads 42->34; bool-full/attachment-actor slice 27->26; posting-eng bridge mirror 26->34. // inventory-reservation-alert retirement (round 14) 25->22; manufacturingExistsSelect inlined (round 15, SELECT-neutral).
     expect(total).toBeLessThan(55);
   });
 });

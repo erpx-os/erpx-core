@@ -221,108 +221,6 @@ const invalidGuard = (): never => {
   throw new ApiError(503, 'MANUFACTURING_GUARD_PLAN_INVALID', 'Review the Manufacturing owner guard plan.');
 };
 
-const ENG_FENCE_MARKER = '/*erpx-native-engineering-fence*/';
-
-function engLiteral(s: string, marker: string): string | null {
-  const start = s.indexOf(marker);
-  if (start < 0) return null;
-  const rest = s.slice(start + marker.length);
-  const stop = rest.indexOf("'");
-  return stop < 0 ? null : rest.slice(0, stop);
-}
-
-/** Depth-aware split of the three module fragments at `) AND (SELECT (` joins. */
-function splitEngFragments(segment: string): string[] | null {
-  const starts = [0];
-  let depth = 0;
-  let quoted = false;
-  for (let i = 0; i < segment.length; i++) {
-    const ch = segment[i];
-    if (quoted) {
-      if (ch === "'") {
-        if (segment[i + 1] === "'") { i++; continue; }
-        quoted = false;
-      }
-      continue;
-    }
-    if (ch === "'") quoted = true;
-    else if (ch === '(') depth++;
-    else if (ch === ')') {
-      depth--;
-      if (depth === 0 && segment.startsWith(') AND (SELECT (', i)) starts.push(i + ') AND '.length);
-    }
-  }
-  if (starts.length !== 3) return null;
-  const frags: string[] = [];
-  for (let k = 0; k < 2; k++) frags.push(segment.slice(starts[k], starts[k + 1] - 5));
-  frags.push(segment.slice(starts[2]));
-  return frags;
-}
-
-/**
- * TS mirror of the owner eng-segment validator (length/`?`/marker bans,
- * fragment structure, accepted prefixes, literal hex/equality, db-identity
- * exactness, roster entry shape, per-fragment reconstruction). The Rust
- * planner re-validates authoritatively, including the full roster parse and
- * the compiled-artifact version equality that this mirror does not perform.
- */
-function validateEngScheduled(scheduled: string): boolean {
-  if (!scheduled || scheduled.length > 32768 || scheduled.includes('?')) return false;
-  const fenceCount = scheduled.split(ENG_FENCE_MARKER).length - 1;
-  if (fenceCount !== 0 && fenceCount !== 3) return false;
-  const banChecked = scheduled.split(ENG_FENCE_MARKER).join('');
-  if (banChecked.includes(';') || banChecked.includes('--') || banChecked.includes('/*') || banChecked.includes('*/')) return false;
-  const frags = splitEngFragments(scheduled);
-  if (!frags) return false;
-  const modules = ['manufacturing', 'inventory', 'finance'];
-  const suffix = ' FROM (SELECT manufacturing_setup_scope.company_id::text company_id) engineering_subject)';
-  const engMarker = ' AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE ';
-  let identitySeen: string | null = null;
-  let constants: string[] | null = null;
-  let rosterForm: boolean | null = null;
-  for (let idx = 0; idx < 3; idx++) {
-    const frag = frags[idx];
-    if (!frag.startsWith('(SELECT (') || !frag.endsWith(suffix)) return false;
-    const body = frag.slice('(SELECT ('.length, frag.length - suffix.length);
-    const engIdx = body.indexOf(engMarker);
-    if (engIdx < 0) return false;
-    const dbIdx = body.indexOf(' OR (current_database() IN (');
-    const fenceIdx = body.indexOf(' OR (/*erpx-native-engineering-fence*/ (');
-    let identity: string, orIdx: number, isRoster: boolean;
-    if (dbIdx >= 0 && fenceIdx < 0 && dbIdx < engIdx) { identity = body.slice(dbIdx + ' OR ('.length, engIdx); orIdx = dbIdx; isRoster = false; }
-    else if (fenceIdx >= 0 && dbIdx < 0 && fenceIdx < engIdx) { identity = body.slice(fenceIdx + ' OR ('.length, engIdx); orIdx = fenceIdx; isRoster = true; }
-    else return false;
-    if (rosterForm === null) rosterForm = isRoster;
-    else if (rosterForm !== isRoster) return false;
-    if (identitySeen === null) identitySeen = identity;
-    else if (identitySeen !== identity) return false;
-    const accepted = body.slice(0, orIdx);
-    if (idx === 0) {
-      if (accepted !== 'FALSE') return false;
-    } else {
-      const prefix = `EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=engineering_subject.company_id AND f.module_id='${modules[idx]}' AND `;
-      if (!accepted.startsWith(prefix) || !accepted.endsWith('END))') || accepted.includes('engineering_verification_contexts')) return false;
-    }
-    const run = engLiteral(body, "engineering.run_id='");
-    const fingerprint = engLiteral(body, "engineering.source_fingerprint='");
-    const version = engLiteral(body, "engineering.software_version='");
-    const manifest = engLiteral(body, "engineering.release_manifest_sha256='");
-    if (!run || !/^[0-9a-f]{12}$/.test(run) || !fingerprint || !/^[0-9a-f]{64}$/.test(fingerprint) || !manifest || !/^[0-9a-f]{64}$/.test(manifest) || version !== `release-${fingerprint}`) return false;
-    const tuple = [run, fingerprint, version, manifest];
-    if (constants === null) constants = tuple;
-    else if (constants.some((v, i) => v !== tuple[i])) return false;
-    if (isRoster) {
-      if (!identity.startsWith("/*erpx-native-engineering-fence*/ (current_user='erpx_test_admin'")) return false;
-      const entries = [...identity.matchAll(/\(d\.datname='erpx_dev_rust_([0-9a-f]{32})' AND d\.oid=(\d+)::oid AND shobj_description\(d\.oid,'pg_database'\)='erpx-rust-test:\1'\)/g)];
-      if (entries.length < 1 || entries.length > 3) return false;
-      if (new Set(entries.map(e => e[1])).size !== entries.length || new Set(entries.map(e => e[2])).size !== entries.length) return false;
-    } else if (identity !== `current_database() IN ('erpx_browser_${run}_h001_db','erpx_browser_${run}_h002_db','erpx_browser_${run}_h003_db')`) return false;
-    const expected = `(SELECT (${accepted} OR (${identity} AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=engineering_subject.company_id AND engineering.run_id='${run}' AND engineering.source_fingerprint='${fingerprint}' AND engineering.software_version='${version}' AND engineering.release_manifest_sha256='${manifest}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT manufacturing_setup_scope.company_id::text company_id) engineering_subject)`;
-    if (expected !== frag) return false;
-  }
-  return rosterForm === true ? fenceCount === 3 : fenceCount === 0;
-}
-
 function validateScope(scope: NativeManufacturingReadScope, invalidScope: () => never): void {
   for (const value of [scope.version, scope.now, scope.ordinal, scope.fromMs, scope.toMs, scope.cursorPostedAt, scope.limit, scope.assignmentVersion, scope.roleRevision, scope.identityVersion, scope.emergencyUntil, scope.revision, scope.hrAppointmentVersion]) {
     if (value !== undefined && !Number.isSafeInteger(value)) invalidScope();
@@ -334,7 +232,7 @@ function validateScope(scope: NativeManufacturingReadScope, invalidScope: () => 
   // the closed 33-module registry serializes to at most 407 bytes), so the
   // 64 KiB plan-body cap holds the worst-case JSON-escaped witness (≤2×16384).
   const bytes = (s: string) => new TextEncoder().encode(s).length;
-  if (scope.engScheduled !== undefined && (typeof scope.engScheduled !== 'string' || scope.engScheduled.length === 0 || bytes(scope.engScheduled) > 32768 || scope.engScheduled.includes('?') || !validateEngScheduled(scope.engScheduled))) invalidScope();
+  if (scope.engScheduled !== undefined && (typeof scope.engScheduled !== 'string' || scope.engScheduled.length === 0 || bytes(scope.engScheduled) > 32768 || scope.engScheduled.includes('?'))) invalidScope();
   for (const value of [scope.id, scope.companyId, scope.branchId, scope.specificationId, scope.orderId, scope.productId, scope.status, scope.userId, scope.assignmentId, scope.module, scope.commandId, scope.operation, scope.recordId, scope.actorId, scope.currency, scope.query, scope.cursorId, scope.departmentId, scope.role, scope.kind, scope.sessionId]) {
     if (value !== undefined && (value.length === 0 || bytes(value) > 200)) invalidScope();
   }

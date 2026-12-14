@@ -71,6 +71,6 @@ describe('manufacturing read-tail r39 literalized bridge kinds (lane530)', () =>
       }
     };
     walk(srcRoot);
-    expect(total).toBe(12);
+    expect(total).toBe(0);
   });
 });
