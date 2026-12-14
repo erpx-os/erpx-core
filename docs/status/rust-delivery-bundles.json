@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43525,
+    "revision": 43551,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T16:49:43.971Z",
-      "expiresAt": "2026-12-14T17:19:43.971Z",
+      "heartbeatAt": "2026-12-14T20:26:55.239Z",
+      "expiresAt": "2026-12-14T20:56:55.239Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -47149,7 +47149,14 @@
           "lane:retire-legal-residual"
         ],
         "status": "blocked",
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T17:11:31.337Z",
+          "heartbeatAt": "2026-12-14T20:26:55.239Z",
+          "expiresAt": "2026-12-14T20:56:55.239Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -47390,8 +47397,8 @@
             "removalCondition": "Native composed citation preserves complete law/document payload and current IAM, purchase modes and Files/source evidence through the audit transaction; SSR and native-seeded HTTP tests switch, then delete replaced TS adapter/application exports and direct TS tests."
           }
         ],
-        "blocker": "handoff",
-        "nextAction": "W187 partial: authInterrupts verified in base config (99da7dd35c), pin added legal-application 81 pass. BLOCKED lead composition slice: trusted Next/native mode propagation + mismatch guard across development-package-enforcement.ts, legal_portal_authority.rs:57, records.rs:2751, records_search.rs:741, work_probe.rs:4935, postgres_auxiliary_reads.rs:1679, legal.rs:563; then SSR switch (citations screen) + delete 32 retained adapters.",
+        "blocker": null,
+        "nextAction": "HEAD panic blocks legal mounts: ERPX_NATIVE_LEGAL_PORTAL_CONFIG set -> PDA panics merging two fallback routers at private_development_api.rs:13718 (router_with_snapshot fallback unknown_portal vs main fallback). Fix prep lane r12w62 (identify earlier fallback router, smallest merge fix preserving unknown_portal semantics, test unknown_portal_paths_mirror_the_retired_catch_all). Then r12w17 4C temp-unpin RECORD sequence, then legal1b TS deletion (routes[136]/[138] separable per r12w58). Live 2026-12-14: w67 01/02 + w36 enroll all 404 (mounts unmounted).",
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
@@ -368532,14 +368539,21 @@
         "resources": [
           "lane:cutover-identity-access-assignments-active"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T17:19:33.308Z",
+          "heartbeatAt": "2026-12-14T20:26:55.239Z",
+          "expiresAt": "2026-12-14T20:56:55.239Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Worker slices (1)(2) already landed at 5285ee2ec; no edits. Router+Port+DB cores exported; manage gate + wire verified. cargo 18 targeted + full lib 272 passed (account_profile_postgres needs ERPX_TEST_ADMIN_URL, pre-existing). Blockers: composition mount (provider_context_http.rs/private_development_api.rs) + gateway/native paths + route deletions are lead-only. Lead: implement PlatformAssignmentsActivePort in composition, mount router, add native-api-paths/gateway entries, run HTTP parity vs TS GET/POST, then delete admin/compat/product routes + package export.",
         "handoff": {
           "runId": "run-20261211-g5-lead-r15",
@@ -445609,17 +445623,17 @@
       "migratedPackets": 3572,
       "statusCounts": {
         "pending": 2,
-        "in_progress": 0,
+        "in_progress": 1,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3572,
-        "blocked": 95,
+        "blocked": 94,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T16:51:22.518Z",
+    "updatedAt": "2026-12-14T20:32:19.573Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
