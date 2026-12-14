@@ -13172,16 +13172,168 @@ async fn assemble_checked(
                     legal_stage_entries.push((holding.registration.holding_id.as_str().to_owned(), pools[i + 1].clone(), Arc::new(LegalStageByteStore(writer))));
                 }
             }
+            let legal_enroll_secret: Vec<u8> = std::env::var("BETTER_AUTH_SECRET")
+                .unwrap_or_default()
+                .into_bytes();
+            let legal_enroll_holdings: Vec<(String, String)> = config
+                .holdings
+                .iter()
+                .map(|holding| {
+                    (
+                        holding.registration.holding_id.as_str().to_owned(),
+                        holding.registration.slug.clone(),
+                    )
+                })
+                .collect();
+            let legal_enroll_account_holdings: Vec<(
+                String,
+                String,
+                erpx_platform_runtime_server::public::postgres::DatabasePool,
+            )> = config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(index, holding)| {
+                    (
+                        holding.registration.holding_id.as_str().to_owned(),
+                        holding.registration.slug.clone(),
+                        pools[index + 1].clone(),
+                    )
+                })
+                .collect();
+            struct LegalEnrollEmailTransportAdapter(
+                Box<dyn erpx_customer_authority_server::public::portal_invitation_delivery::PortalInvitationEmailPort>,
+            );
+            impl erpx_legal_server::public::native_r3_legal_portal_enroll_ports::LegalEnrollEmailTransport
+                for LegalEnrollEmailTransportAdapter
+            {
+                fn deliver<'a>(
+                    &'a self,
+                    message: erpx_legal_server::public::native_r3_legal_portal_enroll_ports::LegalEnrollEmailMessage,
+                ) -> erpx_legal_server::public::native_r3_legal_portal::PortalFuture<'a, ()> {
+                    Box::pin(async move {
+                        self.0
+                            .send(
+                                erpx_customer_authority_server::public::portal_invitation_delivery::PortalEmail {
+                                    delivery_key: message.delivery_key,
+                                    recipient: message.recipient,
+                                    subject: message.subject,
+                                    text: message.text,
+                                },
+                            )
+                            .await
+                    })
+                }
+            }
+            let legal_enroll_resend_key = std::env::var("RESEND_API_KEY").ok();
+            let legal_enroll_resend_from = std::env::var("RESEND_FROM").ok();
+            let legal_enroll_sandbox_requested =
+                std::env::var("ERPX_EMAIL_ADAPTER").ok().as_deref() == Some("sandbox");
+            let legal_enroll_sandbox: Option<Arc<dyn erpx_legal_server::public::native_r3_legal_portal_enroll_ports::LegalEnrollEmailTransport>> =
+                if legal_enroll_sandbox_requested {
+                    Some(Arc::new(LegalEnrollEmailTransportAdapter(Box::new(
+                        erpx_customer_authority_server::public::portal_invitation_delivery::SandboxPortalInvitationEmail::new(
+                            Some(pools[0].clone()),
+                            std::env::var("BETTER_AUTH_SECRET").ok(),
+                            std::env::var("ERPX_ENVIRONMENT").ok().as_deref() == Some("production"),
+                        ),
+                    ))))
+                } else {
+                    None
+                };
+            let legal_enroll_live: Option<Arc<dyn erpx_legal_server::public::native_r3_legal_portal_enroll_ports::LegalEnrollEmailTransport>> =
+                match (
+                    legal_enroll_resend_from.clone(),
+                    legal_enroll_resend_key.clone(),
+                ) {
+                    (Some(from), Some(key))
+                        if erpx_legal_server::public::native_r3_legal_portal_enroll_ports::resend_pair_configured(Some(key.as_str()), Some(from.as_str())) =>
+                    {
+                        match erpx_customer_authority_server::public::portal_invitation_delivery::ResendPortalInvitationEmail::new(from, key) {
+                            Ok(port) => Some(Arc::new(LegalEnrollEmailTransportAdapter(Box::new(port)))),
+                            Err(_) => None,
+                        }
+                    }
+                    _ => None,
+                };
+            let legal_enroll_email =
+                erpx_legal_server::public::native_r3_legal_portal_enroll_ports::email_port(
+                    legal_enroll_sandbox_requested,
+                    legal_enroll_sandbox,
+                    legal_enroll_live,
+                );
+            let legal_enroll_keys = Arc::new(
+                erpx_legal_server::public::native_r3_legal_portal_enroll::PortalEnrollPoolKeys::new(),
+            );
+            let legal_enroll_verifier = erpx_legal_server::public::native_r3_legal_portal_enroll_ports::Hs256PortalEnrollTokenVerify::new(
+                legal_enroll_secret.clone(),
+                clock.clone(),
+            )
+            .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?;
+            let legal_enroll_resolver = erpx_legal_server::public::native_r3_legal_portal_enroll_ports::StaticPortalEnrollHoldingResolve::new(
+                legal_enroll_holdings,
+            )
+            .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?;
+            let legal_enroll_access = erpx_legal_server::public::native_r3_legal_portal_enroll::PgPortalEnrollAccess::with_predicate(
+                portal_pools.clone(),
+                Arc::new(legal_enroll_verifier),
+                Arc::new(legal_enroll_resolver),
+                clock.clone(),
+                legal_enroll_keys.clone(),
+                erpx_legal_server::public::native_r3_legal_portal_enroll_ports::enroll_email_configured(
+                    legal_enroll_resend_key.as_deref(),
+                    legal_enroll_resend_from.as_deref(),
+                ),
+                predicate.clone(),
+            )
+            .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?;
+            let legal_enroll_attempt = erpx_legal_server::public::native_r3_legal_portal_enroll::PgPortalEnrollAttempt::new(
+                portal_pools.clone(),
+                legal_enroll_keys.clone(),
+            )
+            .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?;
+            let legal_enroll_account = erpx_legal_server::public::native_r3_legal_portal_enroll_ports::PoolLegalEnrollAccount::new(
+                credentials.clone(),
+                legal_enroll_secret.clone(),
+                clock.clone(),
+                legal_enroll_account_holdings,
+            )
+            .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?;
+            router = router.merge(
+                erpx_legal_server::public::native_r3_legal_portal::enroll_router(
+                    erpx_legal_server::public::native_r3_legal_portal::PortalEnrollConfig {
+                        account_origin: Some(config.policy.account_origin.clone()),
+                        public_origin: config.policy.account_origin.clone(),
+                    },
+                    erpx_legal_server::public::native_r3_legal_portal_enroll::portal_enroll_ports(
+                        legal_enroll_access,
+                        legal_enroll_attempt,
+                        Arc::new(legal_enroll_account),
+                        Arc::new(legal_enroll_email),
+                    ),
+                )
+                .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
+            );
+            let legal_portal_authority: Arc<dyn erpx_legal_server::public::native_r3_legal_portal::PortalAuthority> =
+                Arc::new(crate::legal_portal_authority::LegalPortalAuthority::new(
+                    pools[0].clone(),
+                    config.policy.clone(),
+                    config.holdings_registry.clone(),
+                    clock.clone(),
+                ));
+            let legal_portal_continue_targets = legal_portal_targets.clone();
+            let legal_portal_continue_source = Arc::new(
+                erpx_legal_server::public::native_r3_legal_portal_enroll::PgPortalEnrollmentRecheck::with_predicate(
+                    portal_pools.clone(),
+                    predicate.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
+            );
             router = router.merge(
                 erpx_legal_server::public::native_r3_legal_portal::router_with_snapshot(
                     legal_portal_targets,
                     predicate,
-                    Arc::new(crate::legal_portal_authority::LegalPortalAuthority::new(
-                        pools[0].clone(),
-                        config.policy.clone(),
-                        config.holdings_registry.clone(),
-                        clock.clone(),
-                    )),
+                    legal_portal_authority.clone(),
                     Arc::new(
                         erpx_legal_server::public::native_r3_legal_portal::PgPortalSource::for_holdings(
                             portal_pools.clone(),
@@ -13255,6 +13407,14 @@ async fn assemble_checked(
                         )),
                         identifiers: Some(Arc::new(crate::legal_portal_authority::LegalPortalIdentifiers)),
                     },
+                )
+                .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
+            );
+            router = router.merge(
+                erpx_legal_server::public::native_r3_legal_portal::continue_router(
+                    legal_portal_continue_targets,
+                    legal_portal_authority,
+                    legal_portal_continue_source,
                 )
                 .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
             );
