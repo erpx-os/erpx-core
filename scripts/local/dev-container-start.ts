@@ -39,6 +39,7 @@ env.ERPX_NATIVE_SALES_FOLLOWUPS_CONFIG=JSON.stringify({privateBaseUrl:nativeBase
 env.ERPX_NATIVE_CUSTOMER_360_READ_CONFIG=JSON.stringify({privateBaseUrl:nativeBase,timeoutMs:10000,portalHoldingSlug:'acme',holdings:[{origin:holdingOrigins[0],holdingSlug:'acme',holdingId:'h001',companyId:'acme-co'}]});
 env.ERPX_NATIVE_MARKETING_LEAD_CONFIG=JSON.stringify({privateBaseUrl:nativeBase,timeoutMs:10000,holdings:[{origin:holdingOrigins[0],holdingSlug:'acme',holdingId:'h001'}]});
 env.ERPX_NATIVE_PMS_REFUND_CONTEXT_CONFIG=JSON.stringify({privateBaseUrl:nativeBase,timeoutMs:10000,holdings:[{origin:holdingOrigins[0],holdingSlug:'acme',holdingId:'h001'}]});
+env.ERPX_NATIVE_HOME_METRICS_CONFIG=JSON.stringify({privateBaseUrl:nativeBase,timeoutMs:10000,holdings:[{origin:holdingOrigins[0],holdingSlug:'acme',holdingId:'h001'}]});
 env.ERPX_NATIVE_PLANNING_CONFIG=JSON.stringify({privateBaseUrl:nativeBase,timeoutMs:10000,holdings:[{origin:holdingOrigins[0],holdingSlug:'acme',holdingId:'h001'}]});
 env.ERPX_NATIVE_MANUFACTURING_CONFIG=JSON.stringify({privateBaseUrl:nativeBase,timeoutMs:10000,holdings:[{origin:holdingOrigins[0],holdingSlug:'acme',holdingId:'h001'}]});
 env.ERPX_NATIVE_MANUFACTURING_POSTING_CONFIG=JSON.stringify({privateBaseUrl:nativeBase,timeoutMs:10000,holdings:[{origin:holdingOrigins[0],holdingSlug:'acme',holdingId:'h001'}]});
