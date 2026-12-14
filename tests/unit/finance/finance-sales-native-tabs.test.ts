@@ -77,10 +77,8 @@ describe('finance sales native tabs (receipts list + quotations/orders documents
     expect(http).toContain('requireCommercePurchasedRead');
   });
 
-  it('keeps the TS route subpath arms and live SSR presenters on salesWorkspace; GET root is Rust-owned', () => {
-    const route = read('platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/sales/[[...path]]/route.ts');
-    expect(route).not.toContain('salesWorkspace(actor, raw)');
-    expect(route).not.toContain('nativeSalesInvoiceList');
+  it('retires the TS route subpath arms and keeps live SSR presenters on salesWorkspace; GET root is Rust-owned', () => {
+    expect(existsSync(resolve(root, 'platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/sales/[[...path]]/route.ts'))).toBe(false);
     expect(read('modules/finance/server/src/adapters/sales_workspace_http.rs')).toContain('"/api/v1/holdings/{holding_slug}/finance/sales"');
     expect(read('platform/composition/src/private_development_api.rs')).toContain('finance_sales_workspace_http_router_with_origin_policy(');
     expect(read('platform/composition/src/finance_journal_detail_http.rs')).toContain('FinanceSalesWorkspaceBackend');
