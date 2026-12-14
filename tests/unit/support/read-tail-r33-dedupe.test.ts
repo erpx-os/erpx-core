@@ -63,6 +63,6 @@ describe('Support read-tail r33 verify-at-HEAD proof', () => {
         const registry = src('adapters/native_support_read_sql.rs');
         expect(registry).toContain('const STATEMENTS: &[NativeSupportReadStatement] = &[');
         expect(registry).toContain('assert_eq!(STATEMENTS.len(), 72);');
-        expect(src('adapters/native-support-read.ts')).toContain('const BIND_COUNTS: Readonly<Record<string, number>> = {');
+        expect(src('adapters/native-support-read.ts')).not.toContain('BIND_COUNTS');
     });
 });

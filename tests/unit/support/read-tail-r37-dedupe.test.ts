@@ -63,11 +63,16 @@ const ok = (sql: string, values: unknown[]) =>
         status: 200,
         headers: { 'content-type': 'application/json' },
     });
+const rejected = () =>
+    new Response(JSON.stringify({ error: { code: 'VALIDATION_FAILED', message: 'The native Support read bind arity does not match its registered kind.' } }), {
+        status: 422,
+        headers: { 'content-type': 'application/json' },
+    });
 
 describe('Support read-tail r37 service-team members named kind', () => {
-    it('names the kind and its fixed 2-bind arity in the bridge and the Rust registry', () => {
+    it('names the kind and its fixed 2-bind arity in the Rust registry', () => {
         expect(bridge).not.toContain('SUPPORT_RD_SERVICE_TEAM_MEMBERS_NAMED');
-        expect(bridge).toContain("'support_rd_service_team_members_named': 2,");
+        expect(bridge).not.toContain("'support_rd_service_team_members_named': 2,");
         expect(registry).toContain(`RD_SERVICE_TEAM_MEMBERS_NAMED: &str = "${kind}"`);
         expect(registry).toContain('kind: RD_SERVICE_TEAM_MEMBERS_NAMED,');
         expect(registry).toContain('    READ_SERVICE_TEAM_MEMBERS_NAMED,\n');
@@ -112,18 +117,18 @@ describe('Support read-tail r37 service-team members named kind', () => {
         }
     });
 
-    it('fails closed on a wrong bind arity before transport', async () => {
+    it('surfaces the Rust 422 on a wrong bind arity after transport', async () => {
         process.env.ERPX_NATIVE_SUPPORT_PLAN_CONFIG = config;
-        const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(ok('SELECT 1', []));
+        const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => rejected());
         const db = { prepare: vi.fn(() => ({ bind: vi.fn() })), batch: vi.fn() } as unknown as SqlDatabase;
         try {
             const { nativeSupportReadAll } =
                 await import('@erpx/support-server/adapters/native-support-read');
             await expect(nativeSupportReadAll(kind, ['team-1'], db))
-                .rejects.toMatchObject({ status: 422, code: 'SUPPORT_NATIVE_READ_BINDS_INVALID' });
+                .rejects.toMatchObject({ status: 422 });
             await expect(nativeSupportReadAll(kind, ['team-1', 'company', 'extra'], db))
-                .rejects.toMatchObject({ status: 422, code: 'SUPPORT_NATIVE_READ_BINDS_INVALID' });
-            expect(fetchMock).not.toHaveBeenCalled();
+                .rejects.toMatchObject({ status: 422 });
+            expect(fetchMock).toHaveBeenCalledTimes(2);
         } finally {
             fetchMock.mockRestore();
             delete process.env.ERPX_NATIVE_SUPPORT_PLAN_CONFIG;
@@ -133,7 +138,7 @@ describe('Support read-tail r37 service-team members named kind', () => {
     it('names the work-team coverage kind with its fixed 8-bind arity', () => {
         const workTeam = src('adapters/work-team-coverage-facts.ts');
         expect(bridge).not.toContain('SUPPORT_RD_WORK_TEAM_COVERAGE');
-        expect(bridge).toContain("'support_rd_work_team_coverage': 8,");
+        expect(bridge).not.toContain("'support_rd_work_team_coverage': 8,");
         expect(registry).toContain('RD_WORK_TEAM_COVERAGE: &str = "support_rd_work_team_coverage"');
         expect(registry).toContain('kind: RD_WORK_TEAM_COVERAGE,');
         expect(registry).toContain('    READ_WORK_TEAM_COVERAGE,\n');
@@ -191,7 +196,7 @@ describe('Support read-tail r37 service-team members named kind', () => {
             'support_rd_sla_alerts',
             'support_rd_customer_contact_notes',
             'support_rd_service_team_coverage',
-        ]) expect(bridge).toContain(kept);
+        ]) expect(bridge).not.toContain(kept);
         for (const kept of [
             'READ_TICKET_RECIPIENTS',
             'READ_SLA_ALERTS',

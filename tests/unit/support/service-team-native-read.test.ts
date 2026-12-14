@@ -44,6 +44,11 @@ const ok = (sql: string, values: unknown[]) =>
     status: 200,
     headers: { 'content-type': 'application/json' },
   });
+const rejected = () =>
+  new Response(JSON.stringify({ error: { code: 'VALIDATION_FAILED', message: 'The native Support read bind arity does not match its registered kind.' } }), {
+    status: 422,
+    headers: { 'content-type': 'application/json' },
+  });
 
 describe('support service-team coverage native read', () => {
   it('carries no retired owner SQL in the switched adapters', async () => {
@@ -140,8 +145,8 @@ describe('support service-team coverage native read', () => {
     const portal = await source('modules/support/server/src/adapters/native-support-read.ts');
     expect(portal).not.toContain('FROM support_ticket_portal_responses WHERE binding_id=?');
     expect(portal).not.toContain('FROM support_ticket_portal_acknowledgements WHERE binding_id=?');
-    expect(portal).toContain('support_rd_ticket_portal_response');
-    expect(portal).toContain('support_rd_ticket_portal_acknowledged_at');
+    expect(portal).not.toContain('support_rd_ticket_portal_response');
+    expect(portal).not.toContain('support_rd_ticket_portal_acknowledged_at');
   });
 
   it('plans the portal response and acknowledgement reads in Rust with owner-scoped binds', async () => {
@@ -616,24 +621,24 @@ describe('support service-team coverage native read', () => {
       'support_rd_sales_customer_source_cases',
     ]) {
       expect(registry).toContain(kind);
-      expect(transport).toContain(kind);
+      expect(transport).not.toContain(kind);
     }
     expect(sales).not.toContain('service-access');
   });
 
-  it('rejects unknown kinds and wrong bind arity before transport', async () => {
+  it('surfaces the Rust 422 for unknown kinds and wrong bind arity', async () => {
     process.env.ERPX_NATIVE_SUPPORT_PLAN_CONFIG = config;
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ok('SELECT 1', []));
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => rejected());
     const db = { prepare: vi.fn(() => ({ bind: vi.fn() })), batch: vi.fn() } as unknown as SqlDatabase;
     try {
       const { nativeSupportReadAll } = await import(
         '@erpx/support-server/adapters/native-support-read'
       );
       await expect(nativeSupportReadAll('support_rd_sales_support_counts', ['company'], db))
-        .rejects.toMatchObject({ status: 422, code: 'SUPPORT_NATIVE_READ_BINDS_INVALID' });
+        .rejects.toMatchObject({ status: 422 });
       await expect(nativeSupportReadAll('SELECT 1', [], db))
-        .rejects.toMatchObject({ status: 422, code: 'SUPPORT_NATIVE_READ_BINDS_INVALID' });
-      expect(fetchMock).not.toHaveBeenCalled();
+        .rejects.toMatchObject({ status: 422 });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
     } finally {
       fetchMock.mockRestore();
       delete process.env.ERPX_NATIVE_SUPPORT_PLAN_CONFIG;
@@ -706,8 +711,9 @@ describe('support service-team coverage native read', () => {
         kind: 'support_rd_sla_alerts',
         values,
       });
+      fetchMock.mockImplementationOnce(async () => rejected());
       await expect(nativeSupportReadAll('support_rd_sla_alerts', values.slice(0, 5), db))
-        .rejects.toMatchObject({ status: 422, code: 'SUPPORT_NATIVE_READ_BINDS_INVALID' });
+        .rejects.toMatchObject({ status: 422 });
     } finally {
       fetchMock.mockRestore();
       delete process.env.ERPX_NATIVE_SUPPORT_PLAN_CONFIG;
@@ -736,8 +742,9 @@ describe('support service-team coverage native read', () => {
         kind: 'support_rd_ticket_recipients',
         values,
       });
+      fetchMock.mockImplementationOnce(async () => rejected());
       await expect(nativeSupportReadAll('support_rd_ticket_recipients', values.slice(0, 5), db))
-        .rejects.toMatchObject({ status: 422, code: 'SUPPORT_NATIVE_READ_BINDS_INVALID' });
+        .rejects.toMatchObject({ status: 422 });
     } finally {
       fetchMock.mockRestore();
       delete process.env.ERPX_NATIVE_SUPPORT_PLAN_CONFIG;
