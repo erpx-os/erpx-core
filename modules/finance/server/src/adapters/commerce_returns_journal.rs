@@ -565,7 +565,7 @@ async fn snapshot_money_reversal(
     .bind(amount_kind)
     .bind(transaction_date)
     .bind(source.try_get::<String, _>("currency").unwrap_or_default())
-    .bind(source.try_get::<i64, _>("currency_scale").unwrap_or(0))
+    .bind(source.try_get::<i16, _>("currency_scale").unwrap_or(0))
     .bind((-amount_units).to_string())
     .bind("0")
     .bind(source.try_get::<Option<String>, _>("fx_rate_id").ok().flatten())
@@ -834,8 +834,8 @@ async fn read_original_control(
     let row = sqlx::query(
         "SELECT i.id,i.kind,i.currency,i.total_minor,i.fx_rate_micros,i.debit_account_id,\
          i.credit_account_id,j.id AS journal_id,j.chart_id,j.status,\
-         (SELECT SUM(CASE WHEN i.kind='receivable' THEN l.base_debit_minor-l.base_credit_minor \
-           ELSE l.base_credit_minor-l.base_debit_minor END) \
+         (SELECT COALESCE(SUM(CASE WHEN i.kind='receivable' THEN l.base_debit_minor-l.base_credit_minor \
+           ELSE l.base_credit_minor-l.base_debit_minor END),0)::bigint \
           FROM finance_journal_lines l WHERE l.journal_id=j.id \
           AND l.account_id=CASE WHEN i.kind='receivable' THEN i.debit_account_id ELSE i.credit_account_id END) AS control_base \
          FROM finance_invoices i \
@@ -917,10 +917,10 @@ async fn prepare_return_credit(
         );
     };
     let prior: (i64, i64) = sqlx::query_as(
-        "SELECT COALESCE(SUM(r.total_minor),0), \
+        "SELECT COALESCE(SUM(r.total_minor),0)::bigint, \
          COALESCE(SUM((SELECT SUM(CASE WHEN $1 THEN l.base_credit_minor-l.base_debit_minor \
            ELSE l.base_debit_minor-l.base_credit_minor END) \
-           FROM finance_journal_lines l WHERE l.journal_id=r.credit_journal_id AND l.account_id=$2)),0) \
+           FROM finance_journal_lines l WHERE l.journal_id=r.credit_journal_id AND l.account_id=$2)),0)::bigint \
          FROM commerce_returns r WHERE r.invoice_id=$3 AND r.id<>$4 AND r.status IN ('approved','posted')",
     )
     .bind(incoming)
@@ -970,7 +970,7 @@ async fn prepare_return_credit(
     let (journal_id, prepared) =
         post_journal(c, actor, clock, draft, &seed, JournalStatus::Draft).await?;
     let origin_rows: Vec<(String, i64, i64)> = sqlx::query_as(
-        "SELECT account_id,SUM(debit_minor-credit_minor),SUM(base_debit_minor-base_credit_minor) \
+        "SELECT account_id,COALESCE(SUM(debit_minor-credit_minor),0)::bigint,COALESCE(SUM(base_debit_minor-base_credit_minor),0)::bigint \
          FROM finance_journal_lines WHERE journal_id=$1 GROUP BY account_id",
     )
     .bind(&original.journal_id)
@@ -987,7 +987,7 @@ async fn prepare_return_credit(
         )
         .collect();
     let earlier_rows: Vec<(String, i64, i64)> = sqlx::query_as(
-        "SELECT l.account_id,SUM(l.credit_minor-l.debit_minor),SUM(l.base_credit_minor-l.base_debit_minor) \
+        "SELECT l.account_id,COALESCE(SUM(l.credit_minor-l.debit_minor),0)::bigint,COALESCE(SUM(l.base_credit_minor-l.base_debit_minor),0)::bigint \
          FROM commerce_returns r \
          JOIN finance_journal_lines l ON l.journal_id=r.credit_journal_id \
          WHERE r.invoice_id=$1 AND r.id<>$2 AND r.status IN ('approved','posted') GROUP BY l.account_id",
@@ -1925,8 +1925,8 @@ async fn complete_effects(
         );
     };
     let carried: Option<i64> = sqlx::query_scalar(
-        "SELECT SUM(CASE WHEN $1 THEN base_credit_minor-base_debit_minor \
-         ELSE base_debit_minor-base_credit_minor END) \
+        "SELECT COALESCE(SUM(CASE WHEN $1 THEN base_credit_minor-base_debit_minor \
+         ELSE base_debit_minor-base_credit_minor END),0)::bigint \
          FROM finance_journal_lines WHERE journal_id=$2 AND account_id=$3",
     )
     .bind(incoming)
@@ -2392,8 +2392,8 @@ mod tests {
              ('inv-journal-1','inv-journal','revenue',0,10000,0,10000,1),\
              ('goods-journal-0','goods-journal','cogs',10000,0,10000,0,0),\
              ('goods-journal-1','goods-journal','inventory',0,10000,0,10000,1);\
-             INSERT INTO finance_invoices(id,company_id,party_id,kind,invoice_number,invoice_date,due_date,currency,subtotal_minor,tax_minor,total_minor,base_total_minor,outstanding_minor,base_outstanding_minor,fx_rate_micros,journal_id,debit_account_id,credit_account_id,created_by,created_at,updated_at) VALUES\
-             ('inv-1','company','party-1','receivable','I-1','2026-11-01','2026-11-02','THB',10000,0,10000,10000,10000,10000,1000000,'inv-journal','control','revenue','creator',0,0);\
+             INSERT INTO finance_invoices(id,company_id,party_id,kind,invoice_number,invoice_date,due_date,currency,subtotal_minor,tax_minor,total_minor,base_total_minor,outstanding_minor,base_outstanding_minor,fx_rate_micros,journal_id,debit_account_id,credit_account_id,created_by,created_at,updated_at,status) VALUES\
+             ('inv-1','company','party-1','receivable','I-1','2026-11-01','2026-11-02','THB',10000,0,10000,10000,10000,10000,1000000,'inv-journal','control','revenue','creator',0,0,'posted');\
              INSERT INTO commerce_products(id,company_id,sku,name,price_minor,tracking_mode) VALUES('product','company','P1','Product',1000,'none');\
              INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name) VALUES('warehouse','company','branch','W1','Warehouse');\
              INSERT INTO commerce_stock(warehouse_id,product_id,quantity_milli,value_minor,version) VALUES('warehouse','product',6000,7500,1);\
@@ -2401,8 +2401,8 @@ mod tests {
              ('so-1','company','branch','sales','SO-1','party-1','warehouse','THB','2026-11-01','2026-11-02',10000,0,'creator',0,0);\
              INSERT INTO commerce_order_lines(id,order_id,product_id,description,quantity_milli,price_minor,tax_bps,subtotal_minor,tax_minor,ordinal) VALUES\
              ('so-line-1','so-1','product','Line',10000,1000,0,10000,0,0);\
-             INSERT INTO commerce_fulfillments(id,order_id,number,fulfillment_date,warehouse_id,branch_id,created_by,created_at,version,invoice_id,journal_id) VALUES\
-             ('ful-1','so-1','SF-1','2026-11-01','warehouse','branch','creator',0,1,'inv-1','goods-journal');\
+             INSERT INTO commerce_fulfillments(id,order_id,number,fulfillment_date,created_by,created_at,version,invoice_id,journal_id) VALUES\
+             ('ful-1','so-1','SF-1','2026-11-01','creator',0,1,'inv-1','goods-journal');\
              INSERT INTO commerce_fulfillment_lines(id,fulfillment_id,order_line_id,quantity_milli,value_minor,subtotal_minor,tax_minor) VALUES\
              ('ful-line-1','ful-1','so-line-1',10000,10000,10000,0);\
              INSERT INTO commerce_returns(id,company_id,branch_id,order_id,fulfillment_id,invoice_id,kind,number,return_date,reason,status,subtotal_minor,tax_minor,total_minor,version,requested_by,created_at,updated_at) VALUES\
@@ -2453,7 +2453,7 @@ mod tests {
             assert_eq!(base_credit, 4000);
             assert_eq!((stock_qty, stock_value), (10000, 10000));
             let (credit_base_debit, credit_base_credit): (i64, i64) = sqlx::query_as(
-                "SELECT SUM(base_debit_minor),SUM(base_credit_minor) FROM finance_journal_lines \
+                "SELECT COALESCE(SUM(base_debit_minor),0)::bigint,COALESCE(SUM(base_credit_minor),0)::bigint FROM finance_journal_lines \
                  WHERE journal_id='journal-approve-key-0001:credit'",
             )
             .fetch_one(pool.raw())
