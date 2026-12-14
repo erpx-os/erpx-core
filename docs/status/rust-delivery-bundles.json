@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43515,
+    "revision": 43525,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -445480,6 +445480,123 @@
           "owner:finance"
         ],
         "nextAction": "finance POS startup prerequisites Rust read landed 5a7f157c0b pushed; TS deletion at POS pin (retire.pos.startup-handler)"
+      },
+      {
+        "id": "migrate.sales.followup-detail-read",
+        "goalId": "G3",
+        "kind": "migration",
+        "owner": "sales",
+        "title": "Migrate sales customer-followup detail read to native router_for_holdings",
+        "scope": "Native GET customer-followups/{id} detail router + PDA mount + gateway pin (4753fcd665); TS handler deleted e39a76f460, consumers repointed eee0bdc5bc",
+        "status": "migrated",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": "81871eaefd5343f6ad48ec0100fe5579cc5c7249",
+        "lastPushedSha": "81871eaefd5343f6ad48ec0100fe5579cc5c7249",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/sales/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "81871eaefd5343f6ad48ec0100fe5579cc5c7249",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "4753fcd665 mounts GET detail (detail module + registrations, PDA mount hunk, GET customer-followups/{id} pin); TS handler deleted e39a76f460; consumers repointed eee0bdc5bc (11 repoints + successors, verified by followup-consumers lanes). Census 0/0 sales glob at both trees (ledger-evidence lane)."
+          },
+          {
+            "command": "cargo test -p erpx-sales-server --lib native_r3_followup_detail",
+            "result": "passed",
+            "sourceSha": "81871eaefd5343f6ad48ec0100fe5579cc5c7249",
+            "note": "12 passed at 81871eaefd export (ledger-evidence lane); WT full native_r3_followup filter 28 passed incl PG leg (sales-detail-pg)."
+          },
+          {
+            "command": "cargo check -p erpx-platform-composition --features existing-business",
+            "result": "passed",
+            "sourceSha": "81871eaefd5343f6ad48ec0100fe5579cc5c7249",
+            "note": "Exit 0 at 81871eaefd export (lead run)."
+          },
+          {
+            "command": "vitest native-customer-followups-route-gone.test.ts",
+            "result": "passed",
+            "sourceSha": "81871eaefd5343f6ad48ec0100fe5579cc5c7249",
+            "note": "6/6 at 81871eaefd export (ledger-evidence lane; part of 13/13 route-gone run). Register L07 retired 07a9ce90d8."
+          }
+        ],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "allowedPaths": [
+          "modules/sales/server/src/**",
+          "platform/composition/src/**",
+          "scripts/local/native-api-paths.json",
+          "docs/status/next-api-route-retirement.json"
+        ],
+        "resources": [
+          "lane:migrate-sales-followup-detail-read"
+        ],
+        "nextAction": "migrated: native GET detail router (4753fcd665) + consumer repoints (eee0bdc5bc), tip variant 81871eaefd; census 0/0, detail 12 passed, route-gone 6/6; register L07 retired 07a9ce90d8"
+      },
+      {
+        "id": "migrate.inventory.stock-count-dispatch",
+        "goalId": "G3",
+        "kind": "migration",
+        "owner": "inventory",
+        "title": "Migrate inventory service stock-count dispatch to native owner",
+        "scope": "Native service-count dispatch (domain/mod/postgres + public) + composition generic literals + POST stock-counts/{id} gateway pin (033cbd3887); TS POST branch removed",
+        "status": "migrated",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": "033cbd388719b3fce0b48cfbf7038479fa2d32b9",
+        "lastPushedSha": "033cbd388719b3fce0b48cfbf7038479fa2d32b9",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/inventory/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "033cbd388719b3fce0b48cfbf7038479fa2d32b9",
+            "before": 1,
+            "after": 1,
+            "note": "Census flat-bound via migrated retire.inventory sibling (ledger-evidence lane: 1->1 inventory glob, native-inventory-read.ts). 033cbd3887 lands dispatch owner + composition literals + POST stock-counts/{id} pin; TS POST branch removed."
+          },
+          {
+            "command": "cargo test -p erpx-inventory-server --lib native_service_count_dispatch",
+            "result": "passed",
+            "sourceSha": "033cbd388719b3fce0b48cfbf7038479fa2d32b9",
+            "note": "7 passed at 81871eaefd export (ledger-evidence lane; inventory code identical to 033cbd3887 there); generic_ 2 passed WT (inventory-verify3)."
+          },
+          {
+            "command": "cargo check -p erpx-platform-composition --features existing-business",
+            "result": "passed",
+            "sourceSha": "033cbd388719b3fce0b48cfbf7038479fa2d32b9",
+            "note": "Exit 0 at 033cbd3887 export (lead run)."
+          },
+          {
+            "command": "vitest stock-counts-route-gone.test.ts",
+            "result": "passed",
+            "sourceSha": "033cbd388719b3fce0b48cfbf7038479fa2d32b9",
+            "note": "7/7 (phasea-gate-verify scoped config; part of 13/13 at 81871eaefd export). Register L03 refreshed 07a9ce90d8 (stays present: initial-physical family open)."
+          }
+        ],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "allowedPaths": [
+          "modules/inventory/server/src/**",
+          "platform/composition/src/**",
+          "scripts/local/native-api-paths.json"
+        ],
+        "resources": [
+          "lane:migrate-inventory-stock-count-dispatch"
+        ],
+        "nextAction": "migrated: native service-count dispatch (033cbd3887); census flat-bound 1->1 via retire.inventory sibling, dispatch 7 passed, route-gone 7/7; initial-physical family remains separate slice",
+        "retireTaskId": "retire.inventory.commerce-stock-owner-effects"
       }
     ],
     "migrationProgress": {
@@ -445488,21 +445605,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3667,
-      "migratedPackets": 3570,
+      "totalPackets": 3669,
+      "migratedPackets": 3572,
       "statusCounts": {
         "pending": 2,
         "in_progress": 0,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3570,
+        "migrated": 3572,
         "blocked": 95,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T16:49:50.028Z",
+    "updatedAt": "2026-12-14T16:51:22.518Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
