@@ -1463,17 +1463,31 @@ it('routes retired Holding entries and their transport aliases directly to Axum'
     const navigationRead = '/api/v1/holdings/acme/branches/bangkok/navigation';
     for (const path of [navigationRead, `${navigationRead}?include=attention`]) {
       const scoped = normalizeHoldingNativePath(path, 'acme');
-      for (const method of ['GET', 'HEAD'])
-        expect(holdingNativeCutoverPath(scoped.url, 'acme', method)).toBe('native-private-read');
+      for (const method of ['GET', 'HEAD', 'POST'])
+        expect(holdingNativeCutoverPath(scoped.url, 'acme', method)).toBe('navigation-command');
+      for (const method of ['PUT', 'PATCH', 'DELETE', 'OPTIONS'])
+        expect(holdingNativeCutoverPath(scoped.url, 'acme', method)).toBeUndefined();
     }
-    expect(holdingNativeCutoverPath(normalizeHoldingNativePath(navigationRead, 'acme').url, 'acme', 'POST')).toBe('navigation-command');
-    // The fixture would answer any proxied path with 200; a 404 proves the read
-    // never reaches the native owner and no partial count can leak.
-    for (const path of [navigationRead, `${navigationRead}?include=attention`]) {
-      const blocked = await get(3104, host, `/__erpx/apps${path}`, {Cookie: 'erpx_session=fixture'});
-      expect(blocked.status).toBe(404);
-      expect(JSON.parse(blocked.body)).toMatchObject({error: {code: 'NOT_FOUND'}});
-    }
+    // GET ingress is exact like POST: session and rendered-selection fences
+    // apply, and the fixture echo proves the normalized native path crossed.
+    const navigationGet = '/api/v1/holdings/acme/branches/bangkok/departments/ops/navigation';
+    expect((await get(3104, host, `/__erpx/apps${navigationGet}`)).status).toBe(401);
+    expect(await get(3104, host, `/__erpx/apps${navigationGet}?include=attention`, {Cookie: 'erpx_session=fixture', ...headers})).toEqual({
+      status: 200,
+      body: JSON.stringify({path: '/api/v1/holdings/acme/navigation?include=attention', branch: 'bangkok', department: 'ops'}),
+    });
+    const staleRead = await get(3104, host, `/__erpx/apps${navigationGet}`, {Cookie: 'erpx_session=fixture', ...headers, 'x-erpx-context-revision': '2'});
+    expect(staleRead.status).toBe(409);
+    expect(JSON.parse(staleRead.body)).toMatchObject({error: {code: 'WORK_CONTEXT_CHANGED'}});
+    expect((await get(3104, host, navigationGet.replace('/acme/', '/northstar/'), {Cookie: 'erpx_session=fixture', ...headers})).status).toBe(404);
+    const headRead = await new Promise<{status: number}>((done, reject) => {
+      const req = request({host: '127.0.0.1', port: 3104, path: '/__erpx/apps' + navigationGet, method: 'HEAD',
+        headers: {Host: host, Cookie: 'erpx_session=fixture', ...headers}}, res => {
+        res.resume(); res.once('end', () => done({status: res.statusCode!}));
+      });
+      req.once('error', reject); req.end();
+    });
+    expect(headRead.status).toBe(200);
     const editor = '/api/v1/holdings/acme/routine-template-editor-context';
     expect((await get(3104, host, editor)).status).toBe(404);
     expect((await get(3104, host, '/__erpx/apps' + editor)).status).toBe(404);
