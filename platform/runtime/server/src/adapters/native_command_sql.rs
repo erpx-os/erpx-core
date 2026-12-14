@@ -184,7 +184,8 @@ mod tests {
                     || s.sql.trim_start().starts_with("UPDATE")
                     || s.sql.trim_start().starts_with("DELETE")
                     || s.sql.trim_start().starts_with("SELECT")
-                    || (s.kind == "executive_create_report" && s.sql.trim_start().starts_with("WITH created AS"))
+                    || (s.kind == "executive_create_report"
+                        && s.sql.trim_start().starts_with("WITH created AS"))
             );
             let max = s
                 .sql
@@ -217,9 +218,12 @@ mod tests {
     #[test]
     fn migration_receipt_contract_matches_owned_statement() {
         let contract: serde_json::Value =
-            serde_json::from_str(include_str!("../runtime-migrations-sql.json")).expect("contract json");
+            serde_json::from_str(include_str!("../runtime-migrations-sql.json"))
+                .expect("contract json");
         assert_eq!(
-            contract.get("migrations_insert").and_then(|value| value.as_str()),
+            contract
+                .get("migrations_insert")
+                .and_then(|value| value.as_str()),
             statement("runtime_stmt_22").map(|s| s.sql),
         );
     }

@@ -75,7 +75,10 @@ mod tests {
         let scope = ["h001".to_owned()];
         let error = reader.by_slug(&scope, "acme").await.unwrap_err();
         assert_eq!(error.code, "RUNTIME_HOLDING_BINDING_READ_UNAVAILABLE");
-        assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Unavailable);
+        assert_eq!(
+            error.kind,
+            erpx_platform_shared_server::public::FailureKind::Unavailable
+        );
         assert!(BindingQuery::parse("default").is_some());
     }
 }
