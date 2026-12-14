@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43154,
+    "revision": 43170,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:25:32.920Z",
-      "expiresAt": "2026-12-14T09:55:32.920Z",
+      "heartbeatAt": "2026-12-14T09:26:55.213Z",
+      "expiresAt": "2026-12-14T09:56:55.213Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -283876,17 +283876,45 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "b0d7ddf3af08da1a86917bd1a881383f50918a74",
+        "lastPushedSha": "b0d7ddf3af08da1a86917bd1a881383f50918a74",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/manufacturing-existing-posting-setup.ts manufacturing-image fold",
+            "result": "passed",
+            "sourceSha": "b0d7ddf3af08da1a86917bd1a881383f50918a74",
+            "before": 1,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: nativeImage() delegates to nativeCommerceReadFirst commerce_rd_mfg_existing_posting_confirmation_image (58dac1c709); 0 SELECT in file; Rust owner byte-exact bind 1. Tests: commerce-route-branches 12/12, read-tail-r27 10/10, cargo mfg_posting_confirmation_image 1/1 passed; ts-sql audit 0 commerce findings. Whole-tree residual 24 bound to fam9/fam23/fam25/fam26 tasks."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/manufacturing-existing-posting-setup.ts manufacturing-image fold",
+            "result": "passed",
+            "sourceSha": "b0d7ddf3af08da1a86917bd1a881383f50918a74",
+            "before": 1,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: nativeImage() delegates to nativeCommerceReadFirst commerce_rd_mfg_existing_posting_confirmation_image (58dac1c709); 0 SELECT in file; Rust owner byte-exact bind 1. Tests: commerce-route-branches 12/12, read-tail-r27 10/10, cargo mfg_posting_confirmation_image 1/1 passed; ts-sql audit 0 commerce findings. Whole-tree residual 24 bound to fam9/fam23/fam25/fam26 tasks."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/manufacturing-existing-posting-setup.ts manufacturing-image fold",
+            "result": "passed",
+            "sourceSha": "b0d7ddf3af08da1a86917bd1a881383f50918a74",
+            "before": 1,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: nativeImage() delegates to nativeCommerceReadFirst commerce_rd_mfg_existing_posting_confirmation_image (58dac1c709); 0 SELECT in file; Rust owner byte-exact bind 1. Tests: commerce-route-branches 12/12, read-tail-r27 10/10, cargo mfg_posting_confirmation_image 1/1 passed; ts-sql audit 0 commerce findings. Whole-tree residual 24 bound to fam9/fam23/fam25/fam26 tasks."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-commerce",
@@ -283906,7 +283934,7 @@
         "resources": [
           "lane:retire-commerce-next-read-family-8"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Manufacturing image 378->377; next sales delivery lines"
+        "nextAction": "migrated zero-edit close"
       },
       {
         "goalId": "G4",
@@ -442228,15 +442256,43 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "b0d7ddf3af08da1a86917bd1a881383f50918a74",
+        "lastPushedSha": "b0d7ddf3af08da1a86917bd1a881383f50918a74",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/manufacturing-existing-posting-setup.ts manufacturing-image fold",
+            "result": "passed",
+            "sourceSha": "b0d7ddf3af08da1a86917bd1a881383f50918a74",
+            "before": 1,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: nativeImage() delegates to nativeCommerceReadFirst commerce_rd_mfg_existing_posting_confirmation_image (58dac1c709); 0 SELECT in file; Rust owner byte-exact bind 1. Tests: commerce-route-branches 12/12, read-tail-r27 10/10, cargo mfg_posting_confirmation_image 1/1 passed; ts-sql audit 0 commerce findings. Whole-tree residual 24 bound to fam9/fam23/fam25/fam26 tasks."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/manufacturing-existing-posting-setup.ts manufacturing-image fold",
+            "result": "passed",
+            "sourceSha": "b0d7ddf3af08da1a86917bd1a881383f50918a74",
+            "before": 1,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: nativeImage() delegates to nativeCommerceReadFirst commerce_rd_mfg_existing_posting_confirmation_image (58dac1c709); 0 SELECT in file; Rust owner byte-exact bind 1. Tests: commerce-route-branches 12/12, read-tail-r27 10/10, cargo mfg_posting_confirmation_image 1/1 passed; ts-sql audit 0 commerce findings. Whole-tree residual 24 bound to fam9/fam23/fam25/fam26 tasks."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/manufacturing-existing-posting-setup.ts manufacturing-image fold",
+            "result": "passed",
+            "sourceSha": "b0d7ddf3af08da1a86917bd1a881383f50918a74",
+            "before": 1,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: nativeImage() delegates to nativeCommerceReadFirst commerce_rd_mfg_existing_posting_confirmation_image (58dac1c709); 0 SELECT in file; Rust owner byte-exact bind 1. Tests: commerce-route-branches 12/12, read-tail-r27 10/10, cargo mfg_posting_confirmation_image 1/1 passed; ts-sql audit 0 commerce findings. Whole-tree residual 24 bound to fam9/fam23/fam25/fam26 tasks."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -442250,7 +442306,7 @@
         "resources": [
           "lane:zverify-retire-commerce-next-read-family-8"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.commerce.next-read-family-8: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Manufacturing image 378->377; next sales delivery lines",
+        "nextAction": "migrated zero-edit close",
         "deliverables": "Zero-edit verification verdict for retire.commerce.next-read-family-8: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Manufacturing image 378->377; next sales delivery lines",
         "scope": "Zero-edit verification verdict for retire.commerce.next-read-family-8: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Manufacturing image 378->377; next sales delivery lines"
       },
@@ -442286,15 +442342,43 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "cea1e978c9f09c4f1f13de07f8b8eb5c79f9d21e",
+        "lastPushedSha": "b0d7ddf3af08da1a86917bd1a881383f50918a74",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src",
+            "result": "passed",
+            "sourceSha": "cea1e978c9f09c4f1f13de07f8b8eb5c79f9d21e",
+            "before": 74,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: COMMERCE_*_SQL literal lines 74->0, dedupe-helper imports 7->0, 12 commerce_rd_dedupe kinds native; both dedupe helpers tombstoned. Slice tests 160/163 passed; 3 failures pre-existing stale r22/r23 pins identical at landing commit."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src",
+            "result": "passed",
+            "sourceSha": "cea1e978c9f09c4f1f13de07f8b8eb5c79f9d21e",
+            "before": 74,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: COMMERCE_*_SQL literal lines 74->0, dedupe-helper imports 7->0, 12 commerce_rd_dedupe kinds native; both dedupe helpers tombstoned. Slice tests 160/163 passed; 3 failures pre-existing stale r22/r23 pins identical at landing commit."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src",
+            "result": "passed",
+            "sourceSha": "cea1e978c9f09c4f1f13de07f8b8eb5c79f9d21e",
+            "before": 74,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: COMMERCE_*_SQL literal lines 74->0, dedupe-helper imports 7->0, 12 commerce_rd_dedupe kinds native; both dedupe helpers tombstoned. Slice tests 160/163 passed; 3 failures pre-existing stale r22/r23 pins identical at landing commit."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -442308,7 +442392,7 @@
         "resources": [
           "lane:zverify-retire-commerce-next-read-family"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.commerce.next-read-family: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Lead cross-owner cutover for async commerce exports (slice uncommitted 27 files in tree, W140): workflow flow-planning-ports.ts:8,10; platform-admin release-predicate.ts:133; finance native_finance_read_sql.rs:7361 template; dead imports organization/finance/inventory/people-payroll; outside-owner t",
+        "nextAction": "migrated zero-edit close",
         "deliverables": "Zero-edit verification verdict for retire.commerce.next-read-family: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Lead cross-owner cutover for async commerce exports (slice uncommitted 27 files in tree, W140): workflow flow-planning-ports.ts:8,10; platform-admin release-predicate.ts:133; finance native_finance_read_sql.rs:7361 template; dead imports organization/finance/inventory/people-payroll; outside-owner t",
         "scope": "Zero-edit verification verdict for retire.commerce.next-read-family: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Lead cross-owner cutover for async commerce exports (slice uncommitted 27 files in tree, W140): workflow flow-planning-ports.ts:8,10; platform-admin release-predicate.ts:133; finance native_finance_read_sql.rs:7361 template; dead imports organization/finance/inventory/people-payroll; outside-owner t"
       },
@@ -443615,20 +443699,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3515,
+      "migratedPackets": 3518,
       "statusCounts": {
-        "pending": 30,
+        "pending": 28,
         "in_progress": 0,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3515,
-        "blocked": 112,
+        "migrated": 3518,
+        "blocked": 111,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:25:35.912Z",
+    "updatedAt": "2026-12-14T09:27:04.679Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
