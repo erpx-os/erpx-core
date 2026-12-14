@@ -1,5 +1,9 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { holdingHosts } from '../../../platform/contracts/src/holding-hosts';
+import { expandNativeApiPaths, loadNativeApiPaths } from '../../../scripts/local/native-api-paths';
+import { nativeApiPath } from '../../../scripts/local/native-api-proxy';
 
 vi.mock('server-only', () => ({}));
 
@@ -102,5 +106,44 @@ describe('organization department-authority route checks (OCW973)', () => {
     expect(src).not.toContain(ENGAGEMENT_CHECK);
     expect(src).toContain('routeCheckAssertion');
     expect(src).toContain('wf_native_route_check_assertion');
+  });
+});
+
+describe('authority flow preview route-gone (native-owned)', () => {
+  const repoFile = (p: string) => fileURLToPath(new URL(`../../../${p}`, import.meta.url));
+  const read = (p: string) => readFileSync(repoFile(p), 'utf8');
+  const checkedIn = loadNativeApiPaths(repoFile('scripts/local/native-api-paths.json'));
+  const environment = { ERPX_DEV_NATIVE_PATHS: expandNativeApiPaths(checkedIn, holdingHosts).paths };
+
+  it('deletes the TS handler, the sole app consumer, and the package export', () => {
+    for (const file of [
+      'products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/authority/flows/preview/route.ts',
+      'apps/admin/src/app/api/v1/holdings/[holdingSlug]/authority/flows/preview/route.ts',
+    ]) expect(existsSync(repoFile(file)), file).toBe(false);
+    const pkg = JSON.parse(read('products/admin/ui/package.json')) as { exports?: Record<string, string> };
+    expect(pkg.exports?.['./routes/api/v1/holdings/[holdingSlug]/authority/flows/preview/route']).toBeUndefined();
+  });
+
+  it('pins POST authority/flows/preview on every public holding host and no other method', () => {
+    expect(checkedIn.holdingPaths).toContainEqual({ method: 'POST', path: 'authority/flows/preview' });
+    for (const { hostname, holdingSlug } of holdingHosts) {
+      const path = `/api/v1/holdings/${holdingSlug}/authority/flows/preview`;
+      expect(nativeApiPath(environment, path, hostname, 'POST'), `${hostname} POST ${path}`).toBe(true);
+      expect(nativeApiPath(environment, path, hostname, 'GET'), `${hostname} GET ${path}`).toBe(false);
+      expect(nativeApiPath(environment, path, 'unregistered.example.test', 'POST')).toBe(false);
+    }
+    const [first, second] = holdingHosts;
+    if (!first || !second) throw new Error('two holding hosts required');
+    expect(nativeApiPath(environment, `/api/v1/holdings/${first.holdingSlug}/authority/flows/preview`, second.hostname, 'POST')).toBe(false);
+  });
+
+  it('keeps the exact native POST route, mount, and data-envelope projection', () => {
+    const composition = read('platform/composition/src/private_development_api.rs');
+    expect(composition).toContain('"/api/v1/holdings/{holding_slug}/authority/flows/preview"');
+    expect(composition).toContain('post(authority_flow_preview)');
+    expect(composition).toContain('authority_flow_preview_router(');
+    const owner = read('modules/organization/server/src/adapters/authority_flow_preview.rs');
+    for (const key of ['"steps"', '"blockers"', '"simulations"', '"previousVersion"', '"newVersion"', '"previousSteps"', '"effect"'])
+      expect(owner, key).toContain(key);
   });
 });
