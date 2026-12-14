@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43385,
+    "revision": 43394,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T10:43:27.539Z",
-      "expiresAt": "2026-12-14T11:13:27.539Z",
+      "heartbeatAt": "2026-12-14T10:46:10.895Z",
+      "expiresAt": "2026-12-14T11:16:10.895Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -18957,23 +18957,23 @@
         "resources": [
           "surface:apps"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T10:38:06.535Z",
-          "heartbeatAt": "2026-12-14T10:43:27.539Z",
-          "expiresAt": "2026-12-14T11:13:27.539Z",
-          "generation": 357
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: After its owner packets complete, bind the apps surface routes to the native owner ports, run surface transport tests/typecheck and report the exact diff to the lead.",
-        "handoff": null,
+        "blocker": "released with work preserved",
+        "nextAction": "W-SURF waiver recorded: 0 launcher deletions safe alone (all-copies + gateway scope); lead wave deletes per-handler all-copies: profiles media done 49e311c53d, intake/review/page-layouts routers unmounted, switcher apps pin missing, executive events/evidence + MCP unported",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T10:51:12.876Z",
+          "previousStatus": "in_progress",
+          "reason": "released with work preserved",
+          "nextAction": "W-SURF waiver recorded: 0 launcher deletions safe alone (all-copies + gateway scope); lead wave deletes per-handler all-copies: profiles media done 49e311c53d, intake/review/page-layouts routers unmounted, switcher apps pin missing, executive events/evidence + MCP unported"
+        },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
       },
@@ -430141,8 +430141,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:37:53.070Z",
-          "heartbeatAt": "2026-12-14T10:43:27.539Z",
-          "expiresAt": "2026-12-14T11:13:27.539Z",
+          "heartbeatAt": "2026-12-14T10:46:10.895Z",
+          "expiresAt": "2026-12-14T11:16:10.895Z",
           "generation": 357
         },
         "baseSha": null,
@@ -435436,8 +435436,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:45:00.878Z",
-          "heartbeatAt": "2026-12-14T10:45:00.878Z",
-          "expiresAt": "2026-12-14T11:15:00.878Z",
+          "heartbeatAt": "2026-12-14T10:46:10.895Z",
+          "expiresAt": "2026-12-14T11:16:10.895Z",
           "generation": 357
         },
         "baseSha": null,
@@ -437696,8 +437696,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:45:02.374Z",
-          "heartbeatAt": "2026-12-14T10:45:02.374Z",
-          "expiresAt": "2026-12-14T11:15:02.374Z",
+          "heartbeatAt": "2026-12-14T10:46:10.895Z",
+          "expiresAt": "2026-12-14T11:16:10.895Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441890,8 +441890,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:37:54.215Z",
-          "heartbeatAt": "2026-12-14T10:43:27.539Z",
-          "expiresAt": "2026-12-14T11:13:27.539Z",
+          "heartbeatAt": "2026-12-14T10:46:10.895Z",
+          "expiresAt": "2026-12-14T11:16:10.895Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444592,8 +444592,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:30.780Z",
-          "heartbeatAt": "2026-12-14T10:43:30.780Z",
-          "expiresAt": "2026-12-14T11:13:30.780Z",
+          "heartbeatAt": "2026-12-14T10:46:10.895Z",
+          "expiresAt": "2026-12-14T11:16:10.895Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444629,8 +444629,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:31.509Z",
-          "heartbeatAt": "2026-12-14T10:43:31.509Z",
-          "expiresAt": "2026-12-14T11:13:31.509Z",
+          "heartbeatAt": "2026-12-14T10:46:10.895Z",
+          "expiresAt": "2026-12-14T11:16:10.895Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444668,8 +444668,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:32.221Z",
-          "heartbeatAt": "2026-12-14T10:43:32.221Z",
-          "expiresAt": "2026-12-14T11:13:32.221Z",
+          "heartbeatAt": "2026-12-14T10:46:10.895Z",
+          "expiresAt": "2026-12-14T11:16:10.895Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444704,8 +444704,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:33.001Z",
-          "heartbeatAt": "2026-12-14T10:43:33.001Z",
-          "expiresAt": "2026-12-14T11:13:33.001Z",
+          "heartbeatAt": "2026-12-14T10:46:10.895Z",
+          "expiresAt": "2026-12-14T11:16:10.895Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444740,8 +444740,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:33.750Z",
-          "heartbeatAt": "2026-12-14T10:43:33.750Z",
-          "expiresAt": "2026-12-14T11:13:33.750Z",
+          "heartbeatAt": "2026-12-14T10:46:10.895Z",
+          "expiresAt": "2026-12-14T11:16:10.895Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444765,6 +444765,72 @@
           "owner:pms"
         ],
         "nextAction": "Deletion-first (ORDER wave a/b): register present 2-blocker handler(s) pms/stripe-payments, feature-catalogue. Blockers: POST stripe payment executes TS SQL (R5 provider); feature catalogue executes TS SQL; no Rust routes. Implement exact Rust route(s) in owner, lead pins gateway, delete route.ts + app re-exports in same wave, route-gone test, lead regens register. Census HEAD 9710ada0b2 rev43359."
+      },
+      {
+        "goalId": "G4",
+        "owner": "organization",
+        "status": "migrated",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": "49e311c53d95f5704716b456857eccbed4bf3e61",
+        "lastPushedSha": "49e311c53d95f5704716b456857eccbed4bf3e61",
+        "checks": [
+          {
+            "command": "bun scripts/testing/test.ts unit tests/unit/organization/native-profiles-media-route-gone.test.ts (2 passed)",
+            "result": "passed",
+            "sourceSha": "49e311c53d95f5704716b456857eccbed4bf3e61",
+            "note": "Route-gone: 17 copies deleted (workplace + 16 apps); Rust native_r3_profile_media.rs:1066 exact GET route, media_r3::mount native_lane_mounts.rs:2850, gateway pin profiles/{userId}/media/{kind}."
+          },
+          {
+            "command": "retirement:ts-statements profiles media handler",
+            "result": "passed",
+            "sourceSha": "49e311c53d95f5704716b456857eccbed4bf3e61",
+            "before": 1,
+            "after": 0,
+            "residual": [
+              {
+                "path": "modules/organization/server/src/adapters/member-profiles.ts",
+                "note": "profileMediaRow adapter retained; sole consumer was deleted handler, removal tracked separately"
+              }
+            ],
+            "note": "Scoped: workplace GET handler executing profileMediaRow+file read deleted with all app copies; native profile-media read owns GET. Sibling profiles/me/media writes stay TS."
+          }
+        ],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.organization.profiles-media-handler",
+        "title": "Retire profiles media handler (all copies); native profile-media read owns GET",
+        "kind": "migration",
+        "allowedPaths": [
+          "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
+          "apps/admin/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
+          "apps/assets/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
+          "apps/finance/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
+          "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
+          "apps/learn/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
+          "apps/legal/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
+          "apps/manufacturing/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
+          "apps/people/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
+          "apps/pms/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
+          "apps/pos/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
+          "apps/projects/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
+          "apps/recruit/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
+          "apps/sales/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
+          "apps/service/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
+          "apps/supply/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
+          "apps/support/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
+          "modules/organization/server/src/**",
+          "tests/unit/organization/**"
+        ],
+        "resources": [
+          "lane:profiles-media-handler"
+        ],
+        "nextAction": "Handlers deleted all copies; register regen same wave"
       }
     ],
     "migrationProgress": {
@@ -444773,21 +444839,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3662,
-      "migratedPackets": 3553,
+      "totalPackets": 3663,
+      "migratedPackets": 3554,
       "statusCounts": {
         "pending": 5,
-        "in_progress": 10,
+        "in_progress": 9,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3553,
-        "blocked": 94,
+        "migrated": 3554,
+        "blocked": 95,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T10:45:02.385Z",
+    "updatedAt": "2026-12-14T10:51:16.067Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",

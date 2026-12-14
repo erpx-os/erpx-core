@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "49818341f142c5e5e7303724eab28e74cb7de3a7",
+  "sourceSha": "49e311c53d95f5704716b456857eccbed4bf3e61",
   "generatedAt": "2026-12-14T09:05:09Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 112,
-    "remaining": 136,
+    "retired": 113,
+    "remaining": 135,
     "deleteReady": 0,
     "catchAlls": 35,
     "R3-ts-read": 122,
@@ -11619,10 +11619,7 @@
         "apps/legal/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
         "apps/assets/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts"
       ],
-      "blockers": [
-        "R5: binary content stream with CSP/nosniff headers is executed in TS; no Rust byte-serving route",
-        "R3: profileMediaRow uses TS SQL and holdingResources(files) reads the object store in TS"
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "keep handler until every blocker is cleared",
@@ -11632,7 +11629,7 @@
         "delete dead server adapter/helper only after no other consumer references it"
       ],
       "estimatedEffort": "medium",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L14",
@@ -12926,16 +12923,16 @@
     }
   ],
   "routeFiles": {
-    "current": 523,
-    "app": 418,
-    "handlers": 105,
+    "current": 506,
+    "app": 402,
+    "handlers": 104,
     "baseline": {
       "app": 1044,
       "handlers": 181,
       "total": 1225
     },
     "retired": 702,
-    "retiredApp": 626,
-    "retiredHandlers": 76
+    "retiredApp": 642,
+    "retiredHandlers": 77
   }
 }
