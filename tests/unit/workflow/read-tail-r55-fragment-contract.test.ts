@@ -31,6 +31,7 @@ import { financeSourceRevisionSql } from '../../../modules/workflow/server/src/a
 import { peoplePayrollFinalOwnerProjections } from '../../../modules/workflow/server/src/adapters/people-payroll-final-owner-projections';
 const financeAiRequestUsageSql = fill(fragments.financeAiRequestUsage, { from: `FROM (${requestAiUsageProjectionSql}) request_ai_usage` });
 import { nativeFlowPlanningPorts } from '../../../modules/workflow/server/src/adapters/flow-planning-ports';
+import { setNativeFinanceReadTransportForTest } from '../../../modules/finance/server/src/adapters/native-finance-read';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 
 const srcRoot = resolve(__dirname, '../../../modules/workflow/server/src');
@@ -112,6 +113,10 @@ const flowOracles: Record<string, Oracle> = {
   request: ['944ab314879f927729699e068e56b981bac0189f2c723aa4cb04f8e1ce15330c', 694, 0],
 };
 
+// Independent oracle for the native-planned finance_journals JOIN fragment
+// spliced into the order recipient SQL (kind finance_rd_owner_projection_finance_journals_join).
+const FINANCE_JOURNALS_JOIN_SQL = 'JOIN (SELECT "id","company_id","chart_id","period_id","journal_number","entry_date","currency","fx_rate_micros","source_type","source_id","memo","status","is_opening","version","created_by","posted_by","posted_at","reversed_by","reversed_at","created_at","updated_at" FROM finance_journals) j';
+
 const db = {
   prepare: (sql: string) => ({ bind: (...values: unknown[]) => ({ sql, values }), all: () => ({ results: [] }), first: () => null }),
   batch: () => ({}),
@@ -152,6 +157,9 @@ describe('r55 owner-tail read-fragment contract consumers', () => {
       const text = await src(file);
       for (const key of keys) expect(text, `${file}:${key}`).toContain(`fragments.${key}`);
     }
+    const flowText = await src('adapters/flow-planning-ports.ts');
+    expect(flowText).toContain('await financeFinalOwnerProjections()');
+    expect(flowText).not.toContain('financeFinalSources');
     let total = 0;
     const walk = async (dir: string) => {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -213,12 +221,40 @@ describe('r55 owner-tail read-fragment contract consumers', () => {
 
   it('keeps the six flow-kind recipient SQL strings byte-identical', async () => {
     const ports = nativeFlowPlanningPorts(db);
-    for (const [kind, oracle] of Object.entries(flowOracles)) {
-      notifications.length = 0;
-      await ports.flowAfterEffects(actor as never, 'cmd-key', kind as never, 'rec-1');
-      const recipient = notifications[0]?.recipientSql;
-      expect(recipient, kind).toBeDefined();
-      check(recipient!, oracle);
+    // Non-order kinds resolve without the native finance plan: the finance
+    // splice is lazy per order branch, never planned at import or call setup.
+    notifications.length = 0;
+    await ports.flowAfterEffects(actor as never, 'cmd-key', 'expense' as never, 'rec-1');
+    expect(notifications[0]?.recipientSql, 'expense').toBeDefined();
+    check(notifications[0]!.recipientSql, flowOracles.expense);
+    // The order branch awaits the native-planned finance JOIN fragment;
+    // stub the planner transport to the byte oracle by kind (W587 pattern).
+    const envKey = 'ERPX_NATIVE_FINANCE_READ_CONFIG';
+    const original = process.env[envKey];
+    process.env[envKey] = JSON.stringify({
+      privateBaseUrl: 'http://127.0.0.1:44992',
+      timeoutMs: 1000,
+      holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h001', companyId: 'company' }],
+    });
+    setNativeFinanceReadTransportForTest((url, init) => fetch(url, init));
+    vi.stubGlobal('fetch', vi.fn(async (_url: URL, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as { kind: string; values: unknown[] };
+      if (body.kind !== 'finance_rd_owner_projection_finance_journals_join') throw new Error(`unstubbed finance kind ${body.kind}`);
+      return new Response(JSON.stringify({ data: { statements: [{ sql: FINANCE_JOURNALS_JOIN_SQL, values: body.values }] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+    try {
+      for (const [kind, oracle] of Object.entries(flowOracles)) {
+        notifications.length = 0;
+        await ports.flowAfterEffects(actor as never, 'cmd-key', kind as never, 'rec-1');
+        const recipient = notifications[0]?.recipientSql;
+        expect(recipient, kind).toBeDefined();
+        check(recipient!, oracle);
+      }
+    } finally {
+      if (original === undefined) delete process.env[envKey];
+      else process.env[envKey] = original;
+      vi.unstubAllGlobals();
+      setNativeFinanceReadTransportForTest((url, init) => fetch(url, init));
     }
   });
 });
