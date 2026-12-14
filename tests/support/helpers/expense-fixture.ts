@@ -220,6 +220,14 @@ export async function fixtureNativeSession(actor: WorkContext): Promise<{ cookie
   }
   return { cookie, revision, assignmentVersion };
 }
+/** Full minted session facts (transport, host, cookie, signed-selection
+ * context headers) for sibling native-read helpers such as the Inbox
+ * page read. Same cache as the expense helpers. */
+export async function fixtureNativeContext(actor: WorkContext): Promise<{ base: string; host: string; cookie: string; context: Record<string, string> }> {
+  const session = await nativeExpenseSession(actor);
+  return { base: session.base, host: session.host, cookie: nativeCookieString(session.jar), context: { ...session.context } };
+}
+export const fixtureNativeHttp = nativeExpenseHttp;
 async function setupNativeExpenseSession(actor: WorkContext): Promise<NativeExpenseSession> {
   const base = nativeExpenseTransport();
   const target = nativeExpenseHosts[String(actor.holdingId)] ?? nativeExpenseHosts.h001;
