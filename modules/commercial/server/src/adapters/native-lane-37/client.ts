@@ -4,7 +4,7 @@ import type { WorkContext } from "@erpx/identity-access-server/public/authorizat
 
 /**
  * Strict private transport for the lane 37 Commercial seat-history owner read.
- * The axum owner executes all four retired TypeScript SELECTs with sqlx,
+ * The axum owner executes all four retired TypeScript statement reads with sqlx,
  * projects the typed rows and derives the Holding seat meter. This bridge emits
  * no SQL, accepts no SQL from a caller and never falls back to a local reader:
  * a missing/malformed configuration, transport failure, non-200 response or
@@ -414,7 +414,7 @@ export async function readNativeSeatHistory(
 }
 
 /** Read the owner-owned control-DB usage projection facts for one billing
- * month. The owner executes the three retired SELECTs with sqlx; this bridge
+ * month. The owner executes the three retired statement reads with sqlx; this bridge
  * emits no SQL and fails closed with 503 on any transport/validation failure. */
 export async function readNativeProjectionFacts(
   actor: Lane37Actor,
