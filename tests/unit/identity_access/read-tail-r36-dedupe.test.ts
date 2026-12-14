@@ -205,11 +205,11 @@ describe('Identity access read-tail r36 wiring', () => {
   test('post-dedupe files match their pinned byte oracles', () => {
     const pins: [string, string][] = [
       ['adapters/read-tail-family-r36.ts', '29af87f1031fa4c547ccfb26f0d2deaeecf4ed71ad3b12e2e551de829312944e'],
-      ['adapters/iam-store.ts', 'e4aa5f3b6e008d12920db90f57234d1fb26124b9c2d5ba041d0dbaba5db2a760'],
+      ['adapters/iam-store.ts', '5edee4fe79cd60253d98d114f5f4c918c468b898dd8058058411fbacf4517851'],
       ['adapters/executive-authority-source.ts', '97894dfd7c3fe4936679efad13eb6348f902dac76925dda54aefd238baf5f1d4'],
       ['adapters/iam-directory-refresh.ts', '802bedd584bd328a03fa6038907cc62bab6a4b4e30c49f36146f741222a5df34'],
       ['adapters/project-worker-startup-subject.ts', '6a4f6ed18e64a978eb5c0d2f22644eb29fe751a81682cf30d384cd743d338303'],
-      ['adapters/queued-command-authority.ts', 'c06ca82de45358deaaac9e2151c9961194c7c646acb4f1c15804b5082f1974ae'],
+      ['adapters/queued-command-authority.ts', '7e049cb9c137e8376a686b128870b990866a6fcf7b7e1f4cffdab3ddd48fa2ce'],
       ['adapters/queued-social-source-authority.ts', '64dff9636bc601e1a0c02e298560b43bd1019f080f3837088cf8f5d49ccae389'],
       ['adapters/collaboration-push-session.ts', '486ba36b3f88e4dac02eed3e2c416d649767b3c1a777d5b117afe56716adfe78'],
     ];
