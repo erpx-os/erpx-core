@@ -3582,7 +3582,6 @@
         "modules/collaboration/server/src/public/social-text.ts",
         "modules/collaboration/server/src/public/social.ts",
         "modules/collaboration/server/src/public/staff-notifications.ts",
-        "modules/collaboration/server/src/public/web-push.ts",
         "modules/collaboration/server/src/public/rules/social-text.ts",
         "modules/collaboration/server/src/public/handbook.ts"
       ],
@@ -3641,7 +3640,6 @@
             "modules/collaboration/server/src/adapters/social.ts",
             "modules/collaboration/server/src/adapters/staff-notifications.ts",
             "modules/collaboration/server/src/adapters/supplier_bill_match_notification.rs",
-            "modules/collaboration/server/src/adapters/web-push.ts",
             "modules/collaboration/server/src/adapters/native-workflow-notification.ts",
             "modules/collaboration/server/src/application/collaboration-work.ts",
             "modules/collaboration/server/src/application/inbox.ts",
@@ -3655,7 +3653,6 @@
             "modules/collaboration/server/src/application/social-text.ts",
             "modules/collaboration/server/src/application/social.ts",
             "modules/collaboration/server/src/application/staff-notifications.ts",
-            "modules/collaboration/server/src/application/web-push.ts",
             "modules/collaboration/server/src/domain/ai-contracts.ts",
             "modules/collaboration/server/src/domain/ai-policy.ts",
             "modules/collaboration/server/src/domain/collaboration-work.ts",
@@ -3671,7 +3668,6 @@
             "modules/collaboration/server/src/domain/social-text.ts",
             "modules/collaboration/server/src/domain/social.ts",
             "modules/collaboration/server/src/domain/staff-notifications.ts",
-            "modules/collaboration/server/src/domain/web-push.ts",
             "modules/collaboration/server/src/adapters/people-app-entrypoint-facts.ts",
             "modules/collaboration/server/src/public/people-app-entrypoint-facts.ts"
           ],
