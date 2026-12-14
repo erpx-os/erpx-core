@@ -1744,6 +1744,8 @@ pub fn plan_values_statement(
         // head+rows+rows_close+alias+where+alias+id+source_ref+and+alias+company+company_ref+")",
         // task-origin guard = quantifier+head+alias+tail.
         "workforce_actor_scope_exists_head" => "EXISTS(SELECT 1 FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope WHERE ",
+        "messaging_attachment_workforce_and" => " AND ",
+        "messaging_attachment_workforce_close" => ")",
         "project_purchase_source_absent_head" => "SELECT 1 FROM (",
         "project_purchase_source_absent_join" => ") source JOIN (",
         "project_purchase_source_absent_tail" => ") social_project_source ON social_project_source.source_kind=source.kind AND social_project_source.source_id=source.id AND social_project_source.company_id=p.company_id WHERE NOT (",
@@ -3448,6 +3450,33 @@ mod tests {
         assert_eq!(
             format!("RUNTIME{}ACCESS{}", planned[10], planned[11]),
             "RUNTIME AND ACCESS))"
+        );
+    }
+
+    #[test]
+    fn fam20_segment_kinds_render_the_retired_glue_byte_for_byte() {
+        let cases = [
+            ("messaging_attachment_workforce_and", " AND "),
+            ("messaging_attachment_workforce_close", ")"),
+        ];
+        let mut planned = Vec::new();
+        for (kind, sql) in cases {
+            let stmt = super::plan_values_statement(kind, &read_input(kind, &[]))
+                .expect("registered kind")
+                .expect("planned statement");
+            assert_eq!(stmt.sql, sql, "{kind}");
+            assert_eq!(stmt.sql.matches('?').count(), 0, "{kind}");
+            assert_eq!(stmt.values.len(), 0, "{kind}");
+            planned.push(stmt.sql);
+        }
+        // Messaging-attachment guard splice with placeholder splices
+        // (SCHEDULED/WORKFORCE_HEAD/CURRENT_WHERE stay caller-side):
+        assert_eq!(
+            format!(
+                "SCHEDULED{}WORKFORCE_HEAD_CURRENT_WHERE{}",
+                planned[0], planned[1]
+            ),
+            "SCHEDULED AND WORKFORCE_HEAD_CURRENT_WHERE)"
         );
     }
 

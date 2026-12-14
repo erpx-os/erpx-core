@@ -47,6 +47,13 @@ describe('Mentions, hashtags and assistant authority',()=>{
  test('deduplicates mentioned targets and normalized hashtag bindings',async()=>{const f=text(),mention:Mention={kind:'person',targetId:'member',label:'Member',start:0,end:7};await f.app.textStatements(actor,'post','post','post','@Member #Topic #topic',[mention,mention]);expect(f.calls.filter(c=>c.startsWith('prepareMention:'))).toHaveLength(1);expect(f.calls.filter(c=>c.startsWith('prepareMentionNotice:'))).toHaveLength(1);expect(f.calls.filter(c=>c.startsWith('prepareTopic:'))).toHaveLength(1);});
  test('own mentions do not create a self notification',async()=>{const f=text();await f.app.textStatements(actor,'post','post','post','@Owner',[{kind:'person',targetId:'owner',label:'Owner',start:0,end:6}]);expect(f.calls.some(c=>c.startsWith('prepareMentionNotice'))).toBe(false);});
 });
+describe('native-social-text fam20 source guard',()=>{
+ test('adapter carries no fragment fetch or literal AND glue',()=>{
+  const source=readFileSync(resolve(process.cwd(),'modules/collaboration/server/src/adapters/native-social-text.ts'),'utf8');
+  expect(source).not.toContain('nativeInboxSqlFragment(');
+  expect(source).not.toContain("' AND '");
+ });
+});
 describe('Notification projections recheck current source authorization',()=>{
  test('known producer types have resolvers and unknown events stay hidden',async()=>{const f=notifications();expect(f.app.hasStaffNotificationResolver('project_handoff')).toBe(true);expect(f.app.hasStaffNotificationResolver('unknown')).toBe(false);expect(await f.app.visibleNotifications(actor,[{...notice,record_type:'unknown'}])).toEqual([]);});
  test('rechecks source access with page memoization cleared and current source version',async()=>{const f=notifications();expect(await f.app.listStaffNotifications(actor)).toMatchObject([{href:'/posts/post',source:{kind:'post',version:3}}]);expect(f.calls).toEqual(['page:undefined']);});

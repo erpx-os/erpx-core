@@ -296,6 +296,12 @@ describe('Collaboration native owner-read family 2', () => {
   expect(planner).toContain('"social_home_feed_ids"');
   });
 
+  it('fam20 guard-only social-home adapter carries no fragment fetch or literal AND glue', () => {
+  const home = src('social-home.ts');
+  expect(home).not.toContain('nativeInboxSqlFragment(');
+  expect(home).not.toContain("' AND '");
+  });
+
   it('deletes the retired SQL from the five prioritized adapters', () => {
     const home = src('social-home.ts');
     expect(home).not.toContain('FROM messaging_teams t WHERE t.company_id=? AND NOT t.organization_managed\n      AND');

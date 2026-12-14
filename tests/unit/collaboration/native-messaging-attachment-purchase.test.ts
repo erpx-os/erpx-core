@@ -31,8 +31,14 @@ describe('Messaging attachment purchase witness and guard', () => {
     for (const kind of KINDS) expect(planner).toContain(`"${kind}" =>`);
     expect(planner).toContain('"messaging_attachment_guard"');
     expect(adapter).toContain("nativeOwnerReadFirst<{id:string;company_id:string;witness:string}>(database,actor.companyId,'messaging_attachment_witness',[id,actor.companyId])");
-    expect(adapter).toContain("nativeCollaborationGuard(database,scope.companyId,'messaging_attachment_guard',key,'messages-file-source',[scope.targetId,scope.companyId,scope.witness,...messagingRoomAccessArgs(actor),actor.companyId,actor.branchId,actor.departmentId,...current.args],{runtimePredicate:`${scheduledFeaturePredicate('message_file_source.company_id','collaboration')} AND ${workforceHead}${current.where})`})");
+    expect(adapter).toContain("nativeCollaborationGuard(database,scope.companyId,'messaging_attachment_guard',key,'messages-file-source',[scope.targetId,scope.companyId,scope.witness,...messagingRoomAccessArgs(actor),actor.companyId,actor.branchId,actor.departmentId,...current.args],{runtimePredicate:`${scheduledFeaturePredicate('message_file_source.company_id','collaboration')}${workforceAnd}${workforceHead}${current.where}${workforceClose}`})");
     expect(adapter).toContain("'workforce_actor_scope_exists_head'");
+    expect(adapter).toContain("'messaging_attachment_workforce_and'");
+    expect(adapter).toContain("'messaging_attachment_workforce_close'");
+    expect(planner).toContain('"messaging_attachment_workforce_and" =>');
+    expect(planner).toContain('"messaging_attachment_workforce_close" =>');
+    expect(adapter).not.toContain('} AND ${workforceHead}');
+    expect(adapter).not.toContain('${current.where})');
     expect(adapter).not.toContain('messaging_attachment_guard_head');
     expect(adapter).not.toContain('const source=');
     expect(adapter).toContain('[scope.targetId,scope.companyId,scope.witness,...messagingRoomAccessArgs(actor)');

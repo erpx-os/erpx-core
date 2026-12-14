@@ -114,7 +114,7 @@ describe('seven-site native reads registry', () => {
     expect(purchases).toContain("'messaging_purchase_released',[companyId],'allowed',{runtimePredicate:scheduledFeaturePredicate('message_release.company_id','collaboration')}");
     expect(purchases).not.toContain('SELECT ${scheduledFeaturePredicate(');
     const attach = src('messaging-attachment-purchases.ts');
-    expect(attach).toContain("nativeCollaborationGuard(database,scope.companyId,'messaging_attachment_guard',key,'messages-file-source',[scope.targetId,scope.companyId,scope.witness,...messagingRoomAccessArgs(actor),actor.companyId,actor.branchId,actor.departmentId,...current.args],{runtimePredicate:`${scheduledFeaturePredicate('message_file_source.company_id','collaboration')} AND ${workforceHead}${current.where})`})");
+    expect(attach).toContain("nativeCollaborationGuard(database,scope.companyId,'messaging_attachment_guard',key,'messages-file-source',[scope.targetId,scope.companyId,scope.witness,...messagingRoomAccessArgs(actor),actor.companyId,actor.branchId,actor.departmentId,...current.args],{runtimePredicate:`${scheduledFeaturePredicate('message_file_source.company_id','collaboration')}${workforceAnd}${workforceHead}${current.where}${workforceClose}`})");
     expect(attach).not.toContain('messaging_attachment_guard_head');
     expect(attach).not.toContain('assertion(');
   });
