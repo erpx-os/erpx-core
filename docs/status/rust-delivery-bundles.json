@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43198,
+    "revision": 43209,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:29:40.755Z",
-      "expiresAt": "2026-12-14T09:59:40.755Z",
+      "heartbeatAt": "2026-12-14T09:32:01.787Z",
+      "expiresAt": "2026-12-14T10:02:01.787Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -294012,17 +294012,45 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "4cd08e6a8c95bd6bd95b42cd8fe852dd89d348b6",
+        "lastPushedSha": "4cd08e6a8c95bd6bd95b42cd8fe852dd89d348b6",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/native-lane-14 lane-14 retired SQL",
+            "result": "passed",
+            "sourceSha": "4cd08e6a8c95bd6bd95b42cd8fe852dd89d348b6",
+            "before": 3,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: 3 pinned SELECT oracles retired; lane-14 client/sales-client/workflow-read-sources/sales-order-sources 0 SQL-keyword lines 0 executeCommand; retired SQL strings 0 across 217 commerce TS files. Tests: native-lane-14 16/16, orders-transport 31/31 (route-branches 12/12) passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/native-lane-14 lane-14 retired SQL",
+            "result": "passed",
+            "sourceSha": "4cd08e6a8c95bd6bd95b42cd8fe852dd89d348b6",
+            "before": 3,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: 3 pinned SELECT oracles retired; lane-14 client/sales-client/workflow-read-sources/sales-order-sources 0 SQL-keyword lines 0 executeCommand; retired SQL strings 0 across 217 commerce TS files. Tests: native-lane-14 16/16, orders-transport 31/31 (route-branches 12/12) passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/native-lane-14 lane-14 retired SQL",
+            "result": "passed",
+            "sourceSha": "4cd08e6a8c95bd6bd95b42cd8fe852dd89d348b6",
+            "before": 3,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: 3 pinned SELECT oracles retired; lane-14 client/sales-client/workflow-read-sources/sales-order-sources 0 SQL-keyword lines 0 executeCommand; retired SQL strings 0 across 217 commerce TS files. Tests: native-lane-14 16/16, orders-transport 31/31 (route-branches 12/12) passed."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-commerce",
@@ -294042,7 +294070,7 @@
         "resources": [
           "lane:retire-commerce-next-read-family-14"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Executive evidence 367->364; next inventory executive projections"
+        "nextAction": "migrated zero-edit close"
       },
       {
         "goalId": "G4",
@@ -442055,17 +442083,45 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "4cd08e6a8c95bd6bd95b42cd8fe852dd89d348b6",
+        "lastPushedSha": "4cd08e6a8c95bd6bd95b42cd8fe852dd89d348b6",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/native-lane-14 lane-14 retired SQL",
+            "result": "passed",
+            "sourceSha": "4cd08e6a8c95bd6bd95b42cd8fe852dd89d348b6",
+            "before": 3,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: 3 pinned SELECT oracles retired; lane-14 client/sales-client/workflow-read-sources/sales-order-sources 0 SQL-keyword lines 0 executeCommand; retired SQL strings 0 across 217 commerce TS files. Tests: native-lane-14 16/16, orders-transport 31/31 (route-branches 12/12) passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/native-lane-14 lane-14 retired SQL",
+            "result": "passed",
+            "sourceSha": "4cd08e6a8c95bd6bd95b42cd8fe852dd89d348b6",
+            "before": 3,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: 3 pinned SELECT oracles retired; lane-14 client/sales-client/workflow-read-sources/sales-order-sources 0 SQL-keyword lines 0 executeCommand; retired SQL strings 0 across 217 commerce TS files. Tests: native-lane-14 16/16, orders-transport 31/31 (route-branches 12/12) passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/native-lane-14 lane-14 retired SQL",
+            "result": "passed",
+            "sourceSha": "4cd08e6a8c95bd6bd95b42cd8fe852dd89d348b6",
+            "before": 3,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: 3 pinned SELECT oracles retired; lane-14 client/sales-client/workflow-read-sources/sales-order-sources 0 SQL-keyword lines 0 executeCommand; retired SQL strings 0 across 217 commerce TS files. Tests: native-lane-14 16/16, orders-transport 31/31 (route-branches 12/12) passed."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
@@ -442084,7 +442140,7 @@
         "resources": [
           "lane:zverify-retire-commerce-next-read-family-14"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.commerce.next-read-family-14: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Executive evidence 367->364; next inventory executive projections",
+        "nextAction": "migrated zero-edit close",
         "deliverables": "Zero-edit verification verdict for retire.commerce.next-read-family-14: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Executive evidence 367->364; next inventory executive projections",
         "scope": "Zero-edit verification verdict for retire.commerce.next-read-family-14: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Executive evidence 367->364; next inventory executive projections"
       },
@@ -443867,20 +443923,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3523,
+      "migratedPackets": 3525,
       "statusCounts": {
         "pending": 25,
         "in_progress": 0,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3523,
-        "blocked": 109,
+        "migrated": 3525,
+        "blocked": 107,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:29:43.805Z",
+    "updatedAt": "2026-12-14T09:32:07.834Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
