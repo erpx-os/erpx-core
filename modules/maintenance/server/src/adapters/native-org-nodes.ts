@@ -44,7 +44,7 @@ function configuration(raw = process.env[ENV]): Settings {
   return { privateBaseUrl: value.privateBaseUrl, timeoutMs: value.timeoutMs, holdings };
 }
 
-function select(settings: Settings, actor: WorkContext): Holding {
+function pick(settings: Settings, actor: WorkContext): Holding {
   if (!identifier(actor.holdingId) || !slug(actor.holdingSlug)) return unavailable();
   const holding = settings.holdings.find((item) => item.holdingId === actor.holdingId && item.holdingSlug === actor.holdingSlug);
   if (!holding) return unavailable();
@@ -54,7 +54,7 @@ function select(settings: Settings, actor: WorkContext): Holding {
 
 export async function nativeMaintenanceOrgNodes(actor: WorkContext): Promise<Node[]> {
   const settings = configuration();
-  const holding = select(settings, actor);
+  const holding = pick(settings, actor);
   const url = new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/maintenance/org-nodes`, settings.privateBaseUrl);
   const headers: Record<string, string> = {
     host: holding.host,

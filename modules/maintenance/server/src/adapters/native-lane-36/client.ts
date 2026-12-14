@@ -2,6 +2,7 @@ import 'server-only';
 import { headers } from 'next/headers';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
+import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
 
 /**
  * Strict private transport for the owner-local Maintenance lane-36 attachment
@@ -154,35 +155,29 @@ async function nativeAttachmentDescriptor(
   const target = await targetFor(config, actor);
   if (target.companyId !== undefined && target.companyId !== companyId)
     return fail('WORK_CONTEXT_CHANGED', 409);
-  const h = new Headers({
+  const h: Record<string, string> = {
     host: target.host,
     accept: 'application/json',
     'cache-control': 'no-cache',
     'x-erpx-context-company': companyId,
-  });
+  };
   const incoming = await incomingHeaders();
   const cookie = incoming?.get('cookie');
   if (cookie) {
     if (new TextEncoder().encode(cookie).length > 8192)
       return fail('NATIVE_MAINTENANCE_LANE36_COOKIE_LIMIT');
-    h.set('cookie', cookie);
+    h.cookie = cookie;
   }
   const url = new URL(
     `/api/v1/holdings/${encodeURIComponent(target.holdingSlug)}/maintenance/lane-36/attachment-target`,
     config.privateBaseUrl,
   );
   url.searchParams.set('id', targetId);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), config.timeoutMs);
   let response: Response;
   try {
-    response = await fetch(url, {
-      method: 'GET', headers: h, signal: controller.signal, redirect: 'error', cache: 'no-store',
-    });
+    response = await nativeRequest(url, { method: 'GET', headers: h }, config.timeoutMs);
   } catch {
     return fail();
-  } finally {
-    clearTimeout(timer);
   }
   if (response.status === 403 || response.status === 404) {
     void response.body?.cancel().catch(() => undefined);

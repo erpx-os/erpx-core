@@ -3,6 +3,7 @@ import { headers } from 'next/headers';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
+import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
 import { hasPermission } from '@erpx/platform-contracts/permissions';
 import { hasModuleAccess } from '@erpx/platform-catalogue/module-access';
 import { assetPurchaseControls, withAssetPurchasedRead } from '@erpx/assets-server/public/purchases';
@@ -119,27 +120,24 @@ async function read(actor: WorkContext, id?: string): Promise<Row | undefined> {
   const incoming = await incomingHeaders();
   const host = incoming?.get('host') ?? null;
   if (!host || new URL(target.origin).host !== host) return fail(409, 'WORK_CONTEXT_CHANGED');
-  const h = new Headers({ host, accept: 'application/json', 'cache-control': 'no-cache' });
+  const h: Record<string, string> = { host, accept: 'application/json', 'cache-control': 'no-cache' };
   const cookie = incoming?.get('cookie');
   if (cookie) {
     if (new TextEncoder().encode(cookie).length > 8192) return fail(503, 'NATIVE_MAINTENANCE_READ_COOKIE_LIMIT');
-    h.set('cookie', cookie);
+    h.cookie = cookie;
   }
-  h.set('x-erpx-context-company', actor.companyId);
-  h.set('x-erpx-context-assignment', actor.assignmentId);
-  h.set('x-erpx-context-revision', String(actor.authority.revision));
-  h.set('x-erpx-context-assignment-version', String(actor.authority.assignmentVersion));
-  if (actor.scope.kind !== 'holding' && actor.scope.branchSlug) h.set('x-erpx-workspace-branch', actor.scope.branchSlug);
-  if (actor.scope.kind === 'department') h.set('x-erpx-workspace-department', actor.scope.departmentSlug);
+  h['x-erpx-context-company'] = actor.companyId;
+  h['x-erpx-context-assignment'] = actor.assignmentId;
+  h['x-erpx-context-revision'] = String(actor.authority.revision);
+  h['x-erpx-context-assignment-version'] = String(actor.authority.assignmentVersion);
+  if (actor.scope.kind !== 'holding' && actor.scope.branchSlug) h['x-erpx-workspace-branch'] = actor.scope.branchSlug;
+  if (actor.scope.kind === 'department') h['x-erpx-workspace-department'] = actor.scope.departmentSlug;
   const url = new URL(`/api/v1/holdings/${encodeURIComponent(actor.holdingSlug)}/maintenance/plans`, config.privateBaseUrl);
   if (id !== undefined) url.searchParams.set('id', id);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), config.timeoutMs);
   let response: Response;
   try {
-    response = await fetch(url, { method: 'GET', headers: h, signal: controller.signal, redirect: 'error', cache: 'no-store' });
+    response = await nativeRequest(url, { method: 'GET', headers: h }, config.timeoutMs);
   } catch { return fail(503, 'NATIVE_MAINTENANCE_READ_UNAVAILABLE'); }
-  finally { clearTimeout(timer); }
   if (response.status === 403 || response.status === 404) {
     void response.body?.cancel().catch(() => undefined);
     return fail(response.status, 'MAINTENANCE_PLAN_NOT_FOUND', 'Preventive plan not found in this scope.');
