@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43136,
+    "revision": 43149,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:24:37.923Z",
-      "expiresAt": "2026-12-14T09:54:37.923Z",
+      "heartbeatAt": "2026-12-14T09:25:02.480Z",
+      "expiresAt": "2026-12-14T09:55:02.480Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -441201,7 +441201,7 @@
         "owner": "manufacturing",
         "title": "Zero-edit verification of migrate.manufacturing.read-transport",
         "kind": "migration",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -441213,12 +441213,40 @@
         ],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "5e37cd9b45e4ca323eec6618415261f143b5dee2",
+        "lastPushedSha": "82694a64dc72fce21ac78420394ecab516f0d292",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/manufacturing/server/src/adapters",
+            "result": "passed",
+            "sourceSha": "5e37cd9b45e4ca323eec6618415261f143b5dee2",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (V13 LANDED): SELECT word hits 0 across manufacturing adapters; 13 TS callers import nativeManufacturingRead transport; production-command-sources 20 native-read refs 0 SELECT residue. Tests: native-manufacturing-read-transport 10/10 + native-lane-28 13/13 passed; cargo check -p erpx-manufacturing-server passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/manufacturing/server/src/adapters",
+            "result": "passed",
+            "sourceSha": "5e37cd9b45e4ca323eec6618415261f143b5dee2",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (V13 LANDED): SELECT word hits 0 across manufacturing adapters; 13 TS callers import nativeManufacturingRead transport; production-command-sources 20 native-read refs 0 SELECT residue. Tests: native-manufacturing-read-transport 10/10 + native-lane-28 13/13 passed; cargo check -p erpx-manufacturing-server passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/manufacturing/server/src/adapters",
+            "result": "passed",
+            "sourceSha": "5e37cd9b45e4ca323eec6618415261f143b5dee2",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (V13 LANDED): SELECT word hits 0 across manufacturing adapters; 13 TS callers import nativeManufacturingRead transport; production-command-sources 20 native-read refs 0 SELECT residue. Tests: native-manufacturing-read-transport 10/10 + native-lane-28 13/13 passed; cargo check -p erpx-manufacturing-server passed."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Zero-edit verification verdict for migrate.manufacturing.read-transport: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Transport dormant; caller cutover needs scope extension.",
+        "nextAction": "migrated twin close",
         "handoff": null,
         "scopeRefinementRequired": false,
         "deliverables": "Zero-edit verification verdict for migrate.manufacturing.read-transport: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Transport dormant; caller cutover needs scope extension.",
@@ -441664,15 +441692,43 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+        "lastPushedSha": "82694a64dc72fce21ac78420394ecab516f0d292",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: app messaging routes 0 in 16 apps, native messaging_http.rs present, discardMessagingFile 0 in adapter/public/native-page, normalize_discard_reason native. Test apps-messaging-route-gone 5/5 passed; read-tail-r16 suite red only in sibling pin files outside stamp."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: app messaging routes 0 in 16 apps, native messaging_http.rs present, discardMessagingFile 0 in adapter/public/native-page, normalize_discard_reason native. Test apps-messaging-route-gone 5/5 passed; read-tail-r16 suite red only in sibling pin files outside stamp."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: app messaging routes 0 in 16 apps, native messaging_http.rs present, discardMessagingFile 0 in adapter/public/native-page, normalize_discard_reason native. Test apps-messaging-route-gone 5/5 passed; read-tail-r16 suite red only in sibling pin files outside stamp."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -441686,7 +441742,7 @@
         "resources": [
           "lane:zverify-retire-collaboration-next-read-family-12"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.collaboration.next-read-family-12: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Messaging attachment purchases 237->234; next work-package obligations",
+        "nextAction": "migrated twin close",
         "deliverables": "Zero-edit verification verdict for retire.collaboration.next-read-family-12: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Messaging attachment purchases 237->234; next work-package obligations",
         "scope": "Zero-edit verification verdict for retire.collaboration.next-read-family-12: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Messaging attachment purchases 237->234; next work-package obligations"
       },
@@ -442448,15 +442504,43 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "ca21080ab06e414bbd47df98be6e543517026929",
+        "lastPushedSha": "82694a64dc72fce21ac78420394ecab516f0d292",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src",
+            "result": "passed",
+            "sourceSha": "ca21080ab06e414bbd47df98be6e543517026929",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: TS SELECT 0 in identity server src, private-file-denial-authority.ts deleted, pc_private_file_denial_image native (Rust const + TS pin f0bb05a8..cac7a). Tests: access-problem 28/28, read-tail-r31 private-file 4/4, cargo private_file_denial 6/6 passed. Lead ERPX_NATIVE_PRIVATE_FILE_DENIAL_CONFIG provisioning outside stamp (bridge fails closed 503)."
+          },
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src",
+            "result": "passed",
+            "sourceSha": "ca21080ab06e414bbd47df98be6e543517026929",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: TS SELECT 0 in identity server src, private-file-denial-authority.ts deleted, pc_private_file_denial_image native (Rust const + TS pin f0bb05a8..cac7a). Tests: access-problem 28/28, read-tail-r31 private-file 4/4, cargo private_file_denial 6/6 passed. Lead ERPX_NATIVE_PRIVATE_FILE_DENIAL_CONFIG provisioning outside stamp (bridge fails closed 503)."
+          },
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src",
+            "result": "passed",
+            "sourceSha": "ca21080ab06e414bbd47df98be6e543517026929",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: TS SELECT 0 in identity server src, private-file-denial-authority.ts deleted, pc_private_file_denial_image native (Rust const + TS pin f0bb05a8..cac7a). Tests: access-problem 28/28, read-tail-r31 private-file 4/4, cargo private_file_denial 6/6 passed. Lead ERPX_NATIVE_PRIVATE_FILE_DENIAL_CONFIG provisioning outside stamp (bridge fails closed 503)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -442470,7 +442554,7 @@
         "resources": [
           "lane:zverify-retire-identity-access-private-file-denial"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.identity_access.private-file-denial: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Private-file denial 423->390; lead router mount written in native_lane_mounts; config provisioning remains",
+        "nextAction": "migrated twin close",
         "deliverables": "Zero-edit verification verdict for retire.identity_access.private-file-denial: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Private-file denial 423->390; lead router mount written in native_lane_mounts; config provisioning remains",
         "scope": "Zero-edit verification verdict for retire.identity_access.private-file-denial: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Private-file denial 423->390; lead router mount written in native_lane_mounts; config provisioning remains"
       },
@@ -443503,20 +443587,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3511,
+      "migratedPackets": 3514,
       "statusCounts": {
-        "pending": 34,
+        "pending": 31,
         "in_progress": 0,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3511,
+        "migrated": 3514,
         "blocked": 112,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:24:44.452Z",
+    "updatedAt": "2026-12-14T09:25:11.318Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
