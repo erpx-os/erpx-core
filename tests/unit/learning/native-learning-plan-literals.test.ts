@@ -180,3 +180,87 @@ describe('native Learning fam4 zero-guard (verify-only)', () => {
     expect(rust).toContain('include_str!("learning-plan-sources.json")');
   });
 });
+
+// retire.learning.next-read-family-5 terminal zero-guard (verify-only stamp):
+// fam5 partitions no disjoint TS family (34 files = fam3 19 + fam4 15 at the
+// pin; re-derived 34 at HEAD 2d5c41906a) and claims only the held residue:
+// the benefit-continuation triple (fam4-held navigation policy) and the
+// evaluation-source-policy pair (fam3-owned conditional-held). Claim-HEAD
+// census: the triple's sole production caller is still the workplace
+// presenter (screen.tsx:1 import, :29 call) over benefitPurchaseControls, and
+// the pair's sole internal consumer is still people-evaluation-facts.ts
+// (dynamic import :9, type use :34) dispatching to the Rust planners. Neither
+// cutover has landed, so no file is deleted and no package.json export is
+// pruned (32 exports retained). The JSON contracts stay Rust-bound and are
+// never deletion targets. When the presenter inlines the policy over
+// benefitPurchaseControls or people-evaluation-facts cuts to the Rust
+// planners, a census pin below fails and that file moves to a deletion stamp.
+const fam5Files = [
+  'adapters/benefit-continuation.ts',
+  'public/benefit-continuation.ts',
+  'domain/benefit-continuation.ts',
+  'adapters/evaluation-source-policy.ts',
+  'public/evaluation-source-policy.ts',
+] as const;
+const selectOccurrences = (contract: Record<string, string>) =>
+  Object.values(contract).reduce((n, v) => n + (String(v).match(/SELECT/g) ?? []).length, 0);
+
+describe('native Learning fam5 terminal zero-guard (verify-only)', () => {
+  test('uppercase SELECT ruler and bridge/executeCommand are 0 over every fam5 path', () => {
+    for (const file of fam5Files) {
+      const text = fam4Text(file);
+      expect(text.match(/SELECT/g) ?? [], file).toEqual([]);
+      expect(text.match(/\bINSERT\s+INTO\b|\bDELETE\s+FROM\b|\bUPDATE\s+\w+\s+SET\b/g) ?? [], file).toEqual([]);
+      expect(text, file).not.toContain('executeCommand');
+      expect(text, file).not.toContain('planLearningKind');
+      expect(text, file).not.toContain('nativeLearningLock');
+      expect(text, file).not.toContain("'SEL'");
+      expect(text, file).not.toContain('"SEL"');
+      expect(text, file).not.toContain("'ECT'");
+      expect(text, file).not.toContain('"ECT"');
+      expect(text.match(/\.split\(/g) ?? [], file).toEqual([]);
+    }
+  });
+  test('benefit triple retained: presenter caller and purchase-reader successor stay pinned', () => {
+    const presenter = 'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/learning/[id]/screen.tsx';
+    expect(repoText(presenter), presenter).toContain('@erpx/learning-server/public/benefit-continuation');
+    expect(repoText(presenter), presenter).toContain('learningBenefitContinuation(a,');
+    expect(fam4Text('public/benefit-continuation.ts')).toContain('@erpx/learning-server/adapters/benefit-continuation');
+    expect(fam4Text('public/benefit-continuation.ts')).toContain('@erpx/learning-server/domain/benefit-continuation');
+    expect(fam4Text('adapters/benefit-continuation.ts')).toContain('@erpx/learning-server/domain/benefit-continuation');
+    expect(fam4Text('adapters/benefit-continuation.ts')).toContain('benefitPurchaseControls');
+  });
+  test('evaluation pair retained: sole consumer still dispatches through the policy scope', () => {
+    const facts = src('people-evaluation-facts.ts');
+    expect(facts).toContain("import('@erpx/learning-server/public/evaluation-source-policy')");
+    expect(facts).toContain("import('@erpx/learning-server/public/evaluation-source-policy').EvaluationLearningReadScope");
+    expect(fam4Text('public/evaluation-source-policy.ts')).toContain('@erpx/learning-server/adapters/evaluation-source-policy');
+    expect(fam4Text('adapters/evaluation-source-policy.ts')).toContain('learn.results');
+  });
+  test('JSON contracts stay Rust-bound at 103/864 and 4/11 with planner successors present', () => {
+    const plan = JSON.parse(src('learning-plan-sources.json')) as Record<string, string>;
+    expect(Object.keys(plan)).toHaveLength(103);
+    expect(selectOccurrences(plan)).toBe(864);
+    const native = JSON.parse(src('learning-native-sources.json')) as Record<string, string>;
+    expect(Object.keys(native)).toHaveLength(4);
+    expect(selectOccurrences(native)).toBe(11);
+    const planRust = readFileSync(resolve(srcRoot, 'adapters/native_plan_sql.rs'), 'utf8');
+    expect(planRust).toContain('include_str!("learning-plan-sources.json")');
+    expect(planRust).toContain('fn plan_people_evaluation_scheduled(');
+    expect(planRust).toContain('fn plan_people_evaluation_scheduled_compiled(');
+    expect(planRust).toContain('fn kinds()');
+    const nativeRust = readFileSync(resolve(srcRoot, 'adapters/learning_native_sources.rs'), 'utf8');
+    expect(nativeRust).toContain('include_str!("learning-native-sources.json")');
+  });
+  test('package exports retained at 32: no pruning while every fam5 caller lives', () => {
+    const pkg = JSON.parse(repoText('modules/learning/server/package.json')) as { exports: Record<string, string> };
+    expect(Object.keys(pkg.exports)).toHaveLength(32);
+    for (const entry of [
+      './adapters/benefit-continuation',
+      './public/benefit-continuation',
+      './domain/benefit-continuation',
+      './adapters/evaluation-source-policy',
+      './public/evaluation-source-policy',
+    ]) expect(pkg.exports, entry).toHaveProperty(entry);
+  });
+});
