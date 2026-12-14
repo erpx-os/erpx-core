@@ -10,9 +10,9 @@
 //! Holding transaction is required and no commit is performed here.
 use crate::application::user_access::{UserAccessFuture, UserAccessRepository};
 use crate::domain::user_access::{
-    MemberLockRow, RESTORE_OPERATION, RESTORE_REVIEW_KIND, RestorePlan, SESSIONS_OPERATION,
-    SUSPEND_OPERATION, SessionsPlan, SuspendPlan, UserAccessActor, idempotency_conflict,
-    readback_invalid,
+    MAX_SESSIONS, MemberLockRow, RESTORE_OPERATION, RESTORE_REVIEW_KIND, RestorePlan,
+    SESSIONS_OPERATION, SUSPEND_OPERATION, SessionsPlan, SuspendPlan, UserAccessActor,
+    idempotency_conflict, readback_invalid,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::BusinessError;
@@ -21,13 +21,48 @@ use sqlx::{Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
 
+/// Read a user's live Control `session` ids for `revoke_user_sessions`.
+/// The caller passes a Control connection. The read is bounded at
+/// `MAX_SESSIONS + 1` rows so the use case can reject an oversized set; an
+/// empty result is a valid no-op revocation that still writes a receipt.
+pub async fn live_session_ids(
+    connection: &mut PgConnection,
+    user_id: &str,
+) -> Result<Vec<String>, Error> {
+    let rows = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM session WHERE \"userId\"=$1 ORDER BY id LIMIT $2",
+    )
+    .bind(user_id)
+    .bind((MAX_SESSIONS + 1) as i64)
+    .fetch_all(&mut *connection)
+    .await?;
+    Ok(rows)
+}
+
 pub struct PgUserAccess<'c> {
     connection: &'c mut PgConnection,
+    /// Platform commands recheck authority against `platform_assignments`
+    /// and write the `iam_receipts` envelope, mirroring
+    /// `PgIamRolesReviews::new_platform`. The caller chooses the pool; this
+    /// adapter stays pool-agnostic.
+    platform: bool,
 }
 
 impl<'c> PgUserAccess<'c> {
     pub fn new(connection: &'c mut PgConnection) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            platform: false,
+        }
+    }
+
+    /// The caller must pass a serializable transaction and a Platform
+    /// actor. Holding callers keep [`Self::new`].
+    pub fn new_platform(connection: &'c mut PgConnection) -> Self {
+        Self {
+            connection,
+            platform: true,
+        }
     }
 
     async fn ready(&mut self) -> Result<(), Error> {
@@ -52,8 +87,36 @@ impl<'c> PgUserAccess<'c> {
         Ok(())
     }
 
+    async fn platform_authority(
+        &mut self,
+        actor: &UserAccessActor,
+        now: i64,
+    ) -> Result<bool, Error> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM platform_assignments a \
+             JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',$3) AND r.status='active' \
+             JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id \
+              AND v.revision=r.published_revision \
+             WHERE a.id=$1 AND a.user_id=$2 AND a.revoked_at IS NULL \
+             AND iam_assignment_active(a.id,$4) \
+             AND ($5::bigint IS NULL OR a.version=$5::bigint) \
+             AND iam_role_allows(a.role,$3,'platform.iam.manage') \
+             AND iam_principal_active(a.user_id,$3,$4))",
+        )
+        .bind(actor.assignment_id.as_str())
+        .bind(actor.user_id.as_str())
+        .bind(actor.company_id.as_str())
+        .bind(now)
+        .bind(actor.assignment_version)
+        .fetch_one(&mut *self.connection)
+        .await?)
+    }
+
     async fn current(&mut self, actor: &UserAccessActor, now: i64) -> Result<bool, Error> {
         self.ready().await?;
+        if self.platform {
+            return self.platform_authority(actor, now).await;
+        }
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM assignments a \
              JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
@@ -107,6 +170,48 @@ impl<'c> PgUserAccess<'c> {
         now: i64,
         request_hash: &str,
     ) -> Result<(), Error> {
+        if self.platform {
+            let envelope = json!({
+                "result": result,
+                "operation": operation,
+                "recordId": record_id,
+                "authority": serde_json::from_str::<Value>(&actor.authority_json())
+                    .map_err(|_| readback_invalid())?,
+            });
+            let inserted = sqlx::query(
+                "INSERT INTO iam_receipts(id,company_id,actor_id,request_hash,result,created_at) \
+                 VALUES($1,$2,$3,$4,$5::jsonb,$6) ON CONFLICT(id) DO NOTHING",
+            )
+            .bind(key)
+            .bind(actor.company_id.as_str())
+            .bind(actor.user_id.as_str())
+            .bind(request_hash)
+            .bind(envelope.to_string())
+            .bind(now)
+            .execute(&mut *self.connection)
+            .await?
+            .rows_affected();
+            if inserted != 1 {
+                return Err(idempotency_conflict().into());
+            }
+            sqlx::query(
+                "INSERT INTO iam_audit\
+                 (id,company_id,actor_id,assignment_id,action,target_id,evidence,created_at) \
+                 VALUES(gen_random_uuid()::text,$1,$2,$3,$4,$5,$6::jsonb,$7)",
+            )
+            .bind(actor.company_id.as_str())
+            .bind(actor.user_id.as_str())
+            .bind(actor.assignment_id.as_str())
+            .bind(operation)
+            .bind(record_id)
+            .bind(evidence.to_string())
+            .bind(now)
+            .execute(&mut *self.connection)
+            .await?;
+            let _ = record_type;
+            let _ = outbox_payload;
+            return Ok(());
+        }
         let inserted = sqlx::query(
             "INSERT INTO command_receipts\
              (command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
@@ -217,6 +322,37 @@ impl UserAccessRepository for PgUserAccess<'_> {
     {
         Box::pin(async move {
             self.ready().await?;
+            if self.platform {
+                let row = sqlx::query(
+                    "SELECT request_hash,result,actor_id FROM iam_receipts WHERE id=$1",
+                )
+                .bind(key)
+                .fetch_optional(&mut *self.connection)
+                .await?;
+                let snapshot = row
+                    .map(|row| {
+                        let envelope: Value = row.try_get("result")?;
+                        let Some(operation) = envelope["operation"].as_str() else {
+                            return Ok::<_, sqlx::Error>(None);
+                        };
+                        let Some(record_id) = envelope["recordId"].as_str() else {
+                            return Ok(None);
+                        };
+                        let Some(result) = envelope.get("result") else {
+                            return Ok(None);
+                        };
+                        Ok(Some(crate::domain::user_access::ReceiptSnapshot {
+                            request_hash: row.try_get("request_hash")?,
+                            result_json: result.to_string(),
+                            operation: operation.to_owned(),
+                            actor_id: row.try_get("actor_id")?,
+                            record_id: record_id.to_owned(),
+                            authority_json: envelope["authority"].to_string(),
+                        }))
+                    })
+                    .transpose()?;
+                return Ok(snapshot.flatten());
+            }
             let row = sqlx::query(
                 "SELECT request_hash,result_json,operation,actor_id,record_id,authority_json \
                  FROM command_receipts WHERE command_id=$1",

@@ -1,6 +1,6 @@
 //! Native Identity Access user-administration commands (suspend, restore
 //! proposal, company-session revocation).
-pub use crate::adapters::user_access_postgres::PgUserAccess;
+pub use crate::adapters::user_access_postgres::{PgUserAccess, live_session_ids};
 pub use crate::application::user_access::{
     UserAccessFuture, UserAccessRepository, restore_user, revoke_user_sessions, suspend_user,
 };

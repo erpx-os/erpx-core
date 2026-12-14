@@ -344,6 +344,7 @@ mod tests {
             authority_revision: Some(9),
             permissions: vec!["iam.manage".into()],
             person_id: None,
+            platform: false,
             emergency_until: None,
             expires_at: 1_000_000,
             fresh_mfa: true,
@@ -611,5 +612,132 @@ mod tests {
             .unwrap_err();
         assert_eq!(code(&error), "IAM_ACCESS_CHANGED");
         assert!(repo.committed.is_empty());
+    }
+
+    fn platform_actor(permissions: &[&str]) -> UserAccessActor {
+        let mut actor = actor();
+        actor.company_id = CompanyId::new("platform".to_owned()).unwrap();
+        actor.assignment_id = AssignmentId::new("platform-assignment".to_owned()).unwrap();
+        actor.scope_kind = "platform".into();
+        actor.role = Some("platform_admin".into());
+        actor.identity_version = None;
+        actor.authority_revision = None;
+        actor.permissions = permissions.iter().map(|value| value.to_string()).collect();
+        actor.platform = true;
+        actor
+    }
+
+    #[tokio::test]
+    async fn platform_actor_runs_all_three_user_access_commands() {
+        let admin = platform_actor(&["platform.iam.manage"]);
+
+        let mut repo = base();
+        let value = suspend_user(&mut repo, &admin, &key(), "target", &input(3), NOW)
+            .await
+            .unwrap();
+        assert_eq!(value, json!({"suspended": true}));
+        assert_eq!(repo.committed, ["suspend"]);
+
+        let mut repo = base();
+        let value = restore_user(&mut repo, &admin, &key(), "target", &input(3), NOW)
+            .await
+            .unwrap();
+        assert_eq!(value["status"], "pending");
+        assert_eq!(repo.committed, ["restore"]);
+
+        let mut repo = base();
+        let value = revoke_user_sessions(&mut repo, &admin, &key(), "target", &[], NOW)
+            .await
+            .unwrap();
+        assert_eq!(value["revoked"], 0);
+        assert_eq!(repo.committed, ["sessions"]);
+
+        let mut stale = admin.clone();
+        stale.fresh_mfa = false;
+        let mut repo = base();
+        let error = restore_user(&mut repo, &stale, &key(), "target", &input(3), NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(code(&error), "FRESH_MFA_REQUIRED");
+    }
+
+    #[tokio::test]
+    async fn platform_auditor_fails_closed_on_all_three_commands() {
+        for permissions in [
+            vec!["platform.iam.read", "platform.iam.export"],
+            vec!["iam.manage"],
+            Vec::<&str>::new(),
+        ] {
+            let auditor = platform_actor(&permissions);
+
+            let mut repo = base();
+            let error = suspend_user(&mut repo, &auditor, &key(), "target", &input(3), NOW)
+                .await
+                .unwrap_err();
+            assert_eq!(code(&error), "PERMISSION_REQUIRED");
+            assert!(repo.committed.is_empty());
+
+            let mut repo = base();
+            let error = restore_user(&mut repo, &auditor, &key(), "target", &input(3), NOW)
+                .await
+                .unwrap_err();
+            assert_eq!(code(&error), "PERMISSION_REQUIRED");
+
+            let mut repo = base();
+            let error = revoke_user_sessions(&mut repo, &auditor, &key(), "target", &[], NOW)
+                .await
+                .unwrap_err();
+            assert_eq!(code(&error), "PERMISSION_REQUIRED");
+        }
+    }
+
+    #[tokio::test]
+    async fn platform_receipt_replay_binds_actor_assignment() {
+        let admin = platform_actor(&["platform.iam.manage"]);
+        let validated = input(3).validate().unwrap();
+        let identity = suspend_identity(&admin, key().as_str(), "target", &validated);
+        let snapshot = |authority: String| ReceiptSnapshot {
+            request_hash: digest_of(&identity),
+            result_json: json!({"suspended": true}).to_string(),
+            operation: SUSPEND_OPERATION.to_owned(),
+            actor_id: "actor".into(),
+            record_id: "target".into(),
+            authority_json: authority,
+        };
+
+        let mut repo = Fake {
+            receipt: Some(snapshot(admin.authority_json())),
+            ..base()
+        };
+        let value = suspend_user(&mut repo, &admin, &key(), "target", &input(3), NOW)
+            .await
+            .unwrap();
+        assert_eq!(value, json!({"suspended": true}));
+        assert!(repo.committed.is_empty());
+
+        let mut changed = admin.clone();
+        changed.assignment_id = AssignmentId::new("platform-assignment-other".to_owned()).unwrap();
+        let mut repo = Fake {
+            receipt: Some(snapshot(changed.authority_json())),
+            ..base()
+        };
+        let error = suspend_user(&mut repo, &admin, &key(), "target", &input(3), NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(code(&error), "IDEMPOTENCY_CONFLICT");
+    }
+
+    fn digest_of(value: &str) -> String {
+        let mut hash = String::new();
+        for byte in value.bytes() {
+            hash.push_str(&format!("{byte:02x}"));
+            if hash.len() >= 64 {
+                break;
+            }
+        }
+        while hash.len() < 64 {
+            hash.push('0');
+        }
+        hash
     }
 }

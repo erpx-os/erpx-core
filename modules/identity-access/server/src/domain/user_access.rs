@@ -114,6 +114,7 @@ pub struct UserAccessActor {
     pub authority_revision: Option<i64>,
     pub permissions: Vec<String>,
     pub person_id: Option<String>,
+    pub platform: bool,
     pub emergency_until: Option<i64>,
     pub expires_at: i64,
     pub fresh_mfa: bool,
@@ -130,12 +131,20 @@ impl UserAccessActor {
                 "Your selected work context changed. Choose a current role again.",
             ));
         }
-        if !self.has("iam.manage") {
+        let permission = if self.platform {
+            "platform.iam.manage"
+        } else {
+            "iam.manage"
+        };
+        if !self.has(permission) {
             return Err(permission_required());
         }
         Ok(())
     }
     pub fn require_company_scope(&self) -> Result<(), BusinessError> {
+        if self.platform {
+            return Ok(());
+        }
         if self.scope_kind != "holding" {
             return Err(company_scope_required());
         }
@@ -153,6 +162,7 @@ impl UserAccessActor {
             "revision": self.authority_revision,
             "permissions": self.permissions,
             "sessionId": self.session_id.as_str(),
+            "platform": self.platform,
             "emergencyUntil": self.emergency_until,
             "expiresAt": self.expires_at,
         })
@@ -375,5 +385,88 @@ mod tests {
             })
         );
         assert_eq!(review_id("k"), "iam-review-k");
+    }
+
+    fn actor(permissions: &[&str], platform: bool) -> UserAccessActor {
+        UserAccessActor {
+            user_id: UserId::new("actor".to_owned()).unwrap(),
+            session_id: RecordId::new("session-1".to_owned()).unwrap(),
+            holding_id: HoldingId::new("holding-1".to_owned()).unwrap(),
+            company_id: CompanyId::new(if platform {
+                "platform".to_owned()
+            } else {
+                "company".to_owned()
+            })
+            .unwrap(),
+            assignment_id: AssignmentId::new("assignment-actor".to_owned()).unwrap(),
+            scope_kind: if platform {
+                "platform".into()
+            } else {
+                "holding".into()
+            },
+            role: Some("platform_admin".into()),
+            role_revision: Some(1),
+            assignment_version: Some(1),
+            identity_version: None,
+            authority_revision: None,
+            permissions: permissions.iter().map(|value| value.to_string()).collect(),
+            person_id: None,
+            platform,
+            emergency_until: None,
+            expires_at: 1_000_000,
+            fresh_mfa: true,
+        }
+    }
+
+    #[test]
+    fn platform_actor_passes_company_scope_holding_actor_keeps_the_rule() {
+        assert!(
+            actor(&["platform.iam.manage"], true)
+                .require_company_scope()
+                .is_ok()
+        );
+        assert!(
+            actor(&["iam.manage"], false)
+                .require_company_scope()
+                .is_ok()
+        );
+        let mut branch = actor(&["iam.manage"], false);
+        branch.scope_kind = "branch".into();
+        assert_eq!(
+            branch.require_company_scope().unwrap_err().code,
+            "COMPANY_SCOPE_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn platform_write_requires_the_platform_permission_name() {
+        assert!(
+            actor(&["platform.iam.manage"], true)
+                .require_write(500)
+                .is_ok()
+        );
+        assert_eq!(
+            actor(&["platform.iam.read"], true)
+                .require_write(500)
+                .unwrap_err()
+                .code,
+            "PERMISSION_REQUIRED"
+        );
+        assert_eq!(
+            actor(&["iam.manage"], true)
+                .require_write(500)
+                .unwrap_err()
+                .code,
+            "PERMISSION_REQUIRED"
+        );
+        assert!(actor(&["iam.manage"], false).require_write(500).is_ok());
+    }
+
+    #[test]
+    fn authority_json_binds_the_platform_flag() {
+        let value: Value =
+            serde_json::from_str(&actor(&["platform.iam.manage"], true).authority_json()).unwrap();
+        assert_eq!(value["platform"], json!(true));
+        assert_eq!(value["companyId"], json!("platform"));
     }
 }

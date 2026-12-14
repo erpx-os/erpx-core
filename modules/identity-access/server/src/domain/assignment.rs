@@ -117,6 +117,7 @@ pub struct AssignmentActor {
     pub authority_revision: Option<i64>,
     pub permissions: Vec<String>,
     pub person_user_ids: Vec<UserId>,
+    pub platform: bool,
     pub emergency_until: Option<i64>,
     pub expires_at: i64,
 }
@@ -138,7 +139,12 @@ impl AssignmentActor {
 
     pub fn require_read(&self, now: i64) -> Result<(), BusinessError> {
         self.require_context(now)?;
-        if !self.has("iam.read") {
+        let permission = if self.platform {
+            "platform.iam.read"
+        } else {
+            "iam.read"
+        };
+        if !self.has(permission) {
             return Err(permission_required());
         }
         Ok(())
@@ -146,7 +152,12 @@ impl AssignmentActor {
 
     pub fn require_write(&self, now: i64) -> Result<(), BusinessError> {
         self.require_context(now)?;
-        if !self.has("iam.manage") {
+        let permission = if self.platform {
+            "platform.iam.manage"
+        } else {
+            "iam.manage"
+        };
+        if !self.has(permission) {
             return Err(permission_required());
         }
         Ok(())
@@ -165,6 +176,9 @@ impl AssignmentActor {
     /// same selected scope node; descendant-workspace expansion remains a
     /// retained owner policy outside this bounded slice.
     pub fn can_withdraw(&self, row: &AssignmentRow) -> bool {
+        if self.platform {
+            return true;
+        }
         if row.company_id != self.company_id.as_str() {
             return false;
         }
@@ -191,6 +205,7 @@ impl AssignmentActor {
             "revision": self.authority_revision,
             "permissions": self.permissions,
             "sessionId": self.session_id.as_str(),
+            "platform": self.platform,
             "emergencyUntil": self.emergency_until,
             "expiresAt": self.expires_at,
         })
@@ -472,4 +487,122 @@ pub fn revocation_identity(
         }
     })
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_shared_server::public::{AssignmentId, HoldingId};
+
+    fn actor(permissions: &[&str], platform: bool) -> AssignmentActor {
+        AssignmentActor {
+            user_id: UserId::new("actor".to_owned()).unwrap(),
+            session_id: RecordId::new("session-1".to_owned()).unwrap(),
+            holding_id: HoldingId::new("holding-1".to_owned()).unwrap(),
+            company_id: CompanyId::new(if platform {
+                "platform".to_owned()
+            } else {
+                "company".to_owned()
+            })
+            .unwrap(),
+            branch_id: None,
+            department_id: None,
+            assignment_id: AssignmentId::new("assignment-actor".to_owned()).unwrap(),
+            scope_kind: if platform {
+                "platform".into()
+            } else {
+                "holding".into()
+            },
+            scope_node_id: None,
+            role: Some("it_admin".into()),
+            role_revision: Some(1),
+            assignment_version: Some(1),
+            identity_version: None,
+            authority_revision: None,
+            permissions: permissions.iter().map(|value| value.to_string()).collect(),
+            person_user_ids: Vec::new(),
+            platform,
+            emergency_until: None,
+            expires_at: 1_000_000,
+        }
+    }
+
+    fn row(company_id: &str) -> AssignmentRow {
+        AssignmentRow {
+            id: "assignment-target".into(),
+            user_id: "target".into(),
+            role: "employee".into(),
+            modules_json: "{}".into(),
+            company_id: company_id.into(),
+            branch_id: None,
+            valid_from: 0,
+            valid_until: 2_000_000,
+            revoked_at: None,
+            version: 1,
+            scope_kind: "branch".into(),
+            scope_node_id: Some("branch-9".into()),
+            parent_id: None,
+            source: "manual".into(),
+            source_id: None,
+            identity_status: None,
+            login_policy: None,
+            person_id: None,
+            connection_id: None,
+            identity_version: None,
+            group_name: None,
+            mapping_connection_id: None,
+            directory_enabled: None,
+            observed_at: None,
+            connection_status: None,
+            active: true,
+        }
+    }
+
+    #[test]
+    fn platform_actor_withdraws_cross_company_row_holding_actor_does_not() {
+        let platform = actor(&["platform.iam.manage"], true);
+        assert!(platform.can_withdraw(&row("other-company")));
+        let holding = actor(&["iam.manage"], false);
+        assert!(holding.can_withdraw(&row("company")));
+        assert!(!holding.can_withdraw(&row("other-company")));
+    }
+
+    #[test]
+    fn platform_write_requires_the_platform_permission_name() {
+        assert!(
+            actor(&["platform.iam.manage"], true)
+                .require_write(500)
+                .is_ok()
+        );
+        assert_eq!(
+            actor(&["platform.iam.read"], true)
+                .require_write(500)
+                .unwrap_err()
+                .code,
+            "PERMISSION_REQUIRED"
+        );
+        assert_eq!(
+            actor(&["iam.manage"], true)
+                .require_write(500)
+                .unwrap_err()
+                .code,
+            "PERMISSION_REQUIRED"
+        );
+        assert!(actor(&["iam.manage"], false).require_write(500).is_ok());
+        assert_eq!(
+            actor(&["platform.iam.manage"], false)
+                .require_write(500)
+                .unwrap_err()
+                .code,
+            "PERMISSION_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn authority_json_binds_the_platform_flag() {
+        let value: Value =
+            serde_json::from_str(&actor(&["platform.iam.manage"], true).authority_json()).unwrap();
+        assert_eq!(value["platform"], json!(true));
+        assert_eq!(value["companyId"], json!("platform"));
+    }
 }

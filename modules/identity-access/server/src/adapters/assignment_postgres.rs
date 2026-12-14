@@ -70,11 +70,28 @@ fn map_row(row: sqlx::postgres::PgRow) -> Result<AssignmentRow, sqlx::Error> {
 
 pub struct PgIdentityAssignments<'c> {
     connection: &'c mut PgConnection,
+    /// Platform commands recheck authority against `platform_assignments`
+    /// and write the `iam_receipts` envelope, mirroring
+    /// `PgIamRolesReviews::new_platform`. The caller chooses the pool; this
+    /// adapter stays pool-agnostic.
+    platform: bool,
 }
 
 impl<'c> PgIdentityAssignments<'c> {
     pub fn new(connection: &'c mut PgConnection) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            platform: false,
+        }
+    }
+
+    /// The caller must pass a serializable transaction and a Platform
+    /// actor. Holding callers keep [`Self::new`].
+    pub fn new_platform(connection: &'c mut PgConnection) -> Self {
+        Self {
+            connection,
+            platform: true,
+        }
     }
 
     async fn ready(&mut self) -> Result<(), Error> {
@@ -106,6 +123,14 @@ impl<'c> PgIdentityAssignments<'c> {
         now: i64,
     ) -> Result<bool, Error> {
         self.ready().await?;
+        if self.platform {
+            let permission = if write {
+                "platform.iam.manage"
+            } else {
+                "platform.iam.read"
+            };
+            return self.platform_authority(actor, permission, now).await;
+        }
         let permission = if write { "iam.manage" } else { "iam.read" };
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM assignments a \
@@ -148,6 +173,33 @@ impl<'c> PgIdentityAssignments<'c> {
         .await?)
     }
 
+    async fn platform_authority(
+        &mut self,
+        actor: &AssignmentActor,
+        permission: &str,
+        now: i64,
+    ) -> Result<bool, Error> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM platform_assignments a \
+             JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',$3) AND r.status='active' \
+             JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id \
+              AND v.revision=r.published_revision \
+             WHERE a.id=$1 AND a.user_id=$2 AND a.revoked_at IS NULL \
+             AND iam_assignment_active(a.id,$4) \
+             AND ($5::bigint IS NULL OR a.version=$5::bigint) \
+             AND iam_role_allows(a.role,$3,$6) \
+             AND iam_principal_active(a.user_id,$3,$4))",
+        )
+        .bind(actor.assignment_id.as_str())
+        .bind(actor.user_id.as_str())
+        .bind(actor.company_id.as_str())
+        .bind(now)
+        .bind(actor.assignment_version)
+        .bind(permission)
+        .fetch_one(&mut *self.connection)
+        .await?)
+    }
+
     async fn row(
         &mut self,
         company_id: &str,
@@ -169,8 +221,58 @@ impl<'c> PgIdentityAssignments<'c> {
         row.map(map_row).transpose().map_err(Into::into)
     }
 
+    async fn row_by_id(
+        &mut self,
+        id: &str,
+        now: i64,
+        lock: bool,
+    ) -> Result<Option<AssignmentRow>, Error> {
+        self.ready().await?;
+        let sql = format!(
+            "{SELECT} WHERE a.id=$1{}",
+            if lock { " FOR UPDATE OF a" } else { "" }
+        );
+        let row = sqlx::query(AssertSqlSafe(sql))
+            .bind(id)
+            .bind("")
+            .bind(now)
+            .fetch_optional(&mut *self.connection)
+            .await?;
+        row.map(map_row).transpose().map_err(Into::into)
+    }
+
     async fn receipt_snapshot(&mut self, key: &str) -> Result<Option<ReceiptSnapshot>, Error> {
         self.ready().await?;
+        if self.platform {
+            let row =
+                sqlx::query("SELECT request_hash,result,actor_id FROM iam_receipts WHERE id=$1")
+                    .bind(key)
+                    .fetch_optional(&mut *self.connection)
+                    .await?;
+            let snapshot = row
+                .map(|row| {
+                    let envelope: Value = row.try_get("result")?;
+                    let Some(operation) = envelope["operation"].as_str() else {
+                        return Ok::<_, sqlx::Error>(None);
+                    };
+                    let Some(record_id) = envelope["recordId"].as_str() else {
+                        return Ok(None);
+                    };
+                    let Some(result) = envelope.get("result") else {
+                        return Ok(None);
+                    };
+                    Ok(Some(ReceiptSnapshot {
+                        request_hash: row.try_get("request_hash")?,
+                        result_json: result.to_string(),
+                        operation: operation.to_owned(),
+                        actor_id: row.try_get("actor_id")?,
+                        record_id: record_id.to_owned(),
+                        authority_json: envelope["authority"].to_string(),
+                    }))
+                })
+                .transpose()?;
+            return Ok(snapshot.flatten());
+        }
         let row = sqlx::query(
             "SELECT request_hash,result_json,operation,actor_id,record_id,authority_json \
              FROM command_receipts WHERE command_id=$1",
@@ -201,6 +303,32 @@ impl<'c> PgIdentityAssignments<'c> {
         request_hash: &str,
     ) -> Result<(), Error> {
         let receipt = AssignmentReceipt::revoked(plan.id.clone(), plan.assignment_version);
+        if self.platform {
+            let envelope = json!({
+                "result": receipt.to_wire(),
+                "operation": REVOKE_OPERATION,
+                "recordId": plan.id,
+                "authority": serde_json::from_str::<Value>(&actor.authority_json())
+                    .map_err(|_| readback_invalid())?,
+            });
+            let changed = sqlx::query(
+                "INSERT INTO iam_receipts(id,company_id,actor_id,request_hash,result,created_at) \
+                 VALUES($1,$2,$3,$4,$5::jsonb,$6) ON CONFLICT(id) DO NOTHING",
+            )
+            .bind(key)
+            .bind(actor.company_id.as_str())
+            .bind(actor.user_id.as_str())
+            .bind(request_hash)
+            .bind(envelope.to_string())
+            .bind(plan.revoked_at)
+            .execute(&mut *self.connection)
+            .await?
+            .rows_affected();
+            if changed != 1 {
+                return Err(idempotency_conflict().into());
+            }
+            return Ok(());
+        }
         let changed = sqlx::query(
             "INSERT INTO command_receipts\
              (command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
@@ -262,6 +390,9 @@ impl<'c> PgIdentityAssignments<'c> {
         .bind(plan.revoked_at)
         .execute(&mut *self.connection)
         .await?;
+        if self.platform {
+            return Ok(());
+        }
         sqlx::query(
             "INSERT INTO audit_events\
              (id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,\
@@ -462,7 +593,13 @@ impl AssignmentRepository for PgIdentityAssignments<'_> {
         id: &'a str,
         now: i64,
     ) -> AssignmentFuture<'a, Option<AssignmentRow>, Self::Error> {
-        Box::pin(async move { self.row(actor.company_id.as_str(), id, now, true).await })
+        Box::pin(async move {
+            if self.platform {
+                self.row_by_id(id, now, true).await
+            } else {
+                self.row(actor.company_id.as_str(), id, now, true).await
+            }
+        })
     }
 
     fn guard_facts<'a>(
@@ -489,7 +626,11 @@ impl AssignmentRepository for PgIdentityAssignments<'_> {
             )
             .bind(&row.user_id)
             .bind(actor.user_id.as_str())
-            .bind(actor.company_id.as_str())
+            .bind(if self.platform {
+                row.company_id.as_str()
+            } else {
+                actor.company_id.as_str()
+            })
             .bind(now)
             .fetch_one(&mut *self.connection)
             .await?;
@@ -537,7 +678,9 @@ impl AssignmentRepository for PgIdentityAssignments<'_> {
             .await?;
             self.insert_receipt(actor, key, plan, request_hash).await?;
             self.audit(actor, key, plan).await?;
-            self.outbox(actor, key, plan).await?;
+            if !self.platform {
+                self.outbox(actor, key, plan).await?;
+            }
             self.readback(plan).await?;
             Ok(AssignmentReceipt::revoked(plan.id.clone(), plan.assignment_version).to_wire())
         })
