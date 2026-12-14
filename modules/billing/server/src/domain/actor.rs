@@ -161,6 +161,46 @@ impl BillingActor {
         Ok(())
     }
 
+    /// Stripe link and payment-mode commands (`portal`, `setup`,
+    /// `resolve-legacy`, `payment-mode`) are the retained non-admin
+    /// actions: a platform administrator may run them for any customer
+    /// Holding exactly as the retained transport allowed platform
+    /// writes, and a Holding owner only for their own Holding. Platform
+    /// auditors may read but never run them.
+    pub fn require_payment_command(
+        &self,
+        target: &HoldingId,
+        now: TimestampMillis,
+    ) -> Result<(), BusinessError> {
+        self.active(now)?;
+        if self.platform {
+            if self.role != "platform_admin" {
+                return Err(platform_read_required());
+            }
+            if target.as_str() == "h003" {
+                return Err(not_customer());
+            }
+            if RecordId::new(target.as_str()).is_err() {
+                return Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "NOT_FOUND",
+                    "Holding not found.",
+                ));
+            }
+            return Ok(());
+        }
+        if target.as_str() == "h003" {
+            return Err(not_customer());
+        }
+        if self.role != "holding_owner"
+            || self.holding_id.as_ref() != Some(target)
+            || RecordId::new(target.as_str()).is_err()
+        {
+            return Err(holding_owner_required());
+        }
+        Ok(())
+    }
+
     /// Evidence download is Platform-private: platform_admin/auditor may
     /// read; a Holding owner is always denied.
     pub fn require_evidence_download(

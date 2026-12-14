@@ -8,6 +8,7 @@ pub mod enrollment_command;
 pub mod evidence_scan;
 pub mod evidence_transfer;
 pub mod invoice;
+pub mod payment_command;
 pub mod workspace;
 
 pub type BillingFuture<'a, T, E> =

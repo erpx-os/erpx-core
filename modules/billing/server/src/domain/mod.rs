@@ -10,6 +10,7 @@ pub mod evidence_scan;
 pub mod evidence_transfer;
 pub mod forecast_read;
 pub mod invoice;
+pub mod payment_command;
 pub mod retry_job;
 pub mod target;
 pub mod target_assignment;

@@ -20,6 +20,8 @@ pub mod forecast_http;
 pub mod forecast_read;
 pub mod holding_target_http;
 pub mod invoice_http;
+pub mod payment_command_http;
+pub mod payment_command_postgres;
 pub mod invoice_postgres;
 pub mod retry_job;
 pub mod retry_job_http;
