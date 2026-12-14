@@ -139,7 +139,7 @@ describe('field_service retained cross-owner records/finance tail', () => {
     expect(document).toContain("'finance_rd_document_history_invoice_service'");
     expect(document).toContain("'finance_rd_document_owner_guard_journal_service'");
     expect(document).toContain("'finance_rd_document_product_payment_service'");
-    expect(document).toContain('if(capability==="finance.service-invoice")return kind==="journal"?serviceInitialStockJournalPredicate("d"):"FALSE";');
+    expect(document).toContain('if(capability==="finance.service-invoice")return kind==="journal"?await serviceInitialStockJournalPredicate("d"):"FALSE";');
     // The Field lineage SQL contract itself is Rust-owned now
     // (field_finance_source / field_finance_source_read_locks). The PG oracle
     // still emitting the retired TS anchor is tracked with its Rust owner.

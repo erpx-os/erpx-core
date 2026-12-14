@@ -77,9 +77,9 @@ describe('People Payroll finance-record journal source (next-read-family)', () =
     const consumer = read('modules/finance/server/src/adapters/document-purchases.ts');
     expect(consumer).toContain('payrollFinanceRecordSources.journal');
     expect(consumer).toContain("capability===\"people.payroll\"");
-    expect(consumer).toContain("rootOwnerExistsSql(roots(kind), payrollFinanceRecordSources.journal, 'owner_source')");
-    const helper = read('modules/finance/server/src/adapters/finance-read-tail-r19-sql.ts');
-    expect(helper).toContain('EXISTS(SELECT 1 FROM (${root}) root JOIN (${src}) ${alias} ON ${alias}.id=root.id AND ${alias}.company_id=root.company_id)');
+    expect(consumer).toContain('if(kind==="journal"&&capability==="people.payroll")return await rootOwnerExists(await rootsFragment(kind), payrollFinanceRecordSources.journal, \'owner_source\');');
+    expect(consumer).toContain("planFragment('finance_rd_document_owner_exists_head')");
+    expect(consumer).toContain("planFragment('finance_rd_document_owner_exists_join')");
     // Composing the oracle through that join is byte-stable by construction.
     const composed = `EXISTS(SELECT 1 FROM (SELECT d.id,d.company_id) root JOIN (${JOURNAL}) owner_source ON owner_source.id=root.id AND owner_source.company_id=root.company_id)`;
     expect(composed).toContain('owner_source.id=root.id AND owner_source.company_id=root.company_id');
