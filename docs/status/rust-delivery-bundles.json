@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41119,
+    "revision": 41120,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -427173,6 +427173,41 @@
           "owner:legal"
         ],
         "nextAction": "Apply the 17 single-line edits in .scratch/dev/lanes/R8W762/edits.json: each listed file changes expect(total).toBe(14); to expect(total).toBe(3); at the exact line given (assert one occurrence per file before editing; census is 3 after retire.legal.next-read-family-21). Then re-run the 17 suites (vitest unit config); the 17 census failures must clear. Note: read-tail-r31-dedupe.test.ts still has one pre-existing bind-pin failure (INSPECTION_SOURCE_SQL not-contain '?') that predates family-21 and is out of scope here; do not edit beyond the census line in that file. Source packet: .scratch/dev/lanes/R8W628/REPORT.md (Held items)."
+      },
+      {
+        "goalId": "G4",
+        "owner": "sales",
+        "status": "pending",
+        "dependsOn": [
+          "retire.sales.next-read-family-11"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.sales.next-read-family-14",
+        "title": "sales next read family 14: price-list transaction-arm plan reads to in-transaction transport",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/sales/server/src/adapters/commerce-facts.ts",
+          "modules/sales/server/src/adapters/metric-purchases.ts",
+          "modules/sales/server/src/adapters/native-sales-read.ts",
+          "modules/sales/server/src/adapters/native_lane_30/read_execute.rs",
+          "modules/sales/server/src/adapters/native_sales_read_sql.rs",
+          "tests/unit/sales/native-sales-read-literals.test.ts",
+          "tests/unit/sales/native-sales-read-execute.test.ts"
+        ],
+        "resources": [
+          "owner:sales"
+        ],
+        "nextAction": "Draft from R8W694 census, re-measured by R8W743 at HEAD 49068c87cd9ad42cc9fbcce555150088fcb8fb97 (TS SELECT 0/51 files; strict audit 0; sales tree unchanged c562cc1938..49068c87cd). sales_rd_price_list_active and sales_rd_price_list_items_active are already in READ_EXECUTE_KINDS (41 of 56 READS), but commerce-facts.ts:12-13 keeps an owned-transaction arm on nativeSalesReadAll. Removal condition: no production nativeSalesReadAll caller remains for either kind (in-transaction native transport, or the locked-editor caller re-homed to autocommit with purchase/authority gates re-run), and the dead sql:\"\" field in metric-purchases.ts:24 is deleted with consumers dispatching on args only. Keep the census check at before 0 / after 0 / residual []. At refine, widen allowedPaths with tests/unit/sales/native-followup-metric.test.ts and tests/unit/sales/sales-services.test.ts (exact sql:\"\" pins at :30 and :467) and record the pool-arm visibility decision. Re-derive the transaction-arm caller set at claim HEAD."
       }
     ],
     "migrationProgress": {
@@ -427181,10 +427216,10 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3504,
+      "totalPackets": 3505,
       "migratedPackets": 3269,
       "statusCounts": {
-        "pending": 76,
+        "pending": 77,
         "in_progress": 13,
         "ready_for_integration": 3,
         "integrating": 0,
@@ -427195,7 +427230,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:29:06.173Z",
+    "updatedAt": "2026-12-14T01:29:19.646Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
