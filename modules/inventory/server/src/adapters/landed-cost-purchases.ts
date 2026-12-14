@@ -14,12 +14,19 @@ import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/d
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
-import {commerceLandedCostReceiptSources,commerceLandedCostSourceReadLocks} from "@erpx/commerce-server/public/landed-cost-purchase-sources";
+import {commerceLandedCostReceiptSourcesAsync,commerceLandedCostSourceReadLocks} from "@erpx/commerce-server/public/landed-cost-purchase-sources";
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
 import {INVENTORY_LOCK_LANDED_COST_SOURCES,nativeInventoryLockContract} from './native-inventory-lock';
 const capabilities=["supply.advanced-inventory","supply.receiving","supply.stock"] as const;
 type LandedCostPurchaseControls={newWork:boolean;settleExisting:boolean;history:boolean;revision:string};
-export const landedCostPurchaseSourceRows=`${seg.landedCostPurchaseSourceRows[0]}${childJsonAggSql('inventory_landed_cost_lines','line','line.landed_cost_id=c.id')}${seg.landedCostPurchaseSourceRows[1]}${childJoinJsonAggSql('inventory_landed_cost_lots','lot','inventory_landed_cost_lines line ON line.id=lot.landed_cost_line_id','line.landed_cost_id=c.id')}${seg.landedCostPurchaseSourceRows[2]}${commerceLandedCostReceiptSources}${seg.landedCostPurchaseSourceRows[3]}`;
+let purchaseRowsCache: Promise<string> | undefined;
+export function landedCostPurchaseSourceRowsSql(): Promise<string> {
+ if (!purchaseRowsCache) {
+  purchaseRowsCache = commerceLandedCostReceiptSourcesAsync().then(receipt => `${seg.landedCostPurchaseSourceRows[0]}${childJsonAggSql('inventory_landed_cost_lines','line','line.landed_cost_id=c.id')}${seg.landedCostPurchaseSourceRows[1]}${childJoinJsonAggSql('inventory_landed_cost_lots','lot','inventory_landed_cost_lines line ON line.id=lot.landed_cost_line_id','line.landed_cost_id=c.id')}${seg.landedCostPurchaseSourceRows[2]}${receipt}${seg.landedCostPurchaseSourceRows[3]}`);
+  purchaseRowsCache.catch(() => { purchaseRowsCache = undefined; });
+ }
+ return purchaseRowsCache;
+}
 export function landedCostSourceReadLocks(database:SqlDatabase){return [...commerceLandedCostSourceReadLocks(database),...nativeInventoryLockContract(INVENTORY_LOCK_LANDED_COST_SOURCES,database)];}
 async function current(database:SqlDatabase,actor:WorkContext,key:string,permission="finance.read"){
  if(actor.departmentId||!hasPermission(actor,permission)||!hasPermission(actor,"finance.read"))throw new ApiError(403,"LANDED_COST_ACCESS_CHANGED","Choose a current original Finance assignment for landed cost.");

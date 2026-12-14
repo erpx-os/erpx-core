@@ -5,7 +5,7 @@ import {manufacturingInitialPhysicalStockCountSourceRows,manufacturingInitialPhy
 import {initialPhysicalStockCountSourceRows,initialPhysicalStockMarkedRows} from '@erpx/inventory-server/adapters/initial-physical-stock-count-source-sql';
 import {purchasedCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
 import "server-only";
-import {landedCostPurchaseSourceRows,landedCostSourceReadLocks} from "@erpx/inventory-server/adapters/landed-cost-purchases";
+import {landedCostPurchaseSourceRowsSql,landedCostSourceReadLocks} from "@erpx/inventory-server/adapters/landed-cost-purchases";
 import {INVENTORY_LOCK_FINANCE_TRANSFER_SOURCES,nativeInventoryLockContract} from './native-inventory-lock';
 import {qualityDisposalCountRows} from "@erpx/inventory-server/adapters/quality-count-purchases";
 import {qualityPurchaseSourceReadLocks} from "@erpx/quality-server/public/purchase-sources";
@@ -29,7 +29,14 @@ const countJournal=`${heads.countJournal[0]}${allInitialPhysicalStockMarkedRowsS
 const transitLossJournal=`${heads.transitLossJournal[0]}${journalLineSumSql('debit_minor')}${heads.transitLossJournal[1]}${journalLineSumSql('credit_minor')}${heads.transitLossJournal[2]}`;
 export async function salesQualityCountJournal(){const rows=await qualityDisposalCountRows();return `${heads.salesQualityCountJournal[0]}${rows}${heads.salesQualityCountJournal[1]}`;}
 const salesInitialPhysicalCountJournal=initialPhysicalCountJournalSql(initialPhysicalStockCountSourceRows,'');
-const landedCostJournal=`${heads.landedCostJournal[0]}${clockCteSql('landed_finance_clock')}${heads.landedCostJournal[1]}${landedCostPurchaseSourceRows}${heads.landedCostJournal[2]}${purchasedCapabilityPredicate('source.company_id','supply.advanced-inventory','history','landed_finance_clock.now_ms')}${heads.landedCostJournal[3]}${journalLineSumSql('debit_minor')}${heads.landedCostJournal[4]}${journalLineSumSql('credit_minor')}${heads.landedCostJournal[5]}`;
+let landedCostJournalCache: Promise<string> | undefined;
+function landedCostJournalSql(): Promise<string> {
+ if (!landedCostJournalCache) {
+  landedCostJournalCache = landedCostPurchaseSourceRowsSql().then(rows => `${heads.landedCostJournal[0]}${clockCteSql('landed_finance_clock')}${heads.landedCostJournal[1]}${rows}${heads.landedCostJournal[2]}${purchasedCapabilityPredicate('source.company_id','supply.advanced-inventory','history','landed_finance_clock.now_ms')}${heads.landedCostJournal[3]}${journalLineSumSql('debit_minor')}${heads.landedCostJournal[4]}${journalLineSumSql('credit_minor')}${heads.landedCostJournal[5]}`);
+  landedCostJournalCache.catch(() => { landedCostJournalCache = undefined; });
+ }
+ return landedCostJournalCache;
+}
 const manufacturingInitialPhysicalCountJournal=initialPhysicalCountJournalSql(manufacturingInitialPhysicalStockCountSourceRows,initialPhysicalCountJournalTail);
 const manufacturingInitialPhysicalCountMarkedJournal=countMarkedJournalSql(manufacturingInitialPhysicalStockMarkedRows);
 const posInitialPhysicalCountJournal=initialPhysicalCountJournalSql(posInitialPhysicalStockCountSourceRows,initialPhysicalCountJournalTail);
@@ -37,9 +44,9 @@ const posInitialPhysicalCountMarkedJournal=countMarkedJournalSql(posInitialPhysi
 const serviceInitialPhysicalCountJournal=initialPhysicalCountJournalSql(serviceInitialPhysicalStockCountSourceRows,initialPhysicalCountJournalTail);
 const serviceInitialPhysicalCountMarkedJournal=countMarkedJournalSql(serviceInitialPhysicalStockMarkedRows);
 const initialPhysicalCountMarkedJournal=countMarkedJournalSql(initialPhysicalStockMarkedRows);
-export const inventoryFinanceRecordSources={serviceInitialPhysicalCountJournal,serviceInitialPhysicalCountMarkedJournal,posInitialPhysicalCountJournal,posInitialPhysicalCountMarkedJournal,manufacturingInitialPhysicalCountJournal,manufacturingInitialPhysicalCountMarkedJournal,initialPhysicalCountMarkedJournal,countJournal,transitLossJournal,salesInitialPhysicalCountJournal,landedCostJournal} as const;
+export const inventoryFinanceRecordSources={serviceInitialPhysicalCountJournal,serviceInitialPhysicalCountMarkedJournal,posInitialPhysicalCountJournal,posInitialPhysicalCountMarkedJournal,manufacturingInitialPhysicalCountJournal,manufacturingInitialPhysicalCountMarkedJournal,initialPhysicalCountMarkedJournal,countJournal,transitLossJournal,salesInitialPhysicalCountJournal} as const;
 export async function salesCountJournal(){return `${await salesQualityCountJournal()} UNION ${salesInitialPhysicalCountJournal}`;}
-export async function inventoryFinanceRecordSourcesJournal(){return `${countJournal} UNION ${transitLossJournal} UNION (${landedCostJournal})`;}
+export async function inventoryFinanceRecordSourcesJournal(){const landedCostJournal=await landedCostJournalSql();return `${countJournal} UNION ${transitLossJournal} UNION (${landedCostJournal})`;}
 /** Relation leases precede the first business snapshot, including an absent
  * Company source. Files/Finance may then inspect stable actual relationships. */
 export async function inventoryFinanceSourceReadLocks(database:SqlDatabase){return [...await qualityPurchaseSourceReadLocks(database),...landedCostSourceReadLocks(database),...nativeInventoryLockContract(INVENTORY_LOCK_FINANCE_TRANSFER_SOURCES,database)];}

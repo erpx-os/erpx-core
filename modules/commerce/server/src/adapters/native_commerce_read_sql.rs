@@ -928,6 +928,7 @@ pub const SOURCE_FRAGMENTS: &[NativeCommerceReadStatement] = &[
     READ_DEDUPE_ORDER_LINES,
     READ_DEDUPE_FULFILLMENTS_WITH_COMPLETION,
     READ_DEDUPE_SALES_FULFILLMENT_FROM,
+    READ_LANDED_COST_RECEIPT_SOURCES,
 ];
 
 /// Resolve an owner source fragment by kind. Unregistered kinds fail closed.
@@ -2478,6 +2479,23 @@ const READ_QUALITY_ORIGIN_ROW: NativeCommerceReadStatement = NativeCommerceReadS
     kind: RD_QUALITY_ORIGIN_ROW,
     sql: SQL_QUALITY_ORIGIN_ROW,
     bind_count: 10,
+};
+
+/// Retained landed-cost receipt-source body byte-exact (formerly the
+/// TypeScript `commerceLandedCostReceiptSources` template); shared by the
+/// standalone receipt read below and the zero-bind fragment channel.
+const SQL_LANDED_COST_RECEIPT_SOURCES: &str = r#"SELECT f.id,o.id order_id,o.company_id,o.branch_id,o.warehouse_id,f.journal_id,w.status='active' warehouse_active,
+ jsonb_build_object('receipt',jsonb_build_array(f.id,f.order_id,f.fulfillment_date,f.journal_id,f.created_at),'order',jsonb_build_array(o.id,o.company_id,o.branch_id,o.warehouse_id,o.kind,o.currency),'lines',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',fl.id,'orderLine',fl.order_line_id,'product',ol.product_id,'kind',ol.item_type,'quantity',fl.quantity_milli,'value',fl.value_minor,'lots',COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM inventory_fulfillment_lot_allocations a WHERE a.fulfillment_line_id=fl.id),'[]'::jsonb)) ORDER BY fl.id) FROM commerce_fulfillment_lines fl JOIN commerce_order_lines ol ON ol.id=fl.order_line_id AND ol.order_id=o.id WHERE fl.fulfillment_id=f.id),'[]'::jsonb)) witness
+ FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id AND o.kind='purchase' JOIN commerce_warehouses w ON w.id=o.warehouse_id AND w.company_id=o.company_id AND w.branch_id=o.branch_id
+ WHERE EXISTS(SELECT 1 FROM commerce_fulfillment_lines fl JOIN commerce_order_lines ol ON ol.id=fl.order_line_id AND ol.order_id=o.id AND ol.item_type<>'service' WHERE fl.fulfillment_id=f.id)"#;
+
+/// Native authority for the landed-cost receipt-source fragment. Inventory
+/// composite witnesses embed this exact text; it carries no binds of its own.
+pub const RD_LANDED_COST_RECEIPT_SOURCES: &str = "commerce_rd_landed_cost_receipt_sources";
+const READ_LANDED_COST_RECEIPT_SOURCES: NativeCommerceReadStatement = NativeCommerceReadStatement {
+    kind: RD_LANDED_COST_RECEIPT_SOURCES,
+    sql: SQL_LANDED_COST_RECEIPT_SOURCES,
+    bind_count: 0,
 };
 
 /// Caller binds 4 positional values.
@@ -5557,7 +5575,7 @@ mod tests {
             assert_eq!(routed.sql, statement.sql);
             assert_eq!(routed.bind_count, 0);
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 57);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 58);
         assert!(source_fragment("commerce_rd_unknown").is_none());
     }
 
@@ -5702,7 +5720,7 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 57);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 58);
         assert!(SQL_ECOMMERCE_SETTLEMENT_ORDERS.contains("native.id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)"));
         assert!(SQL_ECOMMERCE_SETTLEMENT_RETURN_LOTS.contains("SELECT id FROM (SELECT line.* FROM commerce_return_lines line JOIN commerce_returns returned ON returned.id=line.return_id LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') line WHERE line.return_id IN (SELECT id FROM (SELECT native.* FROM"));
     }
@@ -5735,7 +5753,46 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 57);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 58);
+    }
+
+    /// Landed-cost receipt-source fragment keeps the retired TypeScript
+    /// template byte-for-byte (retire.commerce.next-read-family-4): sha256
+    /// pin is the pre-cutover `commerceLandedCostReceiptSources` render;
+    /// zero binds on the validated fragment channel. The standalone receipt
+    /// read keeps its exact wrapped SQL and four binds.
+    #[test]
+    fn landed_cost_receipt_source_fragment_keeps_its_exact_literal() {
+        let fragment = source_fragment(RD_LANDED_COST_RECEIPT_SOURCES).expect("receipt sources fragment");
+        assert_eq!(fragment.sql, SQL_LANDED_COST_RECEIPT_SOURCES);
+        assert_eq!(fragment.bind_count, 0);
+        assert_eq!(fragment.sql.len(), 1232);
+        assert!(!fragment.sql.contains(';'));
+        assert!(!fragment.sql.contains('?'));
+        assert_eq!(
+            format!("{:x}", Sha256::digest(fragment.sql.as_bytes())),
+            "7da9dbebad1f05c432080c13cbae96fc9ec3e949f0129883640d00761d4256bc"
+        );
+        let routed = read_statement(RD_LANDED_COST_RECEIPT_SOURCES).expect("fragment route");
+        assert_eq!(routed.sql, SQL_LANDED_COST_RECEIPT_SOURCES);
+        assert_eq!(routed.bind_count, 0);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 58);
+        let receipt = read_statement(RD_LANDED_COST_RECEIPT).expect("receipt read");
+        assert_eq!(receipt.sql, SQL_LANDED_COST_RECEIPT);
+        assert_eq!(receipt.bind_count, 4);
+        assert_eq!(receipt.sql.matches('?').count(), 4);
+        assert_eq!(
+            format!("{:x}", Sha256::digest(receipt.sql.as_bytes())),
+            "ec58cbdc0a7e3d165507509af8d69dc0229641fa8d5fb7a97a1ec108afcf4e70"
+        );
+        assert_eq!(
+            receipt.sql,
+            format!(
+                "SELECT id,order_id,company_id,branch_id,warehouse_id,journal_id,warehouse_active,witness::text witness FROM ({}) actual_receipt WHERE id=? AND company_id=? AND (?::text IS NULL OR branch_id=?)",
+                SQL_LANDED_COST_RECEIPT_SOURCES
+            )
+        );
+        assert!(source_fragment(RD_LANDED_COST_RECEIPT).is_none());
     }
 
     /// Dedupe closed projections, sales tail and guarded production render
@@ -5769,7 +5826,7 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 57);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 58);
         assert_ne!(SQL_DEDUPE_PRODUCTS, SQL_PROJECTION_PRODUCTS);
         assert_ne!(SQL_DEDUPE_ORDER_LINES, SQL_PROJECTION_ORDER_LINES);
         let guarded = read_statement(RD_DEDUPE_RETURNS_PENDING_REFUND_COUNT).expect("guarded read");

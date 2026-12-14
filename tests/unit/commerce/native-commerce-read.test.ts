@@ -1184,7 +1184,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
       );
     }
     expect(plans).toContain('fn executive_projection_fragments_keep_their_exact_literals()');
-    expect(plans).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 57);');
+    expect(plans).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 58);');
     // The TS embedder plans the four fragments natively; no literal remains.
     const source = await readFile(adapters('inventory-executive-owner-projections.ts'), 'utf8');
     expect(source).toContain('inventoryExecutiveOwnerProjectionsAsync');
@@ -1707,10 +1707,13 @@ describe('Commerce r32 source witnesses are native command-plan kinds', () => {
       expect(source('native-commerce-read.ts'), retired).not.toContain(`export const ${retired} =`);
     }
     // Lane559 P1 cutover round19: RD_QUALITY_ORIGIN_ROW, RD_LANDED_COST_RECEIPT and RD_POS_INITIAL_STOCK_SOURCE bridge consts retired; sole consumers carry the literals.
+    // retire.commerce.next-read-family-4: the landed-cost receipt-source fragment is planned from commerce_rd_landed_cost_receipt_sources; no SQL template remains in TS.
     expect(source('quality-purchase-sources.ts')).toContain("'commerce_rd_quality_origin_row'");
     expect(source('quality-purchase-sources.ts')).not.toContain('RD_QUALITY_ORIGIN_ROW');
-    expect(source('landed-cost-purchase-sources.ts')).not.toContain("'commerce_rd_landed_cost_receipt'");
-    expect(source('landed-cost-purchase-sources.ts')).not.toContain('RD_LANDED_COST_RECEIPT');
+    expect(source('landed-cost-purchase-sources.ts')).toContain("'commerce_rd_landed_cost_receipt_sources'");
+    expect(source('landed-cost-purchase-sources.ts')).toContain('commerceLandedCostReceiptSourcesAsync');
+    expect(source('landed-cost-purchase-sources.ts')).not.toContain('RD_LANDED_COST_RECEIPT_SOURCES');
+    expect(source('landed-cost-purchase-sources.ts')).not.toContain("o.kind='purchase' JOIN commerce_warehouses");
     expect(source('pos-initial-physical-stock-sources.ts')).toContain("'commerce_rd_pos_initial_stock_source'");
     expect(source('pos-initial-physical-stock-sources.ts')).not.toContain('RD_POS_INITIAL_STOCK_SOURCE');
     for (const retired of ['RD_QUALITY_ORIGIN_ROW', 'RD_LANDED_COST_RECEIPT', 'RD_POS_INITIAL_STOCK_SOURCE']) {

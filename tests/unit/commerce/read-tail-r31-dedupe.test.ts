@@ -169,7 +169,7 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
       }
     }
     expect(rust).toContain('fn finance_record_source_fragments_keep_their_exact_literals()');
-    expect(rust).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 57);');
+    expect(rust).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 58);');
     expect(finance).toContain('export function commerceFinanceSourceReadLocks');
     expect((finance.match(/SELECT /g) ?? []).length).toBe(0);
     expect((read('finance-sales-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
@@ -210,6 +210,8 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
     expect(read('finance-owned-snapshot-sources.ts')).toContain('export async function financeOwnedSnapshotSources');
     expect(read('workflow-final-owner-projections.ts')).toContain('export async function workflowFinalOwnerProjections');
     expect(read('projection-source-dedupe-sql.ts')).not.toContain('export const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL');
-    expect(count(src, /SELECT /g)).toBe(24);
+    // retire.commerce.next-read-family-4: landed-cost template (4 SELECT
+    // tokens) retired to the native fragment kind.
+    expect(count(src, /SELECT /g)).toBe(20);
   });
 });
