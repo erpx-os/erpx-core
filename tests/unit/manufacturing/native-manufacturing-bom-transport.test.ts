@@ -256,8 +256,8 @@ describe('Manufacturing initial-physical-stock history native cutover',()=>{
     expect(source).not.toContain('const initialStockHistoryGuard');
     expect(source).toContain('nativeManufacturingLane28StockHistory');
     expect(source).toContain("'manufacturing_lock_initial_physical_stock'");
-    const contract=nodeFs.readFileSync(new URL('../../../modules/manufacturing/server/src/adapters/manufacturing-lock-plan-sources.json',import.meta.url),'utf8');
-    expect(contract).toContain('LOCK TABLE manufacturing_orders,manufacturing_material_reservations');
+    const registry=nodeFs.readFileSync(new URL('../../../modules/manufacturing/server/src/public/native_command.rs',import.meta.url),'utf8');
+    expect(registry).toContain('LOCK TABLE manufacturing_orders,manufacturing_material_reservations,manufacturing_inventory_moves IN SHARE MODE');
   });
   it('pins the rendered SQL oracle in the Rust owner',()=>{
     expect(domain).toContain('f0c4bf5922861bd1152a965183c89f9175125d30af2eab2c3c600ebd02c289cf');

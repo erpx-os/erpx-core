@@ -14,7 +14,7 @@ import {isTransactionalSqlDatabase,type SqlDatabase,type SqlResult,type SqlState
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {planningPurchaseSourceReadLocks} from "@erpx/planning-server/public/purchase-sources";
 import {manufacturingCommerceSourceReadLocks} from "@erpx/commerce-server/public/manufacturing-purchase-sources";
-import {manufacturingLockStatement,nativeManufacturingReadFirst,nativeManufacturingReadAll} from "./native-manufacturing-read";
+import {manufacturingLockStatement,nativeManufacturingReadFirst,nativeManufacturingReadAll,planLockEffects} from "./native-manufacturing-read";
 export type ManufacturingPurchaseControls={newWork:boolean;settleExisting:boolean;history:boolean;revision:string};
 /** Execute one owner-unit effect list in order on the caller transaction.
  * Native assertion markers resolve through the typed Rust plan on this same
@@ -78,7 +78,7 @@ export async function requireManufacturingPurchasedRead(database:SqlDatabase,act
 export async function withManufacturingPurchasedCommand<Result>(owner:SqlDatabase,actor:WorkContext,command:{key:string;operation:string;target:ManufacturingPurchaseTarget;purpose:CapabilityPurpose;permission:string;module?:"planning"|"manufacturing";capabilities?:readonly string[];existing?:boolean;sources?:readonly ManufacturingPurchaseTarget[];advanced?:boolean},run:(database:SqlDatabase)=>Promise<Result>){
  const mode=await manufacturingPackageEnforcementMode();if(mode==="disabled")return run(owner);if(!isTransactionalSqlDatabase(owner))throw new ApiError(503,"PRODUCTION_TRANSACTION_REQUIRED","Production requires its original owned Holding transaction.");
  try{return await owner.transaction(async database=>{
- const locks=companyPurchaseReadLocks(database,actor.companyId);await database.batch([locks[0],...manufacturingPurchaseSourceReadLocks(database,true),...locks.slice(1)]);const key=`production-purchase:${randomUUID()}`;await current(database,actor,key,command.permission,command.module);
+ const locks=companyPurchaseReadLocks(database,actor.companyId);await database.batch(await planLockEffects([locks[0],...manufacturingPurchaseSourceReadLocks(database,true),...locks.slice(1)]));const key=`production-purchase:${randomUUID()}`;await current(database,actor,key,command.permission,command.module);
  const replay=await nativeManufacturingReadFirst("command-receipt",{commandId:command.key,operation:command.operation,recordId:command.target.id,actorId:actor.userId,companyId:actor.companyId},database),purpose=replay?"history" as const:command.purpose,before=command.existing||replay?await source(database,actor,command.target):null;
  const sources=await Promise.all((command.sources??[]).map(async target=>({target,value:await source(database,actor,target)}))),advanced=before?.advanced||sources.some(item=>item.value.advanced)||command.advanced,
  capabilities=[...new Set([...(command.capabilities??base(command.target.kind)),...(advanced?["planning.advanced-mrp"]:[])])],scopes=capabilities.map(capability=>({companyId:actor.companyId,capability,purpose})),boundaries=scopes.map((scope,index)=>({key:`${key}:${index}`,boundary:purchaseCommandBoundary(database,mode,`${key}:${index}`,scope)!}));

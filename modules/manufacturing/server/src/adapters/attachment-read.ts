@@ -12,7 +12,7 @@ import {isTransactionalSqlDatabase,type SqlDatabase,type StoredFile} from '@erpx
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {attachmentDeniedReadAudits} from '@erpx/files-server/public/attachment-denied-read-audits';
 import {attachmentReadSource,attachmentPrivateReadSourceLocks,assertAttachmentReadRoute,requirePrivateAttachmentReaderCurrent,bufferedAttachmentRead,type AttachmentReadRoute,type AttachmentReadSource} from '@erpx/files-server/public/private-attachment-reads';
-import {nativeManufacturingLock,nativeManufacturingPlan,nativeManufacturingReadFirst} from './native-manufacturing-read';
+import {nativeManufacturingLock,nativeManufacturingPlan,nativeManufacturingReadFirst,planLockEffects} from './native-manufacturing-read';
 
 export function isManufacturingAttachmentReadTarget(target:string){return target==='manufacturing_spec'||target==='production_run'||target==='planning_scenario';}
 /** Each target plans one exact registered native image statement on the owner
@@ -34,7 +34,7 @@ export async function withManufacturingAttachmentContentRead<Result extends {obj
  const outcome:Outcome=await owner.transaction(async database=>{
   const purchase=companyPurchaseReadLocks(database,actor.companyId);
   await lockPackageSettlementSources(database);
-  await database.batch([...manufacturingPurchaseSourceReadLocks(database,true),...await nativeManufacturingLock('manufacturing_lock_attachment_sources',[],database),attachmentPrivateReadSourceLocks(database),...privateFileDenialAuthoritySourceLocks(database)]);
+  await database.batch(await planLockEffects([...manufacturingPurchaseSourceReadLocks(database,true),...await nativeManufacturingLock('manufacturing_lock_attachment_sources',[],database),attachmentPrivateReadSourceLocks(database),...privateFileDenialAuthoritySourceLocks(database)]));
   await lockQueuedCommandAuthority(database);await lockScheduledFeatureSources(database);await database.batch(purchase.slice(1));
   const source=await attachmentReadSource(database,actor.companyId,linkId);assertAttachmentReadRoute(selected,source);if(!source)throw changed();
    const before=await manufacturingAttachmentReadSourceImage(database,actor.companyId,source.targetType,source.targetId),iam=actor.iam,authority=actor.authority,hasHr=iam?.hrAppointmentVersion!==undefined;

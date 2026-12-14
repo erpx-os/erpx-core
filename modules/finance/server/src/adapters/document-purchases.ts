@@ -3,7 +3,7 @@ import {serviceInitialStockJournalCapabilities,serviceInitialStockJournalMarked,
 import {posInitialStockJournalCapabilities,posInitialStockJournalMarked,posInitialStockJournalMarkedPredicate,posInitialStockJournalPredicate,posInitialStockJournalReadPredicate} from '@erpx/finance-server/adapters/pos-initial-stock-journal-sources';
 import {manufacturingInitialStockJournalCapabilities,manufacturingInitialStockJournalMarked,manufacturingInitialStockJournalMarkedPredicate,manufacturingInitialStockJournalPredicate,manufacturingInitialStockJournalReadPredicate} from '@erpx/finance-server/adapters/manufacturing-initial-stock-journal-sources';
 import {manufacturingFinanceJournalSourceStatement} from "@erpx/manufacturing-server/public/finance-record-sources";
-import {nativeManufacturingLock,nativeManufacturingLockEffect} from "@erpx/manufacturing-server/public/native-manufacturing-read";
+import {nativeManufacturingLock,nativeManufacturingLockEffect,planLockEffects} from "@erpx/manufacturing-server/public/native-manufacturing-read";
 import "server-only";
 import {nativeFinanceLockEffect} from './native-finance-read';
 import {nativeFinanceLock} from './native-finance-lock';
@@ -188,7 +188,7 @@ export async function financeDocumentSourceGuards(database:SqlDatabase,actor:Wor
 const commercePostCapability=(capability:string)=>["finance.sales-posting","finance.inventory-valuation"].includes(capability);
 export async function financeSourceDocumentReadLeases(database:SqlDatabase,companyId:string,paymentWriter=false,source?:"supplier-correction",refundCashWriter=false){
  const companyLocks=companyPurchaseReadLocks(database,companyId);
- return [companyLocks[0],...commerceFinanceSourceReadLocks(database,paymentWriter,refundCashWriter),...await inventoryFinanceSourceReadLocks(database),...maintenanceFinanceSourceReadLocks(database),nativeManufacturingLockEffect("manufacturing_lock_planning_sources",[],database),nativeManufacturingLockEffect("manufacturing_lock_sources",[],database),...(paymentWriter?[nativeFinanceLockEffect('finance_lock_source_payment_writer_sre',[],database)]:[]),...(source==="supplier-correction"?[nativeFinanceLockEffect('finance_lock_source_supplier_correction_journals_sre',[],database),nativeFinanceLockEffect('finance_lock_source_supplier_correction_charts_share',[],database)]:[])];
+ return [companyLocks[0],...commerceFinanceSourceReadLocks(database,paymentWriter,refundCashWriter),...await inventoryFinanceSourceReadLocks(database),...maintenanceFinanceSourceReadLocks(database),...await planLockEffects([nativeManufacturingLockEffect("manufacturing_lock_planning_sources",[],database),nativeManufacturingLockEffect("manufacturing_lock_sources",[],database)]),...(paymentWriter?[nativeFinanceLockEffect('finance_lock_source_payment_writer_sre',[],database)]:[]),...(source==="supplier-correction"?[nativeFinanceLockEffect('finance_lock_source_supplier_correction_journals_sre',[],database),nativeFinanceLockEffect('finance_lock_source_supplier_correction_charts_share',[],database)]:[])];
 }
 /** The complete source-first parent may acquire these query-free leases before
  * File/Tax/IAM leases. Original callers retain the identical full sequence. */

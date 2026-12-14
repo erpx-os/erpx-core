@@ -55,8 +55,11 @@ vi.mock('@erpx/collaboration-server/adapters/native-collaboration-command', () =
 }));
 
 import {
+  manufacturingLockStatement,
   nativeManufacturingGuard,
+  nativeManufacturingLock,
   nativeManufacturingLockEffect,
+  planLockEffects,
 } from '../../../modules/manufacturing/server/src/adapters/native-manufacturing-read';
 import { OperationalAttachmentManufacturingFacts } from '../../../modules/manufacturing/server/src/adapters/attachments-operational-facts';
 import { attachmentServiceManufacturingFacts } from '../../../modules/manufacturing/server/src/adapters/attachments-service-facts';
@@ -68,7 +71,7 @@ import type { WorkContext } from '@erpx/identity-access-server/public/authorizat
 const GUARD_SQL = "EXISTS(SELECT 1 FROM manufacturing_specifications WHERE id=? AND company_id=? AND version=? AND status='approved')";
 const GUARD_VALUES = ['spec-1', 'company-1', '3'];
 const SCOPE = { id: 'spec-1', companyId: 'company-1', version: 3 };
-// Exact lock SQL pinned by manufacturing-lock-plan-sources.json.
+// Exact owner-planned lock SQL from the Rust LOCKS registry (stub returns it verbatim).
 const LOCK_SQL = 'SELECT id FROM manufacturing_orders WHERE id=? FOR UPDATE';
 
 type AssertionContext = { holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number };
@@ -317,6 +320,35 @@ describe('nativeManufacturingLockEffect caller context', () => {
 
     await nativeManufacturingLockEffect('manufacturing_lock_order', ['order-1'], asDb(captured)).run();
     expect(captured.batched).toEqual([LOCK_SQL]);
+  });
+});
+
+describe('manufacturingLockStatement lazy owner planning', () => {
+  it('holds no SQL until planned, then batches the owner statement in order', async () => {
+    const db = fakeDb('locks');
+    const descriptor = manufacturingLockStatement('manufacturing_lock_order', ['order-1'], asDb(db));
+    expect(db.prepared).toEqual([]);
+    expect(bodies).toEqual([]);
+    const resolved = await planLockEffects([db.prepare('LOCK TABLE pragma'), descriptor]);
+    await asDb(db).batch(resolved);
+    expect(db.batched).toEqual(['LOCK TABLE pragma', LOCK_SQL]);
+    expect(bodies).toEqual([{ kind: 'manufacturing_lock_order', values: ['order-1'] }]);
+  });
+
+  it('rejects unknown kinds and arity mismatches synchronously', () => {
+    const db = fakeDb('locks');
+    expect(() => manufacturingLockStatement('manufacturing_lock_bogus', [], asDb(db))).toThrow(/unavailable/);
+    expect(() => manufacturingLockStatement('manufacturing_lock_order', [], asDb(db))).toThrow(/unavailable/);
+    expect(() => manufacturingLockStatement('manufacturing_lock_sources', ['x'], asDb(db))).toThrow(/unavailable/);
+    expect(db.prepared).toEqual([]);
+  });
+
+  it('fails closed when the owner plans a non-lock statement', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ data: { statements: [{ sql: 'DELETE FROM manufacturing_orders', values: [] }] } }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )));
+    await expect(nativeManufacturingLock('manufacturing_lock_sources', [], asDb(fakeDb('locks')))).rejects.toThrow(/unavailable/);
   });
 });
 

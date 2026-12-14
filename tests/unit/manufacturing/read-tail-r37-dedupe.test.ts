@@ -16,7 +16,7 @@ const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 const NATIVE_COMMAND_SHA256 = 'a2d7faed4e9cdfaf7624a9c93b3bb71e2c3fdbafa21a7a25480ee67d36f7b183'; // OCW792 census: recomputed at HEAD (cargo census tests pass) // recomputed: stale pin at HEAD + W209 finance-journal comment refresh (comments only)
 const FINANCE_RECORD_SHA256 = '7e10143f07bebb772bd9095b992587865f9ed026e7a9fba91a634ce008599392'; // W286 cutover: finance locks deleted (SHA recomputed) // W206 deletion: TS journal emitters removed (SHA recomputed); lane170: prod-dead posting member deleted (SHA recomputed); lane540: planning lock literalized (SHA recomputed)
 const COMMAND_CALLER_SHA256 = '7103fcd9641ce4593833a4d9c417b1c58e0662672cdd89c26dc144744f74b4c5'; // production-lots round 25: six dead command-source methods + latestReportActor helper deleted (SHA recomputed; prior pin stale at HEAD)
-const OBLIGATIONS_CALLER_SHA256 = '3a64b3f82a2944defa9cbb306248906caae6c9b3869c37ddd4c9cc0dc61cb94e'; // lane530: obligations caller literalized (SHA recomputed)
+const OBLIGATIONS_CALLER_SHA256 = 'c363cf86309f541a7bce8440f148940e6e23b36f69dbeb5579c4c88328df5169'; // next-read-family: lock batch resolved via planLockEffects (SHA recomputed)
 
 describe('manufacturing read-tail r37 purchased-source emitter cutover', () => {
   it('deletes every TS emitter and the spec/order/record row builders from purchases.ts', () => {

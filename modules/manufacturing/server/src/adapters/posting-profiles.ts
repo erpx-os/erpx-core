@@ -12,7 +12,7 @@ import {manufacturingPostingCommerceReadLocks} from '@erpx/commerce-server/publi
 import {manufacturingPostingInventorySourceLocks} from '@erpx/inventory-server/public/manufacturing-posting-setup-sources';
 import {requireManufacturingPostingFinanceAuthority,manufacturingPostingFinanceReadLocks,manufacturingPostingProfileReferenceSnapshot} from '@erpx/finance-server/public/manufacturing-posting-setup';
 import {manufacturingPostingSourceReadLocks} from '@erpx/manufacturing-server/adapters/posting-setup-sources';
-import {nativeManufacturingReadAll} from './native-manufacturing-read';
+import {nativeManufacturingReadAll,planLockEffects} from './native-manufacturing-read';
 import type {ManufacturingPostingProfilesView} from '@erpx/manufacturing-server/domain/posting-profiles';
 type NativeProfile={id:string;company_id:string;chart_id:string;currency:string;inventory_account_id:string;wip_account_id:string;labor_account_id:string;overhead_account_id:string;scrap_account_id:string;status:'draft'|'approved'|'rejected'|'retired';version:number;created_by:string;source:string};
 const capabilities=['manufacturing.materials','manufacturing.costs','inventory.stock-core','finance.production-costing'] as const;
@@ -25,7 +25,7 @@ export async function manufacturingPostingProfiles(actor:WorkContext):Promise<Ma
   const purchase=companyPurchaseReadLocks(database,actor.companyId);
   await database.batch([purchase[0]]);
   await database.batch(manufacturingPostingCommerceReadLocks(database));
-  await database.batch([...manufacturingPostingSourceReadLocks(database,false),...manufacturingPostingInventorySourceLocks(database),...manufacturingPostingFinanceReadLocks(database)]);
+  await database.batch(await planLockEffects([...manufacturingPostingSourceReadLocks(database,false),...manufacturingPostingInventorySourceLocks(database),...manufacturingPostingFinanceReadLocks(database)]));
   await lockQueuedCommandAuthority(database);await lockScheduledFeatureSources(database);
   const current=await requireManufacturingPostingFinanceAuthority(database,actor,'finance.read'),access=await readPurchasedAccesses(database,'enforced',actor.companyId,capabilities);
   if(!capabilities.every(capability=>access[capability].history))return unavailable(actor.companyId,'purchase-required');

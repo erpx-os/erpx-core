@@ -1,1 +1,1 @@
-export { nativeManufacturingLock, nativeManufacturingLockEffect, nativeManufacturingReadFirst } from "../adapters/native-manufacturing-read";
+export { nativeManufacturingLock, nativeManufacturingLockEffect, nativeManufacturingReadFirst, planLockEffects } from "../adapters/native-manufacturing-read";

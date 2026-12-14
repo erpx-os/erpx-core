@@ -4,7 +4,6 @@ import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { executeNativeBatch, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
-import lockContract from './manufacturing-lock-plan-sources.json' with { type: 'json' };
 
 /**
  * Strict owner transport for the native Manufacturing `read-plan` route.
@@ -19,8 +18,19 @@ import lockContract from './manufacturing-lock-plan-sources.json' with { type: '
 type Holding = Readonly<{ origin: string; holdingSlug: string; holdingId?: string }>;
 type Settings = Readonly<{ base: string; timeoutMs: number; holdings: readonly Holding[] }>;
 
-const LOCK_SQL: Readonly<Record<string, string>> = lockContract;
-const LOCK_KINDS = new Set(Object.keys(LOCK_SQL));
+/** Closed lock kinds and exact positional arity (owner re-validates). The
+ * lock statement texts are Rust-owned only (`LOCKS` registry); this transport
+ * holds no lock SQL and plans every lock through the owner route. */
+const LOCK_ARITY: Readonly<Record<string, number>> = {
+  manufacturing_lock_sources: 0,
+  manufacturing_lock_sources_row_share: 0,
+  manufacturing_lock_planning_sources: 0,
+  manufacturing_lock_planning_sources_row_share: 0,
+  manufacturing_lock_attachment_sources: 0,
+  manufacturing_lock_initial_physical_stock: 0,
+  manufacturing_lock_package_obligations: 0,
+  manufacturing_lock_order: 1,
+};
 
 /** Wire order mirrors the Rust `BindField` registry. */
 export type NativeManufacturingReadScope = Readonly<{
@@ -332,23 +342,67 @@ async function nativeManufacturingGuardPlan(
   return planned;
 }
 
-function lockSql(kind: string, values: readonly (string | number | null)[]): string {
-  if (!LOCK_KINDS.has(kind)) return unavailable();
-  const sql = LOCK_SQL[kind]!;
-  if (sql.length > 16 * 1024 || values.length !== (sql.match(/\?/g) ?? []).length) return unavailable();
-  return sql;
+function validateLock(kind: string, values: readonly (string | number | null)[]): void {
+  if (!Object.hasOwn(LOCK_ARITY, kind) || LOCK_ARITY[kind] !== values.length) unavailable();
 }
 
-/** Synchronous owner lock contract for retained callers whose effect lists are
- * built synchronously. The fixed statements are pinned to the Rust lock-plan
- * registry by the manufacturing unit suite; async owners use
- * `nativeManufacturingLock` below. */
+/** Owner lock descriptor. Carries only the closed kind and positional values;
+ * planning stays deferred until `run()` or `planStatement()` executes through
+ * the owner route on the caller's open unit, so synchronous effect lists keep
+ * their shape and no lock SQL is held in TypeScript. Batch callers resolve
+ * descriptors first with `planLockEffects` below. */
+function lockEffect(
+  kind: string,
+  values: readonly (string | number | null)[],
+  db: SqlDatabase,
+): SqlStatement {
+  validateLock(kind, values);
+  let context: GuardContext | undefined;
+  const execute = async (): Promise<SqlResult<Record<string, unknown>>> => {
+    const database = context?.db ?? db;
+    const [result] = await database.batch<Record<string, unknown>>(
+      await nativeManufacturingLock(kind, values, database),
+    );
+    return result ?? { results: [], success: true, meta: { changes: 0, duration: 0 } };
+  };
+  const descriptor = {
+    __nativeWrite: true,
+    kind,
+    values,
+    withContext(next: GuardContext) { context = { ...context, ...next }; return descriptor; },
+    async planStatement(): Promise<SqlStatement> {
+      return (await nativeManufacturingLock(kind, values, context?.db ?? db))[0]!;
+    },
+    bind() { return descriptor; },
+    run() { return execute(); },
+    async first<T>() { await execute(); return null as T | null; },
+    async all<T>() { await execute(); return { results: [] as T[], success: true, meta: { changes: 0, duration: 0 } } as SqlResult<T>; },
+    async raw<T>() { return [] as T[]; },
+  };
+  return descriptor as unknown as SqlStatement;
+}
+
+/** Resolve owner lock descriptors to real statements in order, passing any
+ * other statement through unchanged, so the result can batch on the caller's
+ * open unit with lock order preserved. */
+export async function planLockEffects(effects: readonly SqlStatement[]): Promise<SqlStatement[]> {
+  const resolved: SqlStatement[] = [];
+  for (const effect of effects) {
+    const candidate = effect as SqlStatement & { planStatement?: () => Promise<SqlStatement> };
+    resolved.push(typeof candidate.planStatement === 'function' ? await candidate.planStatement() : effect);
+  }
+  return resolved;
+}
+
+/** Synchronous owner lock descriptor for retained callers whose effect lists
+ * are built synchronously. Plans lazily through the owner route on execution;
+ * async owners use `nativeManufacturingLock` below. */
 export function manufacturingLockStatement(
   kind: string,
   values: readonly (string | number | null)[],
   db: SqlDatabase,
 ): SqlStatement {
-  return nativeStatement(db, { sql: lockSql(kind, values), values });
+  return lockEffect(kind, values, db);
 }
 
 /** Plan one fixed caller-unit lock through the owner route and prepare it for
@@ -359,7 +413,7 @@ export async function nativeManufacturingLock(
   values: readonly (string | number | null)[],
   db: SqlDatabase,
 ): Promise<SqlStatement[]> {
-  const sql = lockSql(kind, values);
+  validateLock(kind, values);
   const config = configuration();
   const holding = config.holdings[0]!;
   const key = 'mfg-lock-' + createHash('sha256').update(kind).update('\u0000').update(JSON.stringify(values)).digest('hex').slice(0, 32);
@@ -399,9 +453,13 @@ export async function nativeManufacturingLock(
   const statements = data?.statements;
   if (!Array.isArray(statements) || statements.length !== 1) return unavailable();
   const statement = record(statements[0]) ? statements[0] : undefined;
-  if (!statement || statement.sql !== sql || !Array.isArray(statement.values)) return unavailable();
-  if (statement.values.length !== values.length) return unavailable();
-  return [nativeStatement(db, { sql, values: statement.values })];
+  // The owner registry is authoritative for lock text; shape-check the
+  // planned statement without embedding owner query text in this transport.
+  if (!statement || typeof statement.sql !== 'string' || statement.sql.length === 0 || statement.sql.length > 16 * 1024) return unavailable();
+  if (!statement.sql.startsWith('LOCK TABLE ') && !statement.sql.endsWith(' FOR UPDATE')) return unavailable();
+  if (!Array.isArray(statement.values) || statement.values.length !== values.length) return unavailable();
+  if (statement.sql.split('?').length - 1 !== statement.values.length) return unavailable();
+  return [nativeStatement(db, { sql: statement.sql, values: statement.values })];
 }
 
 /** Synchronous lock descriptor for effects that must be planned lazily on the
@@ -413,26 +471,7 @@ export function nativeManufacturingLockEffect(
   values: readonly (string | number | null)[],
   db: SqlDatabase,
 ): SqlStatement {
-  let context: GuardContext | undefined;
-  const execute = async (): Promise<SqlResult<Record<string, unknown>>> => {
-    const database = context?.db ?? db;
-    const [result] = await database.batch<Record<string, unknown>>(
-      await nativeManufacturingLock(kind, values, database),
-    );
-    return result ?? { results: [], success: true, meta: { changes: 0, duration: 0 } };
-  };
-  const descriptor = {
-    __nativeWrite: true,
-    kind,
-    values,
-    withContext(next: GuardContext) { context = { ...context, ...next }; return descriptor; },
-    bind() { return descriptor; },
-    run() { return execute(); },
-    async first<T>() { await execute(); return null as T | null; },
-    async all<T>() { await execute(); return { results: [] as T[], success: true, meta: { changes: 0, duration: 0 } } as SqlResult<T>; },
-    async raw<T>() { return [] as T[]; },
-  };
-  return descriptor as unknown as SqlStatement;
+  return lockEffect(kind, values, db);
 }
 
 /** Plan on the owner, then execute on the caller's open unit. */
