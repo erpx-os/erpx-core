@@ -433,7 +433,7 @@ pub fn validate_stock_receipt_plan(plan: &StockReceiptPlan) -> Result<(), Busine
                     .quarantine_reason
                     .as_deref()
                     .map(js_trim)
-                    .filter(|reason| (3..=2_000).contains(&cp_len(reason)));
+                    .filter(|reason| (1..=2_000).contains(&cp_len(reason)));
                 if quarantined {
                     let due = optional(&allocation.quarantine_due_date, 40)?;
                     if reason.is_none() || due.is_none() {
@@ -735,7 +735,7 @@ pub fn prepare_stock_receipt(
                     .quarantine_reason
                     .as_deref()
                     .map(js_trim)
-                    .filter(|reason| (3..=2_000).contains(&cp_len(reason)))
+                    .filter(|reason| (1..=2_000).contains(&cp_len(reason)))
                     .ok_or_else(|| {
                         invalid(
                             "QUARANTINE_EVIDENCE_REQUIRED",
@@ -1210,11 +1210,24 @@ mod tests {
 
     #[test]
     fn quarantine_reason_uses_js_trim_and_utf16_length() {
-        // A leading FEFF is stripped, so only "ab" remains (below the 3 minimum).
+        // A leading FEFF is stripped, so only "ab" remains. The legacy
+        // schema sets no minimum past the non-empty guard, so 2 is accepted.
         let mut short = allocation(Some("L-A"), None, 1_000, ReceiptDisposition::Quarantine);
         short.quarantine_reason = Some("\u{feff}ab".into());
+        let plan = prepare_stock_receipt(
+            &source("lot", vec![]),
+            &input(1_000, 1_000, vec![short]),
+        )
+        .unwrap();
         assert_eq!(
-            prepare_stock_receipt(&source("lot", vec![]), &input(1_000, 1_000, vec![short]))
+            plan.lines[0].allocations[0].quarantine_reason.as_deref(),
+            Some("ab")
+        );
+        // Whitespace-only trims to empty and stays rejected.
+        let mut blank = allocation(Some("L-A"), None, 1_000, ReceiptDisposition::Quarantine);
+        blank.quarantine_reason = Some("  ".into());
+        assert_eq!(
+            prepare_stock_receipt(&source("lot", vec![]), &input(1_000, 1_000, vec![blank]))
                 .unwrap_err()
                 .code,
             "QUARANTINE_EVIDENCE_REQUIRED"
