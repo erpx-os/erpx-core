@@ -3,15 +3,13 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
-import { ATTACHMENT_LINKS_OWNER_PROJECTION_SQL, ATTACHMENTS_OWNER_PROJECTION_SQL } from '../../../modules/files/server/src/adapters/owner-projection-dedupe-sql';
+import ownerProjectionHeads from '../../../modules/files/server/src/adapters/owner-projection-head-sources.json' with { type: 'json' };
 /** Lane 266: TS r47/r39 fragments retired (zero prod consumers). The disposed
- * guard oracle is the JSON contract rendered as Rust does; the attachment
+ * guard oracle is the template rendered as Rust does; the attachment
  * spine is pinned to the Rust `CLEAN_DOCUMENT` constant below. */
-import disposedContract from '../../../modules/legal/server/src/adapters/legal-read-tail-r39-sources.json' with {
-  type: 'json',
-};
+const DISPOSED_GUARD = 'NOT EXISTS(SELECT 1 FROM legal_disposals {alias} WHERE {alias}.document_id={ref})';
 const legalDisposedGuardSql = (alias: string, ref: string) =>
-  disposedContract.disposedGuard.split('{alias}').join(alias).split('{ref}').join(ref);
+  DISPOSED_GUARD.split('{alias}').join(alias).split('{ref}').join(ref);
 const cleanDocumentSql = async () => {
   const rust = await src('postgres_auxiliary_reads.rs');
   return rust.slice(rust.indexOf('const CLEAN_DOCUMENT'), rust.indexOf('const LAW_AVAILABILITY'));
@@ -20,8 +18,8 @@ const cleanDocumentSql = async () => {
 const srcRoot = resolve(__dirname, '../../../modules/legal/server/src');
 const src = (name: string) => readFile(new URL(`../../../modules/legal/server/src/adapters/${name}`, import.meta.url), 'utf8');
 
-const links = ATTACHMENT_LINKS_OWNER_PROJECTION_SQL;
-const files = ATTACHMENTS_OWNER_PROJECTION_SQL;
+const links = ownerProjectionHeads.attachmentLinks;
+const files = ownerProjectionHeads.attachments;
 /** Exact literals that were inline before the spine was extracted. Only the
  * trusted link/file aliases vary; rendering must be byte-identical down to the
  * state/company/source/revocation/checksum predicates and the parentheses. */

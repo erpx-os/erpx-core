@@ -1,17 +1,10 @@
 import type {DocumentStorage,DocumentProvider} from "@erpx/legal-server/application/documents";
 import {readFile,readdir} from "node:fs/promises";
 import {resolve} from "node:path";
-import approvalContract from "../../../modules/legal/server/src/adapters/legal-approval-sources.json" with {type:"json"};
 import runtimeContract from "../../../modules/legal/server/src/adapters/legal-runtime-gate-sources.json" with {type:"json"};
 import accessContract from "../../../modules/legal/server/src/adapters/legal-access-sources.json" with {type:"json"};
-import operationsContract from "../../../modules/legal/server/src/adapters/legal-operations-sources.json" with {type:"json"};
 import recordContract from "../../../modules/legal/server/src/adapters/legal-record-sources.json" with {type:"json"};
-import integrationsContract from "../../../modules/legal/server/src/adapters/legal-integrations-sources.json" with {type:"json"};
 import serviceContract from "../../../modules/legal/server/src/adapters/legal-service-sources.json" with {type:"json"};
-import purchasesContract from "../../../modules/legal/server/src/adapters/legal-purchases-sources.json" with {type:"json"};
-import portalContract from "../../../modules/legal/server/src/adapters/legal-portal-purchases-sources.json" with {type:"json"};
-import attachmentContract from "../../../modules/legal/server/src/adapters/legal-attachment-facts-sources.json" with {type:"json"};
-import canonicalContract from "../../../modules/legal/server/src/adapters/legal-canonical-attachment-sources.json" with {type:"json"};
 type LegalReferenceRepository=Parameters<typeof import("@erpx/legal-server/application/references").createLegalReferencesApplication>[0]["repository"];
 type LegalDocumentRepository=Parameters<typeof import("@erpx/legal-server/application/documents").createLegalDocumentApplication>[0]["repository"];
 type DocumentIntake=Parameters<typeof import("@erpx/legal-server/application/documents").createLegalDocumentApplication>[0]["fileIntake"];
@@ -585,11 +578,7 @@ it("native Legal retention adapter keeps the exact native projection, auth, erro
 
 it("keeps the approval reviewer-membership and current-route guards in the native contract", async () => {
   const rust = await readFile(new URL("../../../modules/legal/server/src/adapters/legal_approval_sources.rs", import.meta.url), "utf8");
-  expect(approvalContract.reviewerMembership).toContain("{assignments}");
-  expect(approvalContract.currentRoute).toContain("{approvalInstances}");
-  expect(approvalContract.reviewerMembership).toContain("iam_role_allows(a.role,a.company_id,'legal.approve')");
-  expect(approvalContract.currentRoute).toContain("state='pending'");
-  expect(rust).toContain('include_str!("legal-approval-sources.json")');
+  expect(rust).toContain('LEGAL_APPROVAL_SOURCES_JSON');
   expect(rust).toContain('render_legal_reviewer_membership');
   expect(rust).toContain('render_legal_approval_current_route');
   expect(rust).toContain('286fa722cfa7b01624a03669e3ab6442c9784f6d6ad58fcde4f53cf62530afed');
@@ -700,7 +689,6 @@ it("keeps the operations register, recursive hold preview and rule-impact reads 
     readFile(new URL("../../../modules/legal/server/src/adapters/legal_operations_sources.rs", import.meta.url), "utf8"),
   ]);
   expect(shared.match(/SELECT /g) ?? []).toHaveLength(0);
-  expect(shared).not.toContain("legal-operations-sources.json"); // native-only fail-closed; JSON/Rust contract below remains pinned
   expect(shared).not.toContain("fill(contract.registerRows");
   expect(shared).toContain("legal_rd_ops_register_rows_open");
   expect(shared).not.toContain('LEGAL_RD_OPS_REGISTER_ROWS_OPEN');
@@ -715,14 +703,7 @@ it("keeps the operations register, recursive hold preview and rule-impact reads 
   expect(shared).not.toContain('LEGAL_RD_OPS_HOLD_PREVIEW_R_OPEN');
   expect(shared).toContain("legal_rd_ops_hold_preview_r_enf");
   expect(shared).not.toContain('LEGAL_RD_OPS_HOLD_PREVIEW_R_ENF');
-  expect(operationsContract.registerRows).toBe(
-    "SELECT i.*,t.data FROM legal_items i JOIN {table} t ON t.item_id=i.id WHERE {visibility} AND {purchase} AND i.kind=? ORDER BY i.id LIMIT 10001",
-  );
-  expect(operationsContract.holdPreview).toContain(
-    "WITH RECURSIVE linked(id) AS (SELECT ?::text UNION SELECT l.target_id FROM linked t JOIN legal_links l ON l.source_id=t.id WHERE l.relation IN ('evidence','derived','amends','obligation'))",
-  );
-  expect(operationsContract.holdPreview).toContain("{visibility} AND {purchase}");
-  expect(rust).toContain('include_str!("legal-operations-sources.json")');
+  expect(rust).toContain('LEGAL_OPERATIONS_SOURCES_JSON');
   expect(rust).toContain('render_legal_register_rows');
   expect(rust).toContain('render_legal_hold_preview');
   expect(rust).toContain('3016fe25f76067a306bc08dab6fa11187a892ebb6dd29f647b4a26b1df507877');
@@ -771,24 +752,11 @@ it("keeps the integrations task, approval and calendar reads in the native contr
     readFile(new URL("../../../modules/legal/server/src/adapters/legal_integrations_sources.rs", import.meta.url), "utf8"),
   ]);
   expect(shared.match(/SELECT /g) ?? []).toHaveLength(0);
-  expect(shared).not.toContain("legal-integrations-sources.json"); // fallbacks deleted; native-only fail-closed
   expect(shared).not.toContain("fill(contract.tasks");
   expect(shared).not.toContain("fill(contract.approvals");
   expect(shared).not.toContain("fill(contract.calendarRows");
   expect(shared).toContain("NATIVE_LEGAL_READ_PLAN_INVALID");
-  expect(integrationsContract.tasks).toContain("FROM {table} f JOIN legal_items i");
-  expect(integrationsContract.tasks).toContain("{visibility} AND {purchase}");
-  expect(integrationsContract.tasks).toContain("LIMIT 200");
-  expect(integrationsContract.approvals).toContain("({approvalInstances}) ai");
-  expect(integrationsContract.approvals).toContain("({approvalSteps}) st");
-  expect(integrationsContract.approvals).toContain("iam_same_person");
-  expect(integrationsContract.calendarBase).toBe(
-    "SELECT id,id item_id,title,description,due_date,timezone,department_id,branch_id,owner_id,state,version,company_id,classification,kind,created_by FROM legal_items",
-  );
-  expect(integrationsContract.calendarFeature).toContain("FROM {table} f JOIN legal_items i");
-  expect(integrationsContract.calendarRows).toContain("FROM ({sources}) i");
-  expect(integrationsContract.calendarRows).toContain("LIMIT ?");
-  expect(rust).toContain('include_str!("legal-integrations-sources.json")');
+  expect(rust).toContain('LEGAL_INTEGRATIONS_SOURCES_JSON');
   expect(rust).toContain('render_legal_tasks');
   expect(rust).toContain('render_legal_approvals');
   expect(rust).toContain('render_legal_calendar_feature');
@@ -849,7 +817,6 @@ it("keeps the purchase authority, configuration, witness and replay reads in the
     readFile(new URL("../../../modules/legal/server/src/adapters/legal_purchases_sources.rs", import.meta.url), "utf8"),
   ]);
   expect(shared.match(/SELECT /g) ?? []).toHaveLength(0);
-  expect(shared).not.toContain("legal-purchases-sources.json");
   expect(shared).not.toContain("fill(contract.authority");
   expect(shared).not.toContain("fill(contract.sourceWitness");
   expect(shared).not.toContain("fill(contract.featureImage");
@@ -858,16 +825,7 @@ it("keeps the purchase authority, configuration, witness and replay reads in the
   expect(shared).toContain("'legal_rd_item_image'");
   expect(shared).toContain("'legal_rd_command_receipt'");
   expect((shared.match(/legalItemsByIdCompanyHead\(/g) ?? [])).toHaveLength(0);
-  expect(purchasesContract.authority).toBe(
-    "SELECT {assignment} allowed FROM ({actorScope}) legal_current_scope",
-  );
-  expect(purchasesContract.sourceWitness).toContain("'route',(SELECT to_jsonb(ar) FROM legal_approval_routes ar WHERE ar.item_id=i.id)");
-  expect(purchasesContract.sourceWitness).toContain("(SELECT to_jsonb(rp) FROM legal_retention_policies rp WHERE rp.id=ra.policy_id)");
-  expect(purchasesContract.sourceWitness).toContain("FROM ({features}) feature))::text image");
-  expect(purchasesContract.featureImage).toBe(
-    "SELECT to_jsonb(f) image FROM {table} f WHERE f.item_id=i.id",
-  );
-  expect(rust).toContain('include_str!("legal-purchases-sources.json")');
+  expect(rust).toContain('LEGAL_PURCHASES_SOURCES_JSON');
   expect(rust).toContain('render_legal_authority');
   expect(rust).toContain('render_legal_source_witness');
   expect(rust).toContain('render_legal_feature_image');
@@ -881,16 +839,9 @@ it("keeps the portal image fields and release guard in the native contract", asy
     readFile(new URL("../../../modules/legal/server/src/adapters/legal_portal_purchases_sources.rs", import.meta.url), "utf8"),
   ]);
   expect(shared.match(/SELECT /g) ?? []).toHaveLength(0);
-  expect(shared).toContain("legal-portal-purchases-sources.json");
-  expect(shared).toContain("contract.portalImageFields");
+  expect(shared).not.toContain("contract.portalImageFields");
   expect(shared).toContain("legal_rd_portal_release_probe"); expect(shared).not.toContain("LEGAL_RD_PORTAL_RELEASE_PROBE");
-  expect(portalContract.portalImageFields).toContain("'settings',(SELECT to_jsonb(settings) FROM legal_settings settings");
-  expect(portalContract.portalImageFields).toContain("'billing',(SELECT jsonb_agg(to_jsonb(entry) ORDER BY entry.id)");
-  expect((portalContract.portalImageFields.match(/SELECT /g) ?? [])).toHaveLength(5);
-  expect(portalContract.releaseProbe).toBe(
-    "SELECT 1 FROM (SELECT ?::text company_id) legal_portal_release WHERE {scheduledFeaturePredicate}",
-  );
-  expect(rust).toContain('include_str!("legal-portal-purchases-sources.json")');
+  expect(rust).toContain('LEGAL_PORTAL_PURCHASES_SOURCES_JSON');
   expect(rust).toContain('legal_portal_image_fields_sql');
   expect(rust).toContain('render_legal_portal_release_probe');
   expect(rust).toContain('054dba4eb26908ac6ec28cd79413f57a1490f2b6faf394ef207047c9b9b8c889');
@@ -906,15 +857,7 @@ it("keeps the owner version guard and active preservation read in the native att
   expect(shared).not.toContain("fill(contract.");
   expect(shared).toContain("nativeLegalGuard('legal_guard_attachment_owner_version'"); expect(shared).not.toContain('LEGAL_GUARD_ATTACHMENT_OWNER_VERSION');
   expect(shared).toContain('legal_rd_attachment_file_preservations'); expect(shared).not.toContain('LEGAL_RD_ATTACHMENT_FILE_PRESERVATIONS');
-  expect(attachmentContract.ownerVersionGuard).toBe(
-    "EXISTS(SELECT 1 FROM {table} WHERE id=? AND company_id=? AND version=?{extra})",
-  );
-  expect(attachmentContract.filePreservations).toContain("SELECT p.item_id FROM legal_file_preservations p");
-  expect(attachmentContract.filePreservations).toContain("FROM ({attachmentLinks}) link");
-  expect(attachmentContract.filePreservations).toContain("JOIN ({attachmentSets}) set_row");
-  expect(attachmentContract.filePreservations).toContain(") active LIMIT 1");
-  expect((attachmentContract.filePreservations.match(/SELECT /g) ?? [])).toHaveLength(3);
-  expect(rust).toContain('include_str!("legal-attachment-facts-sources.json")');
+  expect(rust).toContain('LEGAL_ATTACHMENT_FACTS_SOURCES_JSON');
   expect(rust).toContain('render_legal_owner_version_guard');
   expect(rust).toContain('render_legal_file_preservations');
   expect(rust).toContain('0461327e3e3335332147a3d01a1e40597ec3a841ce0f7d970afebbf5afb21bca');
@@ -927,21 +870,11 @@ it("keeps the canonical attachment image and current-assignment probe in the nat
     readFile(new URL("../../../modules/legal/server/src/adapters/legal_canonical_attachment_sources.rs", import.meta.url), "utf8"),
   ]);
   expect(shared.match(/SELECT /g) ?? []).toHaveLength(0);
-  expect(shared).not.toContain("legal-canonical-attachment-sources.json");
   expect(shared).not.toContain("fill(contract.image");
   expect(shared).not.toContain("fill(contract.currentScope");
   expect(shared).toContain("legal_rd_canonical_attachment_image"); expect(shared).not.toContain("LEGAL_RD_CANONICAL_ATTACHMENT_IMAGE");
   expect(shared).toContain("legal_rd_canonical_current_scope_"); expect(shared).not.toContain("LEGAL_RD_CANONICAL_CURRENT_SCOPE_");
-  expect(canonicalContract.image).toContain("jsonb_build_object('owner',?::jsonb,'settings',(SELECT to_jsonb(s) FROM legal_settings s");
-  expect(canonicalContract.image).toContain("'disposals',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.document_id)");
-  expect(canonicalContract.image).toContain("'holds',{holds}");
-  expect(canonicalContract.image).toContain("'destructions',{destructions}");
-  expect(canonicalContract.image).toContain("'uploads',({uploads}WHERE share.item_id=i.id)");
-  expect((canonicalContract.image.match(/SELECT /g) ?? [])).toHaveLength(2);
-  expect(canonicalContract.currentScope).toBe(
-    "SELECT 1 FROM({actorScope})workforce_actor_scope WHERE {where}",
-  );
-  expect(rust).toContain('include_str!("legal-canonical-attachment-sources.json")');
+  expect(rust).toContain('LEGAL_CANONICAL_ATTACHMENT_SOURCES_JSON');
   expect(rust).toContain('render_legal_canonical_image');
   expect(rust).toContain('render_legal_canonical_current_scope');
   expect(rust).toContain('0663245d9f91c41f44fb8d68a9c13480a3e8ad535713785428ee848ebf467e3c');

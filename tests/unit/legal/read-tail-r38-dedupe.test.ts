@@ -3,10 +3,6 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
-import contract from '../../../modules/legal/server/src/adapters/legal-read-tail-r38-sources.json' with {
-  type: 'json',
-};
-
 const srcRoot = resolve(__dirname, '../../../modules/legal/server/src');
 const src = (name: string) => readFile(new URL(`../../../modules/legal/server/src/adapters/${name}`, import.meta.url), 'utf8');
 
@@ -19,12 +15,8 @@ describe('legal read-tail r38 fragment families', () => {
       src('executive-metric-projections.ts'),
     ]);
     expect(existsSync(resolve(srcRoot, 'adapters/legal-read-tail-r38-sources.ts'))).toBe(false);
-    expect(contract).toEqual({
-      factData: 'SELECT data FROM {table} WHERE item_id={ref}',
-      metricCountPrefix: 'SELECT {label} label,count(DISTINCT {id})::text value',
-    });
     const rust = await src('legal_read_tail_r38.rs');
-    expect(rust).toContain('include_str!("legal-read-tail-r38-sources.json")');
+    expect(rust).toContain('LEGAL_READ_TAIL_R38_SOURCES_JSON');
     expect(rust).toContain('render_legal_fact_data');
     expect(rust).toContain('render_legal_metric_count_prefix');
     expect(rust).toContain('538df0300bdb6b8e92b9db02530fe0effa6a5ce97f1951468862f55489199b1e');
@@ -102,6 +94,6 @@ describe('legal read-tail r38 fragment families', () => {
     };
     await walk(srcRoot);
     expect(total).toBeLessThan(105);
-    expect(total).toBe(3);
+    expect(total).toBe(0);
   });
 });

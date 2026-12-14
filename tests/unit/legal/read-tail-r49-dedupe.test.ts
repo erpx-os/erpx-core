@@ -9,11 +9,11 @@ const legalPointByKeySql = (columns: string, table: string, key: string) => `SEL
  * live r36 renderer with the fixed 'id' key, exactly as the retired delegate rendered. */
 const legalPointByIdSql = (columns: string, table: string) => legalPointByKeySql(columns, table, 'id');
 /** Lane 266: TS r39 fragment retired (zero prod consumers); byte oracle is
- * the JSON contract rendered exactly as the Rust disposed-guard renderer. */
-import disposedContract49 from '../../../modules/legal/server/src/adapters/legal-read-tail-r39-sources.json' with { type: 'json' };
+ * the template rendered exactly as the Rust disposed-guard renderer. */
+const DISPOSED_GUARD = 'NOT EXISTS(SELECT 1 FROM legal_disposals {alias} WHERE {alias}.document_id={ref})';
 const legalDisposedGuardSql = (alias: string, ref: string) =>
-  disposedContract49.disposedGuard.split('{alias}').join(alias).split('{ref}').join(ref);
-import portalPurchasesContract from '../../../modules/legal/server/src/adapters/legal-portal-purchases-sources.json' with { type: 'json' };
+  DISPOSED_GUARD.split('{alias}').join(alias).split('{ref}').join(ref);
+const PORTAL_IMAGE_FIELDS = "'settings',(SELECT to_jsonb(settings) FROM legal_settings settings WHERE settings.company_id=i.company_id),\n 'destructions',(SELECT jsonb_agg(to_jsonb(destruction) ORDER BY destruction.id) FROM legal_destructions destruction WHERE destruction.item_id=i.id),\n 'comments',(SELECT jsonb_agg(to_jsonb(comment) ORDER BY comment.id) FROM legal_comments comment WHERE comment.item_id=i.id AND comment.document_id=d.id AND comment.visibility='external'),\n 'envelopes',(SELECT jsonb_agg(jsonb_build_object('envelope',to_jsonb(envelope),'signer',to_jsonb(signer)) ORDER BY envelope.id) FROM legal_envelopes envelope JOIN legal_signers signer ON signer.envelope_id=envelope.id WHERE envelope.item_id=i.id AND envelope.document_id=d.id AND signer.user_id=?),\n 'billing',(SELECT jsonb_agg(to_jsonb(entry) ORDER BY entry.id) FROM legal_counsel_entries entry WHERE entry.item_id=i.id AND entry.created_by=?)";
 
 const srcRoot = resolve(__dirname, '../../../modules/legal/server/src');
 const src = (name: string) => readFile(new URL(`../../../modules/legal/server/src/adapters/${name}`, import.meta.url), 'utf8');
@@ -23,11 +23,11 @@ const shareDocumentSpine = 'FROM legal_shares s JOIN legal_items i ON i.id=s.ite
 /** Exact pre-r49 projections, including the original single-space line breaks. */
 const originalProjection = `i.company_id,d.attachment_link_id,
  jsonb_build_object('share',to_jsonb(s),'item',to_jsonb(i),'document',to_jsonb(d),
- ${portalPurchasesContract.portalImageFields})::text image
+ ${PORTAL_IMAGE_FIELDS})::text image
 `;
 const snapshotProjection = `COALESCE(jsonb_agg(jsonb_build_object(
  'share',to_jsonb(s),'item',to_jsonb(i),'document',to_jsonb(d),
- ${portalPurchasesContract.portalImageFields}
+ ${PORTAL_IMAGE_FIELDS}
  ) ORDER BY s.id),'[]'::jsonb)::text image
 `;
 

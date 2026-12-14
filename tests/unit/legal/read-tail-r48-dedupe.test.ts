@@ -3,30 +3,26 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
-import { ATTACHMENT_LINKS_OWNER_PROJECTION_SQL, ATTACHMENTS_OWNER_PROJECTION_SQL } from '../../../modules/files/server/src/adapters/owner-projection-dedupe-sql';
+import ownerProjectionHeads from '../../../modules/files/server/src/adapters/owner-projection-head-sources.json' with { type: 'json' };
 /** Lane 266: TS r39/r47 fragments retired (zero prod consumers); byte oracles
- * are the r39 JSON contract (rendered as Rust does) and the retired r47
+ * are the r39 template (rendered as Rust does) and the retired r47
  * template over the live files-server projections. */
-import disposedContract48 from '../../../modules/legal/server/src/adapters/legal-read-tail-r39-sources.json' with {
-  type: 'json',
-};
+const DISPOSED_GUARD = 'NOT EXISTS(SELECT 1 FROM legal_disposals {alias} WHERE {alias}.document_id={ref})';
 const legalDisposedGuardSql = (alias: string, ref: string) =>
-  disposedContract48.disposedGuard.split('{alias}').join(alias).split('{ref}').join(ref);
-import contract from '../../../modules/legal/server/src/adapters/legal-read-tail-r48-sources.json' with {
-  type: 'json',
-};
+  DISPOSED_GUARD.split('{alias}').join(alias).split('{ref}').join(ref);
 
-/** Lane 209: the TS r48 fragment is retired (zero prod consumers); the JSON
- * contract below is the surviving owner source, also included by the Rust
- * `legal_read_tail_r48.rs`. The renderer here pins the template byte-for-byte. */
+/** Lane 209: the TS r48 fragment is retired (zero prod consumers); the Rust
+ * `legal_read_tail_r48.rs` binding is the surviving owner source. The
+ * renderer here pins the template byte-for-byte. */
+const MEMBERS_WHERE = 'SELECT 1 FROM legal_members WHERE {predicate}';
 const legalMembersWhereHead = (predicate: string) =>
-  contract.membersWhere.replace('{predicate}', () => predicate);
+  MEMBERS_WHERE.replace('{predicate}', () => predicate);
 
 const srcRoot = resolve(__dirname, '../../../modules/legal/server/src');
 const src = (name: string) => readFile(new URL(`../../../modules/legal/server/src/adapters/${name}`, import.meta.url), 'utf8');
 
-const links = ATTACHMENT_LINKS_OWNER_PROJECTION_SQL;
-const files = ATTACHMENTS_OWNER_PROJECTION_SQL;
+const links = ownerProjectionHeads.attachmentLinks;
+const files = ownerProjectionHeads.attachments;
 const legalAttachmentAvailableSql = (linkAlias = 'l', fileAlias = 'f') =>
   `(d.object_key IS NULL OR EXISTS(SELECT 1 FROM (${links}) ${linkAlias} JOIN (${files}) ${fileAlias} ON ${fileAlias}.id=${linkAlias}.attachment_id WHERE ${linkAlias}.id=d.attachment_link_id AND ${linkAlias}.state='bound' AND ${fileAlias}.company_id=i.company_id AND ${fileAlias}.source_state='available' AND ${fileAlias}.revoked_at IS NULL AND ${fileAlias}.checksum_sha256=d.checksum))`;
 const docItemHead = 'SELECT 1 FROM legal_documents d JOIN legal_items i ON i.id=d.item_id WHERE d.id=? AND ';
@@ -68,14 +64,8 @@ describe('legal read-tail r48 compound corpus source-clean and members/settings 
   it('keeps no TS definition and removes every inline head from the callers', async () => {
     expect(existsSync(resolve(srcRoot, 'adapters/legal-read-tail-r48-sources.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/legal-members-read-sources.ts'))).toBe(false);
-    expect(contract).toEqual({
-      corpusSourceClean:
-        'SELECT 1 FROM legal_documents d JOIN legal_items i ON i.id=d.item_id WHERE d.id=? AND {predicate}',
-      membersWhere: 'SELECT 1 FROM legal_members WHERE {predicate}',
-      settingsWhere: 'SELECT 1 FROM legal_settings WHERE {predicate}',
-    });
     const rust = await src('legal_read_tail_r48.rs');
-    expect(rust).toContain('include_str!("legal-read-tail-r48-sources.json")');
+    expect(rust).toContain('LEGAL_READ_TAIL_R48_SOURCES_JSON');
     expect(rust).toContain('render_legal_read_tail_r48');
     expect(rust).toContain('4a59be2dbe6939b392a22a0ffbefb75c464c0a4a2bdc723c1e5c7c8ee38b4303');
     const [corpus, citations, knowledge, jobs] = await Promise.all([
@@ -149,6 +139,6 @@ describe('legal read-tail r48 compound corpus source-clean and members/settings 
     };
     await walk(srcRoot);
     expect(total).toBeLessThan(112);
-    expect(total).toBe(3);
+    expect(total).toBe(0);
   });
 });

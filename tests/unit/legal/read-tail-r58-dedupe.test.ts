@@ -13,10 +13,10 @@ const legalItemKeyHeadSql = (
   key2?: 'instance_id' | 'document_id' | 'created_by',
 ) => legalPointByKeySql(columns, table, 'item_id') + (key2 ? ` AND ${key2}=?` : '');
 /** Lane 266: TS r39 fragment retired (zero prod consumers); byte oracle is
- * the JSON contract rendered exactly as the Rust disposed-guard renderer. */
-import disposedContract58 from '../../../modules/legal/server/src/adapters/legal-read-tail-r39-sources.json' with { type: 'json' };
+ * the template rendered exactly as the Rust disposed-guard renderer. */
+const DISPOSED_GUARD = 'NOT EXISTS(SELECT 1 FROM legal_disposals {alias} WHERE {alias}.document_id={ref})';
 const legalDisposedGuardSql = (alias: string, ref: string) =>
-  disposedContract58.disposedGuard.split('{alias}').join(alias).split('{ref}').join(ref);
+  DISPOSED_GUARD.split('{alias}').join(alias).split('{ref}').join(ref);
 
 const srcRoot = resolve(__dirname, '../../../modules/legal/server/src');
 const src = (name: string) => readFile(new URL(`../../../modules/legal/server/src/adapters/${name}`, import.meta.url), 'utf8');
@@ -63,7 +63,7 @@ describe('legal read-tail r58 destruction manifest documents head reuse', () => 
     expect(nativeDestruction).toContain('mod destruction');
     expect(existsSync(resolve(srcRoot, 'adapters/legal-read-tail-r39-sources.ts'))).toBe(false);
     expect(r39).toContain('render_legal_disposed_guard');
-    expect(r39).toContain('include_str!("legal-read-tail-r39-sources.json")');
+    expect(r39).toContain('LEGAL_READ_TAIL_R39_SOURCES_JSON');
   });
 
   it('retirement:ts-statements is BEFORE=142 -> AFTER=141', async () => {

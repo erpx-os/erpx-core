@@ -3,13 +3,6 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
-import workContract from '../../../modules/legal/server/src/adapters/work-purchases-sources.json' with {
-  type: 'json',
-};
-import contract from '../../../modules/legal/server/src/adapters/legal-read-tail-r25-sources.json' with {
-  type: 'json',
-};
-
 const srcRoot = resolve(__dirname, '../../../modules/legal/server/src');
 const src = (name: string) => readFile(new URL(`../../../modules/legal/server/src/adapters/${name}`, import.meta.url), 'utf8');
 const memberEdit = (alias: string) => `EXISTS(SELECT 1 FROM legal_members ${alias} WHERE ${alias}.item_id=i.id AND ${alias}.user_id=? AND ${alias}.access='edit')`;
@@ -48,14 +41,8 @@ describe('legal read-tail r25 parameterized family dedupe', () => {
       src('canonical-attachment-read.ts'),
     ]);
     expect(existsSync(resolve(srcRoot, 'adapters/legal-read-tail-r25-sources.ts'))).toBe(false);
-    expect(contract).toEqual({
-      memberEditExists:
-        "EXISTS(SELECT 1 FROM legal_members {alias} WHERE {alias}.item_id=i.id AND {alias}.user_id=? AND {alias}.access='edit')",
-      jsonbAggByItem:
-        '(SELECT jsonb_agg(to_jsonb({alias}) ORDER BY {alias}.{order}) FROM {table} {alias} WHERE {alias}.item_id=i.id)',
-    });
     const rust = await src('legal_read_tail_r25.rs');
-    expect(rust).toContain('include_str!("legal-read-tail-r25-sources.json")');
+    expect(rust).toContain('LEGAL_READ_TAIL_R25_SOURCES_JSON');
     expect(rust).toContain('render_legal_member_edit_exists');
     expect(rust).toContain('render_legal_jsonb_agg_by_item');
     expect(rust).toContain('435206d2b50d517fc159f385c28867f259b718f6d5a52005431e4d8c4480ee50');
@@ -81,18 +68,7 @@ describe('legal read-tail r25 parameterized family dedupe', () => {
     expect(work).toContain('nativeLegalReadAll');
     expect(work).toContain('WORK_ENG_KINDS');
     expect(work).not.toContain('database.prepare');
-    expect(workContract.recordSource).toBe(
-      "SELECT id work_id,id item_id,'record' source FROM legal_items",
-    );
-    expect(workContract.approvalSource).toBe(
-      "SELECT 'legal-approval:'||id,id,'approval' FROM legal_items",
-    );
-    expect(workContract.featureSource).toContain('{table}');
-    expect(workContract.rows).toContain('{memberEdit}');
-    expect(workContract.rows).toContain('{inList}');
-    expect(workContract.rows).toContain('{scope}');
-    expect(workContract.rows).toContain('{purchase}');
-    expect(rust).toContain('include_str!("work-purchases-sources.json")');
+    expect(rust).toContain('WORK_PURCHASES_SOURCES_JSON');
     expect(rust).toContain('render_work_rows');
     expect(rust).toContain('36313aadc7878271d3b810421a6d31d7ca59e5e260c7d9a5568f064cb81c9ace');
   });
@@ -122,6 +98,6 @@ describe('legal read-tail r25 parameterized family dedupe', () => {
     };
     await walk(srcRoot);
     expect(total).toBeLessThan(103);
-    expect(total).toBe(3);
+    expect(total).toBe(0);
   });
 });

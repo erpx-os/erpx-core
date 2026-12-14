@@ -96,6 +96,6 @@ describe('legal read-tail r63 later-approval guard head reuse', () => {
     await walk(srcRoot);
     expect(total).toBeLessThan(136);
     expect(total).toBeLessThanOrEqual(135);
-    expect(total).toBe(3);
+    expect(total).toBe(0);
   });
 });

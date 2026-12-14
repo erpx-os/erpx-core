@@ -12,7 +12,9 @@ use erpx_legal_server::public::{
     PdfVerificationRepository, PdfVerifierProcess, TrustMaterialKind, TrustMaterialState,
     ValidationState, inspect_company_pdf_for_processing, verify_company_pdf,
 };
-use erpx_platform_shared_server::public::{Clock, CompanyId, HoldingId, RecordId, TimestampMillis, UserId};
+use erpx_platform_shared_server::public::{
+    Clock, CompanyId, HoldingId, RecordId, TimestampMillis, UserId,
+};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 

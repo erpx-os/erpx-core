@@ -96,6 +96,6 @@ describe('legal read-tail r29 parameterized family dedupe', () => {
     };
     await walk(srcRoot);
     expect(total).toBeLessThan(17);
-    expect(total).toBe(3);
+    expect(total).toBe(0);
   });
 });

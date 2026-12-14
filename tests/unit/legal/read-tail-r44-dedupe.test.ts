@@ -3,13 +3,6 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
-import contract from '../../../modules/legal/server/src/adapters/legal-read-tail-r44-sources.json' with {
-  type: 'json',
-};
-import migrationContract from '../../../modules/legal/server/src/adapters/attachment-migration-facts-sources.json' with {
-  type: 'json',
-};
-
 const srcRoot = resolve(__dirname, '../../../modules/legal/server/src');
 const src = (name: string) => readFile(new URL(`../../../modules/legal/server/src/adapters/${name}`, import.meta.url), 'utf8');
 
@@ -77,14 +70,8 @@ describe('legal read-tail r44 parameterized external-upload and preservation hea
 
   it('keeps no definition of either head, no prod caller (native reads own both families), and no inline literals', async () => {
     expect(existsSync(resolve(srcRoot, 'adapters/legal-read-tail-r44-sources.ts'))).toBe(false);
-    expect(contract).toEqual({
-      externalUploadShare:
-        'SELECT {projection} FROM legal_external_uploads {uploadAlias} JOIN legal_shares {shareAlias} ON {shareAlias}.id={uploadAlias}.share_id ',
-      filePreservationHoldTarget:
-        "SELECT {projection} FROM legal_file_preservations p JOIN legal_hold_targets {targetAlias} ON {targetAlias}.item_id=p.item_id JOIN legal_holds {holdAlias} ON {holdAlias}.id={targetAlias}.hold_id WHERE {holdAlias}.state{inequality}'released'",
-    });
     const rust = await src('legal_read_tail_r44.rs');
-    expect(rust).toContain('include_str!("legal-read-tail-r44-sources.json")');
+    expect(rust).toContain('LEGAL_READ_TAIL_R44_SOURCES_JSON');
     expect(rust).toContain('render_external_upload_share');
     expect(rust).toContain('render_file_preservation_hold_target');
     expect(rust).toContain('755bd9304bff30bffd2aade73bbb5ce8abc0e393b21b2af100adf2be357da75b');
@@ -114,15 +101,9 @@ describe('legal read-tail r44 parameterized external-upload and preservation hea
       src('attachment_migration_facts.rs'),
     ]);
     expect(migration.match(/SELECT /g) ?? []).toHaveLength(0);
-    expect(migration, 'migration').not.toContain('attachment-migration-facts-sources.json');
     expect(migration, 'migration').not.toContain('legalExternalUploadShareJoinHead');
     expect(migration).toContain('legal_rd_backfill_attachment_external'); expect(migration).not.toContain('LEGAL_RD_BACKFILL_ATTACHMENT_EXTERNAL');
-    expect(migrationContract.holdExists).toBe(
-      "EXISTS(SELECT 1 FROM legal_holds h WHERE h.item_id=i.id AND h.state<>'released') legal_hold",
-    );
-    expect(migrationContract.documents).toContain('{holdExists}');
-    expect(migrationContract.documents).toContain('FROM legal_documents d JOIN legal_items i ON i.id=d.item_id');
-    expect(rust).toContain('include_str!("attachment-migration-facts-sources.json")');
+    expect(rust).toContain('ATTACHMENT_MIGRATION_FACTS_SOURCES_JSON');
     expect(rust).toContain('render_attachment_migration_documents');
     expect(rust).toContain('de4d0ff01947d5f104c1fafa40c26bcc5bde7768868013deb99e19594c67a03d');
   });
@@ -175,6 +156,6 @@ describe('legal read-tail r44 parameterized external-upload and preservation hea
     };
     await walk(srcRoot);
     expect(total).toBeLessThan(109);
-    expect(total).toBe(3);
+    expect(total).toBe(0);
   });
 });

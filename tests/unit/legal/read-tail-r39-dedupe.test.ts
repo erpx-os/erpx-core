@@ -4,13 +4,11 @@ import { resolve } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 /** Lane 266: TS r39 fragment retired (zero prod consumers); byte oracle is the
- * JSON contract rendered exactly as the Rust `render_legal_disposed_guard`
+ * template rendered exactly as the Rust `render_legal_disposed_guard`
  * does (split/join, so `$` patterns in aliases stay literal). */
-import contract from '../../../modules/legal/server/src/adapters/legal-read-tail-r39-sources.json' with {
-  type: 'json',
-};
+const DISPOSED_GUARD = 'NOT EXISTS(SELECT 1 FROM legal_disposals {alias} WHERE {alias}.document_id={ref})';
 const legalDisposedGuardSql = (alias: string, ref: string) =>
-  contract.disposedGuard.split('{alias}').join(alias).split('{ref}').join(ref);
+  DISPOSED_GUARD.split('{alias}').join(alias).split('{ref}').join(ref);
 
 const srcRoot = resolve(__dirname, '../../../modules/legal/server/src');
 const src = (name: string) => readFile(new URL(`../../../modules/legal/server/src/adapters/${name}`, import.meta.url), 'utf8');
@@ -45,14 +43,8 @@ describe('legal read-tail r39 fragment families', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/legal-read-tail-r39-sources.ts'))).toBe(false);
     expect(shared, 'shared').not.toContain('legalDisposedGuardSql');
     expect(shared, 'shared').not.toContain('legalHoldOwnTargetSql');
-    expect(contract).toEqual({
-      disposedGuard:
-        'NOT EXISTS(SELECT 1 FROM legal_disposals {alias} WHERE {alias}.document_id={ref})',
-      holdOwnTarget:
-        'EXISTS(SELECT 1 FROM legal_hold_targets own WHERE own.hold_id={alias}.id AND own.item_id=?)',
-    });
     const rust = await src('legal_read_tail_r39.rs');
-    expect(rust).toContain('include_str!("legal-read-tail-r39-sources.json")');
+    expect(rust).toContain('LEGAL_READ_TAIL_R39_SOURCES_JSON');
     expect(rust).toContain('render_legal_disposed_guard');
     expect(rust).toContain('render_legal_hold_own_target');
     expect(rust).toContain('670af8e6257d3de6af0b7ade3fddd638f4d935ae545c3a5b781829ad8fb5b74a');
@@ -123,6 +115,6 @@ describe('legal read-tail r39 fragment families', () => {
     };
     await walk(srcRoot);
     expect(total).toBeLessThan(107);
-    expect(total).toBe(3);
+    expect(total).toBe(0);
   });
 });

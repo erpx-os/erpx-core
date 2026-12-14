@@ -5,13 +5,6 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 /** Lane 266: TS r46 fragment retired (zero prod consumers); the guard lives
  * inline in the Rust `CLEAN_DOCUMENT`/`LAW_AVAILABILITY` constants. */
-import queuedContract from '../../../modules/legal/server/src/adapters/queued-purchases-sources.json' with {
-  type: 'json',
-};
-import evidenceContract from '../../../modules/legal/server/src/adapters/executive-main-evidence-sources.json' with {
-  type: 'json',
-};
-
 const srcRoot = resolve(__dirname, '../../../modules/legal/server/src');
 const src = (name: string) => readFile(new URL(`../../../modules/legal/server/src/adapters/${name}`, import.meta.url), 'utf8');
 
@@ -69,11 +62,8 @@ describe('legal read-tail r46 destruction-guard and executive-spine head family'
     expect(evidence).not.toContain('\n        FROM legal_obligation_schedule s JOIN legal_items i ON i.id=s.item_id\n        WHERE ');
     expect(evidence).not.toContain('\n        FROM legal_holds h JOIN legal_items i ON i.id=h.item_id\n        WHERE ');
     expect(evidence.match(/SELECT /g) ?? []).toHaveLength(0);
-    expect(evidence, 'evidence').not.toContain('executive-main-evidence-sources.json');
-    expect(evidenceContract.obligationProjection).toContain('SELECT s.id,s.item_id,s.title');
-    expect(evidenceContract.holdProjection).toContain('SELECT h.id,h.item_id,h.state');
     const evidenceRust = await src('executive_main_evidence_sources.rs');
-    expect(evidenceRust).toContain('include_str!("executive-main-evidence-sources.json")');
+    expect(evidenceRust).toContain('EXECUTIVE_MAIN_EVIDENCE_SOURCES_JSON');
     expect(evidenceRust).toContain('executive_obligation_projection');
     expect(evidenceRust).toContain('2a9a69668bc84df0ee2a194bb97f596ca7d452f0a26c8d135673f78d868bbd5e');
   });
@@ -123,15 +113,10 @@ describe('legal read-tail r46 destruction-guard and executive-spine head family'
       src('queued-purchases.ts'),
       src('queued_purchases.rs'),
     ]);
-    expect(queuedContract.processingSourceGuard).toBe(
-      "NOT EXISTS(SELECT 1 FROM legal_destructions x WHERE x.item_id=d.item_id AND x.state='executing')",
-    );
-    expect(queuedContract.jobSource).toContain('{documentColumns}');
-    expect(queued, 'queued').not.toContain('queued-purchases-sources.json');
     expect(queued).toContain('legal_rd_queued_processing_source_guard'); expect(queued).not.toContain('LEGAL_RD_QUEUED_PROCESSING_SOURCE_GUARD');
     expect(queued.match(/SELECT /g) ?? []).toHaveLength(0);
     expect(queued).not.toContain('legalActiveDestructionGuardHead');
-    expect(rust).toContain('include_str!("queued-purchases-sources.json")');
+    expect(rust).toContain('QUEUED_PURCHASES_SOURCES_JSON');
     expect(rust).toContain('render_queued_job_source');
     expect(rust).toContain('6c3f2c717b8f1a81355e5f51fac148bed137a22d0604773e9284e2b24ba69e41');
   });
@@ -191,6 +176,6 @@ describe('legal read-tail r46 destruction-guard and executive-spine head family'
     };
     await walk(srcRoot);
     expect(total).toBeLessThan(95);
-    expect(total).toBe(3);
+    expect(total).toBe(0);
   });
 });

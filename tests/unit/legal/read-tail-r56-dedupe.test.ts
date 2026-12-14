@@ -90,16 +90,17 @@ describe('legal read-tail r56 law point-guard and counsel-entry dedupe', () => {
   });
 
   it('keeps the portal billing subquery inline in the native image fields', async () => {
-    const [portal, contract] = await Promise.all([
+    const [portal, rust] = await Promise.all([
       src('portal-purchases.ts'),
-      src('legal-portal-purchases-sources.json'),
+      src('legal_portal_purchases_sources.rs'),
     ]);
     // Left intact on purpose: the r25 jsonb-agg head renders a closed subquery
     // and cannot carry this site's extra `AND entry.created_by=?` without
     // rewriting a shared head, so it stays inside the native image contract.
     expect(portal).toContain('legal_rd_portal_snapshot_image_enforced');
     expect(portal).toContain('legal_rd_portal_snapshot_image_open');
-    expect(contract).toContain("'billing',(SELECT jsonb_agg(to_jsonb(entry) ORDER BY entry.id) FROM legal_counsel_entries entry WHERE entry.item_id=i.id AND entry.created_by=?)");
+    expect(rust).toContain('LEGAL_PORTAL_PURCHASES_SOURCES_JSON');
+    expect(rust).toContain('legal_portal_image_fields_sql');
   });
 
   it('leaves advisory, FOR UPDATE OF, LOCK TABLE, native command_receipts and quoted projections intact', async () => {

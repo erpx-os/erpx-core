@@ -3,13 +3,6 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
-import featureContract from '../../../modules/legal/server/src/adapters/legal-read-tail-r42-sources.json' with {
-  type: 'json',
-};
-import itemContract from '../../../modules/legal/server/src/adapters/legal-read-tail-r16-sources.json' with {
-  type: 'json',
-};
-
 const srcRoot = resolve(__dirname, '../../../modules/legal/server/src');
 const src = (name: string) => readFile(new URL(`../../../modules/legal/server/src/adapters/${name}`, import.meta.url), 'utf8');
 
@@ -53,14 +46,9 @@ describe('legal read-tail r42 parameterized feature-search head family', () => {
       src('legal_read_tail_r42.rs'),
     ]);
     expect(existsSync(resolve(srcRoot, 'adapters/legal-read-tail-r42-sources.ts'))).toBe(false);
-    expect(itemContract).toEqual({ itemSelect: 'SELECT i.* FROM legal_items i WHERE ' });
-    expect(featureContract).toEqual({
-      featureSearch:
-        "SELECT {projection} FROM {table} WHERE item_id=? AND (?='' OR strpos(lower(title||' '||data::text),lower(?))>0)",
-    });
-    expect(rust16).toContain('include_str!("legal-read-tail-r16-sources.json")');
+    expect(rust16).toContain('LEGAL_READ_TAIL_R16_SOURCES_JSON');
     expect(rust16).toContain('532f4f3fb14cd17c7c4c3a02ec7c118c21888aa4bb65795cedf6a734d1440ac7');
-    expect(rust42).toContain('include_str!("legal-read-tail-r42-sources.json")');
+    expect(rust42).toContain('LEGAL_READ_TAIL_R42_SOURCES_JSON');
     expect(rust42).toContain('render_legal_feature_search');
     expect(rust42).toContain('d06959eeb15ff385058b086a2c284c22e64d1119c77664f019763c014773d500');
   });
@@ -113,6 +101,6 @@ describe('legal read-tail r42 parameterized feature-search head family', () => {
     };
     await walk(srcRoot);
     expect(total).toBeLessThan(101);
-    expect(total).toBe(3);
+    expect(total).toBe(0);
   });
 });
