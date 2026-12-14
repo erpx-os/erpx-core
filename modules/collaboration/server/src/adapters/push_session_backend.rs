@@ -51,7 +51,9 @@ use crate::application::push_session::{
     PushActor, PushSessionPorts, RegisterPushReceipt, RemovePushReceipt,
     SavePushPreferencesReceipt, register_push, remove_current_push_session, remove_push_device,
 };
-use crate::domain::push_session::{PushSubscriptionInput, origin_forbidden, push_disabled, unauthenticated};
+use crate::domain::push_session::{
+    PushSubscriptionInput, origin_forbidden, push_disabled, unauthenticated,
+};
 use crate::domain::web_push::parse_push_preferences;
 use erpx_identity_access_server::public::control_read_plan::{
     QueuedPermissionAuthority, QueuedWorkAuthority, require_queued_permission_authority,
@@ -85,10 +87,7 @@ fn company_forbidden() -> BusinessError {
 }
 
 fn landing_invalid() -> BusinessError {
-    BusinessError::invalid(
-        "PUSH_LANDING_INVALID",
-        "Choose a valid push landing path.",
-    )
+    BusinessError::invalid("PUSH_LANDING_INVALID", "Choose a valid push landing path.")
 }
 
 fn landing_configuration_invalid() -> BusinessError {
@@ -99,10 +98,7 @@ fn landing_configuration_invalid() -> BusinessError {
 }
 
 fn front_company_invalid() -> BusinessError {
-    BusinessError::invalid(
-        "INVALID_FRONT_COMPANY",
-        "Choose a valid Front company.",
-    )
+    BusinessError::invalid("INVALID_FRONT_COMPANY", "Choose a valid Front company.")
 }
 
 fn front_company_forbidden() -> BusinessError {
@@ -314,9 +310,9 @@ fn valid_routing_host(host: &str) -> bool {
 fn valid_landing_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 128
-        && slug
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
 }
 
 fn valid_path_segment(segment: &str) -> bool {
@@ -341,7 +337,12 @@ fn valid_front_company_slug(slug: &str) -> bool {
 fn encode_uri_component(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')') {
+        if byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            )
+        {
             encoded.push(byte as char);
         } else {
             encoded.push_str(&format!("%{byte:02X}"));
@@ -388,7 +389,9 @@ impl PushFrontApp {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PushLandingScope {
     Holding,
-    Branch { branch_slug: String },
+    Branch {
+        branch_slug: String,
+    },
     Department {
         branch_slug: Option<String>,
         department_slug: String,
@@ -555,13 +558,24 @@ impl RoutePushLandingPort {
     /// `holdingFrontUiUrl(frontPath, app)` pathname+search for the paths
     /// [`Self::front_landing_path`] builds; `None` when the path Holding
     /// has no registered origin, exactly like the TS lookup.
-    fn holding_front_mapped(&self, holding_slug: &str, company_slug: &str, app: PushFrontApp) -> Option<String> {
+    fn holding_front_mapped(
+        &self,
+        holding_slug: &str,
+        company_slug: &str,
+        app: PushFrontApp,
+    ) -> Option<String> {
         if !self.holding_slugs.contains(holding_slug) {
             return None;
         }
         let (branch, department) = self.scope.branch_department();
         if self.company_address_routing {
-            let segments = [Some(company_slug), branch, department, Some(app.as_str()), Some("notifications")];
+            let segments = [
+                Some(company_slug),
+                branch,
+                department,
+                Some(app.as_str()),
+                Some("notifications"),
+            ];
             return Some(format!(
                 "/{}",
                 segments.into_iter().flatten().collect::<Vec<_>>().join("/")
@@ -576,10 +590,23 @@ impl RoutePushLandingPort {
             (PushLandingScope::Branch { .. }, Some(branch), None) => {
                 format!("/{branch}/{}/notifications", app.as_str())
             }
-            (PushLandingScope::Department { branch_slug: Some(_), .. }, Some(branch), Some(department)) => {
+            (
+                PushLandingScope::Department {
+                    branch_slug: Some(_),
+                    ..
+                },
+                Some(branch),
+                Some(department),
+            ) => {
                 format!("/{branch}/{department}/{}/notifications", app.as_str())
             }
-            (PushLandingScope::Department { branch_slug: None, .. }, None, Some(department)) => {
+            (
+                PushLandingScope::Department {
+                    branch_slug: None, ..
+                },
+                None,
+                Some(department),
+            ) => {
                 format!("/departments/{department}/{}/notifications", app.as_str())
             }
             _ => return None,
@@ -592,7 +619,9 @@ impl RoutePushLandingPort {
     fn holding_mapped(&self, holding_slug: &str, company_id: &str) -> Option<String> {
         if !self.holding_slugs.contains(holding_slug)
             || company_id.is_empty()
-            || company_id.chars().any(|c| c.is_control() || matches!(c, '\\' | '#'))
+            || company_id
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\\' | '#'))
         {
             return None;
         }
@@ -712,16 +741,7 @@ impl PushSealPort for ProviderPushSealPort {
         true
     }
     fn seal(&self, subscription: &PushSubscriptionInput) -> Result<String, BusinessError> {
-        crate::adapters::web_push_provider::seal_subscription(
-            &self.data_key,
-            &crate::adapters::web_push_provider::PushSubscription {
-                endpoint: subscription.endpoint.clone(),
-                keys: crate::adapters::web_push_provider::PushSubscriptionKeys {
-                    p256dh: subscription.p256dh.clone(),
-                    auth: subscription.auth.clone(),
-                },
-            },
-        )
+        crate::adapters::web_push_provider::seal_subscription_js(&self.data_key, subscription)
     }
 }
 
@@ -741,10 +761,7 @@ impl PushSessionPorts for LocalPushSessionPorts {
     async fn allowed_origin(&self, origin: &str) -> bool {
         origin == format!("https://{}", self.host)
     }
-    async fn seal(
-        &self,
-        subscription: &PushSubscriptionInput,
-    ) -> Result<String, BusinessError> {
+    async fn seal(&self, subscription: &PushSubscriptionInput) -> Result<String, BusinessError> {
         match &self.seal {
             Some(seal) if seal.configured() => seal.seal(subscription),
             _ => Err(push_disabled()),
@@ -816,7 +833,10 @@ impl QueuedPushPreferenceAuthority {
         if !valid_queued_fact(&facts.assignment_id)
             || !valid_queued_fact(&facts.role)
             || !valid_queued_fact(&facts.permission)
-            || facts.branch_id.as_deref().is_some_and(|value| !valid_queued_fact(value))
+            || facts
+                .branch_id
+                .as_deref()
+                .is_some_and(|value| !valid_queued_fact(value))
             || facts
                 .department_id
                 .as_deref()
@@ -849,15 +869,14 @@ impl PushPreferenceAuthorityPort for QueuedPushPreferenceAuthority {
             if actor.company_id.is_empty() || actor.user_id.is_empty() || !self.facts_valid() {
                 return Err(unavailable().into());
             }
-            let authority =
-                actor
-                    .session_id
-                    .as_deref()
-                    .map(|session_id| QueuedWorkAuthority {
-                        session_id,
-                        revision: self.facts.revision,
-                        assignment_version: self.facts.assignment_version,
-                    });
+            let authority = actor
+                .session_id
+                .as_deref()
+                .map(|session_id| QueuedWorkAuthority {
+                    session_id,
+                    revision: self.facts.revision,
+                    assignment_version: self.facts.assignment_version,
+                });
             let input = QueuedPermissionAuthority {
                 assignment_id: &self.facts.assignment_id,
                 user_id: &actor.user_id,
@@ -1050,7 +1069,7 @@ impl PushSessionHttpBackend for LocalPushSessionBackend {
                 .await?;
             let pool = self.require_pool()?;
             let ports = self.ports(request.host);
-            let endpoint = request.endpoint.map(str::to_owned);
+            let endpoint = request.endpoint.cloned();
             let now = self.clock.now().get();
             PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
@@ -1059,14 +1078,7 @@ impl PushSessionHttpBackend for LocalPushSessionBackend {
                     let endpoint = endpoint.clone();
                     Box::pin(async move {
                         let mut unit = PgPushSessionUnit::new(connection);
-                        remove_push_device(
-                            &mut unit,
-                            &ports,
-                            &actor,
-                            endpoint.as_deref(),
-                            now,
-                        )
-                        .await
+                        remove_push_device(&mut unit, &ports, &actor, endpoint.as_ref(), now).await
                     })
                 })
                 .await
@@ -1088,11 +1100,7 @@ impl PushSessionHttpBackend for LocalPushSessionBackend {
             }
             let session = self
                 .actors
-                .current_session(
-                    request.headers,
-                    request.host,
-                    request.holding_slug,
-                )
+                .current_session(request.headers, request.host, request.holding_slug)
                 .await?;
             if session
                 .as_ref()
@@ -1137,59 +1145,52 @@ impl PushSessionHttpBackend for LocalPushSessionBackend {
             // verified for this request; the witness then re-checks those
             // exact facts on the unit connection. Ports without a combined
             // resolution keep the configured static witness.
-            let (actor, witness): (PushActor, Arc<dyn PushPreferenceAuthorityPort>) =
-                match self
-                    .actors
-                    .resolved_actor(request.headers, request.host, request.holding_slug)
-                    .await?
-                {
-                    Some(resolved) => {
-                        if resolved.actor.company_id.is_empty()
-                            || resolved.actor.user_id.is_empty()
-                        {
-                            return Err(unauthenticated());
-                        }
-                        if let Some(holding_company) = self
-                            .actors
-                            .holding_company_id(request.holding_slug)
-                            .await?
-                            && holding_company != resolved.actor.company_id
-                        {
-                            return Err(company_forbidden());
-                        }
-                        let witness: Arc<dyn PushPreferenceAuthorityPort> = Arc::new(
-                            QueuedPushPreferenceAuthority::new(resolved.queued, self.clock.clone())?,
-                        );
-                        (resolved.actor, witness)
+            let (actor, witness): (PushActor, Arc<dyn PushPreferenceAuthorityPort>) = match self
+                .actors
+                .resolved_actor(request.headers, request.host, request.holding_slug)
+                .await?
+            {
+                Some(resolved) => {
+                    if resolved.actor.company_id.is_empty() || resolved.actor.user_id.is_empty() {
+                        return Err(unauthenticated());
                     }
-                    None => (
-                        self.resolve_actor(request.headers, request.host, request.holding_slug)
-                            .await?,
-                        self.witness.clone(),
-                    ),
-                };
-            let input = parse_push_preferences(request.preferences)?;
+                    if let Some(holding_company) =
+                        self.actors.holding_company_id(request.holding_slug).await?
+                        && holding_company != resolved.actor.company_id
+                    {
+                        return Err(company_forbidden());
+                    }
+                    let witness: Arc<dyn PushPreferenceAuthorityPort> = Arc::new(
+                        QueuedPushPreferenceAuthority::new(resolved.queued, self.clock.clone())?,
+                    );
+                    (resolved.actor, witness)
+                }
+                None => (
+                    self.resolve_actor(request.headers, request.host, request.holding_slug)
+                        .await?,
+                    self.witness.clone(),
+                ),
+            };
+            let preferences = request.preferences.to_value_lossy();
+            let input = parse_push_preferences(&preferences)?;
             let pool = self.require_pool()?;
             let authority = ActorPreferenceAuthority { actor, witness };
             let now = self.clock.now().get();
             PgUnitOfWork::new(pool)
-                .run::<_, BusinessError, _>(
-                    TransactionOptions::default(),
-                    move |connection| {
-                        let authority = ActorPreferenceAuthority {
-                            actor: authority.actor.clone(),
-                            witness: authority.witness.clone(),
-                        };
-                        let input = input.clone();
-                        Box::pin(async move {
-                            lock_push_preference_sources(connection).await?;
-                            let retained =
-                                save_push_preferences(connection, &authority, &input, now).await?;
-                            retained.require_current(connection, &authority).await?;
-                            Ok(SavePushPreferencesReceipt { saved: true })
-                        })
-                    },
-                )
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let authority = ActorPreferenceAuthority {
+                        actor: authority.actor.clone(),
+                        witness: authority.witness.clone(),
+                    };
+                    let input = input.clone();
+                    Box::pin(async move {
+                        lock_push_preference_sources(connection).await?;
+                        let retained =
+                            save_push_preferences(connection, &authority, &input, now).await?;
+                        retained.require_current(connection, &authority).await?;
+                        Ok(SavePushPreferencesReceipt { saved: true })
+                    })
+                })
                 .await
                 .map_err(business)
         })
@@ -1202,7 +1203,8 @@ mod tests {
     use crate::application::push_session::{
         EndpointOwner, PushSessionUnit, StoredSubscription, remove_current_push_session,
     };
-    use serde_json::{Value, json};
+    use crate::domain::web_push_codec::{JsString, RawJson};
+    use serde_json::json;
     use std::cell::RefCell;
 
     struct FakeActors {
@@ -1297,14 +1299,14 @@ mod tests {
         })
     }
 
-    fn valid_subscription() -> Value {
-        json!({
+    fn valid_subscription() -> RawJson {
+        RawJson::from_value(&json!({
             "endpoint": "https://fcm.googleapis.com/fcm/send/test-token",
             "keys": {
                 "p256dh": format!("{}AQE", "AQEB".repeat(21)),
                 "auth": format!("{}Ag", "AgIC".repeat(5))
             }
-        })
+        }))
     }
 
     #[tokio::test]
@@ -1384,12 +1386,9 @@ mod tests {
 
     #[tokio::test]
     async fn preferences_parse_error_and_unwired_pool_fail_before_db() {
-        let backend = fake_backend(
-            ok_actors(),
-            Some(Arc::new(FakeSeal { configured: true })),
-        );
+        let backend = fake_backend(ok_actors(), Some(Arc::new(FakeSeal { configured: true })));
         let headers = HeaderMap::default();
-        let invalid = json!({"work": true});
+        let invalid = RawJson::from_value(&json!({"work": true}));
         let error = backend
             .preferences(PushSessionPreferencesRequest {
                 host: "acme.example.test",
@@ -1401,10 +1400,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "INVALID_PUSH_PREFERENCES");
 
-        let valid = json!({
+        let valid = RawJson::from_value(&json!({
             "work": true, "mention": false, "system": true, "calendar": false,
             "notice": true, "quietStartMinute": null, "quietEndMinute": null
-        });
+        }));
         let error = backend
             .preferences(PushSessionPreferencesRequest {
                 host: "acme.example.test",
@@ -1667,7 +1666,12 @@ mod tests {
         assert_eq!(mapped, "/apps/inbox?tab=updates&company=company-1");
         // Unregistered path slug has no origin: the plain path stays.
         let plain = port
-            .inbox_path(&headers, "acme.example.test", "northstar", &actor("company-1"))
+            .inbox_path(
+                &headers,
+                "acme.example.test",
+                "northstar",
+                &actor("company-1"),
+            )
             .await
             .unwrap();
         assert_eq!(plain, "/holdings/northstar/inbox?tab=updates");
@@ -1779,10 +1783,7 @@ mod tests {
 
         // Unknown brand, foreign brand and the unavailable resolver all
         // read as the TS 403.
-        let missing = route_landing(
-            false,
-            Arc::new(FakeFrontCompany { brand: None }),
-        );
+        let missing = route_landing(false, Arc::new(FakeFrontCompany { brand: None }));
         let foreign = route_landing(
             false,
             Arc::new(FakeFrontCompany {
@@ -1812,7 +1813,10 @@ mod tests {
     #[test]
     fn route_landing_rejects_invalid_configuration() {
         let duplicate = RoutePushLandingPort::new(
-            &["acme.example.test".to_owned(), "acme.example.test".to_owned()],
+            &[
+                "acme.example.test".to_owned(),
+                "acme.example.test".to_owned(),
+            ],
             &["acme".to_owned()],
             &[],
             false,
@@ -1866,7 +1870,10 @@ mod tests {
             let error = QueuedPushPreferenceAuthority::with_system_clock(facts)
                 .err()
                 .unwrap();
-            assert_eq!(error.code, "PUSH_PREFERENCE_AUTHORITY_CONFIGURATION_INVALID");
+            assert_eq!(
+                error.code,
+                "PUSH_PREFERENCE_AUTHORITY_CONFIGURATION_INVALID"
+            );
         }
         assert!(QueuedPushPreferenceAuthority::with_system_clock(queued_facts()).is_ok());
     }
@@ -1890,7 +1897,7 @@ mod tests {
         assert!(seal.configured());
         let sealed = seal
             .seal(&PushSubscriptionInput {
-                endpoint: "https://fcm.googleapis.com/fcm/send/test-token".into(),
+                endpoint: JsString::from_str("https://fcm.googleapis.com/fcm/send/test-token"),
                 p256dh: format!("{}AQE", "AQEB".repeat(21)),
                 auth: format!("{}Ag", "AgIC".repeat(5)),
             })

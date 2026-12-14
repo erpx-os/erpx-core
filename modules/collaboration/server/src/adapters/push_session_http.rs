@@ -15,6 +15,7 @@ use crate::adapters::http_ingress::{
 use crate::application::push_session::{
     RegisterPushReceipt, RemovePushReceipt, SavePushPreferencesReceipt,
 };
+use crate::domain::web_push_codec::{JsString, RawJson};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, Path, Request, Response, Router, State,
     body::to_bytes,
@@ -22,7 +23,6 @@ use erpx_platform_runtime_server::public::http_support::{
     routing::{delete, post},
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use serde_json::Value;
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
 pub type PushSessionHttpFuture<'a, T> =
@@ -32,8 +32,9 @@ pub struct PushSessionRegisterRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
     pub headers: &'a HeaderMap,
-    /// Raw `subscription` value; domain validation owns its error codes.
-    pub subscription: &'a Value,
+    /// Raw `subscription` value with UTF-16 units intact; domain validation
+    /// owns its error codes.
+    pub subscription: &'a RawJson,
     /// Raw `frontCompanySlug` value from the subscribe body, when it is a
     /// string. Only the Front-host landing port consumes it (TS route
     /// `frontCompanySlug`); validation and errors are its contract.
@@ -44,8 +45,8 @@ pub struct PushSessionRemoveDeviceRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
     pub headers: &'a HeaderMap,
-    /// String `endpoint` from the DELETE body, if one was supplied.
-    pub endpoint: Option<&'a str>,
+    /// String `endpoint` from the DELETE body (raw units), if supplied.
+    pub endpoint: Option<&'a JsString>,
 }
 
 pub struct PushSessionCurrentRequest<'a> {
@@ -60,8 +61,9 @@ pub struct PushSessionPreferencesRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
     pub headers: &'a HeaderMap,
-    /// Raw `preferences` value; domain validation owns its error codes.
-    pub preferences: &'a Value,
+    /// Raw `preferences` value; the backend converts it lossily for the
+    /// scalar-only preference parser (see `RawJson::to_value_lossy`).
+    pub preferences: &'a RawJson,
 }
 
 fn unavailable() -> BusinessError {
@@ -194,19 +196,24 @@ pub async fn register(
         check_origin(&target, &headers)?;
         // Bounded parse with the shared ingress codes, but no object
         // requirement: the TS route dispatched on `input?.action`, so any
-        // non-object JSON falls through to INVALID_PUSH_ACTION below.
+        // non-object JSON falls through to INVALID_PUSH_ACTION below. The
+        // raw codec keeps UTF-16 units, so a lone-surrogate endpoint reaches
+        // validation, hashing and sealing exactly as the JS string did.
         let bytes = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| {
                 BusinessError::invalid("INPUT_TOO_LARGE", "Shorten the content before saving.")
             })?;
-        let raw: Value = serde_json::from_slice(&bytes).map_err(|_| {
+        let raw = RawJson::parse(&bytes).map_err(|_| {
             BusinessError::invalid("INVALID_JSON", "Provide a valid collaboration command.")
         })?;
-        match raw.get("action").and_then(Value::as_str) {
-            Some("subscribe") => {
-                let subscription = raw.get("subscription").cloned().unwrap_or(Value::Null);
-                let front_company_slug = raw.get("frontCompanySlug").and_then(Value::as_str);
+        let action = raw.get("action").and_then(RawJson::as_js_str);
+        match action {
+            Some(action) if action.eq_str("subscribe") => {
+                let subscription = raw.get("subscription").cloned().unwrap_or(RawJson::Null);
+                // The slug gate is ASCII-only, so its lossy view decides it
+                // identically (a lone unit becomes U+FFFD and fails).
+                let front_company_slug = raw.get("frontCompanySlug").and_then(RawJson::str_lossy);
                 let receipt = target
                     .backend
                     .register(PushSessionRegisterRequest {
@@ -214,13 +221,13 @@ pub async fn register(
                         holding_slug: &target.holding_slug,
                         headers: &headers,
                         subscription: &subscription,
-                        front_company_slug,
+                        front_company_slug: front_company_slug.as_deref(),
                     })
                     .await?;
                 Ok(bounded(receipt))
             }
-            Some("preferences") => {
-                let preferences = raw.get("preferences").cloned().unwrap_or(Value::Null);
+            Some(action) if action.eq_str("preferences") => {
+                let preferences = raw.get("preferences").cloned().unwrap_or(RawJson::Null);
                 let receipt = target
                     .backend
                     .preferences(PushSessionPreferencesRequest {
@@ -258,19 +265,19 @@ pub async fn remove_device(
         let body = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .unwrap_or_default();
-        let raw: Value = if body.is_empty() {
-            Value::Object(Default::default())
+        let raw = if body.is_empty() {
+            RawJson::Obj(Vec::new())
         } else {
-            serde_json::from_slice(&body).unwrap_or(Value::Null)
+            RawJson::parse(&body).unwrap_or(RawJson::Null)
         };
-        let endpoint = raw.get("endpoint").and_then(Value::as_str);
+        let endpoint = raw.get("endpoint").and_then(RawJson::as_js_str).cloned();
         target
             .backend
             .remove_device(PushSessionRemoveDeviceRequest {
                 host: &target.host,
                 holding_slug: &target.holding_slug,
                 headers: &headers,
-                endpoint,
+                endpoint: endpoint.as_ref(),
             })
             .await
     }
@@ -318,7 +325,7 @@ mod tests {
         HeaderValue, StatusCode,
         body::{Body, to_bytes},
     };
-    use serde_json::json;
+    use serde_json::{Value, json};
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -339,8 +346,9 @@ mod tests {
                 request
                     .subscription
                     .get("endpoint")
-                    .and_then(Value::as_str)
-                    .unwrap_or("null"),
+                    .and_then(RawJson::as_js_str)
+                    .map(JsString::lossy)
+                    .unwrap_or_else(|| "null".into()),
                 request.front_company_slug.unwrap_or("<none>")
             ));
             let failure = self.failure.clone();
@@ -352,7 +360,10 @@ mod tests {
         ) -> PushSessionHttpFuture<'a, RemovePushReceipt> {
             self.calls.lock().unwrap().push(format!(
                 "remove-device:{}",
-                request.endpoint.unwrap_or("<session>")
+                request
+                    .endpoint
+                    .map(JsString::lossy)
+                    .unwrap_or_else(|| "<session>".into())
             ));
             let failure = self.failure.clone();
             Box::pin(async move { failure.map_or(Ok(RemovePushReceipt { removed: true }), Err) })
@@ -379,7 +390,10 @@ mod tests {
                 request
                     .preferences
                     .get("work")
-                    .and_then(Value::as_bool)
+                    .and_then(|value| match value {
+                        RawJson::Bool(work) => Some(*work),
+                        _ => None,
+                    })
                     .map(|work| work.to_string())
                     .unwrap_or_else(|| "null".into())
             ));
@@ -624,6 +638,80 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(value["error"]["code"], "ORIGIN_FORBIDDEN");
+    }
+
+    #[tokio::test]
+    async fn subscribe_and_remove_preserve_lone_surrogate_endpoint_units() {
+        #[derive(Default)]
+        struct UnitsBackend {
+            endpoints: Mutex<Vec<Vec<u16>>>,
+        }
+        impl PushSessionHttpBackend for UnitsBackend {
+            fn register<'a>(
+                &'a self,
+                request: PushSessionRegisterRequest<'a>,
+            ) -> PushSessionHttpFuture<'a, RegisterPushReceipt> {
+                let endpoint = request
+                    .subscription
+                    .get("endpoint")
+                    .and_then(RawJson::as_js_str)
+                    .map(|value| value.units().to_vec())
+                    .unwrap_or_default();
+                self.endpoints.lock().unwrap().push(endpoint);
+                Box::pin(async { Ok(RegisterPushReceipt { enabled: true }) })
+            }
+            fn remove_device<'a>(
+                &'a self,
+                request: PushSessionRemoveDeviceRequest<'a>,
+            ) -> PushSessionHttpFuture<'a, RemovePushReceipt> {
+                self.endpoints.lock().unwrap().push(
+                    request
+                        .endpoint
+                        .map(|value| value.units().to_vec())
+                        .unwrap_or_default(),
+                );
+                Box::pin(async { Ok(RemovePushReceipt { removed: true }) })
+            }
+        }
+        let backend = Arc::new(UnitsBackend::default());
+        let wired: Arc<dyn PushSessionHttpBackend> = backend.clone();
+        let st = Arc::new(PushSessionHttpState {
+            targets: BTreeMap::from([(
+                ("acme.example.test".into(), "acme".into()),
+                PushSessionHttpTarget {
+                    host: "acme.example.test".into(),
+                    holding_slug: "acme".into(),
+                    origin: "https://acme.example.test".into(),
+                    backend: wired,
+                },
+            )]),
+        });
+        let subscribe = r#"{"action":"subscribe","subscription":{"endpoint":"https://fcm.googleapis.com/fcm/send/\ud800"}}"#;
+        let (status, _) = body(
+            register(
+                State(st.clone()),
+                Path("acme".into()),
+                request("POST", subscribe, Some("https://acme.example.test")),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let remove = r#"{"endpoint":"https://fcm.googleapis.com/fcm/send/\ud801"}"#;
+        let (status, _) = body(
+            remove_device(
+                State(st),
+                Path("acme".into()),
+                request("DELETE", remove, Some("https://acme.example.test")),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let seen = backend.endpoints.lock().unwrap();
+        assert_eq!(seen[0].last(), Some(&0xD800));
+        assert_eq!(seen[1].last(), Some(&0xD801));
+        assert_ne!(seen[0], seen[1]);
     }
 
     #[tokio::test]

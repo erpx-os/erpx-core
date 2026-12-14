@@ -18,6 +18,7 @@ pub(crate) mod messaging_file_discard;
 pub(crate) mod messaging_teams;
 
 pub mod web_push;
+pub mod web_push_codec;
 
 pub(crate) mod messaging_people;
 

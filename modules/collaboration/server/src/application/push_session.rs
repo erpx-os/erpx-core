@@ -7,12 +7,12 @@
 //! for `registerPush`, `removePushDevice`, `removePushSession` and the
 //! current-session cleanup.
 use crate::domain::push_session::{
-    PushSubscriptionInput, endpoint_hash, origin_forbidden, push_disabled, push_origin_forbidden,
-    require_session_id, unauthenticated, validate_push_subscription,
+    PushSubscriptionInput, endpoint_hash_js, origin_forbidden, push_disabled,
+    push_origin_forbidden, require_session_id, unauthenticated, validate_push_subscription,
 };
+use crate::domain::web_push_codec::{JsString, RawJson};
 use erpx_platform_shared_server::public::BusinessError;
 use serde::Serialize;
-use serde_json::Value;
 use std::future::Future;
 
 /// Composition-supplied current work actor. `session_id` is the selected
@@ -145,7 +145,7 @@ pub async fn register_push<U: PushSessionUnit, P: PushSessionPorts>(
     actor: &PushActor,
     origin: &str,
     inbox_path: &str,
-    raw: &Value,
+    raw: &RawJson,
     now: i64,
     new_id: &str,
 ) -> Result<RegisterPushReceipt, U::Error> {
@@ -157,7 +157,7 @@ pub async fn register_push<U: PushSessionUnit, P: PushSessionPorts>(
     }
     let input = validate_push_subscription(raw).map_err(U::Error::from)?;
     let session_id = require_session_id(actor.session_id.as_deref()).map_err(U::Error::from)?;
-    let hash = endpoint_hash(&input.endpoint);
+    let hash = endpoint_hash_js(&input.endpoint);
     // A browser's single endpoint cannot keep queued work for a previous owner.
     if let Some(previous) = unit.endpoint_owner(&actor.company_id, &hash).await? {
         if previous.user_id != actor.user_id || previous.session_id != session_id {
@@ -193,7 +193,7 @@ pub async fn remove_push_device<U: PushSessionUnit, P: PushSessionPorts>(
     unit: &mut U,
     ports: &P,
     actor: &PushActor,
-    endpoint: Option<&str>,
+    endpoint: Option<&JsString>,
     now: i64,
 ) -> Result<RemovePushReceipt, U::Error> {
     if !ports.configured().await {
@@ -206,7 +206,7 @@ pub async fn remove_push_device<U: PushSessionUnit, P: PushSessionPorts>(
                 &actor.company_id,
                 &actor.user_id,
                 session_id,
-                &endpoint_hash(endpoint),
+                &endpoint_hash_js(endpoint),
             )
             .await?;
         }
@@ -393,14 +393,14 @@ mod tests {
             session_id: Some("session-1".into()),
         }
     }
-    fn raw() -> Value {
-        json!({
+    fn raw() -> RawJson {
+        RawJson::from_value(&json!({
             "endpoint": "https://fcm.googleapis.com/fcm/send/test-token",
             "keys": {
                 "p256dh": format!("{}AQE", "AQEB".repeat(21)),
                 "auth": format!("{}Ag", "AgIC".repeat(5))
             }
-        })
+        }))
     }
     fn ports() -> Ports {
         Ports {
@@ -429,6 +429,53 @@ mod tests {
         assert!(calls[0].starts_with("owner:company-1:"), "{calls:?}");
         assert_eq!(calls[1], "enable:company-1:user-1:10");
         assert_eq!(calls[2], "store:sub-1:user-1:session-1:64:sealed:46");
+    }
+
+    #[tokio::test]
+    async fn register_preserves_lone_surrogate_endpoint_units() {
+        struct CapturingSeal {
+            units: std::sync::Mutex<Vec<u16>>,
+        }
+        impl crate::application::push_session::PushSessionPorts for CapturingSeal {
+            async fn configured(&self) -> bool {
+                true
+            }
+            async fn allowed_origin(&self, _origin: &str) -> bool {
+                true
+            }
+            async fn seal(&self, sub: &PushSubscriptionInput) -> Result<String, BusinessError> {
+                *self.units.lock().unwrap() = sub.endpoint.units().to_vec();
+                Ok("sealed".into())
+            }
+        }
+        let seal = CapturingSeal {
+            units: std::sync::Mutex::new(Vec::new()),
+        };
+        let raw = RawJson::parse_str(&format!(
+            r#"{{"endpoint":"https://fcm.googleapis.com/fcm/send/\ud801","keys":{{"p256dh":"{}","auth":"{}"}}}}"#,
+            format!("{}AQE", "AQEB".repeat(21)),
+            format!("{}Ag", "AgIC".repeat(5))
+        ))
+        .unwrap();
+        let mut fake = Fake::default();
+        register_push(
+            &mut fake,
+            &seal,
+            &actor(),
+            "https://work.example.test",
+            "/inbox",
+            &raw,
+            10,
+            "sub-1",
+        )
+        .await
+        .unwrap();
+        assert_eq!(seal.units.lock().unwrap().last(), Some(&0xD801));
+        // The owner lookup used the Node replacement hash of the endpoint.
+        let expected = crate::domain::push_session::endpoint_hash(
+            "https://fcm.googleapis.com/fcm/send/\u{FFFD}",
+        );
+        assert!(fake.calls()[0].starts_with(&format!("owner:company-1:{:.8}", &expected)));
     }
 
     #[tokio::test]
@@ -527,7 +574,7 @@ mod tests {
             &actor(),
             "https://evil.test",
             "/inbox",
-            &json!({}),
+            &RawJson::Obj(vec![]),
             10,
             "sub-1",
         )
@@ -544,7 +591,7 @@ mod tests {
             &actor(),
             "https://evil.test",
             "/inbox",
-            &json!({}),
+            &RawJson::Obj(vec![]),
             10,
             "sub-1",
         )
@@ -561,7 +608,7 @@ mod tests {
             },
             "https://work.example.test",
             "/inbox",
-            &json!({}),
+            &RawJson::Obj(vec![]),
             10,
             "sub-1",
         )
@@ -597,7 +644,9 @@ mod tests {
             &mut fake,
             &ports(),
             &actor(),
-            Some("https://fcm.googleapis.com/fcm/send/test-token"),
+            Some(&JsString::from_str(
+                "https://fcm.googleapis.com/fcm/send/test-token",
+            )),
             20,
         )
         .await

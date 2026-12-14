@@ -6,12 +6,18 @@
 //! session/Company resolution belongs to composition. Shape failures keep the
 //! retired Zod codes/messages; unsupported services keep
 //! `INVALID_PUSH_SUBSCRIPTION`.
+//!
+//! The endpoint stays a [`JsString`] of raw UTF-16 units end to end: Zod and
+//! `new URL` see the JS string, the endpoint hash sees its Node UTF-8
+//! replacement bytes, and the seal sees `JSON.stringify` units (see
+//! `domain::web_push_codec`). Collapsing to a Rust `String` at parse time
+//! would merge distinct lone surrogates and a literal U+FFFD.
+use crate::domain::web_push_codec::{JsString, RawJson};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use serde_json::Value;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PushSubscriptionInput {
-    pub endpoint: String,
+    pub endpoint: JsString,
     pub p256dh: String,
     pub auth: String,
 }
@@ -67,15 +73,10 @@ fn shape(message: &'static str) -> BusinessError {
     BusinessError::invalid("VALIDATION_FAILED", message)
 }
 
-fn type_error(value: Option<&Value>, expected: &str) -> BusinessError {
+fn type_error(value: Option<&RawJson>, expected: &str) -> BusinessError {
     let received = match value {
         None => "undefined",
-        Some(Value::Null) => "null",
-        Some(Value::Bool(_)) => "boolean",
-        Some(Value::Number(_)) => "number",
-        Some(Value::String(_)) => "string",
-        Some(Value::Array(_)) => "array",
-        Some(Value::Object(_)) => "object",
+        Some(present) => present.type_name(),
     };
     let message = match (expected, received) {
         ("object", "undefined") => "Invalid input: expected object, received undefined",
@@ -94,46 +95,53 @@ fn type_error(value: Option<&Value>, expected: &str) -> BusinessError {
     shape(message)
 }
 
-fn string<'a>(value: Option<&'a Value>) -> Result<&'a str, BusinessError> {
+fn string<'a>(value: Option<&'a RawJson>) -> Result<&'a JsString, BusinessError> {
     value
-        .and_then(Value::as_str)
+        .and_then(RawJson::as_js_str)
         .ok_or_else(|| type_error(value, "string"))
 }
 
-fn b64url(value: &str) -> bool {
+fn b64url(value: &JsString) -> bool {
     !value.is_empty()
         && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            .units()
+            .iter()
+            .all(|u| matches!(u, 0x30..=0x39 | 0x41..=0x5A | 0x61..=0x7A | 0x5F | 0x2D))
 }
 
 /// Validate a registration payload. Zod stage order is retained: endpoint URL
 /// before endpoint length, then keys shape, alphabet, then key length.
 /// Unknown fields are stripped, matching the non-strict TS schema.
-pub fn validate_push_subscription(raw: &Value) -> Result<PushSubscriptionInput, BusinessError> {
-    let object = raw
-        .as_object()
-        .ok_or_else(|| type_error(Some(raw), "object"))?;
-    let endpoint = string(object.get("endpoint"))?;
-    let url = url::Url::parse(endpoint).map_err(|_| shape("Invalid URL"))?;
-    if endpoint.encode_utf16().count() > 2048 {
+///
+/// URL parsing sees the Node UTF-8 view of the endpoint (lone units become
+/// U+FFFD, exactly as `new URL` byte conversion does); lengths count UTF-16
+/// units; the key alphabet rejects any non-ASCII unit including a lone
+/// surrogate. Username/password use TS truthiness (empty accepts).
+pub fn validate_push_subscription(raw: &RawJson) -> Result<PushSubscriptionInput, BusinessError> {
+    if raw.as_obj().is_none() {
+        return Err(type_error(Some(raw), "object"));
+    }
+    let endpoint = string(raw.get("endpoint"))?;
+    let url = url::Url::parse(&endpoint.lossy()).map_err(|_| shape("Invalid URL"))?;
+    if endpoint.len() > 2048 {
         return Err(shape("Too big: expected string to have <=2048 characters"));
     }
-    let keys_value = object.get("keys");
-    let keys = keys_value
-        .and_then(Value::as_object)
-        .ok_or_else(|| type_error(keys_value, "object"))?;
-    let validate_key = |value: Option<&Value>, max: usize, message: &'static str| {
+    let keys_value = raw.get("keys");
+    if keys_value.and_then(RawJson::as_obj).is_none() {
+        return Err(type_error(keys_value, "object"));
+    }
+    let keys = keys_value.expect("checked object");
+    let validate_key = |value: Option<&RawJson>, max: usize, message: &'static str| {
         let value = string(value)?;
         if !b64url(value) {
             return Err(shape(
                 "Invalid string: must match pattern /^[A-Za-z0-9_-]+$/",
             ));
         }
-        if value.encode_utf16().count() > max {
+        if value.len() > max {
             return Err(shape(message));
         }
-        Ok(value.to_owned())
+        Ok(value.ascii().expect("b64url alphabet is ASCII"))
     };
     let p256dh = validate_key(
         keys.get("p256dh"),
@@ -155,7 +163,7 @@ pub fn validate_push_subscription(raw: &Value) -> Result<PushSubscriptionInput, 
     ) || host.ends_with(".notify.windows.com");
     if url.scheme() != "https"
         || !url.username().is_empty()
-        || url.password().is_some()
+        || url.password().is_some_and(|password| !password.is_empty())
         || url.port().is_some()
         || !known
         || p256dh.len() * 6 / 8 != 65
@@ -164,7 +172,7 @@ pub fn validate_push_subscription(raw: &Value) -> Result<PushSubscriptionInput, 
         return Err(invalid_subscription());
     }
     Ok(PushSubscriptionInput {
-        endpoint: endpoint.to_owned(),
+        endpoint: endpoint.clone(),
         p256dh,
         auth,
     })
@@ -200,6 +208,14 @@ pub fn endpoint_hash(endpoint: &str) -> String {
     crate::domain::collaboration_work::sha256_hex(endpoint)
 }
 
+/// `hashEndpoint` on raw units: Node `createHash("sha256").update(endpoint)`
+/// UTF-8-encodes the JS string, lone units becoming U+FFFD. Distinct lone
+/// units therefore share one hash (and with a literal U+FFFD endpoint) while
+/// remaining distinct sealed values.
+pub fn endpoint_hash_js(endpoint: &JsString) -> String {
+    endpoint_hash(&endpoint.lossy())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,7 +223,7 @@ mod tests {
 
     // Buffer.alloc(65,1) / Buffer.alloc(16,2) base64url, as in the TS fixture:
     // 87 chars for 65 bytes and 22 chars for 16 bytes, unpadded.
-    fn valid() -> Value {
+    fn valid_value() -> serde_json::Value {
         json!({
             "endpoint": "https://fcm.googleapis.com/fcm/send/test-token",
             "keys": {
@@ -217,12 +233,30 @@ mod tests {
         })
     }
 
+    fn valid() -> RawJson {
+        RawJson::from_value(&valid_value())
+    }
+
+    fn with_endpoint(endpoint: &str) -> RawJson {
+        let mut value = valid_value();
+        value["endpoint"] = json!(endpoint);
+        RawJson::from_value(&value)
+    }
+
+    fn p256dh() -> String {
+        format!("{}AQE", "AQEB".repeat(21))
+    }
+
+    fn auth() -> String {
+        format!("{}Ag", "AgIC".repeat(5))
+    }
+
     #[test]
     fn accepts_known_https_service_and_strips_unknown_fields() {
-        let mut raw = valid();
-        raw["extra"] = json!(true);
-        raw["keys"]["extra"] = json!(1);
-        let input = validate_push_subscription(&raw).unwrap();
+        let mut value = valid_value();
+        value["extra"] = json!(true);
+        value["keys"]["extra"] = json!(1);
+        let input = validate_push_subscription(&RawJson::from_value(&value)).unwrap();
         assert_eq!(input.endpoint.len(), 46);
         assert_eq!(input.p256dh.len(), 87);
         assert_eq!(input.auth.len(), 22);
@@ -230,12 +264,18 @@ mod tests {
 
     #[test]
     fn accepts_windows_notify_subdomain() {
-        let mut raw = valid();
-        raw["endpoint"] = json!("https://wns2-pn1p.notify.windows.com/w/?token=x");
-        assert!(validate_push_subscription(&raw).is_ok());
-        raw["endpoint"] = json!("https://evil.notify.windows.com.evil.test/x");
+        assert!(
+            validate_push_subscription(&with_endpoint(
+                "https://wns2-pn1p.notify.windows.com/w/?token=x"
+            ))
+            .is_ok()
+        );
         assert_eq!(
-            validate_push_subscription(&raw).unwrap_err().code,
+            validate_push_subscription(&with_endpoint(
+                "https://evil.notify.windows.com.evil.test/x"
+            ))
+            .unwrap_err()
+            .code,
             "INVALID_PUSH_SUBSCRIPTION"
         );
     }
@@ -249,27 +289,34 @@ mod tests {
             "https://fcm.googleapis.com:8443/x",
             "https://fcm.googleapis.com.attacker.test/x",
         ] {
-            let mut raw = valid();
-            raw["endpoint"] = json!(endpoint);
             assert_eq!(
-                validate_push_subscription(&raw).unwrap_err().code,
+                validate_push_subscription(&with_endpoint(endpoint))
+                    .unwrap_err()
+                    .code,
                 "INVALID_PUSH_SUBSCRIPTION",
                 "{endpoint}"
             );
         }
+        // TS truthiness: empty userinfo parses as "" and is accepted.
+        assert!(
+            validate_push_subscription(&with_endpoint("https://@fcm.googleapis.com/fcm/send/x"))
+                .is_ok()
+        );
     }
 
     #[test]
     fn rejects_wrong_key_lengths_and_alphabet() {
-        let mut raw = valid();
-        raw["keys"]["auth"] = json!("AgIC");
+        let mut value = valid_value();
+        value["keys"]["auth"] = json!("AgIC");
         assert_eq!(
-            validate_push_subscription(&raw).unwrap_err().code,
+            validate_push_subscription(&RawJson::from_value(&value))
+                .unwrap_err()
+                .code,
             "INVALID_PUSH_SUBSCRIPTION"
         );
-        raw = valid();
-        raw["keys"]["p256dh"] = json!("AQEBAQEBAQ==");
-        let error = validate_push_subscription(&raw).unwrap_err();
+        let mut value = valid_value();
+        value["keys"]["p256dh"] = json!("AQEBAQEBAQ==");
+        let error = validate_push_subscription(&RawJson::from_value(&value)).unwrap_err();
         assert_eq!(error.code, "VALIDATION_FAILED");
         assert!(error.message.contains("must match pattern"));
     }
@@ -277,32 +324,118 @@ mod tests {
     #[test]
     fn shape_errors_keep_zod_order_and_codes() {
         assert_eq!(
-            validate_push_subscription(&json!(null)).unwrap_err().code,
+            validate_push_subscription(&RawJson::Null).unwrap_err().code,
             "VALIDATION_FAILED"
         );
         assert_eq!(
-            validate_push_subscription(&json!({})).unwrap_err().message,
+            validate_push_subscription(&RawJson::from_value(&json!({})))
+                .unwrap_err()
+                .message,
             "Invalid input: expected string, received undefined"
         );
-        let mut raw = valid();
-        raw["endpoint"] = json!("not a url");
         assert_eq!(
-            validate_push_subscription(&raw).unwrap_err().message,
+            validate_push_subscription(&with_endpoint("not a url"))
+                .unwrap_err()
+                .message,
             "Invalid URL"
         );
-        raw = valid();
-        raw["keys"]["p256dh"] = Value::String("A".repeat(161));
+        let mut value = valid_value();
+        value["keys"]["p256dh"] = json!("A".repeat(161));
         assert!(
-            validate_push_subscription(&raw)
+            validate_push_subscription(&RawJson::from_value(&value))
                 .unwrap_err()
                 .message
                 .contains("<=160")
         );
-        raw = valid();
-        raw["keys"].as_object_mut().unwrap().remove("auth");
+        let mut value = valid_value();
+        value["keys"].as_object_mut().unwrap().remove("auth");
         assert_eq!(
-            validate_push_subscription(&raw).unwrap_err().message,
+            validate_push_subscription(&RawJson::from_value(&value))
+                .unwrap_err()
+                .message,
             "Invalid input: expected string, received undefined"
+        );
+    }
+
+    fn raw_text(endpoint_json: &str, p256dh_json: &str) -> RawJson {
+        RawJson::parse_str(&format!(
+            r#"{{"endpoint":{endpoint_json},"keys":{{"p256dh":{p256dh_json},"auth":"{}"}}}}"#,
+            auth()
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn lone_surrogate_endpoint_preserves_units_and_hashes_lossily() {
+        // Node accepts a lone surrogate in the path: `new URL` serializes it
+        // as %EF%BF%BD and the SHA-256 hash input is the FFFD UTF-8 bytes.
+        let raw = raw_text(
+            r#""https://fcm.googleapis.com/fcm/send/\ud800""#,
+            &format!(r#""{}""#, p256dh()),
+        );
+        let input = validate_push_subscription(&raw).unwrap();
+        assert_eq!(input.endpoint.units().last(), Some(&0xD800));
+        assert!(input.endpoint.lossy().ends_with('\u{FFFD}'));
+        let other = raw_text(
+            r#""https://fcm.googleapis.com/fcm/send/\ud801""#,
+            &format!(r#""{}""#, p256dh()),
+        );
+        let other = validate_push_subscription(&other).unwrap();
+        assert_ne!(input.endpoint, other.endpoint);
+        // Distinct lone units share the replacement hash, as in Node.
+        assert_eq!(
+            endpoint_hash_js(&input.endpoint),
+            endpoint_hash_js(&other.endpoint)
+        );
+        assert_eq!(
+            endpoint_hash_js(&input.endpoint),
+            endpoint_hash("https://fcm.googleapis.com/fcm/send/\u{FFFD}")
+        );
+        assert_eq!(
+            endpoint_hash_js(&valid().get("endpoint").unwrap().as_js_str().unwrap()),
+            endpoint_hash("https://fcm.googleapis.com/fcm/send/test-token")
+        );
+    }
+
+    #[test]
+    fn endpoint_length_counts_utf16_units_including_lone() {
+        // 27 + 2020 + 1 lone unit = 2048 units: accepted; one more: Zod max.
+        let fill = "x".repeat(2020);
+        let ok = raw_text(
+            &format!(r#""https://fcm.googleapis.com/{fill}\ud800""#),
+            &format!(r#""{}""#, p256dh()),
+        );
+        assert!(validate_push_subscription(&ok).is_ok());
+        let fill = "x".repeat(2021);
+        let bad = raw_text(
+            &format!(r#""https://fcm.googleapis.com/{fill}\ud800""#),
+            &format!(r#""{}""#, p256dh()),
+        );
+        assert!(
+            validate_push_subscription(&bad)
+                .unwrap_err()
+                .message
+                .contains("<=2048")
+        );
+    }
+
+    #[test]
+    fn lone_surrogate_in_key_or_host_is_rejected() {
+        let bad_key = raw_text(
+            r#""https://fcm.googleapis.com/fcm/send/x""#,
+            r#""AQEB\ud800""#,
+        );
+        let error = validate_push_subscription(&bad_key).unwrap_err();
+        assert_eq!(error.code, "VALIDATION_FAILED");
+        assert!(error.message.contains("must match pattern"));
+        // Node `new URL` throws for a lone surrogate in the host.
+        let bad_host = raw_text(
+            r#""https://\ud800.example/send/x""#,
+            &format!(r#""{}""#, p256dh()),
+        );
+        assert_eq!(
+            validate_push_subscription(&bad_host).unwrap_err().message,
+            "Invalid URL"
         );
     }
 

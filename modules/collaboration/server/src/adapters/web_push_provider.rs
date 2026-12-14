@@ -1,6 +1,8 @@
 //! RFC 8291 aes128gcm, RFC 8292 VAPID and the existing Node AES-256-GCM
 //! subscription envelope. Reuses Ring already needed by native Account/TLS.
 //! Secrets, endpoints and prepared authorization deliberately have no Debug.
+use crate::domain::push_session::{PushSubscriptionInput, validate_push_subscription};
+use crate::domain::web_push_codec::{JsString, RawJson, stringify_js_string};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use ring::{
@@ -52,110 +54,26 @@ pub struct PushSubscription {
 }
 /// Registration follows the legacy Zod/WHATWG URL contract. It deliberately
 /// does not apply the provider's stronger curve/fragment checks: the saved
-/// subscription is revalidated when a delivery is prepared.
+/// subscription is revalidated when a delivery is prepared. Validation is
+/// the shared domain rule over raw units; this wrapper keeps the scalar
+/// `serde_json` entry point for existing callers.
 pub fn parse_push_registration(raw: &serde_json::Value) -> Result<PushSubscription, Error> {
-    fn type_error(value: Option<&serde_json::Value>, expected: &str) -> Error {
-        let received = match value {
-            None => "undefined",
-            Some(serde_json::Value::Null) => "null",
-            Some(serde_json::Value::Bool(_)) => "boolean",
-            Some(serde_json::Value::Number(_)) => "number",
-            Some(serde_json::Value::String(_)) => "string",
-            Some(serde_json::Value::Array(_)) => "array",
-            Some(serde_json::Value::Object(_)) => "object",
-        };
-        let message = match (expected, received) {
-            ("object", "undefined") => "Invalid input: expected object, received undefined",
-            ("object", "null") => "Invalid input: expected object, received null",
-            ("object", "boolean") => "Invalid input: expected object, received boolean",
-            ("object", "number") => "Invalid input: expected object, received number",
-            ("object", "string") => "Invalid input: expected object, received string",
-            ("object", "array") => "Invalid input: expected object, received array",
-            ("string", "undefined") => "Invalid input: expected string, received undefined",
-            ("string", "null") => "Invalid input: expected string, received null",
-            ("string", "boolean") => "Invalid input: expected string, received boolean",
-            ("string", "number") => "Invalid input: expected string, received number",
-            ("string", "array") => "Invalid input: expected string, received array",
-            ("string", "object") => "Invalid input: expected string, received object",
-            _ => "Invalid input.",
-        };
-        BusinessError::invalid("VALIDATION_FAILED", message)
-    }
-    fn string(value: Option<&serde_json::Value>) -> Result<&str, Error> {
-        value
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| type_error(value, "string"))
-    }
-    let shape = |message| BusinessError::invalid("VALIDATION_FAILED", message);
-    let object = raw
-        .as_object()
-        .ok_or_else(|| type_error(Some(raw), "object"))?;
-    let endpoint = string(object.get("endpoint"))?;
-    // Zod reports the first issue in schema order, including URL before length.
-    let url = url::Url::parse(endpoint).map_err(|_| shape("Invalid URL"))?;
-    if endpoint.encode_utf16().count() > 2048 {
-        return Err(shape("Too big: expected string to have <=2048 characters"));
-    }
-    let keys_value = object.get("keys");
-    let keys = keys_value
-        .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| type_error(keys_value, "object"))?;
-    let b64 = |v: &str| {
-        !v.is_empty()
-            && v.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    };
-    let validate_key = |value: Option<&serde_json::Value>, max, message| -> Result<(), Error> {
-        let value = string(value)?;
-        if !b64(value) {
-            return Err(shape(
-                "Invalid string: must match pattern /^[A-Za-z0-9_-]+$/",
-            ));
-        }
-        if value.encode_utf16().count() > max {
-            return Err(shape(message));
-        }
-        Ok(())
-    };
-    validate_key(
-        keys.get("p256dh"),
-        160,
-        "Too big: expected string to have <=160 characters",
-    )?;
-    validate_key(
-        keys.get("auth"),
-        80,
-        "Too big: expected string to have <=80 characters",
-    )?;
-    let p256dh = string(keys.get("p256dh"))?;
-    let auth = string(keys.get("auth"))?;
-    let host = url.host_str().unwrap_or_default();
-    let known = matches!(
-        host,
-        "fcm.googleapis.com"
-            | "updates.push.services.mozilla.com"
-            | "web.push.apple.com"
-            | "wns2-pn1p.notify.windows.com"
-    ) || host.ends_with(".notify.windows.com");
-    // For unpadded URL-safe base64 Node's Buffer accepts nonzero trailing
-    // bits. Length alone is enough after the alphabet check above.
-    if url.scheme() != "https"
-        || !known
-        || !url.username().is_empty()
-        || url.password().is_some_and(|p| !p.is_empty())
-        || url.port().is_some()
-        || p256dh.len() * 6 / 8 != 65
-        || auth.len() * 6 / 8 != 16
-    {
-        return Err(invalid());
-    }
+    let raw = RawJson::from_value(raw);
+    let input = validate_push_subscription(&raw)?;
     Ok(PushSubscription {
-        endpoint: endpoint.into(),
+        endpoint: input.endpoint.lossy(),
         keys: PushSubscriptionKeys {
-            p256dh: p256dh.into(),
-            auth: auth.into(),
+            p256dh: input.p256dh,
+            auth: input.auth,
         },
     })
+}
+
+/// Codec form: validate a raw-unit registration payload, endpoint intact.
+pub fn parse_push_registration_js(
+    raw: &RawJson,
+) -> Result<crate::domain::push_session::PushSubscriptionInput, Error> {
+    validate_push_subscription(raw)
 }
 impl PushSubscription {
     pub fn validate(&self) -> Result<url::Url, Error> {
@@ -166,7 +84,7 @@ impl PushSubscription {
             "fcm.googleapis.com" | "updates.push.services.mozilla.com" | "web.push.apple.com"
         ) || host.ends_with(".notify.windows.com");
         let authority = self.endpoint.split('/').nth(2).unwrap_or("");
-        if self.endpoint.len() > 2048
+        if self.endpoint.encode_utf16().count() > 2048
             || u.scheme() != "https"
             || !known
             || !u.username().is_empty()
@@ -197,13 +115,20 @@ pub fn push_data_key(value: &str) -> Result<[u8; 32], Error> {
     decode(value, 80)?.try_into().map_err(|_| unavailable())
 }
 
-/// Seal a validated subscription exactly as the retired TS `seal`: random
-/// 12-byte IV, AES-256-GCM, `iv || tag || ciphertext` as unpadded base64url.
-/// `prepare` opens this envelope; a fresh IV is generated per registration.
-pub fn seal_subscription(
-    data_key: &[u8; 32],
-    subscription: &PushSubscription,
-) -> Result<String, Error> {
+/// `JSON.stringify` plaintext of a subscription in Zod output key order
+/// (`endpoint`, then `keys.p256dh`, `keys.auth`), lone units escaped.
+fn subscription_plaintext(endpoint: &JsString, p256dh: &str, auth: &str) -> String {
+    let p256dh = JsString::from_str(p256dh);
+    let auth = JsString::from_str(auth);
+    format!(
+        "{{\"endpoint\":{},\"keys\":{{\"p256dh\":{},\"auth\":{}}}}}",
+        stringify_js_string(endpoint.units()),
+        stringify_js_string(p256dh.units()),
+        stringify_js_string(auth.units())
+    )
+}
+
+fn seal_plaintext(data_key: &[u8; 32], clear: &[u8]) -> Result<String, Error> {
     let key = aead::LessSafeKey::new(
         aead::UnboundKey::new(&aead::AES_256_GCM, data_key).map_err(|_| unavailable())?,
     );
@@ -211,8 +136,7 @@ pub fn seal_subscription(
     SystemRandom::new()
         .fill(&mut iv)
         .map_err(|_| unavailable())?;
-    let clear = serde_json::to_vec(subscription).map_err(|_| unavailable())?;
-    let mut body = clear;
+    let mut body = clear.to_vec();
     key.seal_in_place_append_tag(
         aead::Nonce::assume_unique_for_key(iv),
         aead::Aad::empty(),
@@ -226,6 +150,67 @@ pub fn seal_subscription(
     sealed.extend_from_slice(&body[split..]);
     sealed.extend_from_slice(&body[..split]);
     Ok(B64.encode(sealed))
+}
+
+/// Seal a validated subscription exactly as the retired TS `seal`: random
+/// 12-byte IV, AES-256-GCM, `iv || tag || ciphertext` as unpadded base64url.
+/// `prepare` opens this envelope; a fresh IV is generated per registration.
+pub fn seal_subscription(
+    data_key: &[u8; 32],
+    subscription: &PushSubscription,
+) -> Result<String, Error> {
+    let endpoint = JsString::from_str(&subscription.endpoint);
+    let clear = subscription_plaintext(
+        &endpoint,
+        &subscription.keys.p256dh,
+        &subscription.keys.auth,
+    );
+    seal_plaintext(data_key, clear.as_bytes())
+}
+
+/// Codec form: seal a validated registration whose endpoint may carry lone
+/// UTF-16 units. The plaintext is the exact Node `JSON.stringify` bytes, so
+/// distinct lone units seal distinctly (their hashes still collide).
+pub fn seal_subscription_js(
+    data_key: &[u8; 32],
+    subscription: &PushSubscriptionInput,
+) -> Result<String, Error> {
+    let clear = subscription_plaintext(
+        &subscription.endpoint,
+        &subscription.p256dh,
+        &subscription.auth,
+    );
+    seal_plaintext(data_key, clear.as_bytes())
+}
+
+/// Open a sealed subscription plaintext with the raw codec. Unknown or
+/// duplicate fields are rejected, preserving the retired deny-unknown
+/// contract; the endpoint returns in its Node lossy view for URL delivery.
+fn open_subscription(clear: &[u8]) -> Option<PushSubscription> {
+    fn unique(pairs: &[(JsString, RawJson)], allowed: &[&str]) -> bool {
+        pairs.iter().enumerate().all(|(index, (key, _))| {
+            allowed.iter().any(|name| key.eq_str(name))
+                && !pairs[..index].iter().any(|(seen, _)| seen == key)
+        })
+    }
+    let raw = RawJson::parse(clear).ok()?;
+    let pairs = raw.as_obj()?;
+    if !unique(pairs, &["endpoint", "keys"]) {
+        return None;
+    }
+    let endpoint = raw.get("endpoint")?.as_js_str()?.lossy();
+    let keys = raw.get("keys")?;
+    if !unique(keys.as_obj()?, &["p256dh", "auth"]) {
+        return None;
+    }
+    let field = |name: &str| keys.get(name)?.as_js_str()?.ascii();
+    Some(PushSubscription {
+        endpoint,
+        keys: PushSubscriptionKeys {
+            p256dh: field("p256dh")?,
+            auth: field("auth")?,
+        },
+    })
 }
 
 fn hmac(key: &[u8], value: &[u8]) -> Vec<u8> {
@@ -379,8 +364,7 @@ impl NativePushProvider {
                 &mut cipher,
             )
             .map_err(|_| invalid())?;
-        let subscription: PushSubscription =
-            serde_json::from_slice(clear).map_err(|_| invalid())?;
+        let subscription = open_subscription(clear).ok_or_else(invalid)?;
         let endpoint = subscription.validate()?;
         let ephemeral =
             agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &SystemRandom::new())
@@ -481,5 +465,135 @@ mod seal_tests {
     fn data_key_rejects_wrong_lengths() {
         assert!(push_data_key(&B64.encode([9u8; 31])).is_err());
         assert!(push_data_key("not!!b64").is_err());
+    }
+
+    const PUBLIC: &str =
+        "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8";
+    const PRIVATE: &str = "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw";
+    const RECEIVER: &str =
+        "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
+
+    fn open_plain(sealed: &str, data_key: &[u8; 32]) -> Vec<u8> {
+        let bytes = B64.decode(sealed).unwrap();
+        let key =
+            aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, data_key).unwrap());
+        let mut cipher = bytes[28..].to_vec();
+        cipher.extend_from_slice(&bytes[12..28]);
+        key.open_in_place(
+            aead::Nonce::assume_unique_for_key(bytes[..12].try_into().unwrap()),
+            aead::Aad::empty(),
+            &mut cipher,
+        )
+        .unwrap()
+        .to_vec()
+    }
+
+    fn js_input(endpoint: JsString, p256dh: String) -> PushSubscriptionInput {
+        PushSubscriptionInput {
+            endpoint,
+            p256dh,
+            auth: B64.encode([2u8; 16]),
+        }
+    }
+
+    fn endpoint_with(units: Vec<u16>) -> JsString {
+        let mut all: Vec<u16> = "https://fcm.googleapis.com/fcm/send/"
+            .encode_utf16()
+            .collect();
+        all.extend(units);
+        JsString::from_units(all)
+    }
+
+    #[test]
+    fn seal_js_plaintext_escapes_lone_surrogates_like_node() {
+        let data_key = push_data_key(&B64.encode([9u8; 32])).unwrap();
+        let p256dh = B64.encode([1u8; 65]);
+        let auth = B64.encode([2u8; 16]);
+        let input = js_input(endpoint_with(vec![0xD800]), p256dh.clone());
+        let sealed = seal_subscription_js(&data_key, &input).unwrap();
+        let clear = open_plain(&sealed, &data_key);
+        let expected = format!(
+            r#"{{"endpoint":"https://fcm.googleapis.com/fcm/send/\ud800","keys":{{"p256dh":"{p256dh}","auth":"{auth}"}}}}"#
+        );
+        assert_eq!(clear, expected.as_bytes());
+        // Distinct lone units and literal U+FFFD seal distinctly...
+        let other = js_input(endpoint_with(vec![0xD801]), p256dh.clone());
+        let other_clear = open_plain(&seal_subscription_js(&data_key, &other).unwrap(), &data_key);
+        assert_ne!(clear, other_clear);
+        let literal = js_input(endpoint_with(vec![0xFFFD]), p256dh.clone());
+        let literal_clear = open_plain(
+            &seal_subscription_js(&data_key, &literal).unwrap(),
+            &data_key,
+        );
+        assert_ne!(clear, literal_clear);
+        assert!(String::from_utf8_lossy(&literal_clear).contains('\u{FFFD}'));
+        // ...while their Node hashes collide.
+        let hash = |value: &JsString| crate::domain::push_session::endpoint_hash_js(value);
+        assert_eq!(hash(&input.endpoint), hash(&other.endpoint));
+        assert_eq!(hash(&input.endpoint), hash(&literal.endpoint));
+        // A valid pair seals as the raw astral scalar, not escapes.
+        let pair = js_input(endpoint_with(vec![0xD83D, 0xDE00]), p256dh);
+        let pair_clear = open_plain(&seal_subscription_js(&data_key, &pair).unwrap(), &data_key);
+        assert!(String::from_utf8_lossy(&pair_clear).contains("\u{1F600}"));
+    }
+
+    #[test]
+    fn scalar_seal_keeps_the_serde_plaintext_bytes() {
+        // The pre-codec envelope plaintext must stay byte-identical so rows
+        // sealed by either path open interchangeably.
+        let data_key = push_data_key(&B64.encode([9u8; 32])).unwrap();
+        let subscription = PushSubscription {
+            endpoint: "https://fcm.googleapis.com/fcm/send/caf\u{e9}".into(),
+            keys: PushSubscriptionKeys {
+                p256dh: B64.encode([1u8; 65]),
+                auth: B64.encode([2u8; 16]),
+            },
+        };
+        let sealed = seal_subscription(&data_key, &subscription).unwrap();
+        assert_eq!(
+            open_plain(&sealed, &data_key),
+            serde_json::to_vec(&subscription).unwrap()
+        );
+    }
+
+    #[test]
+    fn prepare_opens_lone_surrogate_sealed_endpoint() {
+        let data_key_b64 = B64.encode([9u8; 32]);
+        let data_key = push_data_key(&data_key_b64).unwrap();
+        let provider = NativePushProvider::new(
+            PUBLIC,
+            PRIVATE,
+            "mailto:synthetic@example.test",
+            &data_key_b64,
+        )
+        .unwrap();
+        let input = js_input(endpoint_with(vec![0xD800]), RECEIVER.into());
+        let sealed = seal_subscription_js(&data_key, &input).unwrap();
+        let request = provider
+            .prepare(&sealed, b"payload", 1_700_000_000_000)
+            .unwrap();
+        let (url, _, _) = request.parts();
+        assert_eq!(url.host_str(), Some("fcm.googleapis.com"));
+        // Node `new URL` serializes the replacement bytes percent-encoded.
+        assert!(
+            url.path().to_uppercase().ends_with("%EF%BF%BD"),
+            "{}",
+            url.path()
+        );
+    }
+
+    #[test]
+    fn registration_accepts_empty_userinfo_but_delivery_rejects_it() {
+        // TS truthiness accepts `https://@host/...` at registration; the
+        // provider delivery check keeps rejecting any password presence.
+        let raw = serde_json::json!({
+            "endpoint": "https://:@fcm.googleapis.com/send",
+            "keys": {
+                "p256dh": format!("{}B", "A".repeat(86)),
+                "auth": format!("{}B", "A".repeat(21))
+            }
+        });
+        let saved = parse_push_registration(&raw).unwrap();
+        assert!(saved.validate().is_err());
     }
 }
