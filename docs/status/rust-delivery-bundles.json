@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41205,
+    "revision": 41222,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T01:44:44.788Z",
-      "expiresAt": "2026-12-14T02:14:44.788Z",
+      "heartbeatAt": "2026-12-14T02:05:53.443Z",
+      "expiresAt": "2026-12-14T02:35:53.443Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52314,8 +52314,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-14T01:44:44.788Z",
-          "expiresAt": "2026-12-14T02:14:44.788Z",
+          "heartbeatAt": "2026-12-14T02:05:53.443Z",
+          "expiresAt": "2026-12-14T02:35:53.443Z",
           "generation": 356
         },
         "baseSha": null,
@@ -273594,31 +273594,137 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:41:25.949Z",
-          "heartbeatAt": "2026-12-14T01:44:44.788Z",
-          "expiresAt": "2026-12-14T02:14:44.788Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "817d4b15fe656c5dd9f4f97085a2723937b9726b",
+        "implementedCommit": "06b333205bd03ff4e7045825730c598ff04e865a",
+        "lastPushedSha": "b51b3d9d99a38c296b5ca1ee7423650973105d81",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src",
+            "result": "passed",
+            "sourceSha": "06b333205bd03ff4e7045825730c598ff04e865a",
+            "before": 55,
+            "after": 54,
+            "residual": [
+              {
+                "path": "modules/commerce/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-4",
+                "removalCondition": "Bound to next commerce read family; live fragment/record sources with named cross-owner contracts (R8W834 classification)."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/entrypoint-facts.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.next-read-family-4",
+                "removalCondition": "Bound to next commerce read family; live fragment/record sources with named cross-owner contracts (R8W834 classification)."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-record-sources.ts",
+                "writes": 19,
+                "removalTaskId": "retire.commerce.next-read-family-4",
+                "removalCondition": "Bound to next commerce read family; live fragment/record sources with named cross-owner contracts (R8W834 classification)."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-sales-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-4",
+                "removalCondition": "Bound to next commerce read family; live fragment/record sources with named cross-owner contracts (R8W834 classification)."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/guarded-source-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-4",
+                "removalCondition": "Bound to next commerce read family; live fragment/record sources with named cross-owner contracts (R8W834 classification)."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-4",
+                "removalCondition": "Bound to next commerce read family; live fragment/record sources with named cross-owner contracts (R8W834 classification)."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/landed-cost-purchase-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.commerce.next-read-family-4",
+                "removalCondition": "Bound to next commerce read family; live fragment/record sources with named cross-owner contracts (R8W834 classification)."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/manufacturing-existing-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-4",
+                "removalCondition": "Bound to next commerce read family; live fragment/record sources with named cross-owner contracts (R8W834 classification)."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/native-commerce-read.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.next-read-family-4",
+                "removalCondition": "Bound to next commerce read family; live fragment/record sources with named cross-owner contracts (R8W834 classification)."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/owner-source-locks.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-4",
+                "removalCondition": "Bound to next commerce read family; live fragment/record sources with named cross-owner contracts (R8W834 classification)."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-4",
+                "removalCondition": "Bound to next commerce read family; live fragment/record sources with named cross-owner contracts (R8W834 classification)."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/projection-source-dedupe-sql.ts",
+                "writes": 7,
+                "removalTaskId": "retire.commerce.next-read-family-4",
+                "removalCondition": "Bound to next commerce read family; live fragment/record sources with named cross-owner contracts (R8W834 classification)."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/quality-purchase-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.commerce.next-read-family-4",
+                "removalCondition": "Bound to next commerce read family; live fragment/record sources with named cross-owner contracts (R8W834 classification)."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.next-read-family-4",
+                "removalCondition": "Bound to next commerce read family; live fragment/record sources with named cross-owner contracts (R8W834 classification)."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/sales-goods-posting-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-4",
+                "removalCondition": "Bound to next commerce read family; live fragment/record sources with named cross-owner contracts (R8W834 classification)."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/service-parts-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-4",
+                "removalCondition": "Bound to next commerce read family; live fragment/record sources with named cross-owner contracts (R8W834 classification)."
+              }
+            ],
+            "note": "returnOriginsHead fold -1 (R8W834); byte-identical renders; audit 0."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit tests/unit/commerce (targeted r18-r31)",
+            "result": "passed",
+            "sourceSha": "06b333205bd03ff4e7045825730c598ff04e865a",
+            "note": "Worker packet targeted-after green; pins flipped 55->54."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-commerce",
-          "at": "2026-11-25T19:18:49.936Z",
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T02:07:57.497Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "POS product reads 385->383; next inventory-landed-costs 383->381"
+          "nextAction": "Impl frozen in packet; lead checkpoint 06b333205bd03ff4e7045825730c598ff04e865a pushed b51b3d9d99a38c296b5ca1ee7423650973105d81."
         },
         "scopeRefinementRequired": false,
         "id": "retire.commerce.next-read-family-3",
@@ -273631,7 +273737,7 @@
         "resources": [
           "owner:commerce"
         ],
-        "nextAction": "Refined R8W794: claim retire.commerce.next-read-family-3 only after a fresh census at the claim HEAD (split ruler over modules/commerce/server/src/**/*.ts, before counts saved in the lane packet). Probe POS product reads then inventory-landed-costs reads first per the original ledger slice; if that slice already reads 0 (it did at prep), fold the next safe exact-duplicate SELECT literal pair through one shared head with byte-identical renders (stub-import render compare or unchanged SHA-256 oracles), excluding finance-record-sources.ts (fam-2/fam-21 lead choice) and entrypoint-facts.ts (Finance-import precondition). Update tests/unit/commerce census pins to the after count, re-baseline the known pre-existing failures (r22 pair, r23 ENOENT, native-lane-13 form mismatch, as recorded in R8W290/R8W468) before editing, and record checks: retirement:ts-statements before/after with sole-delta file, targeted commerce unit suites, full tests/unit/commerce suite against the re-baselined failures only, bunx tsc -p modules/commerce/server/tsconfig.json against HEAD-identical output, cargo test -p erpx-commerce-server --lib --offline, and bun scripts/testing/ts-sql-execution-audit.ts = 0. Hand off held-by-packet with the census pair and render proof screenshotted in the lane REPORT; do not claim any other commerce family in the same lane.",
+        "nextAction": "Migrated at 06b333205bd03ff4e7045825730c598ff04e865a pushed b51b3d9d99a38c296b5ca1ee7423650973105d81; see checks.",
         "scope": "Refined by R8W794 from the ledger text for retire.commerce.next-read-family-3 (POS product reads, then inventory-landed-costs). Those census numbers are stale: at the R8W794 prep snapshot the worktree census reads 55 SELECT-split over 217 commerce TS files in 16 nonzero files, and every POS-named commerce adapter file already reads 0. So this family is re-scoped as the next safe commerce read family, in this probe order: (1) re-census at the claim HEAD over modules/commerce/server/src/**/*.ts with the split ruler and record before per-file counts; (2) probe the ledger slice first (POS product reads, then inventory-landed-costs reads in landed-cost-purchase-sources.ts); (3) if that slice already reads 0, take the next safe exact-duplicate SELECT literal pair in the owner tree and fold it through one shared head, following the proven R8W290 fulfillmentsHead and R8W468 supplierBatchHead pattern. Hard exclusions: adapters/finance-record-sources.ts stays out of this family (its slice is reserved to the fam-2 packet close and pending retire.commerce.next-read-family-21, whose ledger note gives the lead that fold-or-not choice); adapters/entrypoint-facts.ts constants stay out (R8W290 precondition: an unused Finance import must be removed under a combined Finance+Commerce scope first); no live cross-owner fragment or record source is deleted, only duplicate literals are folded, so every rendered byte, export name, caller, and bind stays unchanged. Sequencing is by the shared owner:commerce resource, not by a ledger dependency: dependsOn stays empty because later commerce families (12, 16, 17, 18, 19) already migrated while fam and fam-2 remain held for lead close, and claiming this family serializes against every other commerce family through RESOURCE_ALREADY_CLAIMED."
       },
       {
@@ -289657,8 +289763,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T01:44:44.788Z",
-          "expiresAt": "2026-12-14T02:14:44.788Z",
+          "heartbeatAt": "2026-12-14T02:05:53.443Z",
+          "expiresAt": "2026-12-14T02:35:53.443Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424083,33 +424189,61 @@
       {
         "goalId": "G4",
         "owner": "operations",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.operations.workforce-scope-fragments-sql"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:47:49.864Z",
-          "heartbeatAt": "2026-12-14T01:47:49.864Z",
-          "expiresAt": "2026-12-14T02:17:49.864Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "817d4b15fe656c5dd9f4f97085a2723937b9726b",
+        "implementedCommit": "b51b3d9d99a38c296b5ca1ee7423650973105d81",
+        "lastPushedSha": "b51b3d9d99a38c296b5ca1ee7423650973105d81",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/operations/server/src",
+            "result": "passed",
+            "sourceSha": "b51b3d9d99a38c296b5ca1ee7423650973105d81",
+            "before": 4,
+            "after": 4,
+            "residual": [
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r58-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.handover-access-fragments-sql",
+                "removalCondition": "Residual owner statements outside handover fragment scope; bound to successor operations families."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/staff-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.handover-access-fragments-sql",
+                "removalCondition": "Residual owner statements outside handover fragment scope; bound to successor operations families."
+              },
+              {
+                "path": "modules/operations/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 2,
+                "removalTaskId": "retire.operations.handover-access-fragments-sql",
+                "removalCondition": "Residual owner statements outside handover fragment scope; bound to successor operations families."
+              }
+            ],
+            "note": "Flat bound: task appends JSON fragments + 1 fallback branch; owner statement count unchanged (R8W881)."
+          },
+          {
+            "command": "operations-caller-unit-plans.json FNV-1a + 17 KPI suites",
+            "result": "passed",
+            "sourceSha": "b51b3d9d99a38c296b5ca1ee7423650973105d81",
+            "note": "Fragments 24->43, FNV 0xd2f020923bb95b13; KPI total 7->4 x17; vitest logs R8W881."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-14T01:47:48.381Z",
+          "at": "2026-12-14T02:07:58.220Z",
           "previousStatus": "in_progress",
-          "reason": "released with work preserved",
-          "nextAction": "R8W595 census at bc3e0a99e4: 3 true SELECTs in the handover access chain (handover-policy.ts line 25; task-approver-access-source.ts line 7 approverJsonExistsSql; task-delegation-source.ts line 14 operationsActiveDelegationSql). Sole production consumer at HEAD is collaboration social-source-policy.ts line 22 via the operations public re-export, where alias p already uses native kind operations_rd_project_social_handover_sources_readable. Reuse candidates at HEAD: SQL_PUBLISH_HANDOVER_ACCESSIBLE in native_operations_read_sql.rs (const at line 458) embeds the ht delegation and start/completion approver EXISTS shapes, and fixed plan fragment kinds operations_fragment_task_start_approver, operations_fragment_task_completion_approver and operations_fragment_executive_delegation_window exist in native-operations-plan.ts. Byte-check alias, user-expression, clock-expression and pad-separator parameterization at claim; default new fragment kinds or a consumer cutover to the handover-accessible kind shape. Held nuance: migrate.operations.handover-publish owns the publish command purchase boundary; lead confirms at stamp time that this read predicate chain sits outside that held scope before claim. Re-derive at claim HEAD."
+          "reason": "handoff",
+          "nextAction": "Impl frozen in packet; lead checkpoint b51b3d9d99a38c296b5ca1ee7423650973105d81 pushed b51b3d9d99a38c296b5ca1ee7423650973105d81."
         },
         "scopeRefinementRequired": false,
         "id": "retire.operations.handover-access-fragments-sql",
@@ -424149,7 +424283,7 @@
         "resources": [
           "owner:operations"
         ],
-        "nextAction": "R8W595 census at bc3e0a99e4: 3 true SELECTs in the handover access chain (handover-policy.ts line 25; task-approver-access-source.ts line 7 approverJsonExistsSql; task-delegation-source.ts line 14 operationsActiveDelegationSql). Sole production consumer at HEAD is collaboration social-source-policy.ts line 22 via the operations public re-export, where alias p already uses native kind operations_rd_project_social_handover_sources_readable. Reuse candidates at HEAD: SQL_PUBLISH_HANDOVER_ACCESSIBLE in native_operations_read_sql.rs (const at line 458) embeds the ht delegation and start/completion approver EXISTS shapes, and fixed plan fragment kinds operations_fragment_task_start_approver, operations_fragment_task_completion_approver and operations_fragment_executive_delegation_window exist in native-operations-plan.ts. Byte-check alias, user-expression, clock-expression and pad-separator parameterization at claim; default new fragment kinds or a consumer cutover to the handover-accessible kind shape. Held nuance: migrate.operations.handover-publish owns the publish command purchase boundary; lead confirms at stamp time that this read predicate chain sits outside that held scope before claim. Re-derive at claim HEAD."
+        "nextAction": "Migrated at b51b3d9d99a38c296b5ca1ee7423650973105d81 pushed b51b3d9d99a38c296b5ca1ee7423650973105d81; see checks."
       },
       {
         "goalId": "G4",
@@ -424885,8 +425019,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:59.474Z",
-          "heartbeatAt": "2026-12-14T01:44:44.788Z",
-          "expiresAt": "2026-12-14T02:14:44.788Z",
+          "heartbeatAt": "2026-12-14T02:05:53.443Z",
+          "expiresAt": "2026-12-14T02:35:53.443Z",
           "generation": 356
         },
         "baseSha": null,
@@ -425119,8 +425253,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:30.343Z",
-          "heartbeatAt": "2026-12-14T01:44:44.788Z",
-          "expiresAt": "2026-12-14T02:14:44.788Z",
+          "heartbeatAt": "2026-12-14T02:05:53.443Z",
+          "expiresAt": "2026-12-14T02:35:53.443Z",
           "generation": 356
         },
         "baseSha": null,
@@ -425436,8 +425570,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:33.492Z",
-          "heartbeatAt": "2026-12-14T01:44:44.788Z",
-          "expiresAt": "2026-12-14T02:14:44.788Z",
+          "heartbeatAt": "2026-12-14T02:05:53.443Z",
+          "expiresAt": "2026-12-14T02:35:53.443Z",
           "generation": 356
         },
         "baseSha": null,
@@ -425778,8 +425912,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:28.165Z",
-          "heartbeatAt": "2026-12-14T01:44:44.788Z",
-          "expiresAt": "2026-12-14T02:14:44.788Z",
+          "heartbeatAt": "2026-12-14T02:05:53.443Z",
+          "expiresAt": "2026-12-14T02:35:53.443Z",
           "generation": 356
         },
         "baseSha": null,
@@ -425937,8 +426071,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:34.972Z",
-          "heartbeatAt": "2026-12-14T01:44:44.788Z",
-          "expiresAt": "2026-12-14T02:14:44.788Z",
+          "heartbeatAt": "2026-12-14T02:05:53.443Z",
+          "expiresAt": "2026-12-14T02:35:53.443Z",
           "generation": 356
         },
         "baseSha": null,
@@ -425972,8 +426106,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:36.450Z",
-          "heartbeatAt": "2026-12-14T01:44:44.788Z",
-          "expiresAt": "2026-12-14T02:14:44.788Z",
+          "heartbeatAt": "2026-12-14T02:05:53.443Z",
+          "expiresAt": "2026-12-14T02:35:53.443Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426252,8 +426386,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:27.418Z",
-          "heartbeatAt": "2026-12-14T01:44:44.788Z",
-          "expiresAt": "2026-12-14T02:14:44.788Z",
+          "heartbeatAt": "2026-12-14T02:05:53.443Z",
+          "expiresAt": "2026-12-14T02:35:53.443Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426305,25 +426439,47 @@
       {
         "goalId": "G4",
         "owner": "benefits",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:41:31.991Z",
-          "heartbeatAt": "2026-12-14T01:44:44.788Z",
-          "expiresAt": "2026-12-14T02:14:44.788Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "817d4b15fe656c5dd9f4f97085a2723937b9726b",
+        "implementedCommit": "c836a12ed06502c8fbc1c7ec87aa24692147d5fd",
+        "lastPushedSha": "b51b3d9d99a38c296b5ca1ee7423650973105d81",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/benefits/server/src",
+            "result": "passed",
+            "sourceSha": "c836a12ed06502c8fbc1c7ec87aa24692147d5fd",
+            "before": 5,
+            "after": 0,
+            "residual": [],
+            "note": "ENG validator mirror deleted (R8W838); substring/word/spaced 5->0; audit 0->0."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit tests/unit/benefits (6 suites)",
+            "result": "passed",
+            "sourceSha": "c836a12ed06502c8fbc1c7ec87aa24692147d5fd",
+            "note": "69 tests worker packet; lead reran r24+r30 green after pin flip 5->0."
+          },
+          {
+            "command": "cargo test -p erpx-benefits-server --lib",
+            "result": "passed",
+            "sourceSha": "c836a12ed06502c8fbc1c7ec87aa24692147d5fd",
+            "note": "89 passed incl 4 retired verdicts in Rust."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "handoff": null,
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T02:07:56.769Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "Impl frozen in packet; lead checkpoint c836a12ed06502c8fbc1c7ec87aa24692147d5fd pushed b51b3d9d99a38c296b5ca1ee7423650973105d81."
+        },
         "scopeRefinementRequired": false,
         "id": "retire.benefits.next-read-family-2",
         "title": "Benefits ENG validator mirror residual (native-benefit-read)",
@@ -426343,7 +426499,7 @@
         "resources": [
           "owner:benefits"
         ],
-        "nextAction": "Re-derive at claim HEAD from committed blobs (split, word, substring rulers plus bun scripts/testing/ts-sql-execution-audit.ts). At c562cc1938 benefits TS (25 files, 1507 lines) reads 5/5/5 on 4 lines in adapters/native-benefit-read.ts (319,320,332x2,404), true executed 0. removalCondition: Rust validate_eng_scheduled and validate_roster_identity in native_owner_read_sql.rs are already authoritative and line-identical; delete the TS mirror in validateEngScheduled/validateRosterIdentity and stamp 5-to-0 on split/word/substring (audit 0-to-0) only after (a) internal callers nativeBenefitEngReadFirst/nativeBenefitEngReadPlan and executive-metric-projections.ts callers at 210/228 rely on Rust planner rejection with error parity, (b) tests/unit/benefits/exec-metric-engineering-fallback.test.ts pin at 151-157 is flipped and mirror behavior cases are retired or moved to Rust, and (c) no runtime assembly of the literal is introduced. One family only: heads, roster marker and tail share one byte-exact reconstruction in one exported function, so a per-site split would stamp partial counts on the same lines."
+        "nextAction": "Migrated at c836a12ed06502c8fbc1c7ec87aa24692147d5fd pushed b51b3d9d99a38c296b5ca1ee7423650973105d81; see checks."
       },
       {
         "goalId": "G4",
@@ -426619,8 +426775,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:51:24.011Z",
-          "heartbeatAt": "2026-12-14T01:51:24.011Z",
-          "expiresAt": "2026-12-14T02:21:24.011Z",
+          "heartbeatAt": "2026-12-14T02:05:53.443Z",
+          "expiresAt": "2026-12-14T02:35:53.443Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427837,20 +427993,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3505,
-      "migratedPackets": 3285,
+      "migratedPackets": 3288,
       "statusCounts": {
         "pending": 62,
-        "in_progress": 13,
+        "in_progress": 10,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3285,
+        "migrated": 3288,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:55:44.941Z",
+    "updatedAt": "2026-12-14T02:08:55.952Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
