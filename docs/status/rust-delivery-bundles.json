@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41129,
+    "revision": 41132,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -424432,9 +424432,9 @@
         "claim": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:26:02.326Z",
-          "heartbeatAt": "2026-12-14T01:26:31.248Z",
-          "expiresAt": "2026-12-14T01:56:31.248Z",
+          "claimedAt": "2026-12-14T01:30:46.861Z",
+          "heartbeatAt": "2026-12-14T01:30:46.861Z",
+          "expiresAt": "2026-12-14T02:00:46.861Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424443,7 +424443,14 @@
         "checks": [],
         "retainedLegacy": [],
         "blocker": null,
-        "handoff": null,
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T01:30:45.509Z",
+          "previousStatus": "in_progress",
+          "reason": "released with work preserved",
+          "nextAction": "Next-read family after retire.pos.next-read-family-8: at HEAD bc3e0a99e448 the addonRestaurant* keys of owner-projection-fragments.json carry 98 SELECT occurrences in 7 keys (SalesSource 3, PaymentsSource 4, FulfillmentsSource 3, ReservationsSource 4, StockMovesSource 4, RequiredPostingsSource 31, PostingsSource 49), returned as SQL text by posAddonPackageSettlementSources('pos-restaurant') in adapters/addon-package-obligations.ts and pinned against obligation_reads::settlement_sources. Cut the remaining text-embedding consumers to the native obligation row bridge (native-pos-obligation-statement.ts) with per-consumer whole-kind equivalence, then delete the 7 JSON keys and Rust struct fields. Held: inventory hospitality-addon-package-obligations.ts imports the symbol without calling it in the census-HEAD body (dead import per the pos adapter doc) - confirm at claim and drop the import instead of porting a consumer. Sequenced after family 8 because both edit the same JSON contract, Rust struct, and fragment test pins; re-derive at claim HEAD."
+        },
         "scopeRefinementRequired": false,
         "id": "retire.pos.next-read-family-9",
         "title": "Retire POS restaurant addon settlement source SQL (next-read family 9)",
@@ -424457,7 +424464,9 @@
           "modules/pos/server/src/public/addon-package-obligations.ts",
           "modules/inventory/server/src/adapters/hospitality-addon-package-obligations.ts",
           "tests/unit/pos/owner-projection-fragments-native.test.ts",
-          "tests/unit/pos/read-tail-r47-addon-dedupe.test.ts"
+          "tests/unit/pos/read-tail-r47-addon-dedupe.test.ts",
+          "modules/pos/server/src/public/owner_projection_fragments.rs",
+          "tests/integration/pos/rust-pos-obligation-reads-postgres.test.rs"
         ],
         "resources": [
           "owner:pos",
@@ -427270,7 +427279,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:30:10.678Z",
+    "updatedAt": "2026-12-14T01:30:46.871Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
