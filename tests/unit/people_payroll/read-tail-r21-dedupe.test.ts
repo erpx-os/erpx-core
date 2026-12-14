@@ -130,6 +130,16 @@ describe('People Payroll read-tail r21 byte-identical dedupe', () => {
     expect(total).toBe(0);
     const wordTotal = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/\bSELECT\b/g) ?? []).length, 0);
     expect(wordTotal).toBe(0);
+    const insertTotal = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/\bINSERT\b/g) ?? []).length, 0);
+    expect(insertTotal).toBe(0);
+    const updateTotal = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/\bUPDATE\b/g) ?? []).length, 0);
+    expect(updateTotal).toBe(0);
+    const deleteTotal = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/\bDELETE\b/g) ?? []).length, 0);
+    expect(deleteTotal).toBe(0);
+    // Sole surviving lowercase hit: the user-facing 409 string at
+    // adapters/worker-startup.ts:77, left byte-identical by design.
+    const lowerTotal = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/\bselect\b/g) ?? []).length, 0);
+    expect(lowerTotal).toBe(1);
   });
 });
 

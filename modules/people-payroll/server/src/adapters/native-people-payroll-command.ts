@@ -405,7 +405,7 @@ export async function nativePpLedger(
 }
 
 /** Owner-planned transaction-local assertion. The Rust guard route returns the
- * fixed `command_assertions` INSERT for the caller's key and step; this
+ * fixed `command_assertions` row write for the caller's key and step; this
  * descriptor executes it on the caller's already-open unit. */
 export function nativePpGuard(kind: string, key: string, step: string, values: readonly unknown[]): SqlStatement {
   const bound = [...values];

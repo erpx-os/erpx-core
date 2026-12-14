@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'vitest';
 import { readFileSync, readdirSync, type Dirent } from 'node:fs';
-import { ATTACHMENTS_OWNER_PROJECTION_SQL as A, ATTACHMENT_LINKS_OWNER_PROJECTION_SQL as L, ATTACHMENT_SETS_OWNER_PROJECTION_SQL as S } from '../../../modules/files/server/src/adapters/owner-projection-dedupe-sql';
+import ownerProjectionHeads from '../../../modules/files/server/src/adapters/owner-projection-head-sources.json' with { type: 'json' };
+const A = ownerProjectionHeads.attachments;
+const L = ownerProjectionHeads.attachmentLinks;
+const S = ownerProjectionHeads.attachmentSets;
 
 const src = (name: string) => readFileSync(new URL(`../../../modules/people-payroll/server/src/adapters/${name}`, import.meta.url), 'utf8');
 const flat = (text: string) => text.replace(/\s+/g, ' ');

@@ -4,7 +4,7 @@ import { ppRdRound5ExistsByIdAndStatus } from './pp-read-tail-round5-sources';
 /** Canonical byte-identical read-only owner fragments shared across People Payroll
  * adapters (G4 read-tail r19). Each constant owns one literal copied verbatim from its
  * former inline copies; consumers import it and keep no local copy. All are pure read
- * guards/projections: no INSERT, UPDATE, DELETE, LOCK TABLE, FOR UPDATE/SHARE or advisory lock.
+ * guards/projections: no write statements or locks of any kind.
  * The hr_people FROM literal's exact bytes now live in the Rust-owned
  * `pp-read-tail-r19-sources.json` contract (`pp_read_tail_r19_sources`), pinned
  * byte-identically in `tests/unit/people_payroll/read-tail-r19-native.test.ts`;

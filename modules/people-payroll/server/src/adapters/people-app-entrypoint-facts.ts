@@ -14,7 +14,7 @@ import {
  * Company scope and projects the response. This module only transports bounded
  * identities and keeps the caller-visible result shapes unchanged.
  *
- * Callers that hold a WorkContext can pass it to select the exact registered
+ * Callers that hold a WorkContext can pass it to choose the exact registered
  * Holding. Legacy fact callers keep the existing signature and are resolved by
  * the exact incoming Host; there is no first-Holding fallback.
  */
