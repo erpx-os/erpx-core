@@ -14,10 +14,6 @@ pub struct NativeLockStatement {
     pub bind_count: usize,
 }
 
-/// Native lock-plan SQL contract shared with the synchronous TypeScript bridge
-/// used by cross-owner `batch([...])` consumers. Rust binds the same bytes.
-pub const PROJECTS_LOCK_PLAN_SOURCES_JSON: &str = include_str!("lock-plan-sources.json");
-
 pub const PROJECTS_LOCK_ALERT_SOURCE: &str = "projects_lock_alert_source";
 const SQL_PROJECTS_LOCK_ALERT_SOURCE: &str = "SELECT t.id,t.company_id,t.project_id,t.version,t.title,t.due_at,t.assignee_user_id,t.creator_user_id,t.state,(SELECT p.owner_user_id FROM staff_projects p WHERE p.id=t.project_id AND p.company_id=t.company_id) project_owner_id FROM staff_tasks t WHERE t.id=? AND t.company_id=? FOR UPDATE OF t";
 const LOCK_PROJECTS_LOCK_ALERT_SOURCE: NativeLockStatement = NativeLockStatement { kind: PROJECTS_LOCK_ALERT_SOURCE, sql: SQL_PROJECTS_LOCK_ALERT_SOURCE, bind_count: 2 };
@@ -57,30 +53,9 @@ const LOCKS: &[NativeLockStatement] = &[
     LOCK_PROJECTS_LOCK_TASK_SOURCE,
 ];
 
-static CONTRACT_LOCKS: std::sync::OnceLock<Vec<NativeLockStatement>> = std::sync::OnceLock::new();
-
-fn contract_locks() -> &'static [NativeLockStatement] {
-    CONTRACT_LOCKS.get_or_init(|| {
-        let parsed: std::collections::BTreeMap<String, String> =
-            serde_json::from_str(PROJECTS_LOCK_PLAN_SOURCES_JSON)
-                .expect("Projects lock-plan SQL contract must be valid JSON");
-        parsed
-            .into_iter()
-            .map(|(kind, sql)| NativeLockStatement {
-                kind: Box::leak(kind.into_boxed_str()),
-                bind_count: sql.matches('?').count(),
-                sql: Box::leak(sql.into_boxed_str()),
-            })
-            .collect()
-    })
-}
-
 /// Resolve an owner lock kind. `None` for every unregistered discriminator.
 pub fn lock_statement(kind: &str) -> Option<&'static NativeLockStatement> {
-    LOCKS
-        .iter()
-        .find(|statement| statement.kind == kind)
-        .or_else(|| contract_locks().iter().find(|statement| statement.kind == kind))
+    LOCKS.iter().find(|statement| statement.kind == kind)
 }
 
 /// Whether a discriminator is an owner lock kind (never a read or guard kind).
@@ -165,18 +140,16 @@ mod tests {
     }
 
     #[test]
-    fn synchronous_contract_locks_match_the_owner_registry() {
-        let parsed: std::collections::BTreeMap<String, String> =
-            serde_json::from_str(PROJECTS_LOCK_PLAN_SOURCES_JSON).expect("lock contract JSON");
-        assert_eq!(
-            parsed.keys().map(String::as_str).collect::<Vec<_>>(),
-            [PROJECTS_LOCK_PROJECT_MEMBERS_SHARE, PROJECTS_LOCK_PROJECT_MEMBERS_SHARE_EXCLUSIVE]
-        );
-        for (kind, sql) in parsed {
-            let lock = lock_statement(&kind).expect("contract lock kind");
+    fn project_members_locks_are_served_from_the_owner_registry() {
+        let cases = [
+            (PROJECTS_LOCK_PROJECT_MEMBERS_SHARE, "LOCK TABLE staff_projects,staff_project_members IN SHARE MODE"),
+            (PROJECTS_LOCK_PROJECT_MEMBERS_SHARE_EXCLUSIVE, "LOCK TABLE staff_projects,staff_project_members IN SHARE ROW EXCLUSIVE MODE"),
+        ];
+        for (kind, sql) in cases {
+            let lock = lock_statement(kind).expect("registry lock kind");
             assert_eq!(lock.sql, sql, "{kind}");
             assert_eq!(lock.bind_count, 0, "{kind}");
-            assert!(is_lock(&kind), "{kind}");
+            assert!(is_lock(kind), "{kind}");
             let upper = lock.sql.to_ascii_uppercase();
             assert!(upper.starts_with("LOCK TABLE "), "{kind}");
             assert!(!upper.contains("INSERT"), "{kind}");

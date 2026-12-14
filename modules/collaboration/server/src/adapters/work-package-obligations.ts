@@ -15,7 +15,7 @@ const sources=new WeakMap<SqlDatabase,string>();
 export async function lockWorkCollaborationPackageObligationSources(owner:PostgresDatabase,lock:PackageSettlementSourceLock){
  const {database,companyId}=packageSettlementSource(owner,lock);
  await (await nativeCollaborationLock(database,companyId,COLLABORATION_LOCK_WORK_PACKAGE_OBLIGATIONS)).run();
- await lockWorkOperationsSettlementSources(database);await lockWorkCalendarSettlementSources(database);await database.batch([projectSocialSourceReadLocks(database),socialPmsSourceReadLocks(database),messagingFileSettlementSourceLocks(database)]);sources.set(database,companyId);
+ await lockWorkOperationsSettlementSources(database);await lockWorkCalendarSettlementSources(database);await database.batch([await projectSocialSourceReadLocks(database),socialPmsSourceReadLocks(database),messagingFileSettlementSourceLocks(database)]);sources.set(database,companyId);
 }
 /** Only native sources prove ownership. A task/project/PMS source belonging to
  * another product keeps that owner; shared Inbox notices are not all Work. */

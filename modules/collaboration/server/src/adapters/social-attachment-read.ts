@@ -24,7 +24,7 @@ async function leases(database:SqlDatabase,companyId:string){
  // writes. The global settlement fence comes FIRST, excluding that lock cycle.
  await lockPackageSettlementSources(database);await lockWorkOperationsSettlementSources(database);
  const social=await nativeCollaborationLock(database,companyId,COLLABORATION_LOCK_SOCIAL_ATTACHMENT_SOURCES),audience=await nativeCollaborationLock(database,companyId,COLLABORATION_LOCK_MESSAGING_ATTACHMENT_AUDIENCE);
- await database.batch([social,audience,projectSocialAttachmentSourceReadLocks(database),socialPmsAttachmentSourceReadLocks(database),attachmentPrivateReadSourceLocks(database),...privateFileDenialAuthoritySourceLocks(database)]);
+ await database.batch([social,audience,await projectSocialAttachmentSourceReadLocks(database),socialPmsAttachmentSourceReadLocks(database),attachmentPrivateReadSourceLocks(database),...privateFileDenialAuthoritySourceLocks(database)]);
  await lockQueuedCommandAuthority(database);await lockScheduledFeatureSources(database);await database.batch(companyPurchaseReadLocks(database,companyId).slice(1));
 }
 /** Fresh exact-owner read only. Original Files policy runs before any FileStore

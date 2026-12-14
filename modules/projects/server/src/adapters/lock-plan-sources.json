@@ -1,4 +1,0 @@
-{
-  "projects_lock_project_members_share": "LOCK TABLE staff_projects,staff_project_members IN SHARE MODE",
-  "projects_lock_project_members_share_exclusive": "LOCK TABLE staff_projects,staff_project_members IN SHARE ROW EXCLUSIVE MODE"
-}

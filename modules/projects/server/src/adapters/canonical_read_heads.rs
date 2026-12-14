@@ -519,8 +519,8 @@ mod tests {
         assert!(social.contains("r19 retained lock-bearing remainder"));
         assert!(social.contains("projectSocialSourceReadLocks"));
         assert!(social.contains("projectSocialAttachmentSourceReadLocks"));
-        assert!(social.contains("nativeProjectLockStatement('projects_lock_project_members_share',[],database)"));
-        assert!(social.contains("nativeProjectLockStatement('projects_lock_project_members_share_exclusive',[],database)"));
+        assert!(social.contains("nativeProjectLock('projects_lock_project_members_share',[],database)"));
+        assert!(social.contains("nativeProjectLock('projects_lock_project_members_share_exclusive',[],database)"));
         assert!(locks.contains("\"LOCK TABLE staff_projects,staff_project_members IN SHARE MODE\""));
         assert!(locks.contains("\"LOCK TABLE staff_projects,staff_project_members IN SHARE ROW EXCLUSIVE MODE\""));
 

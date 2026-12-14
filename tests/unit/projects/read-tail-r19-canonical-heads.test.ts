@@ -150,8 +150,8 @@ describe('Projects read-tail r19 canonical-head native contract', () => {
     // Members-share: both lock modes stay distinct prerequisite statements.
     expect(social).toContain('projectSocialSourceReadLocks');
     expect(social).toContain('projectSocialAttachmentSourceReadLocks');
-    expect(social).toContain("nativeProjectLockStatement('projects_lock_project_members_share',[],database)");
-    expect(social).toContain("nativeProjectLockStatement('projects_lock_project_members_share_exclusive',[],database)");
+    expect(social).toContain("nativeProjectLock('projects_lock_project_members_share',[],database)");
+    expect(social).toContain("nativeProjectLock('projects_lock_project_members_share_exclusive',[],database)");
     expect(lockSql).toContain('"LOCK TABLE staff_projects,staff_project_members IN SHARE MODE"');
     expect(lockSql).toContain('"LOCK TABLE staff_projects,staff_project_members IN SHARE ROW EXCLUSIVE MODE"');
     // Alert remainder retired with the TS scheduled-tasks owner (lane 238);

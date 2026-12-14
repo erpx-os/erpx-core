@@ -1,6 +1,6 @@
 import 'server-only';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
-import {nativeProjectLockStatement} from './native-projects-read';
+import {nativeProjectLock} from './native-projects-read';
 /** r19 retained lock-bearing remainder: the five read fragments below
  * (members image, project/task purchase sources, source-viewer policy,
  * attachment source) are members-share sources, textually lock-free but
@@ -10,8 +10,8 @@ import {nativeProjectLockStatement} from './native-projects-read';
  * (SHARE ROW EXCLUSIVE MODE for attachment audits). Do not move these
  * fragments into the lock-free read-head contract or relax either lock
  * mode without explicit instruction. */
-export function projectSocialSourceReadLocks(database:SqlDatabase){return nativeProjectLockStatement('projects_lock_project_members_share',[],database);}
+export async function projectSocialSourceReadLocks(database:SqlDatabase){return nativeProjectLock('projects_lock_project_members_share',[],database);}
 
 
 /** Private-file access audits can have deferred owner effects. */
-export function projectSocialAttachmentSourceReadLocks(database:SqlDatabase){return nativeProjectLockStatement('projects_lock_project_members_share_exclusive',[],database);}
+export async function projectSocialAttachmentSourceReadLocks(database:SqlDatabase){return nativeProjectLock('projects_lock_project_members_share_exclusive',[],database);}

@@ -37,7 +37,7 @@ const actorIdentity=(actor:WorkContext)=>JSON.stringify([actor.userId,actor.emai
 async function sourceLeases(database:SqlDatabase,companyId:string,readPurchase=true){
  const locks=companyPurchaseReadLocks(database,companyId);
  // All changing source owners precede the first SERIALIZABLE data snapshot.
- await database.batch([locks[0],nativeOperationsLock(OPERATIONS_LOCK_TASK_ATTACHMENT_READ_SOURCES,database),await workTaskApprovalSourceLocks(database),await workTaskSocialSourceLocks(database),await workTaskSocialAudienceSourceLocks(database),projectSocialSourceReadLocks(database),socialPmsSourceReadLocks(database),attachmentPrivateReadSourceLocks(database)]);
+ await database.batch([locks[0],nativeOperationsLock(OPERATIONS_LOCK_TASK_ATTACHMENT_READ_SOURCES,database),await workTaskApprovalSourceLocks(database),await workTaskSocialSourceLocks(database),await workTaskSocialAudienceSourceLocks(database),await projectSocialSourceReadLocks(database),socialPmsSourceReadLocks(database),attachmentPrivateReadSourceLocks(database)]);
  await database.batch(privateFileDenialAuthoritySourceLocks(database));await lockQueuedCommandAuthority(database);await lockScheduledFeatureSources(database);if(readPurchase)await database.batch(locks.slice(1));
 }
 /** Only the closed fresh Legal preservation constructor can enter this phase.

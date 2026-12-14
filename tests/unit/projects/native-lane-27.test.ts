@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 const nextHeaders = vi.hoisted(() => ({ value: new Headers() }));
@@ -24,8 +24,10 @@ type ActualsTransport = NonNullable<Parameters<typeof readSelectedProjectWorkLog
 
 import { nativeProjectCommand } from "../../../modules/projects/server/src/adapters/native-project-commands";
 import {
-  nativeProjectLockStatement,
+  nativeProjectLock,
+  setNativeProjectReadTransportForTest,
 } from "../../../modules/projects/server/src/adapters/native-projects-read";
+import { nativeRequest } from "@erpx/platform-runtime-server/public/native-http";
 
 const ENV = "ERPX_NATIVE_PROJECTS_CONFIG";
 
@@ -760,7 +762,11 @@ function nativeLiteral(source: string, name: string): string {
   return match![1]!.replaceAll('\\\\', '\\').replaceAll('\\n', '\n');
 }
 
-describe("native Projects synchronous lock contract", () => {
+describe("native Projects planned lock contract", () => {
+  const oracle: Record<string, string> = {
+    projects_lock_project_members_share: "LOCK TABLE staff_projects,staff_project_members IN SHARE MODE",
+    projects_lock_project_members_share_exclusive: "LOCK TABLE staff_projects,staff_project_members IN SHARE ROW EXCLUSIVE MODE",
+  };
   const db = () => {
     const prepared: Array<{ sql: string; values: unknown[] }> = [];
     return {
@@ -774,12 +780,28 @@ describe("native Projects synchronous lock contract", () => {
       } as never,
     };
   };
+  let previous: string | undefined;
+  beforeAll(() => {
+    previous = process.env[ENV];
+    process.env[ENV] = env[ENV]!;
+    setNativeProjectReadTransportForTest(async (_url, init) => {
+      const body = JSON.parse(String(init.body)) as { kind: string; values: unknown[] };
+      const sql = oracle[body.kind];
+      if (!sql) throw new Error(`unstubbed lock kind ${body.kind}`);
+      return new Response(JSON.stringify({ data: { statements: [{ sql, values: body.values }] } }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+  });
+  afterAll(() => {
+    setNativeProjectReadTransportForTest(nativeRequest);
+    if (previous === undefined) delete process.env[ENV];
+    else process.env[ENV] = previous;
+  });
 
-  it("prepares the exact owner lock bytes synchronously with zero binds", () => {
+  it("prepares the exact owner lock bytes through the planned lock with zero binds", async () => {
     const share = db();
     const exclusive = db();
-    nativeProjectLockStatement("projects_lock_project_members_share", [], share.database);
-    nativeProjectLockStatement("projects_lock_project_members_share_exclusive", [], exclusive.database);
+    await nativeProjectLock("projects_lock_project_members_share", [], share.database);
+    await nativeProjectLock("projects_lock_project_members_share_exclusive", [], exclusive.database);
     expect(share.prepared).toEqual([{
       sql: "LOCK TABLE staff_projects,staff_project_members IN SHARE MODE",
       values: [],
@@ -790,12 +812,10 @@ describe("native Projects synchronous lock contract", () => {
     }]);
   });
 
-  it("fails closed for unregistered kinds and mismatched binds", () => {
+  it("fails closed for unregistered kinds", async () => {
     const target = db();
-    expect(() => nativeProjectLockStatement("projects_lock_unknown", [], target.database))
-      .toThrowError(expect.objectContaining({ status: 503, code: "PROJECTS_NATIVE_READ_UNAVAILABLE" }));
-    expect(() => nativeProjectLockStatement("projects_lock_project_members_share", ["extra"], target.database))
-      .toThrowError(expect.objectContaining({ status: 503, code: "PROJECTS_NATIVE_READ_UNAVAILABLE" }));
+    await expect(nativeProjectLock("projects_lock_unknown", [], target.database))
+      .rejects.toMatchObject({ status: 503, code: "PROJECTS_NATIVE_READ_UNAVAILABLE" });
     expect(target.prepared).toEqual([]);
   });
 });

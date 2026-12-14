@@ -16,7 +16,7 @@ describe('Projects lock share-exclusive FINAL cutover', () => {
       expect(text, name).not.toContain('PROJECTS_LOCK_PROJECT_MEMBERS_SHARE_EXCLUSIVE');
     }
     expect(src('purchases.ts')).toContain("nativeProjectLock('projects_lock_project_members_share_exclusive',[],database)");
-    expect(src('people-evaluation-facts.ts')).toContain("nativeProjectLockStatement('projects_lock_project_members_share_exclusive',[],database)");
-    expect(src('social-purchase-sources.ts')).toContain("nativeProjectLockStatement('projects_lock_project_members_share_exclusive',[],database)");
+    expect(src('people-evaluation-facts.ts')).toContain("nativeProjectLock('projects_lock_project_members_share_exclusive',[],database)");
+    expect(src('social-purchase-sources.ts')).toContain("nativeProjectLock('projects_lock_project_members_share_exclusive',[],database)");
   });
 });

@@ -3,10 +3,10 @@ import { hasPermission } from "@erpx/platform-contracts/permissions";
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import type {Row} from '@erpx/people-payroll-server/public/people-evaluation-contract';
-import {nativeProjectLockStatement, nativeProjectReadAll, nativeProjectReadFirst} from './native-projects-read';
+import {nativeProjectLock, nativeProjectReadAll, nativeProjectReadFirst} from './native-projects-read';
 const evaluationProjectReadScope=async(database:SqlDatabase,actor:WorkContext,kind:'project'|'task')=>(await import('@erpx/projects-server/public/evaluation-source-policy')).evaluationProjectReadScope(database,actor,kind);
 export const peopleEvaluationProjectTaskReadScope=(database:SqlDatabase,actor:WorkContext)=>evaluationProjectReadScope(database,actor,'task');
-export function peopleEvaluationProjectSourceLocks(database:SqlDatabase){return [nativeProjectLockStatement('projects_lock_project_members_share_exclusive',[],database)];}
+export async function peopleEvaluationProjectSourceLocks(database:SqlDatabase){return [await nativeProjectLock('projects_lock_project_members_share_exclusive',[],database)];}
 /** Census-picked native kind: an unenforced scope is the literal `TRUE`
  * sentinel with no scope binds; an enforced scope carries the five viewer
  * binds and its two permission literals select among the four enforced

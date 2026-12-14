@@ -5,7 +5,6 @@ import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http'
 import { executeNativeAll, executeNativeFirst, executeNativeRun, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { assertion } from '@erpx/workflow-server/public/command-assertions';
-import lockContract from './lock-plan-sources.json' with { type: 'json' };
 
 /**
  * Strict owner transport for the native Projects `command-plan` read route.
@@ -142,21 +141,6 @@ export async function nativeProjectLock(
 ): Promise<SqlStatement> {
   if (!/^projects_lock_[a-z0-9_]{1,100}$/.test(kind)) return unavailable();
   return nativeStatement(db, await plan(kind, values));
-}
-
-/** Prepare one allow-listed lock synchronously from the owner JSON contract.
- * Cross-owner callers batch these with their own statements and keep their
- * synchronous exports, lock order and transaction scope; Rust binds the same
- * bytes through `PROJECTS_LOCK_PLAN_SOURCES_JSON`. */
-export function nativeProjectLockStatement(
-  kind: string,
-  values: readonly unknown[],
-  db: SqlDatabase,
-): SqlStatement {
-  if (!/^projects_lock_[a-z0-9_]{1,100}$/.test(kind)) return unavailable();
-  const lockSql = (lockContract as Readonly<Record<string, string>>)[kind];
-  if (!lockSql || (lockSql.match(/\?/g) ?? []).length !== values.length) return unavailable();
-  return nativeStatement(db, { sql: lockSql, values });
 }
 
 /**
