@@ -27,7 +27,7 @@ export async function withFinanceTaxSignatureAttachmentContentRead<Result extend
   const before=await attachmentReadSource(database,actor.companyId,linkId);assertAttachmentReadRoute(selectedRoute,before);if(!before)throw attachmentReadChanged();
   const image=await identityImage(database,actor,before.targetId,approval);if(!image)throw new ApiError(404,'ATTACHMENT_TARGET_NOT_FOUND','The original Company Tax identity is unavailable.');
   const version=await nativeFinanceReadScalarFirst<number>('finance_rd_tax_signature_identity_version',[before.targetId,actor.companyId],database,'version');
-  const current=currentAssignmentReadScope(actor,'workforce_actor_scope'),initiallyCurrent=standalone&&!!await nativeFinanceReadFirst<Record<string,unknown>>(actor.authority?'finance_rd_tax_signature_actor_scope_context':'finance_rd_tax_signature_actor_scope',[actor.companyId,actor.branchId,actor.departmentId,...current.args],database);
+  const current=await currentAssignmentReadScope(actor,'workforce_actor_scope'),initiallyCurrent=standalone&&!!await nativeFinanceReadFirst<Record<string,unknown>>(actor.authority?'finance_rd_tax_signature_actor_scope_context':'finance_rd_tax_signature_actor_scope',[actor.companyId,actor.branchId,actor.departmentId,...current.args],database);
   const invalidAuthority=standalone&&!initiallyCurrent?await privateFileDenialAuthorityWitness(database,actor):null;
   const checkpoint=standalone?new Set((await attachmentDeniedReadAudits(database,actor,linkId)).map(event=>event.id)):null;let result:Result;
   try{result=await read(database);}catch(error){
