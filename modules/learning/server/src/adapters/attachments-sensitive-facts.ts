@@ -1,6 +1,7 @@
 import "server-only";
 import type {SqlDatabase,SqlStatement} from "@erpx/platform-runtime-server/public/runtime/types";
-import {nativeLearningGuard,nativeLearningReadFirst,nativeLearningWrite} from "./native-learning-plan";
+import {nativeLearningGuard,nativeLearningWrite,planLearningKind} from "./native-learning-plan";
+import {executeNativeFirst} from "@erpx/platform-runtime-server/public/native-plan";
 const sensitiveRecordTables = new Set([
   "hr_evaluation_assessment",
   "hr_person",
@@ -46,15 +47,15 @@ function sensitiveAttachmentRecordVersionStep(
   return nativeLearningWrite(kinds.write,[now,targetId,expectedVersion],db);
 }
 export function SensitiveAttachmentLearningFacts(db:SqlDatabase){return {
-readLearningAssignments1:(facts:{userId:string;targetId:string;companyId:string;})=>nativeLearningReadFirst<{
+readLearningAssignments1:async(facts:{userId:string;targetId:string;companyId:string;})=>executeNativeFirst<{
       company_id: string;
       version: number;
       branch_id: null;
       department_id: null;
       status: string;
       is_learner: number;
-    }>(learningTables.learning_course.read,[facts.userId,facts.targetId,facts.companyId],db),
-readLearningAssignments2:(facts:{userId:string;targetId:string;companyId:string;})=>nativeLearningReadFirst<{
+    }>(db,await planLearningKind(learningTables.learning_course.read,[facts.userId,facts.targetId,facts.companyId])),
+readLearningAssignments2:async(facts:{userId:string;targetId:string;companyId:string;})=>executeNativeFirst<{
       company_id: string;
       version: number;
       branch_id: string | null;
@@ -62,5 +63,5 @@ readLearningAssignments2:(facts:{userId:string;targetId:string;companyId:string;
       status: string;
       learner_id: string;
       is_learner: number;
-    }>(learningTables.learning_assignment.read,[facts.userId,facts.targetId,facts.companyId],db),versionGuard:(commandId:string,targetType:string,targetId:string,companyId:string,version:number,index:number)=>sensitiveAttachmentTargetVersionGuard(db,commandId,targetType,targetId,companyId,version,index),versionStep:(targetType:string,targetId:string,expectedVersion:number,now:number)=>sensitiveAttachmentRecordVersionStep(db,targetType,targetId,expectedVersion,now)
+    }>(db,await planLearningKind(learningTables.learning_assignment.read,[facts.userId,facts.targetId,facts.companyId])),versionGuard:(commandId:string,targetType:string,targetId:string,companyId:string,version:number,index:number)=>sensitiveAttachmentTargetVersionGuard(db,commandId,targetType,targetId,companyId,version,index),versionStep:(targetType:string,targetId:string,expectedVersion:number,now:number)=>sensitiveAttachmentRecordVersionStep(db,targetType,targetId,expectedVersion,now)
 };}

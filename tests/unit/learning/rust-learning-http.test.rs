@@ -1093,6 +1093,102 @@ async fn command_plan_renders_source_scope_without_backend() {
     assert_eq!(values[2], serde_json::Value::Null);
     assert!(seen.lock().unwrap().is_empty());
 
+    // Kind bodies plan through the native registry without the backend.
+    let kind_body = |kind: &str, values: serde_json::Value| {
+        serde_json::json!({"kind": kind, "values": values}).to_string()
+    };
+    let (status, body, _) = http(
+        addr,
+        post(
+            PATH,
+            HOST,
+            None,
+            &kind_body(
+                "learning_lock_benefit_eligibility_sources",
+                serde_json::json!([]),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let statements = body["data"]["statements"].as_array().expect("one statement");
+    assert_eq!(statements.len(), 1);
+    assert_eq!(statements[0]["values"], serde_json::json!([]));
+    let (status, body, _) = http(
+        addr,
+        post(
+            PATH,
+            HOST,
+            None,
+            &kind_body(
+                "learning_rd_benefit_eligibility_witness",
+                serde_json::json!(["company-1", "election-1"]),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let statements = body["data"]["statements"].as_array().expect("one statement");
+    assert_eq!(
+        statements[0]["values"],
+        serde_json::json!(["company-1", "election-1"])
+    );
+    // Guard and write kinds plan with numeric binds.
+    for (kind, values) in [
+        (
+            "learning_guard_sensitive_attachment_course_version",
+            serde_json::json!(["target-1", "company-1", 3]),
+        ),
+        (
+            "learning_wr_sensitive_attachment_course_version",
+            serde_json::json!([42, "target-1", 3]),
+        ),
+    ] {
+        let (status, _, _) = http(addr, post(PATH, HOST, None, &kind_body(kind, values))).await;
+        assert_eq!(status, 200, "{kind}");
+    }
+    // Scheduled kinds fail closed while the compiled artifact is unbuilt.
+    let scheduled = serde_json::Value::Array(
+        (0..12)
+            .map(|_| serde_json::json!("v"))
+            .collect::<Vec<_>>(),
+    );
+    let (status, _, _) = http(
+        addr,
+        post(
+            PATH,
+            HOST,
+            None,
+            &kind_body(
+                "learning_rd_people_evaluation_image_scheduled_built_permitted",
+                scheduled,
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, 422);
+    // Unknown kinds and hostile binds are malformed.
+    for body in [
+        kind_body("learning_rd_unknown", serde_json::json!([])),
+        kind_body(
+            "learning_rd_benefit_eligibility_witness",
+            serde_json::json!(["company-1"]),
+        ),
+        kind_body(
+            "learning_rd_benefit_eligibility_witness",
+            serde_json::json!(["company-1", -1]),
+        ),
+        kind_body(
+            "learning_rd_benefit_eligibility_witness",
+            serde_json::json!(["company-1", true]),
+        ),
+        "{\"kind\":\"learning_rd_benefit_eligibility_witness\"}".to_owned(),
+    ] {
+        let (status, _, _) = http(addr, post(PATH, HOST, None, &body)).await;
+        assert_eq!(status, 422, "{body}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+
     let (status, _, _) = http(addr, post(PATH, "unknown.example.test", None, BODY)).await;
     assert_eq!(status, 404);
     let (status, _, _) = http(addr, post(&format!("{PATH}?probe=1"), HOST, None, BODY)).await;

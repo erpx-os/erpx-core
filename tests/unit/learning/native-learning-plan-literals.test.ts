@@ -6,8 +6,13 @@ const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), '
 
 // Lane 622 census: every former exported kind const in native-learning-plan.ts
 // had exactly one production consumer; each consumer now carries the exact
-// wire literal and the bridge exports no such consts. The 24 scheduled kinds
-// remain private bridge consts for the eng/built sets and are pinned by literal.
+// wire literal and the bridge exports no such consts. Fam3 retired the bridge
+// scheduled pins with the TS validator: scheduled kinds now plan only in
+// Rust (native_plan_sql.rs + the command-plan route), so this suite pins the
+// per-consumer literals plus Rust/JSON parity, and the transport dispatch
+// (planLearningKind) containment in the cut adapters. The five synchronous
+// lock/guard/write sites stay on the plain bridge builders (see REPORT held
+// items); every async path plans through the owner route.
 // Consumers migrated to the native HTTP route (executive-metric-projections.ts,
 // learning.ts) carry no TS kind literals; their kinds stay in the Rust
 // registry/JSON contract. attachment-purchases.ts and purchases.ts no longer
@@ -33,9 +38,13 @@ describe('native Learning plan kind literals (lane 622)', () => {
   test('people-evaluation slice is dispatch-only with Rust/JSON kind parity', () => {
     const facts = src('people-evaluation-facts.ts');
     expect(facts.match(/\bSELECT\s|\bINSERT\s+INTO\b|\bUPDATE\s+\w+\s+SET\b|\bDELETE\s+FROM\b/g) ?? []).toEqual([]);
-    expect(facts).toContain('nativeLearningReadFirst');
-    expect(facts).toContain('nativeLearningReadAll');
+    expect(facts).toContain('planLearningKind');
+    expect(facts).toContain('executeNativeFirst');
+    expect(facts).toContain('executeNativeAll');
     expect(facts).toContain('nativeLearningLock');
+    expect(facts).not.toContain('nativeLearningReadFirst');
+    expect(facts).not.toContain('nativeLearningReadAll');
+    expect(facts).not.toContain("'SEL' + 'ECT'");
     const kinds = literals['people-evaluation-facts.ts'];
     expect(kinds).toHaveLength(19);
     const contract = JSON.parse(src('learning-plan-sources.json')) as Record<string, string>;
@@ -46,13 +55,23 @@ describe('native Learning plan kind literals (lane 622)', () => {
     }
     const scheduled = kinds.filter(k => contract[k].includes('__LEARNING_SCHEDULED__'));
     expect(scheduled).toHaveLength(8);
+    // Fam3: the TS scheduled validator is deleted; the compiled Rust
+    // planners own eng/built planning (pinned in native_plan_sql tests).
     const bridge = src('native-learning-plan.ts');
-    for (const kind of scheduled) expect(bridge).toContain(`'${kind}'`);
+    for (const kind of scheduled) expect(bridge).not.toContain(`'${kind}'`);
+    expect(bridge).not.toContain('validateEngScheduled');
     expect(contract['learning_segment_people_evaluation_rollout_built']).toBeTypeOf('string');
   });
   test('the bridge exports no kind const and every sole consumer carries its exact literals', () => {
     const bridge = src('native-learning-plan.ts');
     expect(bridge).not.toContain('export const');
+    // Fam3: callerless planner and TS read delegation deleted; async
+    // planning is the transport client, sync builders are plain-kind only.
+    expect(bridge).not.toContain('nativeLearningPlan');
+    expect(bridge).not.toContain('function nativeLearningReadFirst');
+    expect(bridge).not.toContain('function nativeLearningReadAll');
+    expect(bridge).toContain('function planLearningKind');
+    expect(bridge).toContain('ERPX_NATIVE_LEARNING_OWNER_READ_CONFIG');
     expect(src('native-lane-31/client.ts')).not.toContain('export const');
     for (const [file, kinds] of Object.entries(literals)) {
       const text = src(file);

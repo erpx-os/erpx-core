@@ -6,11 +6,12 @@ import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {hasModuleAccess} from "@erpx/platform-catalogue/module-access";
 import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {learningPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
-import {nativeLearningReadFirst} from "./native-learning-plan";
+import {planLearningKind} from "./native-learning-plan";
+import {executeNativeFirst} from "@erpx/platform-runtime-server/public/native-plan";
 const capabilities={'learning-completions':'learn.results','overdue-required-learning':'learn.assignments'} as const;
 export async function learningMetricHistoryAccess(database:SqlDatabase,actor:WorkContext){
  const mode=await learningPackageEnforcementMode(),access=await readPurchasedAccesses(database,mode,actor.companyId,['learn.assignments','learn.results']);if(mode!=='enforced')return {'learning-completions':true,'overdue-required-learning':true};
- const current=hasModuleAccess(actor.modules,'learning')&&hasPermission(actor,'records.read')&&!!await nativeLearningReadFirst<{allowed:boolean}>('learning_rd_metric_current_assignment',[actor.assignmentId,actor.userId,actor.role,actor.companyId,actor.branchId,actor.departmentId],database);
+ const current=hasModuleAccess(actor.modules,'learning')&&hasPermission(actor,'records.read')&&!!await executeNativeFirst<{allowed:boolean}>(database,await planLearningKind('learning_rd_metric_current_assignment',[actor.assignmentId,actor.userId,actor.role,actor.companyId,actor.branchId,actor.departmentId]));
  return {'learning-completions':current&&access['learn.assignments'].history&&access['learn.results'].history,'overdue-required-learning':current&&access['learn.assignments'].history};
 }
 /** Authority gate plus bind census for the native executive-metric reads.

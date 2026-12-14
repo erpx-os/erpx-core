@@ -12,7 +12,8 @@ import {learningPackageEnforcementMode} from "@erpx/commercial-server/adapters/d
 
 import type {LearningCapability,LearningPurchaseControls} from "@erpx/learning-server/domain/purchase-controls";
 export type {LearningCapability,LearningPurchaseControls} from "@erpx/learning-server/domain/purchase-controls";
-import {nativeLearningReadFirst} from "./native-learning-plan";
+import {planLearningKind} from "./native-learning-plan";
+import {executeNativeFirst} from "@erpx/platform-runtime-server/public/native-plan";
 /* Learning writes are owned by the mounted axum routes (POST learning/courses,
  * learning/courses/{id}, learning/assignments, learning/assignments/{id},
  * learning/certificates/{id}/revoke) via the native-learning client. The former
@@ -27,7 +28,7 @@ async function current(database:SqlDatabase,actor:WorkContext,key:string,permiss
  // former literal render for every quote-free string and compares hostile
  // strings as values instead of interpolating them.
  const kind=permission==='records.read'?'learning_rd_current_assignment_records_read':permission==='records.write'?'learning_rd_current_assignment_records_write':permission==='records.review'?'learning_rd_current_assignment_records_review':null;
- const row=kind?await nativeLearningReadFirst<{allowed:boolean}>(kind,binds,database):await nativeLearningReadFirst<{allowed:boolean}>('learning_rd_current_assignment_records_any_permission',[binds[0],binds[1],binds[2],permission,...binds.slice(3)],database);
+ const row=kind?await executeNativeFirst<{allowed:boolean}>(database,await planLearningKind(kind,binds)):await executeNativeFirst<{allowed:boolean}>(database,await planLearningKind('learning_rd_current_assignment_records_any_permission',[binds[0],binds[1],binds[2],permission,...binds.slice(3)]));
  if(!row?.allowed)throw new ApiError(403,"LEARNING_ACCESS_CHANGED","Choose a current Learning assignment.");
  await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
 }

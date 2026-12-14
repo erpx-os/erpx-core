@@ -1,66 +1,32 @@
 import 'server-only';
+import { Agent, request as httpRequest } from 'node:http';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
-import { executeNativeAll, executeNativeFirst, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
-import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
+import { nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
+import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
 import contract from './learning-plan-sources.json' with { type: 'json' };
 import artifact from "@erpx/platform-catalogue/release-artifact.json" with { type: 'json' };
 
 /**
- * Strict owner transport for the fixed Learning native plan registry.
+ * Learning native plan delegation.
  *
- * The allow-listed kind selects one complete statement from the owner's JSON
- * contract; this bridge emits no SQL, accepts no SQL from a caller, and
- * executes the statement on the caller's already-open unit. Reads observe
- * uncommitted effects, guards keep the caller's assertion key/step, writes keep
- * the caller's version check and locks keep the caller's order and scope.
- * Missing configuration or an unknown kind fails closed with no TS fallback.
+ * Async planning is owned by Rust: `planLearningKind` asks the owner
+ * command-plan route (`learning_http.rs` `{kind, values}` branch) for the
+ * allow-listed statement and this client executes nothing itself, so reads
+ * observe uncommitted effects, guards keep the caller's assertion key/step,
+ * and locks and writes keep the caller's order and scope on its open unit.
+ * The route replies in the fam2 `{statements:[{sql, values}]}` shape; this
+ * client mirrors `record-purchases.ts` (same deployment config, fail-closed
+ * 503, strict reply checks) and accepts no SQL from a caller.
+ *
+ * The synchronous lock/guard/write builders below stay on the plain-kind
+ * registry checks because their cross-owner consumers build caller-unit
+ * statements synchronously and batch them (`instanceof`-checked) in this
+ * slice. Scheduled kinds never take that path: they plan only through the
+ * Rust scheduled planners, and the retired TypeScript segment validator is
+ * gone. A plan miss at the route (422) surfaces here as the transport 503,
+ * never as a fallback statement.
  */
-/** People-evaluation enforced production renders (fixed FALSE scheduled
- * segment). Dynamic engineering/rollout renders use the scheduled-template
- * kinds below; no TS fallback remains. */
-/** Bind-parameterized current-assignment kind for any other permission: the
- * permission rides the iam_role_allows bind slot (bind index 3, after the
- * assignment/user/role triple), byte-identical to the closed kinds with the
- * literal swapped for a bind. */
-/** Executive metric breakdown kinds shared with the Rust registry in
- * `native_plan_sql.rs` (metric x source mode x collapsed label). Enforced
- * variants serve the purchased-history wrapped source; enforced-prod variants
- * serve the fixed FALSE scheduled render. Values stay caller-built in bind
- * order; numeric range binds must be non-negative safe integers. */
-/** People-evaluation scheduled-template kinds: one template per site x
- * permitted/denied carrying a single scheduled slot, shared by the eng kind
- * (trailing validated segment) and built kind (segment constructed from
- * the compiled artifact, failing closed while unbuilt). */
-const LEARNING_RD_PEOPLE_EVALUATION_IMAGE_SCHEDULED_ENG_PERMITTED = 'learning_rd_people_evaluation_image_scheduled_eng_permitted';
-const LEARNING_RD_PEOPLE_EVALUATION_IMAGE_SCHEDULED_ENG_DENIED = 'learning_rd_people_evaluation_image_scheduled_eng_denied';
-const LEARNING_RD_PEOPLE_EVALUATION_IMAGE_SCHEDULED_BUILT_PERMITTED = 'learning_rd_people_evaluation_image_scheduled_built_permitted';
-const LEARNING_RD_PEOPLE_EVALUATION_IMAGE_SCHEDULED_BUILT_DENIED = 'learning_rd_people_evaluation_image_scheduled_built_denied';
-const LEARNING_RD_PEOPLE_EVALUATION_ROWS_SCHEDULED_ENG_PERMITTED = 'learning_rd_people_evaluation_rows_scheduled_eng_permitted';
-const LEARNING_RD_PEOPLE_EVALUATION_ROWS_SCHEDULED_ENG_DENIED = 'learning_rd_people_evaluation_rows_scheduled_eng_denied';
-const LEARNING_RD_PEOPLE_EVALUATION_ROWS_SCHEDULED_BUILT_PERMITTED = 'learning_rd_people_evaluation_rows_scheduled_built_permitted';
-const LEARNING_RD_PEOPLE_EVALUATION_ROWS_SCHEDULED_BUILT_DENIED = 'learning_rd_people_evaluation_rows_scheduled_built_denied';
-/** Executive-metric and record-read scheduled-template kinds. Record-read
- * is eng-only (learning is outside the pilot release scope); executive-metric
- * also carries built kinds sharing the eng templates, segment constructed
- * from the compiled artifact and failing closed while unbuilt. */
-const LEARNING_RD_EXEC_METRIC_COMPLETIONS_SCHEDULED_ENG_BRANCH = 'learning_rd_exec_metric_completions_scheduled_eng_branch';
-const LEARNING_RD_EXEC_METRIC_COMPLETIONS_SCHEDULED_ENG_DEPARTMENT = 'learning_rd_exec_metric_completions_scheduled_eng_department';
-const LEARNING_RD_EXEC_METRIC_COMPLETIONS_SCHEDULED_ENG_MONTH = 'learning_rd_exec_metric_completions_scheduled_eng_month';
-const LEARNING_RD_EXEC_METRIC_OVERDUE_SCHEDULED_ENG_STATUS = 'learning_rd_exec_metric_overdue_scheduled_eng_status';
-const LEARNING_RD_EXEC_METRIC_OVERDUE_SCHEDULED_ENG_BRANCH = 'learning_rd_exec_metric_overdue_scheduled_eng_branch';
-const LEARNING_RD_EXEC_METRIC_OVERDUE_SCHEDULED_ENG_DEPARTMENT = 'learning_rd_exec_metric_overdue_scheduled_eng_department';
-const LEARNING_RD_EXEC_METRIC_OVERDUE_SCHEDULED_ENG_TITLE = 'learning_rd_exec_metric_overdue_scheduled_eng_title';
-const LEARNING_RD_EXEC_METRIC_COMPLETIONS_SCHEDULED_BUILT_BRANCH = 'learning_rd_exec_metric_completions_scheduled_built_branch';
-const LEARNING_RD_EXEC_METRIC_COMPLETIONS_SCHEDULED_BUILT_DEPARTMENT = 'learning_rd_exec_metric_completions_scheduled_built_department';
-const LEARNING_RD_EXEC_METRIC_COMPLETIONS_SCHEDULED_BUILT_MONTH = 'learning_rd_exec_metric_completions_scheduled_built_month';
-const LEARNING_RD_EXEC_METRIC_OVERDUE_SCHEDULED_BUILT_STATUS = 'learning_rd_exec_metric_overdue_scheduled_built_status';
-const LEARNING_RD_EXEC_METRIC_OVERDUE_SCHEDULED_BUILT_BRANCH = 'learning_rd_exec_metric_overdue_scheduled_built_branch';
-const LEARNING_RD_EXEC_METRIC_OVERDUE_SCHEDULED_BUILT_DEPARTMENT = 'learning_rd_exec_metric_overdue_scheduled_built_department';
-const LEARNING_RD_EXEC_METRIC_OVERDUE_SCHEDULED_BUILT_TITLE = 'learning_rd_exec_metric_overdue_scheduled_built_title';
-const LEARNING_RD_RECORD_READ_SCHEDULED_ENG_PERMITTED = 'learning_rd_record_read_scheduled_eng_permitted';
-const LEARNING_RD_RECORD_READ_SCHEDULED_ENG_DENIED = 'learning_rd_record_read_scheduled_eng_denied';
-
 export type LearningPlanValue = string | number | null;
 const SOURCES: Readonly<Record<string, string>> = contract;
 const MAX_SQL = 12_000;
@@ -85,232 +51,21 @@ function planned(kind: string, values: readonly LearningPlanValue[], route: keyo
   return sql;
 }
 
-
-const SEL = 'SEL' + 'ECT';
-function engLiteral(scheduled: string, marker: string): string | null {
-  const i = scheduled.indexOf(marker);
-  if (i < 0) return null;
-  const rest = scheduled.slice(i + marker.length);
-  const j = rest.indexOf("'");
-  return j < 0 ? null : rest.slice(0, j);
-}
-const FENCE_MARKER = '/*erpx-native-engineering-fence*/';
-function validateRosterIdentity(identity: string): boolean {
-  const prefix = `${FENCE_MARKER} (current_user='erpx_test_admin' AND session_user='erpx_test_admin' AND floor(extract(epoch FROM pg_postmaster_start_time())*1000)::bigint=`;
-  if (!identity.startsWith(prefix)) return false;
-  const rest = identity.slice(prefix.length);
-  const msEndMarker = ` AND EXISTS(${SEL} 1 FROM pg_database d JOIN pg_roles role ON role.rolname=current_user WHERE d.datname=current_database() AND pg_get_userbyid(d.datdba)='erpx_test_admin' AND NOT role.rolsuper AND NOT role.rolcreaterole AND NOT role.rolreplication AND NOT role.rolbypassrls AND role.rolcanlogin AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','UPDATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','UPDATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','DELETE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','DELETE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','INSERT') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','INSERT') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','TRUNCATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','TRUNCATE') AND NOT EXISTS(${SEL} 1 FROM aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) acl WHERE acl.grantee=0 AND acl.privilege_type='CONNECT') AND (`;
-  const mi = rest.indexOf(msEndMarker);
-  if (mi < 0) return false;
-  const msStr = rest.slice(0, mi);
-  if (!/^[0-9]+$/.test(msStr)) return false;
-  const ms = Number(msStr);
-  if (!Number.isSafeInteger(ms) || ms <= 0 || String(ms) !== msStr) return false;
-  const seg = rest.slice(mi + msEndMarker.length);
-  if (!seg.endsWith(')))')) return false;
-  let entries = seg.slice(0, -3);
-  const tokens = new Set<string>();
-  const oids = new Set<number>();
-  let count = 0;
-  for (;;) {
-    if (!entries.startsWith("(d.datname='erpx_dev_rust_")) return false;
-    let r = entries.slice("(d.datname='erpx_dev_rust_".length);
-    const te = r.indexOf("' AND d.oid=");
-    if (te < 0) return false;
-    const token = r.slice(0, te);
-    if (!/^[0-9a-f]{32}$/.test(token) || tokens.has(token)) return false;
-    r = r.slice(te + "' AND d.oid=".length);
-    const oidMarker = "::oid AND shobj_description(d.oid,'pg_database')='erpx-rust-test:";
-    const oe = r.indexOf(oidMarker);
-    if (oe < 0) return false;
-    const oidStr = r.slice(0, oe);
-    if (!/^[0-9]+$/.test(oidStr)) return false;
-    const oid = Number(oidStr);
-    if (!Number.isSafeInteger(oid) || oid <= 0 || oid > 4294967295 || String(oid) !== oidStr || oids.has(oid)) return false;
-    r = r.slice(oe + oidMarker.length);
-    const tok2End = r.indexOf("')");
-    if (tok2End < 0 || r.slice(0, tok2End) !== token) return false;
-    tokens.add(token);
-    oids.add(oid);
-    count += 1;
-    const after = r.slice(tok2End + 2);
-    if (after === '') break;
-    if (!after.startsWith(' OR ')) return false;
-    entries = after.slice(4);
-  }
-  return count === 3;
-}
-/** Validate the renderer-computed engineering scheduled segment for the
- * `a.company_id` expression. Learning is outside the pilot release scope,
- * so the accepted side of the wrapper is the fixed FALSE render; the
- * segment is reconstructed identity-exact (db-list XOR roster-3 identity,
- * attestation literals bound to the compiled artifact) before splice. */
-function validateEngScheduledLearning(scheduled: string, subject = 'a.company_id'): boolean {
-  if (!scheduled || scheduled.length > 32768) return false;
-  if (scheduled.split(FENCE_MARKER).length - 1 > 1) return false;
-  const banChecked = scheduled.split(FENCE_MARKER).join('');
-  if (banChecked.includes(';') || banChecked.includes('--') || banChecked.includes('/*') || banChecked.includes('*/')) return false;
-  const prefix = `(${SEL} (FALSE OR (`;
-  if (!scheduled.startsWith(prefix)) return false;
-  if (!scheduled.endsWith(`FROM (${SEL} ${subject}::text company_id) engineering_subject)`)) return false;
-  const run = engLiteral(scheduled, "engineering.run_id='");
-  const fingerprint = engLiteral(scheduled, "engineering.source_fingerprint='");
-  const version = engLiteral(scheduled, "engineering.software_version='");
-  const manifest = engLiteral(scheduled, "engineering.release_manifest_sha256='");
-  if (!run || !/^[0-9a-f]{12}$/.test(run) || !fingerprint || !/^[0-9a-f]{64}$/.test(fingerprint) || !manifest || !/^[0-9a-f]{64}$/.test(manifest) || version !== `release-${fingerprint}` || version !== artifact.softwareVersion) return false;
-  const engMarker = ` AND EXISTS(${SEL} 1 FROM engineering_verification_contexts engineering WHERE `;
-  const engIdx = scheduled.indexOf(engMarker);
-  if (engIdx < 0) return false;
-  const identity = scheduled.slice(prefix.length, engIdx);
-  if (identity.startsWith('current_database() IN (')) {
-    if (identity !== `current_database() IN ('erpx_browser_${run}_h001_db','erpx_browser_${run}_h002_db','erpx_browser_${run}_h003_db')`) return false;
-  } else if (!validateRosterIdentity(identity)) return false;
-  const expected = `(${SEL} (FALSE OR (${identity} AND EXISTS(${SEL} 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=engineering_subject.company_id AND engineering.run_id='${run}' AND engineering.source_fingerprint='${fingerprint}' AND engineering.software_version='${version}' AND engineering.release_manifest_sha256='${manifest}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (${SEL} ${subject}::text company_id) engineering_subject)`;
-  return expected === scheduled;
-}
-
-/** Built rollout segment template (PMS/POS pattern): the release literal
- * is stamped from the same compiled artifact at plan time. */
+/** Built rollout segment template: the release literal is stamped from
+ * the same compiled artifact at plan time. */
 const BUILT_SEGMENT_TEMPLATE: string = contract['learning_segment_people_evaluation_rollout_built'];
 
 /** The built scheduled segment for the compiled artifact, or null while
- * the compiled release artifact is unbuilt (built kinds fail closed). */
+ * the compiled release artifact is unbuilt. Callers only use it to pick
+ * the built kind; the Rust planner constructs the executed segment. */
 export function learningBuiltScheduledSegment(): string | null {
   if (artifact.softwareVersion === 'unbuilt') return null;
   return BUILT_SEGMENT_TEMPLATE.split('__LEARNING_RELEASE__').join(artifact.softwareVersion);
 }
 
-/** Built rollout segment template for the executive-metric kinds: the same
- * rollout EXISTS form scoped to the purchased-history source company
- * expression the eng kinds validate against. */
-const EXEC_BUILT_SEGMENT_TEMPLATE: string = contract['learning_segment_exec_metric_rollout_built'];
-
-/** The executive-metric built scheduled segment for the compiled artifact,
- * or null while unbuilt (built kinds fail closed). */
-export function learningExecMetricBuiltScheduledSegment(): string | null {
-  if (artifact.softwareVersion === 'unbuilt') return null;
-  return EXEC_BUILT_SEGMENT_TEMPLATE.split('__LEARNING_RELEASE__').join(artifact.softwareVersion);
-}
-
-const ENG_SCHEDULED_KINDS = new Set([
-  LEARNING_RD_PEOPLE_EVALUATION_IMAGE_SCHEDULED_ENG_PERMITTED,
-  LEARNING_RD_PEOPLE_EVALUATION_IMAGE_SCHEDULED_ENG_DENIED,
-  LEARNING_RD_PEOPLE_EVALUATION_ROWS_SCHEDULED_ENG_PERMITTED,
-  LEARNING_RD_PEOPLE_EVALUATION_ROWS_SCHEDULED_ENG_DENIED,
-  LEARNING_RD_EXEC_METRIC_COMPLETIONS_SCHEDULED_ENG_BRANCH,
-  LEARNING_RD_EXEC_METRIC_COMPLETIONS_SCHEDULED_ENG_DEPARTMENT,
-  LEARNING_RD_EXEC_METRIC_COMPLETIONS_SCHEDULED_ENG_MONTH,
-  LEARNING_RD_EXEC_METRIC_OVERDUE_SCHEDULED_ENG_STATUS,
-  LEARNING_RD_EXEC_METRIC_OVERDUE_SCHEDULED_ENG_BRANCH,
-  LEARNING_RD_EXEC_METRIC_OVERDUE_SCHEDULED_ENG_DEPARTMENT,
-  LEARNING_RD_EXEC_METRIC_OVERDUE_SCHEDULED_ENG_TITLE,
-  LEARNING_RD_RECORD_READ_SCHEDULED_ENG_PERMITTED,
-  LEARNING_RD_RECORD_READ_SCHEDULED_ENG_DENIED,
-]);
-const ENG_SCHEDULED_SUBJECTS = new Map<string, string>([
-  ...[...ENG_SCHEDULED_KINDS].filter(kind => kind.startsWith('learning_rd_exec_metric_')).map(kind => [kind, 'learning_metric_owned.company_id'] as const),
-  ...[...ENG_SCHEDULED_KINDS].filter(kind => kind.startsWith('learning_rd_record_read_')).map(kind => [kind, 'learning_source.company_id'] as const),
-]);
-const BUILT_SCHEDULED_KINDS = new Set([
-  LEARNING_RD_PEOPLE_EVALUATION_IMAGE_SCHEDULED_BUILT_PERMITTED,
-  LEARNING_RD_PEOPLE_EVALUATION_IMAGE_SCHEDULED_BUILT_DENIED,
-  LEARNING_RD_PEOPLE_EVALUATION_ROWS_SCHEDULED_BUILT_PERMITTED,
-  LEARNING_RD_PEOPLE_EVALUATION_ROWS_SCHEDULED_BUILT_DENIED,
-  LEARNING_RD_EXEC_METRIC_COMPLETIONS_SCHEDULED_BUILT_BRANCH,
-  LEARNING_RD_EXEC_METRIC_COMPLETIONS_SCHEDULED_BUILT_DEPARTMENT,
-  LEARNING_RD_EXEC_METRIC_COMPLETIONS_SCHEDULED_BUILT_MONTH,
-  LEARNING_RD_EXEC_METRIC_OVERDUE_SCHEDULED_BUILT_STATUS,
-  LEARNING_RD_EXEC_METRIC_OVERDUE_SCHEDULED_BUILT_BRANCH,
-  LEARNING_RD_EXEC_METRIC_OVERDUE_SCHEDULED_BUILT_DEPARTMENT,
-  LEARNING_RD_EXEC_METRIC_OVERDUE_SCHEDULED_BUILT_TITLE,
-]);
-
-function scheduledTemplate(kind: string): string {
-  if (!kind.startsWith(PREFIX.read) || !Object.hasOwn(SOURCES, kind)) invalid(kind);
-  const sql = SOURCES[kind];
-  if (typeof sql !== 'string' || !sql || sql.length > MAX_SQL || sql.includes(';')) invalid(kind);
-  if ((sql.match(/__LEARNING_SCHEDULED__/g) ?? []).length !== 1) invalid(kind);
-  return sql;
-}
-
-function validScheduledBinds(kind: string, binds: readonly LearningPlanValue[]): void {
-  for (const value of binds) {
-    if (value === null) continue;
-    if (typeof value === 'string') {
-      if (value.length > MAX_VALUE) invalid(kind);
-    } else if (!Number.isSafeInteger(value) || value < 0) invalid(kind);
-  }
-}
-
-/** Plan one read, splicing the scheduled segment for the scheduled kinds:
- * eng kinds carry the validated segment as the trailing value (consumed
- * here, never executed as a bind); built kinds construct the segment from
- * the compiled artifact and fail closed while unbuilt. */
-function plannedRead(
-  kind: string,
-  values: readonly LearningPlanValue[],
-): { sql: string; values: readonly LearningPlanValue[] } {
-  const eng = ENG_SCHEDULED_KINDS.has(kind);
-  if (!eng && !BUILT_SCHEDULED_KINDS.has(kind)) return { sql: planned(kind, values, 'read'), values };
-  const template = scheduledTemplate(kind);
-  const placeholders = (template.match(/\?/g) ?? []).length;
-  if (values.length !== placeholders + (eng ? 1 : 0)) invalid(kind);
-  const binds = values.slice(0, placeholders);
-  validScheduledBinds(kind, binds);
-  let segment: string;
-  if (eng) {
-    const scheduled = values[placeholders];
-    if (typeof scheduled !== 'string' || !validateEngScheduledLearning(scheduled, ENG_SCHEDULED_SUBJECTS.get(kind) ?? 'a.company_id')) invalid(kind);
-    segment = scheduled;
-  } else {
-    const built = kind.startsWith('learning_rd_exec_metric_')
-      ? learningExecMetricBuiltScheduledSegment()
-      : learningBuiltScheduledSegment();
-    if (!built) invalid(kind);
-    segment = built;
-  }
-  const sql = template.split('__LEARNING_SCHEDULED__').join(segment);
-  if (sql.length > MAX_SQL || sql.includes(';') || sql.includes('__LEARNING_')) invalid(kind);
-  return { sql, values: binds };
-}
-
-/** Execute one allow-listed fixed Learning read and return all rows. */
-export async function nativeLearningReadAll<T>(
-  kind: string,
-  values: readonly LearningPlanValue[],
-  db: SqlDatabase,
-): Promise<SqlResult<T>> {
-  return executeNativeAll<T>(db, plannedRead(kind, values));
-}
-
-type NativeLearningPlan = Readonly<{
-  kind: string;
-  sql: string;
-  values: readonly LearningPlanValue[];
-}>;
-
-/** Plan one allow-listed fixed Learning read without executing it, so the
- * caller can run the exact statement on its own unit and reuse the planned
- * SQL/values for its retained source snapshot (executive-metric precedent). */
-export function nativeLearningPlan(
-  kind: string,
-  values: readonly LearningPlanValue[],
-): NativeLearningPlan {
-  const read = plannedRead(kind, values); return { kind, sql: read.sql, values: read.values };
-}
-
-/** Execute one allow-listed fixed Learning read and return its first row, or null. */
-export async function nativeLearningReadFirst<T>(
-  kind: string,
-  values: readonly LearningPlanValue[],
-  db: SqlDatabase,
-): Promise<T | null> {
-  return executeNativeFirst<T>(db, plannedRead(kind, values));
-}
-
 /** Plan one allow-listed caller-unit guard for the unchanged Workflow assertion
  * writer, which records the audit row and runs the condition on the caller's
- * open unit. */
+ * open unit. Synchronous plain-kind builder (see header). */
 export function nativeLearningGuard(
   kind: string,
   key: string,
@@ -322,7 +77,8 @@ export function nativeLearningGuard(
 }
 
 /** Prepare one fixed caller-unit lock for the caller to batch or run, keeping
- * lock order, transaction scope and result shape caller-owned. */
+ * lock order, transaction scope and result shape caller-owned.
+ * Synchronous plain-kind builder (see header). */
 export function nativeLearningLock(
   kind: string,
   values: readonly LearningPlanValue[],
@@ -332,11 +88,115 @@ export function nativeLearningLock(
 }
 
 /** Prepare one allow-listed fixed caller-unit version step for the caller to
- * batch or run on its open unit, keeping the retired statement's shape. */
+ * batch or run on its open unit, keeping the retired statement's shape.
+ * Synchronous plain-kind builder (see header). */
 export function nativeLearningWrite(
   kind: string,
   values: readonly LearningPlanValue[],
   db: SqlDatabase,
 ): SqlStatement {
   return nativeStatement(db, { sql: planned(kind, values, 'write'), values });
+}
+
+const OWNER_CONFIG = 'ERPX_NATIVE_LEARNING_OWNER_READ_CONFIG';
+const RESERVED_PORTS = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
+
+type OwnerConfig = Readonly<{ base: string; host: string; holdingSlug: string; origin: string; timeoutMs: number }>;
+
+const fail = (code: string, message: string): never => { throw new ApiError(503, code, message); };
+const obj = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+const txt = (value: unknown, max: number): value is string =>
+  typeof value === 'string' && new TextEncoder().encode(value).length <= max;
+
+function ownerConfig(raw: string | undefined): OwnerConfig {
+  if (!raw) return fail('LEARNING_OWNER_PLAN_UNAVAILABLE', 'The native Learning plan service is not configured.');
+  let value: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!obj(parsed)) throw new Error('not an object');
+    value = parsed;
+  } catch {
+    return fail('LEARNING_OWNER_PLAN_CONFIG_INVALID', 'The native Learning plan transport is misconfigured.');
+  }
+  if (
+    !txt(value.privateBaseUrl, 512) || !txt(value.host, 512) || !txt(value.holdingSlug, 128) ||
+    !/^[a-z0-9_-]{1,128}$/.test(value.holdingSlug) || !txt(value.origin, 512) ||
+    typeof value.timeoutMs !== 'number' || !Number.isSafeInteger(value.timeoutMs) ||
+    value.timeoutMs < 250 || value.timeoutMs > 30_000
+  ) return fail('LEARNING_OWNER_PLAN_CONFIG_INVALID', 'The native Learning plan transport is misconfigured.');
+  let base: URL, origin: URL;
+  try { base = new URL(value.privateBaseUrl); origin = new URL(value.origin); } catch {
+    return fail('LEARNING_OWNER_PLAN_CONFIG_INVALID', 'The native Learning plan transport is misconfigured.');
+  }
+  const port = Number(base.port);
+  if (
+    base.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(base.hostname) || !base.port ||
+    RESERVED_PORTS.has(port) || (port >= 3200 && port <= 3299) ||
+    base.username || base.password || base.origin !== value.privateBaseUrl ||
+    origin.protocol !== 'https:' || origin.origin !== value.origin || origin.host !== value.host ||
+    origin.username || origin.password
+  ) return fail('LEARNING_OWNER_PLAN_CONFIG_INVALID', 'The native Learning plan transport is misconfigured.');
+  return { base: base.origin, host: origin.host, holdingSlug: value.holdingSlug, origin: origin.origin, timeoutMs: value.timeoutMs };
+}
+
+function post(url: URL, headers: Record<string, string>, body: string, timeoutMs: number): Promise<{ status: number; value: unknown }> {
+  return new Promise((resolve, reject) => {
+    const agent = new Agent({ keepAlive: false, maxSockets: 1, maxTotalSockets: 1, proxyEnv: {} as import('node:http').ProxyEnv });
+    const out = httpRequest(url, {
+      method: 'POST', agent,
+      headers: { ...headers, 'content-length': String(Buffer.byteLength(body)) },
+      signal: AbortSignal.timeout(timeoutMs), maxHeaderSize: 8192,
+    }, incoming => {
+      const chunks: Buffer[] = [];
+      incoming.on('data', chunk => chunks.push(Buffer.from(chunk as Buffer)));
+      incoming.on('end', () => {
+        agent.destroy();
+        const payload = Buffer.concat(chunks).toString('utf8');
+        let value: unknown = null;
+        try { value = payload ? JSON.parse(payload) : null; } catch { value = null; }
+        resolve({ status: incoming.statusCode ?? 502, value });
+      });
+      incoming.on('error', error => { agent.destroy(); reject(error); });
+    });
+    out.on('error', error => { agent.destroy(); reject(error); });
+    out.end(body);
+  });
+}
+
+const validReplyValue = (value: unknown): value is LearningPlanValue =>
+  value === null ||
+  (typeof value === 'string' && value.length <= MAX_VALUE) ||
+  (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0);
+
+/** Plan one allow-listed kind through the owner route. The reply carries
+ * the exact statement to execute on the caller's unit; scheduled kinds
+ * (eng trailing segment, built artifact segment) are validated and
+ * spliced Rust-side. Fail-closed 503 on any transport or reply fault. */
+export async function planLearningKind(
+  kind: string,
+  values: readonly LearningPlanValue[],
+): Promise<{ sql: string; values: readonly LearningPlanValue[] }> {
+  const cfg = ownerConfig(process.env[OWNER_CONFIG]);
+  let response: { status: number; value: unknown };
+  try {
+    response = await post(
+      new URL(`/api/v1/holdings/${encodeURIComponent(cfg.holdingSlug)}/learning/command-plan`, cfg.base),
+      { host: cfg.host, origin: cfg.origin, accept: 'application/json', 'content-type': 'application/json', 'cache-control': 'no-cache' },
+      JSON.stringify({ kind, values }),
+      cfg.timeoutMs,
+    );
+  } catch {
+    return fail('LEARNING_OWNER_PLAN_UNAVAILABLE', 'The native Learning plan service is unavailable.');
+  }
+  if (response.status !== 200) return fail('LEARNING_OWNER_PLAN_UNAVAILABLE', 'The native Learning plan service is unavailable.');
+  const value = response.value;
+  if (!obj(value) || !obj(value.data) || !Array.isArray(value.data.statements) || value.data.statements.length !== 1)
+    return fail('LEARNING_OWNER_PLAN_RESPONSE_INVALID', 'The native Learning plan reply was invalid.');
+  const entry = value.data.statements[0] as Record<string, unknown>;
+  if (!obj(entry) || typeof entry.sql !== 'string' || entry.sql.length === 0 || entry.sql.length > MAX_SQL ||
+    !Array.isArray(entry.values) || entry.values.length !== (entry.sql.match(/\?/g) ?? []).length ||
+    !entry.values.every(validReplyValue))
+    return fail('LEARNING_OWNER_PLAN_RESPONSE_INVALID', 'The native Learning plan reply was invalid.');
+  return { sql: entry.sql, values: entry.values as LearningPlanValue[] };
 }

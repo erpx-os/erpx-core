@@ -721,6 +721,58 @@ pub fn plan_people_evaluation_scheduled_compiled(
     plan_people_evaluation_scheduled(kind, values, people_evaluation_artifact_version())
 }
 
+/// True for scheduled-template kinds (eng or built) across the
+/// people-evaluation, executive-metric and record-read families.
+fn scheduled_kind(kind: &str) -> bool {
+    PEOPLE_EVALUATION_ENG_KINDS.contains(&kind)
+        || PEOPLE_EVALUATION_BUILT_KINDS.contains(&kind)
+        || EXEC_METRIC_ENG_KINDS.contains(&kind)
+        || EXEC_METRIC_BUILT_KINDS.contains(&kind)
+        || RECORD_READ_ENG_KINDS.contains(&kind)
+}
+
+/// Plain-kind bind parity with the retired TypeScript `planned()` checks:
+/// null, any string up to the length cap (empty admitted, unlike the
+/// scheduled planner binds), or a non-negative safe integer.
+fn valid_plain_value(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => true,
+        serde_json::Value::String(s) => s.len() <= 1_000_000,
+        serde_json::Value::Number(n) => {
+            n.as_u64().is_some_and(|v| v <= 9_007_199_254_740_991)
+        }
+        _ => false,
+    }
+}
+
+/// Plan one allow-listed kind for the owner command-plan route: scheduled
+/// kinds route to the scheduled planners with the compiled artifact;
+/// plain kinds resolve by prefix with the retired bridge checks (sql cap,
+/// no semicolon, bind count, bind shapes). No caller SQL is accepted.
+pub fn plan_kind_compiled(
+    kind: &str,
+    values: &[serde_json::Value],
+) -> Option<(String, Vec<serde_json::Value>)> {
+    if scheduled_kind(kind) {
+        return plan_learning_scheduled_compiled(kind, values);
+    }
+    let sql = read_statement(kind)
+        .or_else(|| guard_statement(kind))
+        .or_else(|| lock_statement(kind))
+        .or_else(|| write_statement(kind))?;
+    if sql.is_empty()
+        || sql.len() > 12_000
+        || sql.contains(';')
+        || sql.contains("__LEARNING_SCHEDULED__")
+    {
+        return None;
+    }
+    if bind_count(sql) != values.len() || !values.iter().all(valid_plain_value) {
+        return None;
+    }
+    Some((sql.to_owned(), values.to_vec()))
+}
+
 pub fn kinds() -> &'static [&'static str] {
     KINDS
 }

@@ -8,6 +8,7 @@
 use super::native_lane_31::{
     CompletionBreakdown, LearningMetricProjection, LearningMetricSourceSelection, OverdueBreakdown,
 };
+use super::native_plan_sql::plan_kind_compiled;
 use super::record_scope::{LearningRecordScopeActor, LearningSourceScopeSurface, learning_source_read_scope_for_surface};
 use crate::domain::eligibility_facts::{BenefitConsumptionCommand, EligibilityQuery};
 use crate::domain::learning::{
@@ -538,8 +539,20 @@ fn plan_source_scope(scope: &Value) -> Result<Value, BusinessError> {
 }
 fn plan_read_body(body: &[u8]) -> Result<Value, BusinessError> {
     let value: Value = serde_json::from_slice(body).map_err(|_| malformed())?;
-    let scope = value.get("sourceScope").ok_or_else(malformed)?;
-    plan_source_scope(scope)
+    if let Some(scope) = value.get("sourceScope") {
+        return plan_source_scope(scope);
+    }
+    let kind = value
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(malformed)?;
+    let values = value
+        .get("values")
+        .and_then(Value::as_array)
+        .filter(|items| items.len() <= 256)
+        .ok_or_else(malformed)?;
+    let (sql, planned) = plan_kind_compiled(kind, values).ok_or_else(malformed)?;
+    Ok(serde_json::json!({"statements": [{"sql": sql, "values": planned}]}))
 }
 
 pub fn learning_http_router(targets: Vec<LearningHttpTarget>) -> Result<Router, BusinessError> {
@@ -1485,6 +1498,89 @@ mod tests {
         assert!(plan_read_body(&plan_scope_body("staff", &"x".repeat(32769))).is_err());
         assert!(plan_read_body(&serde_json::to_vec(&serde_json::json!({"kind": "x"})).unwrap()).is_err());
         assert!(plan_read_body(b"{not-json").is_err());
+    }
+
+    #[test]
+    fn plans_kind_bodies_by_prefix_with_bridge_bind_parity() {
+        let body = |value: Value| serde_json::to_vec(&value).unwrap();
+        let planned = |kind: &str, values: Value| {
+            plan_read_body(&body(serde_json::json!({"kind": kind, "values": values})))
+        };
+        // Plain lock, read, guard and write kinds echo the registry sql.
+        let reply = planned("learning_lock_benefit_eligibility_sources", serde_json::json!([]))
+            .expect("plain lock plans");
+        assert_eq!(
+            reply["statements"][0]["sql"],
+            super::super::native_plan_sql::statement(
+                "learning_lock_benefit_eligibility_sources"
+            )
+            .unwrap()
+        );
+        assert_eq!(reply["statements"][0]["values"], serde_json::json!([]));
+        let reply = planned(
+            "learning_rd_benefit_eligibility_witness",
+            serde_json::json!(["company-1", "election-1"]),
+        )
+        .expect("plain read plans");
+        assert_eq!(reply["statements"][0]["values"], serde_json::json!(["company-1", "election-1"]));
+        // Empty strings stay admitted on plain kinds, as the retired
+        // TypeScript planned() admitted them (scheduled binds differ).
+        assert!(planned(
+            "learning_rd_benefit_eligibility_witness",
+            serde_json::json!(["", "election-1"])
+        )
+        .is_ok());
+        assert!(planned(
+            "learning_guard_sensitive_attachment_course_version",
+            serde_json::json!(["target-1", "company-1", 3])
+        )
+        .is_ok());
+        assert!(planned(
+            "learning_wr_sensitive_attachment_course_version",
+            serde_json::json!([42, "target-1", 3])
+        )
+        .is_ok());
+        // Scheduled kinds fail closed while the compiled artifact is
+        // unbuilt; segment-template keys are not plan kinds.
+        let scheduled_binds: Vec<Value> =
+            (0..12).map(|_| serde_json::json!("v")).collect();
+        assert!(planned(
+            "learning_rd_people_evaluation_image_scheduled_built_permitted",
+            Value::Array(scheduled_binds.clone())
+        )
+        .is_err());
+        let mut eng_binds = scheduled_binds;
+        eng_binds.push(serde_json::json!("segment"));
+        assert!(planned(
+            "learning_rd_people_evaluation_image_scheduled_eng_permitted",
+            Value::Array(eng_binds)
+        )
+        .is_err());
+        assert!(planned("learning_segment_people_evaluation_rollout_built", serde_json::json!([])).is_err());
+        // Unknown kinds and hostile binds fail closed.
+        assert!(planned("learning_rd_unknown", serde_json::json!([])).is_err());
+        assert!(planned(
+            "learning_rd_benefit_eligibility_witness",
+            serde_json::json!(["company-1"])
+        )
+        .is_err());
+        assert!(planned(
+            "learning_rd_benefit_eligibility_witness",
+            serde_json::json!(["company-1", -1])
+        )
+        .is_err());
+        assert!(planned(
+            "learning_rd_benefit_eligibility_witness",
+            serde_json::json!(["company-1", 1.5])
+        )
+        .is_err());
+        assert!(planned(
+            "learning_rd_benefit_eligibility_witness",
+            serde_json::json!(["company-1", true])
+        )
+        .is_err());
+        assert!(plan_read_body(&body(serde_json::json!({"kind": "learning_rd_benefit_eligibility_witness"}))).is_err());
+        assert!(plan_read_body(&body(serde_json::json!({"kind": 7, "values": []}))).is_err());
     }
 
     #[test]

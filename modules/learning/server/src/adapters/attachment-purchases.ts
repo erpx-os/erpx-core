@@ -12,7 +12,9 @@ import {financeDeferredEffectStatements} from "@erpx/finance-server/public/finan
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import type {AttachmentOperation} from "@erpx/files-server/public/attachments/types";
-import {nativeLearningGuard,nativeLearningLock,nativeLearningReadFirst} from "./native-learning-plan";
+import {planLearningKind} from "./native-learning-plan";
+import {assertionPlan} from "@erpx/workflow-server/public/command-assertions";
+import {executeNativeFirst,nativeStatement} from "@erpx/platform-runtime-server/public/native-plan";
 
 type Target="learning_course"|"learning_assignment";
 export type LearningAttachmentPurchase={companyId:string;capability:"learn.courses"|"learn.certificates";purpose:CapabilityPurpose;actor:WorkContext;targetType:Target;targetId:string;witness:string};
@@ -23,7 +25,7 @@ function sourceKind(type:Target){
 export async function learningAttachmentPurchaseScope(database:SqlDatabase,actor:WorkContext,type:string,id:string):Promise<LearningAttachmentPurchase|null>{
  if(!["learning_course","learning_assignment"].includes(type)||await learningPackageEnforcementMode()==="disabled")return null;
  const targetType=type as Target;
- const row=await nativeLearningReadFirst<{image:string}>(sourceKind(targetType),[id,actor.companyId],database);
+ const row=await executeNativeFirst<{image:string}>(database,await planLearningKind(sourceKind(targetType),[id,actor.companyId]));
  if(!row)throw new ApiError(404,"ATTACHMENT_TARGET_NOT_FOUND","The original Learning file source is unavailable.");
  return {companyId:actor.companyId,capability:targetType==="learning_course"?"learn.courses":"learn.certificates",purpose:targetType==="learning_course"?"new-work":"settle-existing",actor,targetType,targetId:id,witness:row.image};
 }
@@ -41,7 +43,7 @@ export async function learningAttachmentSourceReadLocks(database:SqlDatabase,sco
  // File binding advances the original course/assignment version. Acquire
  // the writer lease before any snapshot instead of upgrading two concurrent
  // Company SHARE leases after both have reached their owner effects.
- return [...locks.map(items=>items[0]),nativeLearningLock('learning_lock_attachment_purchase_sources',[],database),...locks.flatMap(items=>items.slice(1))];
+ return [...locks.map(items=>items[0]),nativeStatement(database,await planLearningKind('learning_lock_attachment_purchase_sources',[])),...locks.flatMap(items=>items.slice(1))];
 }
 export async function learningAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly LearningAttachmentPurchase[]){
  const mode=await learningPackageEnforcementMode();if(!scopes.length||mode==="disabled")return;
@@ -55,7 +57,7 @@ export async function learningAttachmentCommandBoundary(database:SqlDatabase,sco
   const writerArgs=scope.targetType==="learning_course"?[actor.role,actor.companyId]:[actor.role,actor.companyId,actor.userId];
   const scopeArgs=scope.targetType==="learning_course"?[]:[actor.branchId,actor.branchId,actor.departmentId,actor.departmentId];
   const guardKind=scope.targetType==="learning_course"?'learning_guard_attachment_purchase_course_source':'learning_guard_attachment_purchase_assignment_source';
-  return [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),nativeLearningGuard(guardKind,key,"learning-file-source",[scope.targetId,scope.companyId,scope.witness,...scopeArgs,...writerArgs],database),await nativeClearCommandAssertions(database, actor.companyId, key)];
+  return [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),assertionPlan(database,key,"learning-file-source",await planLearningKind(guardKind,[scope.targetId,scope.companyId,scope.witness,...scopeArgs,...writerArgs])),await nativeClearCommandAssertions(database, actor.companyId, key)];
  }))).flat();
  return {before:[...boundaries.flatMap(item=>item.boundary.before),...await guards("before")],after:[...financeDeferredEffectStatements(database),...await guards("after"),...boundaries.flatMap(item=>item.boundary.after),...await Promise.all(boundaries.map(item=>nativeClearCommandAssertions(database, item.companyId, item.key)))],observe:mode==="shadow"?observePurchaseResults:undefined};
 }

@@ -11,13 +11,14 @@ import {isTransactionalSqlDatabase,type SqlDatabase,type StoredFile} from '@erpx
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {attachmentDeniedReadAudits} from '@erpx/files-server/public/attachment-denied-read-audits';
 import {attachmentReadSource,attachmentPrivateReadSourceLocks,assertAttachmentReadRoute,requirePrivateAttachmentReaderCurrent,bufferedAttachmentRead,type AttachmentReadRoute,type AttachmentReadSource} from '@erpx/files-server/public/private-attachment-reads';
-import {nativeLearningLock,nativeLearningReadFirst} from './native-learning-plan';
+import {planLearningKind} from './native-learning-plan';
+import {executeNativeFirst,nativeStatement} from '@erpx/platform-runtime-server/public/native-plan';
 
 export function isLearningAttachmentReadTarget(target:string){return target==='learning_course'||target==='learning_assignment';}
 const identity=(actor:WorkContext)=>JSON.stringify(actor);
 function changed(){return new ApiError(409,'LEARNING_FILE_READ_CHANGED','The original course, learner evidence or current account changed during its private read.');}
-function image(database:SqlDatabase,companyId:string,type:string,id:string){
- return nativeLearningReadFirst<string>('learning_rd_attachment_read_image',[type,id,companyId,type,id,type,id],database);
+async function image(database:SqlDatabase,companyId:string,type:string,id:string){
+ return executeNativeFirst<string>(database,await planLearningKind('learning_rd_attachment_read_image',[type,id,companyId,type,id,type,id]));
 }
 /** Learners keep their original self/material access and certificate identity.
  * No full People package, HR module or extra document-manager role is added. */
@@ -28,10 +29,10 @@ export async function withLearningAttachmentContentRead<Result extends {object:S
  const outcome:Outcome=await owner.transaction(async database=>{
   const purchase=companyPurchaseReadLocks(database,actor.companyId);
   await lockPackageSettlementSources(database);
-  await database.batch([nativeLearningLock('learning_lock_attachment_read_sources',[],database),attachmentPrivateReadSourceLocks(database),...privateFileDenialAuthoritySourceLocks(database)]);
+  await database.batch([nativeStatement(database,await planLearningKind('learning_lock_attachment_read_sources',[])),attachmentPrivateReadSourceLocks(database),...privateFileDenialAuthoritySourceLocks(database)]);
   await lockQueuedCommandAuthority(database);await lockScheduledFeatureSources(database);await database.batch(purchase.slice(1));
   const source=await attachmentReadSource(database,actor.companyId,linkId);assertAttachmentReadRoute(selected,source);if(!source)throw changed();
-  const before=await image(database,actor.companyId,source.targetType,source.targetId),currentScope=currentAssignmentReadScope(actor,'workforce_actor_scope'),hrCurrent=actor.iam?.hrAppointmentVersion!==undefined,currentKind=actor.authority?hrCurrent?'learning_rd_attachment_current_authority_hr':'learning_rd_attachment_current_authority':hrCurrent?'learning_rd_attachment_current_hr':'learning_rd_attachment_current_plain',initiallyCurrent=!!await nativeLearningReadFirst(currentKind,[actor.companyId,actor.branchId,actor.departmentId,...currentScope.args],database);
+  const before=await image(database,actor.companyId,source.targetType,source.targetId),currentScope=currentAssignmentReadScope(actor,'workforce_actor_scope'),hrCurrent=actor.iam?.hrAppointmentVersion!==undefined,currentKind=actor.authority?hrCurrent?'learning_rd_attachment_current_authority_hr':'learning_rd_attachment_current_authority':hrCurrent?'learning_rd_attachment_current_hr':'learning_rd_attachment_current_plain',initiallyCurrent=!!await executeNativeFirst(database,await planLearningKind(currentKind,[actor.companyId,actor.branchId,actor.departmentId,...currentScope.args]));
   const deniedAuthority=initiallyCurrent?null:await privateFileDenialAuthorityWitness(database,actor),checkpoint=new Set((await attachmentDeniedReadAudits(database,actor,linkId)).map(event=>event.id));
   const check=async(authorizeSource:boolean,denial=false)=>{
    if(identity(actor)!==context)throw changed();
