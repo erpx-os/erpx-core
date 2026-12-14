@@ -31,9 +31,9 @@ pub use crate::application::account_ports::{
 };
 pub use crate::domain::account_auth::{
     AccountPolicy, AccountSession, AccountUser, CredentialSnapshot, DeviceAccount, DeviceAccounts,
-    EmailAddress, HoldingOrigin, MAXIMUM_SAVED_ACCOUNTS, OpaqueSecret, Password, PasswordHash,
-    ProductOrigin, RequestAudience, SESSION_LIFETIME_MS, SecretDigest, SecretPurpose,
-    valid_session_window,
+    EmailAddress, HoldingOrigin, ListedSession, MAXIMUM_SAVED_ACCOUNTS, OpaqueSecret, Password,
+    PasswordHash, ProductOrigin, RequestAudience, SESSION_FRESH_AGE_MS, SESSION_LIFETIME_MS,
+    SecretDigest, SecretPurpose, UserProfileUpdate, valid_session_window,
 };
 
 pub mod work_context;
@@ -49,9 +49,10 @@ pub use crate::adapters::account_mail_crypto::{AccountMailKeyring, OpenedAccount
 pub use crate::adapters::postgres_invitation_authority::PostgresInvitationCredentialAuthority;
 pub use crate::application::account_credentials::{
     AccountCredentialRepository, AccountCredentials, AccountMailCryptography, ChangeCredential,
-    InvitationCredentialAuthority, InvitationCredentialLease, InvitationCredentialQuery,
-    PreparedCredentialMail, ResetCredential, SignUpCredential,
-    UnavailableInvitationCredentialAuthority, VerifiedCredential, VerifyCredential,
+    CreatedPortalCredential, InvitationCredentialAuthority, InvitationCredentialLease,
+    InvitationCredentialQuery, PortalSignupOutcome, PreparedCredentialMail, ResetCredential,
+    SignUpCredential, UnavailableInvitationCredentialAuthority, VerifiedCredential,
+    VerifyCredential,
 };
 pub use crate::application::account_invitations::{
     AccountInvitationRepository, AccountInvitations, InvitationAccountState,

@@ -18,7 +18,7 @@ use std::{collections::BTreeSet, sync::Arc};
 pub(crate) const ACCOUNT_COOKIE: &str = "__Secure-erpx-account.session_token";
 pub(crate) const DEVICE_COOKIE: &str = "__Host-erpx-device";
 pub(crate) const SAVED_PREFIX: &str = "__Secure-erpx-account.session_token_multi-";
-const PRODUCT_COOKIE: &str = "__Host-erpx-product";
+pub(crate) const PRODUCT_COOKIE: &str = "__Host-erpx-product";
 const BODY_LIMIT: usize = 8192;
 
 /// Inbound HTTP only: policy/ports are assembled by the composition crate.
@@ -82,7 +82,7 @@ pub(crate) fn one_header<'a>(
         })
         .transpose()
 }
-fn authority(
+pub(crate) fn authority(
     service: &AccountAuthentication,
     headers: &HeaderMap,
 ) -> Result<RequestAudience, BusinessError> {

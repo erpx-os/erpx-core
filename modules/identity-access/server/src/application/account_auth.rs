@@ -4,8 +4,9 @@ use crate::{
         PasswordHashing, ReserveSignIn,
     },
     domain::account_auth::{
-        AccountPolicy, DeviceAccounts, EmailAddress, MAX_DEVICE_REVISION, OpaqueSecret, Password,
-        RequestAudience, SecretPurpose, denied,
+        AccountPolicy, AccountUser, DeviceAccounts, EmailAddress, ListedSession,
+        MAX_DEVICE_REVISION, OpaqueSecret, Password, RequestAudience, SecretPurpose,
+        UserProfileUpdate, denied, unauthorized,
     },
 };
 use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
@@ -53,6 +54,13 @@ pub struct SelectedAccount {
 pub struct InitializedDevice {
     pub devices: DeviceAccounts,
     pub browser_secret: Option<OpaqueSecret>,
+}
+/// BA `/update-user` result: the re-read user plus the presented active
+/// secret, re-emitted as the session cookie exactly as BA
+/// `setSessionCookie` refreshes it after `updateUser`.
+pub struct UpdatedAccount {
+    pub user: AccountUser,
+    pub session_secret: OpaqueSecret,
 }
 
 pub struct AccountAuthentication {
@@ -283,6 +291,47 @@ impl AccountAuthentication {
             )
             .await
     }
+    /// BA `/list-sessions` (`freshSessionMiddleware`): the repository
+    /// resolves the presented session, refuses stale ones, and lists
+    /// the user's unexpired sessions.
+    pub async fn list_sessions(
+        &self,
+        presented: &PresentedSecrets,
+        audience: RequestAudience,
+    ) -> Result<Vec<ListedSession>, BusinessError> {
+        self.repository
+            .list_sessions(
+                presented.proof(self.secrets.as_ref()),
+                audience,
+                self.clock.now().get(),
+            )
+            .await
+    }
+    /// BA `/update-user` (`sessionMiddleware`): only the active cookie
+    /// authenticates, mirroring BA's session-cookie resolution; a
+    /// saved-device proof alone never updates the profile here.
+    pub async fn update_user(
+        &self,
+        presented: &PresentedSecrets,
+        audience: RequestAudience,
+        update: UserProfileUpdate,
+    ) -> Result<UpdatedAccount, BusinessError> {
+        update.validate()?;
+        let session_secret = presented.active.clone().ok_or_else(unauthorized)?;
+        let user = self
+            .repository
+            .update_user(
+                presented.proof(self.secrets.as_ref()),
+                audience,
+                update,
+                self.clock.now().get(),
+            )
+            .await?;
+        Ok(UpdatedAccount {
+            user,
+            session_secret,
+        })
+    }
 }
 
 fn validate_selection(handle: &str, revision: i64) -> Result<(), BusinessError> {
@@ -400,7 +449,10 @@ mod tests {
 
     struct ProbePasswords;
     impl PasswordHashing for ProbePasswords {
-        fn hash(&self, _: Password) -> AccountFuture<'_, crate::domain::account_auth::PasswordHash> {
+        fn hash(
+            &self,
+            _: Password,
+        ) -> AccountFuture<'_, crate::domain::account_auth::PasswordHash> {
             Box::pin(async { Err(denied()) })
         }
         fn verify(
@@ -512,13 +564,46 @@ mod tests {
             self.removals.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { Ok(DeviceAccounts::empty()) })
         }
-        fn sign_out(
+        fn sign_out(&self, _: DeviceProof, _: RequestAudience, _: i64) -> AccountFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn list_sessions(
             &self,
             _: DeviceProof,
             _: RequestAudience,
             _: i64,
-        ) -> AccountFuture<'_, ()> {
-            Box::pin(async { Ok(()) })
+        ) -> AccountFuture<'_, Vec<ListedSession>> {
+            Box::pin(async {
+                Ok(vec![ListedSession::new(
+                    "session-1".into(),
+                    "user-1".into(),
+                    1_800_043_200_000,
+                    1_800_000_000_000,
+                    1_800_000_000_000,
+                    None,
+                    None,
+                )?])
+            })
+        }
+        fn update_user(
+            &self,
+            _: DeviceProof,
+            _: RequestAudience,
+            update: UserProfileUpdate,
+            _: i64,
+        ) -> AccountFuture<'_, AccountUser> {
+            self.removals.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(AccountUser {
+                    id: "user-1".into(),
+                    name: update.name.unwrap_or_else(|| "Synthetic User".into()),
+                    email: "synthetic@example.test".into(),
+                    email_verified: true,
+                    image: update
+                        .image
+                        .unwrap_or(Some("https://example.test/a.png".into())),
+                })
+            })
         }
     }
 
@@ -551,7 +636,12 @@ mod tests {
 
     #[tokio::test]
     async fn account_auth_initialize_rejects_lossy_revision_before_repository() {
-        for revision in [Some(-1), Some(MAX_DEVICE_REVISION + 1), Some(i64::MIN), Some(i64::MAX)] {
+        for revision in [
+            Some(-1),
+            Some(MAX_DEVICE_REVISION + 1),
+            Some(i64::MIN),
+            Some(i64::MAX),
+        ] {
             let repository = Arc::new(ProbeRepository::default());
             let service = service(repository.clone());
             assert_error(
@@ -559,7 +649,11 @@ mod tests {
                 "INVALID_DEVICE_REVISION",
                 "Review your current saved accounts.",
             );
-            assert_eq!(repository.initializes.load(Ordering::SeqCst), 0, "{revision:?}");
+            assert_eq!(
+                repository.initializes.load(Ordering::SeqCst),
+                0,
+                "{revision:?}"
+            );
         }
         for revision in [None, Some(0), Some(MAX_DEVICE_REVISION)] {
             let repository = Arc::new(ProbeRepository::default());
@@ -570,7 +664,11 @@ mod tests {
                 .unwrap();
             assert!(initialized.devices.initialized);
             assert!(initialized.browser_secret.is_some());
-            assert_eq!(repository.initializes.load(Ordering::SeqCst), 1, "{revision:?}");
+            assert_eq!(
+                repository.initializes.load(Ordering::SeqCst),
+                1,
+                "{revision:?}"
+            );
         }
     }
 
@@ -587,8 +685,8 @@ mod tests {
                     Some(MAX_DEVICE_REVISION + 1),
                 )
                 .await,
-                "INVALID_DEVICE_REVISION",
-                "Review your current saved accounts.",
+            "INVALID_DEVICE_REVISION",
+            "Review your current saved accounts.",
         );
         assert_eq!(repository.reservations.load(Ordering::SeqCst), 0);
     }
@@ -609,16 +707,24 @@ mod tests {
             let repository = Arc::new(ProbeRepository::default());
             let service = service(repository.clone());
             assert_error(
-                service.select(&empty_presented(), handle.to_string(), 1).await,
+                service
+                    .select(&empty_presented(), handle.to_string(), 1)
+                    .await,
                 "INVALID_DEVICE_SELECTION",
                 "Review your current saved accounts.",
             );
             assert_error(
-                service.remove(&empty_presented(), handle.to_string(), 1).await,
+                service
+                    .remove(&empty_presented(), handle.to_string(), 1)
+                    .await,
                 "INVALID_DEVICE_SELECTION",
                 "Review your current saved accounts.",
             );
-            assert_eq!(repository.selections.load(Ordering::SeqCst), 0, "{handle:?}");
+            assert_eq!(
+                repository.selections.load(Ordering::SeqCst),
+                0,
+                "{handle:?}"
+            );
             assert_eq!(repository.removals.load(Ordering::SeqCst), 0, "{handle:?}");
         }
         for revision in [-1, MAX_DEVICE_REVISION + 1] {
@@ -631,7 +737,11 @@ mod tests {
                 "INVALID_DEVICE_SELECTION",
                 "Review your current saved accounts.",
             );
-            assert_eq!(repository.selections.load(Ordering::SeqCst), 0, "{revision}");
+            assert_eq!(
+                repository.selections.load(Ordering::SeqCst),
+                0,
+                "{revision}"
+            );
         }
     }
 
@@ -642,7 +752,10 @@ mod tests {
         let presented = PresentedSecrets {
             browser: None,
             active: None,
-            saved: vec![(HANDLE.to_string(), OpaqueSecret::new(TOKEN.to_string()).unwrap())],
+            saved: vec![(
+                HANDLE.to_string(),
+                OpaqueSecret::new(TOKEN.to_string()).unwrap(),
+            )],
         };
         let selected = service
             .select(&presented, HANDLE.to_string(), 1)
@@ -650,8 +763,74 @@ mod tests {
             .unwrap();
         assert_eq!(selected.session_secret.expose(), TOKEN);
         assert_eq!(repository.selections.load(Ordering::SeqCst), 1);
-        let removed = service.remove(&presented, HANDLE.to_string(), 2).await.unwrap();
+        let removed = service
+            .remove(&presented, HANDLE.to_string(), 2)
+            .await
+            .unwrap();
         assert!(!removed.initialized);
+        assert_eq!(repository.removals.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn account_auth_list_sessions_delegates_proof_and_audience() {
+        let repository = Arc::new(ProbeRepository::default());
+        let service = service(repository);
+        let listed = service
+            .list_sessions(&empty_presented(), RequestAudience::Account)
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "session-1");
+        assert_eq!(listed[0].user_id, "user-1");
+    }
+
+    #[tokio::test]
+    async fn account_auth_update_user_requires_active_secret_before_repository() {
+        let repository = Arc::new(ProbeRepository::default());
+        let service = service(repository.clone());
+        let update = UserProfileUpdate {
+            name: Some("Renamed".into()),
+            image: None,
+        };
+        // No active cookie: BA `sessionMiddleware` refuses before any
+        // profile write, and the repository must not be reached.
+        assert_error(
+            service
+                .update_user(&empty_presented(), RequestAudience::Account, update.clone())
+                .await,
+            "UNAUTHORIZED",
+            "Unauthorized",
+        );
+        assert_eq!(repository.removals.load(Ordering::SeqCst), 0);
+        // An empty update is refused by domain validation first.
+        let presented = PresentedSecrets {
+            browser: None,
+            active: Some(OpaqueSecret::new(TOKEN.to_string()).unwrap()),
+            saved: vec![],
+        };
+        assert_error(
+            service
+                .update_user(
+                    &presented,
+                    RequestAudience::Account,
+                    UserProfileUpdate {
+                        name: None,
+                        image: None,
+                    },
+                )
+                .await,
+            "BAD_REQUEST",
+            "No fields to update",
+        );
+        assert_eq!(repository.removals.load(Ordering::SeqCst), 0);
+        // Valid update returns the re-read user and the presented secret
+        // for the BA session-cookie refresh.
+        let updated = service
+            .update_user(&presented, RequestAudience::Account, update)
+            .await
+            .unwrap();
+        assert_eq!(updated.user.name, "Renamed");
+        assert_eq!(updated.session_secret.expose(), TOKEN);
         assert_eq!(repository.removals.load(Ordering::SeqCst), 1);
     }
 }

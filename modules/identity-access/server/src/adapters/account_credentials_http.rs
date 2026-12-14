@@ -423,8 +423,8 @@ mod tests {
         application::{
             account_credentials::{
                 AccountCredentialRepository, AccountMailCryptography, ChangeCredential,
-                PreparedCredentialMail, ResetCredential, SignUpCredential, VerifiedCredential,
-                VerifyCredential,
+                CreatedPortalCredential, PortalSignupOutcome, PreparedCredentialMail,
+                ResetCredential, SignUpCredential, VerifiedCredential, VerifyCredential,
             },
             account_ports::{
                 AccountFuture, AccountRepository, AuthenticationSecrets, CompleteSignIn,
@@ -558,6 +558,23 @@ mod tests {
         ) -> AccountFuture<'_, ()> {
             Box::pin(async { unavail() })
         }
+        fn list_sessions(
+            &self,
+            _proof: DeviceProof,
+            _audience: RequestAudience,
+            _now: i64,
+        ) -> AccountFuture<'_, Vec<crate::domain::account_auth::ListedSession>> {
+            Box::pin(async { unavail() })
+        }
+        fn update_user(
+            &self,
+            _proof: DeviceProof,
+            _audience: RequestAudience,
+            _update: crate::domain::account_auth::UserProfileUpdate,
+            _now: i64,
+        ) -> AccountFuture<'_, crate::domain::account_auth::AccountUser> {
+            Box::pin(async { unavail() })
+        }
     }
     struct FakeMail;
     impl AccountMailCryptography for FakeMail {
@@ -576,6 +593,7 @@ mod tests {
         calls: Mutex<Vec<String>>,
         inspect_mode: AtomicU8,
         verify_ok: AtomicBool,
+        portal_exists: AtomicBool,
     }
     impl FakeCredRepo {
         fn new() -> Self {
@@ -583,6 +601,7 @@ mod tests {
                 calls: Mutex::new(Vec::new()),
                 inspect_mode: AtomicU8::new(0),
                 verify_ok: AtomicBool::new(true),
+                portal_exists: AtomicBool::new(false),
             }
         }
         fn record(&self, call: &str) {
@@ -691,6 +710,19 @@ mod tests {
             self.record("sign_up_legal");
             Box::pin(async { Ok(()) })
         }
+        fn sign_up_portal(
+            &self,
+            _input: SignUpCredential,
+        ) -> AccountFuture<'_, Option<CreatedPortalCredential>> {
+            self.record("sign_up_portal");
+            let exists = self.portal_exists.load(Ordering::SeqCst);
+            Box::pin(async move {
+                Ok((!exists).then(|| CreatedPortalCredential {
+                    user_id: "usr_portal_fixture".into(),
+                    created_at: NOW,
+                }))
+            })
+        }
     }
 
     struct Fixture {
@@ -735,6 +767,95 @@ mod tests {
     }
     fn default_fixture() -> Fixture {
         fixture(policy())
+    }
+
+    fn portal_credentials(repo: Arc<FakeCredRepo>) -> AccountCredentials {
+        AccountCredentials::new(
+            policy(),
+            repo,
+            Arc::new(FakePasswords {
+                verify_ok: AtomicBool::new(true),
+            }),
+            Arc::new(FixedSecrets),
+            Arc::new(FakeMail),
+            Arc::new(FixedClock),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn portal_signup_creates_credential_and_returns_verification_token() {
+        let repo = Arc::new(FakeCredRepo::new());
+        let credentials = portal_credentials(repo.clone());
+        let outcome = credentials
+            .sign_up_portal(
+                "Invited Customer".into(),
+                "Invited@Example.Test",
+                "fictional-password-2026!".into(),
+                "signed.portal.token",
+                Some("/customer-portal/enroll?verified=1"),
+            )
+            .await
+            .unwrap();
+        match outcome {
+            PortalSignupOutcome::Created {
+                user_id,
+                name,
+                email,
+                created_at,
+                verification_token,
+            } => {
+                assert_eq!(user_id, "usr_portal_fixture");
+                assert_eq!(name, "Invited Customer");
+                // Email normalized like retained better-auth sign-up.
+                assert_eq!(email.as_str(), "invited@example.test");
+                assert_eq!(created_at, NOW);
+                assert!(!verification_token.is_empty());
+            }
+            _ => panic!("expected Created outcome"),
+        }
+        assert_eq!(repo.calls(), ["sign_up_portal"]);
+    }
+
+    #[tokio::test]
+    async fn portal_signup_existing_account_and_validation_rejections() {
+        let repo = Arc::new(FakeCredRepo::new());
+        repo.portal_exists.store(true, Ordering::SeqCst);
+        let credentials = portal_credentials(repo.clone());
+        let outcome = credentials
+            .sign_up_portal(
+                "Invited Customer".into(),
+                "invited@example.test",
+                "fictional-password-2026!".into(),
+                "signed.portal.token",
+                Some("/customer-portal/enroll?verified=1"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome, PortalSignupOutcome::AlreadyExists);
+
+        // Over-long password: better-auth BAD_REQUEST parity, repo untouched.
+        let repo = Arc::new(FakeCredRepo::new());
+        let credentials = portal_credentials(repo.clone());
+        let outcome = credentials
+            .sign_up_portal(
+                "Invited Customer".into(),
+                "invited@example.test",
+                "a".repeat(129),
+                "signed.portal.token",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            PortalSignupOutcome::Rejected {
+                status: 400,
+                code: "PASSWORD_TOO_LONG".into(),
+                message: "Password too long".into(),
+            }
+        );
+        assert!(repo.calls().is_empty());
     }
 
     async fn call(

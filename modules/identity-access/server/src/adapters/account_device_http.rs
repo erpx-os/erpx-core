@@ -127,12 +127,9 @@ async fn remove(State(service): State<Arc<AccountAuthentication>>, request: Requ
         // A resolved snapshot governs through its `current` flags instead.
         let absent_device = !before.initialized && before.accounts.is_empty();
         let presented_active = proof.active.as_ref().is_some_and(|active| {
-            proof
-                .saved
-                .iter()
-                .any(|(saved_handle, secret)| {
-                    saved_handle == &handle && secret.expose() == active.expose()
-                })
+            proof.saved.iter().any(|(saved_handle, secret)| {
+                saved_handle == &handle && secret.expose() == active.expose()
+            })
         });
         let was_active = before.revision == input.revision.get()
             && (before
@@ -347,13 +344,25 @@ mod tests {
             let removed = self.removed.clone();
             Box::pin(async move { Ok(removed) })
         }
-        fn sign_out(
+        fn sign_out(&self, _: DeviceProof, _: RequestAudience, _: i64) -> AccountFuture<'_, ()> {
+            Box::pin(async { panic!("sign-out is not part of this contract") })
+        }
+        fn list_sessions(
             &self,
             _: DeviceProof,
             _: RequestAudience,
             _: i64,
-        ) -> AccountFuture<'_, ()> {
-            Box::pin(async { panic!("sign-out is not part of this contract") })
+        ) -> AccountFuture<'_, Vec<crate::domain::account_auth::ListedSession>> {
+            Box::pin(async { panic!("list-sessions is not part of this contract") })
+        }
+        fn update_user(
+            &self,
+            _: DeviceProof,
+            _: RequestAudience,
+            _: crate::domain::account_auth::UserProfileUpdate,
+            _: i64,
+        ) -> AccountFuture<'_, crate::domain::account_auth::AccountUser> {
+            Box::pin(async { panic!("update-user is not part of this contract") })
         }
     }
 
@@ -388,19 +397,12 @@ mod tests {
         })
     }
 
-    async fn send(
-        router: &Router,
-        request: Request<Body>,
-    ) -> (StatusCode, String, HeaderMap) {
+    async fn send(router: &Router, request: Request<Body>) -> (StatusCode, String, HeaderMap) {
         let response = router.clone().oneshot(request).await.unwrap();
         let status = response.status();
         let headers = response.headers().clone();
         let bytes = to_bytes(response.into_body(), 32 * 1024).await.unwrap();
-        (
-            status,
-            String::from_utf8(bytes.to_vec()).unwrap(),
-            headers,
-        )
+        (status, String::from_utf8(bytes.to_vec()).unwrap(), headers)
     }
 
     fn request(method: &str, path: &str) -> axum::http::request::Builder {
@@ -442,7 +444,10 @@ mod tests {
             headers[header::ACCESS_CONTROL_ALLOW_METHODS],
             "GET, POST, DELETE, OPTIONS"
         );
-        assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_HEADERS], "Content-Type");
+        assert_eq!(
+            headers[header::ACCESS_CONTROL_ALLOW_HEADERS],
+            "Content-Type"
+        );
         assert_eq!(headers[header::ACCESS_CONTROL_MAX_AGE], "600");
         assert_eq!(headers[header::CACHE_CONTROL], "no-store");
         assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
@@ -469,11 +474,7 @@ mod tests {
             if let Some(requested_headers) = requested_headers {
                 builder = builder.header("access-control-request-headers", requested_headers);
             }
-            let (status, body, headers) = send(
-                &router,
-                builder.body(Body::empty()).unwrap(),
-            )
-            .await;
+            let (status, body, headers) = send(&router, builder.body(Body::empty()).unwrap()).await;
             assert_eq!(status, StatusCode::BAD_REQUEST);
             assert_eq!(body, expected);
             assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], ACME_ORIGIN);

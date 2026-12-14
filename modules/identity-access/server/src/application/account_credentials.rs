@@ -70,6 +70,71 @@ pub struct SignUpCredential {
     pub principal_id: String,
     pub mail: PreparedCredentialMail,
 }
+/// Repository fact for a committed portal credential (proof token stays in
+/// the application layer, which owns the sealed mail).
+#[derive(Clone)]
+pub struct CreatedPortalCredential {
+    pub user_id: String,
+    pub created_at: i64,
+}
+/// Outcome of `AccountCredentials::sign_up_portal`. `Rejected` mirrors the
+/// retained better-auth sign-up `BAD_REQUEST` replies (HTTP 400 validation);
+/// `AlreadyExists` mirrors its generic duplicate response.
+#[derive(Clone, PartialEq, Eq)]
+pub enum PortalSignupOutcome {
+    Created {
+        user_id: String,
+        name: String,
+        email: EmailAddress,
+        created_at: i64,
+        verification_token: String,
+    },
+    AlreadyExists,
+    Rejected {
+        status: u16,
+        code: String,
+        message: String,
+    },
+}
+impl std::fmt::Debug for PortalSignupOutcome {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Created {
+                user_id,
+                name,
+                created_at,
+                ..
+            } => write!(
+                formatter,
+                "Created {{ user_id: {user_id:?}, name: {name:?}, created_at: {created_at} }}"
+            ),
+            Self::AlreadyExists => formatter.write_str("AlreadyExists"),
+            Self::Rejected {
+                status,
+                code,
+                message,
+            } => write!(
+                formatter,
+                "Rejected {{ status: {status}, code: {code:?}, message: {message:?} }}"
+            ),
+        }
+    }
+}
+fn portal_rejected(error: BusinessError) -> PortalSignupOutcome {
+    // Retained better-auth messages for the same codes (native validation
+    // messages stay on the staff sign-up paths).
+    let message = match error.code {
+        "INVALID_EMAIL" => "Invalid email",
+        "PASSWORD_TOO_SHORT" => "Password too short",
+        "PASSWORD_TOO_LONG" => "Password too long",
+        _ => error.message,
+    };
+    PortalSignupOutcome::Rejected {
+        status: 400,
+        code: error.code.to_owned(),
+        message: message.to_owned(),
+    }
+}
 
 pub trait AccountCredentialRepository: Send + Sync {
     fn inspect_password_reset(&self, token: SecretDigest, now: i64) -> AccountFuture<'_, ()>;
@@ -87,6 +152,11 @@ pub trait AccountCredentialRepository: Send + Sync {
     fn change_password(&self, input: ChangeCredential) -> AccountFuture<'_, ()>;
     fn sign_up(&self, input: SignUpCredential) -> AccountFuture<'_, ()>;
     fn sign_up_legal(&self, input: SignUpCredential) -> AccountFuture<'_, ()>;
+    /// `Ok(None)` when the email already has an account.
+    fn sign_up_portal(
+        &self,
+        input: SignUpCredential,
+    ) -> AccountFuture<'_, Option<CreatedPortalCredential>>;
 }
 
 /// A trusted Holding adapter must retain current IAM/People source locks until the Control commit.
@@ -413,5 +483,68 @@ impl AccountCredentials {
             })
             .await?;
         Ok(verification_token.expose().to_owned())
+    }
+    /// Customer Portal invitation signup: create a native credential for the
+    /// exact invited email without an Account staff invitation (the portal
+    /// token lives in its own namespace and is never resolved against
+    /// `account_invitations`). The caller has already reserved the portal
+    /// invitation; the raw verification proof token is returned in `Created`
+    /// so the trusted caller delivers the verification link itself. Mirrors
+    /// retained better-auth sign-up: validation answers are 400 `Rejected`,
+    /// an existing account answers `AlreadyExists` with no proof created.
+    pub async fn sign_up_portal(
+        &self,
+        name: String,
+        email: &str,
+        password: String,
+        portal_token: &str,
+        return_path: Option<&str>,
+    ) -> Result<PortalSignupOutcome, BusinessError> {
+        use sha2::{Digest, Sha256};
+        let name = name.trim().to_owned();
+        if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
+            return Ok(portal_rejected(BusinessError::invalid(
+                "INVALID_ACCOUNT_NAME",
+                "Enter a name of at most 100 characters.",
+            )));
+        }
+        let email = match EmailAddress::new(email) {
+            Ok(email) => email,
+            Err(error) => return Ok(portal_rejected(error)),
+        };
+        let password = match Password::new_credential(password) {
+            Ok(password) => password,
+            Err(error) => return Ok(portal_rejected(error)),
+        };
+        let password_hash = self.passwords.hash(password).await?;
+        let token = OpaqueSecret::new(hex::encode(Sha256::digest(portal_token.as_bytes())))
+            .map_err(|_| signup_unavailable())?;
+        let (mail, verification_token) = self.prepared_mail_with_token(
+            CredentialProofKind::EmailVerification,
+            email.clone(),
+            return_path,
+        )?;
+        let created = self
+            .repository
+            .sign_up_portal(SignUpCredential {
+                invitation_digest: self.secrets.digest(SecretPurpose::Invitation, &token),
+                name: name.clone(),
+                email: email.clone(),
+                password_hash,
+                credential_id: self.secrets.identifier()?,
+                principal_id: self.secrets.identifier()?,
+                mail,
+            })
+            .await?;
+        Ok(match created {
+            Some(created) => PortalSignupOutcome::Created {
+                user_id: created.user_id,
+                name,
+                email,
+                created_at: created.created_at,
+                verification_token: verification_token.expose().to_owned(),
+            },
+            None => PortalSignupOutcome::AlreadyExists,
+        })
     }
 }

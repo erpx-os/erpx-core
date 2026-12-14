@@ -29,7 +29,10 @@ pub fn account_session_ops_router(service: Arc<SessionOps>) -> Router {
     Router::new()
         .route("/api/auth/revoke-session", post(revoke_session))
         .route("/api/auth/revoke-sessions", post(revoke_sessions))
-        .route("/api/auth/revoke-other-sessions", post(revoke_other_sessions))
+        .route(
+            "/api/auth/revoke-other-sessions",
+            post(revoke_other_sessions),
+        )
         .route("/api/auth/verify-password", post(verify_password))
         .with_state(service)
 }
@@ -41,8 +44,7 @@ fn check_origin(
     audience: &RequestAudience,
     headers: &axum::http::HeaderMap,
 ) -> Result<(), BusinessError> {
-    let origin = one_header(headers, "origin")?
-        .ok_or_else(|| invalid("MISSING_REQUEST_ORIGIN"))?;
+    let origin = one_header(headers, "origin")?.ok_or_else(|| invalid("MISSING_REQUEST_ORIGIN"))?;
     let expected = match audience {
         RequestAudience::Account => &service.policy.account_origin,
         RequestAudience::Holding { audience: target } => service
@@ -90,19 +92,14 @@ fn status() -> Response {
 }
 
 #[cfg_attr(feature="contracts",utoipa::path(post,path="/api/auth/revoke-session",request_body=serde_json::Value,responses((status=200,body=AccountOperationResponse),(status=400,body=crate::public::account_contracts::AccountAuthErrorResponse),(status=401,body=crate::public::account_contracts::AccountAuthErrorResponse),(status=403,body=crate::public::account_contracts::AccountAuthErrorResponse))))]
-async fn revoke_session(
-    State(service): State<Arc<SessionOps>>,
-    request: Request,
-) -> Response {
+async fn revoke_session(State(service): State<Arc<SessionOps>>, request: Request) -> Response {
     let result = async {
         let audience = authority(service.authentication(), request.headers())?;
         check_origin(service.authentication(), &audience, request.headers())?;
         let proof = presented(request.headers(), &audience)?;
         let value: Value = json(request).await?;
         let token = string_field(&value, "token")?;
-        service
-            .revoke_session(&proof, audience, &token)
-            .await?;
+        service.revoke_session(&proof, audience, &token).await?;
         Ok::<_, BusinessError>(status())
     }
     .await;
@@ -110,14 +107,12 @@ async fn revoke_session(
 }
 
 #[cfg_attr(feature="contracts",utoipa::path(post,path="/api/auth/revoke-sessions",responses((status=200,body=AccountOperationResponse),(status=401,body=crate::public::account_contracts::AccountAuthErrorResponse),(status=403,body=crate::public::account_contracts::AccountAuthErrorResponse))))]
-async fn revoke_sessions(
-    State(service): State<Arc<SessionOps>>,
-    request: Request,
-) -> Response {
+async fn revoke_sessions(State(service): State<Arc<SessionOps>>, request: Request) -> Response {
+    let headers = request.into_parts().0.headers;
     let result = async {
-        let audience = authority(service.authentication(), request.headers())?;
-        check_origin(service.authentication(), &audience, request.headers())?;
-        let proof = presented(request.headers(), &audience)?;
+        let audience = authority(service.authentication(), &headers)?;
+        check_origin(service.authentication(), &audience, &headers)?;
+        let proof = presented(&headers, &audience)?;
         service.revoke_sessions(&proof, audience.clone()).await?;
         let mut response = status();
         // Every session is gone, the presenting one included: clear
@@ -141,10 +136,11 @@ async fn revoke_other_sessions(
     State(service): State<Arc<SessionOps>>,
     request: Request,
 ) -> Response {
+    let headers = request.into_parts().0.headers;
     let result = async {
-        let audience = authority(service.authentication(), request.headers())?;
-        check_origin(service.authentication(), &audience, request.headers())?;
-        let proof = presented(request.headers(), &audience)?;
+        let audience = authority(service.authentication(), &headers)?;
+        check_origin(service.authentication(), &audience, &headers)?;
+        let proof = presented(&headers, &audience)?;
         service.revoke_other_sessions(&proof, audience).await?;
         Ok::<_, BusinessError>(status())
     }
@@ -153,10 +149,7 @@ async fn revoke_other_sessions(
 }
 
 #[cfg_attr(feature="contracts",utoipa::path(post,path="/api/auth/verify-password",request_body=serde_json::Value,responses((status=200,body=AccountOperationResponse),(status=400,body=crate::public::account_contracts::AccountAuthErrorResponse),(status=401,body=crate::public::account_contracts::AccountAuthErrorResponse),(status=403,body=crate::public::account_contracts::AccountAuthErrorResponse))))]
-async fn verify_password(
-    State(service): State<Arc<SessionOps>>,
-    request: Request,
-) -> Response {
+async fn verify_password(State(service): State<Arc<SessionOps>>, request: Request) -> Response {
     let result = async {
         let audience = authority(service.authentication(), request.headers())?;
         check_origin(service.authentication(), &audience, request.headers())?;
@@ -175,7 +168,12 @@ pub fn account_session_ops_openapi() -> utoipa::openapi::OpenApi {
     use utoipa::OpenApi;
     #[derive(OpenApi)]
     #[openapi(
-        paths(revoke_session, revoke_sessions, revoke_other_sessions, verify_password),
+        paths(
+            revoke_session,
+            revoke_sessions,
+            revoke_other_sessions,
+            verify_password
+        ),
         components(schemas(
             AccountOperationResponse,
             crate::public::account_contracts::AccountAuthError,
@@ -194,15 +192,15 @@ mod tests {
             account_auth::AccountAuthentication,
             account_ports::{
                 AccountFuture, AccountRepository, AuthenticationSecrets, CompleteSignIn,
-                CompletedSignIn, PasswordHashing, ReserveSignIn, SelectedDevice,
-                SignInReservation,
+                CompletedSignIn, DeviceProof, DeviceSelection, PasswordHashing, ReserveSignIn,
+                SelectedDevice, SignInReservation,
             },
             account_session_ops::SessionOpsRepository,
         },
         domain::account_auth::{
-            AccountPolicy, AccountSession, AccountUser, DeviceAccounts, DeviceProof,
-            DeviceSelection, HoldingOrigin, ListedSession, OpaqueSecret, Password,
-            PasswordHash, SecretDigest, SecretPurpose, UserProfileUpdate, denied, unauthorized,
+            AccountPolicy, AccountSession, AccountUser, DeviceAccounts, HoldingOrigin,
+            ListedSession, OpaqueSecret, Password, PasswordHash, SecretDigest, SecretPurpose,
+            UserProfileUpdate, denied, unauthorized,
         },
     };
     use axum::body::{Body, to_bytes};
@@ -265,9 +263,9 @@ mod tests {
             password: Password,
             expected: Option<PasswordHash>,
         ) -> AccountFuture<'_, bool> {
-            Box::pin(async move {
-                Ok(expected.is_some() && password.as_bytes() == b"correct-password")
-            })
+            Box::pin(
+                async move { Ok(expected.is_some() && password.as_bytes() == b"correct-password") },
+            )
         }
     }
 
@@ -333,7 +331,7 @@ mod tests {
     #[derive(Default)]
     struct FakeOps {
         calls: Mutex<Vec<String>>,
-        target: Mutex<Option<Option<String>>>,
+        target: Mutex<Option<String>>,
         hash: Option<PasswordHash>,
     }
     impl FakeOps {
@@ -493,7 +491,13 @@ mod tests {
         let body = format!(r#"{{"token":"{TOKEN}"}}"#);
         let (status, _, body) = call(
             authed(),
-            request("/api/auth/revoke-session", HOST, Some(account_cookie()), None, &body),
+            request(
+                "/api/auth/revoke-session",
+                HOST,
+                Some(account_cookie()),
+                None,
+                &body,
+            ),
         )
         .await;
         assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);

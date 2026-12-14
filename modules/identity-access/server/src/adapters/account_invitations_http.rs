@@ -197,6 +197,23 @@ mod tests {
         fn sign_out(&self, _: DeviceProof, _: RequestAudience, _: i64) -> AccountFuture<'_, ()> {
             Box::pin(async { unavailable() })
         }
+        fn list_sessions(
+            &self,
+            _: DeviceProof,
+            _: RequestAudience,
+            _: i64,
+        ) -> AccountFuture<'_, Vec<crate::domain::account_auth::ListedSession>> {
+            Box::pin(async { unavailable() })
+        }
+        fn update_user(
+            &self,
+            _: DeviceProof,
+            _: RequestAudience,
+            _: crate::domain::account_auth::UserProfileUpdate,
+            _: i64,
+        ) -> AccountFuture<'_, crate::domain::account_auth::AccountUser> {
+            Box::pin(async { unavailable() })
+        }
     }
 
     struct UnusedCredentialRepository;
@@ -230,6 +247,15 @@ mod tests {
             Box::pin(async { unavailable() })
         }
         fn sign_up_legal(&self, _: SignUpCredential) -> AccountFuture<'_, ()> {
+            Box::pin(async { unavailable() })
+        }
+        fn sign_up_portal(
+            &self,
+            _: SignUpCredential,
+        ) -> AccountFuture<
+            '_,
+            Option<crate::application::account_credentials::CreatedPortalCredential>,
+        > {
             Box::pin(async { unavailable() })
         }
     }

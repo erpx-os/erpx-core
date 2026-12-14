@@ -5,9 +5,9 @@
 #[path = "../../support/rust-account.rs"]
 mod fixture;
 use axum::{
+    Router,
     body::Body,
     http::{Request, StatusCode},
-    Router,
 };
 use erpx_identity_access_server::public::directory::{
     CompleteDirectorySnapshot, DirectoryAccountIssuance, DirectoryAttemptCounter,
@@ -85,6 +85,25 @@ impl AccountRepository for UntouchedSessions {
         self.touch();
         Box::pin(async { panic!("Directory sign-in must not sign out an Account") })
     }
+    fn list_sessions(
+        &self,
+        _: DeviceProof,
+        _: RequestAudience,
+        _: i64,
+    ) -> AccountFuture<'_, Vec<ListedSession>> {
+        self.touch();
+        Box::pin(async { panic!("Directory sign-in must not list Account sessions") })
+    }
+    fn update_user(
+        &self,
+        _: DeviceProof,
+        _: RequestAudience,
+        _: UserProfileUpdate,
+        _: i64,
+    ) -> AccountFuture<'_, AccountUser> {
+        self.touch();
+        Box::pin(async { panic!("Directory sign-in must not update an Account user") })
+    }
 }
 struct UnusedPasswords;
 impl PasswordHashing for UnusedPasswords {
@@ -97,10 +116,7 @@ impl PasswordHashing for UnusedPasswords {
 }
 struct UnknownConnection;
 impl DirectoryRoutes for UnknownConnection {
-    fn current<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> AccountFuture<'a, DirectoryConnectionDescriptor> {
+    fn current<'a>(&'a self, _: &'a str) -> AccountFuture<'a, DirectoryConnectionDescriptor> {
         Box::pin(async {
             Err(BusinessError::new(
                 FailureKind::Unavailable,
@@ -112,10 +128,7 @@ impl DirectoryRoutes for UnknownConnection {
 }
 struct DescribedConnection(DirectoryConnectionDescriptor);
 impl DirectoryRoutes for DescribedConnection {
-    fn current<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> AccountFuture<'a, DirectoryConnectionDescriptor> {
+    fn current<'a>(&'a self, _: &'a str) -> AccountFuture<'a, DirectoryConnectionDescriptor> {
         let connection = self.0.clone();
         Box::pin(async move { Ok(connection) })
     }
@@ -275,10 +288,7 @@ fn sign_in() -> Request<Body> {
         )))
         .unwrap()
 }
-fn router(
-    account: Arc<AccountAuthentication>,
-    directory: Arc<DirectoryAuthentication>,
-) -> Router {
+fn router(account: Arc<AccountAuthentication>, directory: Arc<DirectoryAuthentication>) -> Router {
     foundation_router().merge(directory_account_router(account, directory))
 }
 
@@ -294,7 +304,11 @@ async fn an_unknown_connection_is_rejected_without_touching_account_sessions() {
     let attempts = Arc::new(CountingAttempts(AtomicUsize::new(0)));
     let app = router(
         account(sessions.clone()),
-        directory(Arc::new(UnknownConnection), Arc::new(RejectedProvider), attempts.clone()),
+        directory(
+            Arc::new(UnknownConnection),
+            Arc::new(RejectedProvider),
+            attempts.clone(),
+        ),
     );
     let response = app.oneshot(sign_in()).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
@@ -342,7 +356,11 @@ async fn a_non_account_host_is_not_found() {
     let attempts = Arc::new(CountingAttempts(AtomicUsize::new(0)));
     let app = router(
         account(sessions.clone()),
-        directory(Arc::new(UnknownConnection), Arc::new(RejectedProvider), attempts),
+        directory(
+            Arc::new(UnknownConnection),
+            Arc::new(RejectedProvider),
+            attempts,
+        ),
     );
     let request = Request::builder()
         .method("POST")

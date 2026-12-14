@@ -5,6 +5,19 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 pub const SESSION_LIFETIME_MS: i64 = 12 * 60 * 60 * 1000;
+/// Better Auth default `session.freshAge` (24h; ERPX configures only
+/// `expiresIn`/`updateAge`, so the default applies): `/list-sessions`
+/// requires the session to be younger than this (`freshSessionMiddleware`
+/// refuses when `now - createdAt >= freshAge`).
+pub const SESSION_FRESH_AGE_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Whether a session authenticated at `authenticated_at_ms` is still
+/// fresh at `now_ms` under the BA 24h window (boundary is stale).
+pub fn session_is_fresh(authenticated_at_ms: i64, now_ms: i64) -> bool {
+    authenticated_at_ms
+        .checked_add(SESSION_FRESH_AGE_MS)
+        .is_some_and(|fresh_until| now_ms < fresh_until)
+}
 /// Better Auth `session.updateAge` (30 minutes): a central session
 /// read renews the row once this much time has passed since its
 /// last update (BA triggers at `expiresAt - expiresIn + updateAge
@@ -62,6 +75,19 @@ pub fn denied() -> BusinessError {
         FailureKind::Unauthenticated,
         "INVALID_EMAIL_OR_PASSWORD",
         "Check your email, password or approved Directory sign-in.",
+    )
+}
+/// BA `sessionMiddleware`/`freshSessionMiddleware` refusal when no valid
+/// session is presented (`UNAUTHORIZED` / "Unauthorized").
+pub fn unauthorized() -> BusinessError {
+    BusinessError::new(FailureKind::Unauthenticated, "UNAUTHORIZED", "Unauthorized")
+}
+/// BA `SESSION_NOT_FRESH` refusal (`FORBIDDEN` / "Session is not fresh").
+pub fn session_not_fresh() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "SESSION_NOT_FRESH",
+        "Session is not fresh",
     )
 }
 /// Retained TS stored form (`product-sso-store.ts` `ssoHash`): plain
@@ -330,6 +356,98 @@ pub struct AccountSession {
     pub user: AccountUser,
     pub authenticated_at: i64,
     pub expires_at: i64,
+}
+
+/// One row of the BA `list-sessions` projection, minus `token`: native
+/// rows store the labelled session digest in `session.token`, and a
+/// stored credential proof is never echoed back. Timestamps are epoch
+/// milliseconds (the HTTP layer formats them as RFC 3339).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ListedSession {
+    pub id: String,
+    pub user_id: String,
+    pub expires_at: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub ip_address: Option<String>,
+    pub user_agent: Option<String>,
+}
+impl ListedSession {
+    /// Validate one persisted row before it leaves the owner. Every
+    /// timestamp must be a positive epoch-ms instant bounded by the
+    /// session lifetime window; ids and free text stay bounded.
+    pub fn new(
+        id: String,
+        user_id: String,
+        expires_at: i64,
+        created_at: i64,
+        updated_at: i64,
+        ip_address: Option<String>,
+        user_agent: Option<String>,
+    ) -> Result<Self, BusinessError> {
+        let bounded_text = |value: &Option<String>| {
+            value
+                .as_deref()
+                .is_none_or(|text| text.len() <= 1024 && !text.chars().any(char::is_control))
+        };
+        if id.is_empty()
+            || id.len() > 200
+            || user_id.is_empty()
+            || user_id.len() > 200
+            || created_at <= 0
+            || updated_at < created_at
+            || expires_at <= created_at
+            || expires_at > 4_102_444_800_000
+            || !bounded_text(&ip_address)
+            || !bounded_text(&user_agent)
+        {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "SESSION_LIST_UNAVAILABLE",
+                "The session list is unavailable.",
+            ));
+        }
+        Ok(Self {
+            id,
+            user_id,
+            expires_at,
+            created_at,
+            updated_at,
+            ip_address,
+            user_agent,
+        })
+    }
+}
+
+/// BA `/update-user` field intent: `name`/`image` only (ERPX configures
+/// no additional user fields, so unknown body keys never count as an
+/// update). `image == Some(None)` clears the stored image.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UserProfileUpdate {
+    pub name: Option<String>,
+    pub image: Option<Option<String>>,
+}
+impl UserProfileUpdate {
+    /// BA refuses a body with no updatable field ("No fields to update").
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        let bounded = |value: &str| value.len() <= 8192 && !value.contains('\0');
+        if self.name.is_none() && self.image.is_none() {
+            return Err(BusinessError::invalid("BAD_REQUEST", "No fields to update"));
+        }
+        if self.name.as_deref().is_some_and(|name| !bounded(name))
+            || self
+                .image
+                .as_ref()
+                .and_then(|image| image.as_deref())
+                .is_some_and(|image| !bounded(image))
+        {
+            return Err(BusinessError::invalid(
+                "INVALID_REQUEST_BODY",
+                "The Account request is invalid.",
+            ));
+        }
+        Ok(())
+    }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeviceAccount {
@@ -703,5 +821,118 @@ mod tests {
             panic!("empty sign-in password must be refused");
         };
         assert_eq!(error.code, "INVALID_PASSWORD");
+    }
+
+    #[test]
+    fn session_freshness_boundary_matches_ba() {
+        // BA refuses when `now - createdAt >= freshAge` (24h default).
+        let created = 1_700_000_000_000;
+        assert!(session_is_fresh(created, created));
+        assert!(session_is_fresh(
+            created,
+            created + SESSION_FRESH_AGE_MS - 1
+        ));
+        assert!(!session_is_fresh(created, created + SESSION_FRESH_AGE_MS));
+        assert!(!session_is_fresh(
+            created,
+            created + SESSION_FRESH_AGE_MS + 1
+        ));
+        assert_eq!(SESSION_FRESH_AGE_MS, 86_400_000);
+        let stale = session_not_fresh();
+        assert_eq!(stale.kind, FailureKind::Forbidden);
+        assert_eq!(stale.code, "SESSION_NOT_FRESH");
+        assert_eq!(stale.message, "Session is not fresh");
+        let missing = unauthorized();
+        assert_eq!(missing.kind, FailureKind::Unauthenticated);
+        assert_eq!(missing.code, "UNAUTHORIZED");
+    }
+
+    #[test]
+    fn listed_session_validation_bounds_rows() {
+        let created = 1_700_000_000_000;
+        let row = ListedSession::new(
+            "session-1".into(),
+            "user-1".into(),
+            created + SESSION_LIFETIME_MS,
+            created,
+            created + 60_000,
+            Some("203.0.113.7".into()),
+            Some("ERPX/1.0".into()),
+        )
+        .unwrap();
+        assert_eq!(row.user_id, "user-1");
+        // Expired-at-creation and pre-creation updates fail closed.
+        for (expires, updated) in [
+            (created, created),
+            (created - 1, created),
+            (created + 1, created - 1),
+        ] {
+            assert!(
+                ListedSession::new(
+                    "session-1".into(),
+                    "user-1".into(),
+                    expires,
+                    created,
+                    updated,
+                    None,
+                    None,
+                )
+                .is_err()
+            );
+        }
+        // Control characters in free text fail closed.
+        assert!(
+            ListedSession::new(
+                "session-1".into(),
+                "user-1".into(),
+                created + 1,
+                created,
+                created,
+                None,
+                Some("bad\u{7}agent".into()),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn user_profile_update_requires_a_field() {
+        // BA: no name/image/additional field -> "No fields to update".
+        let none = UserProfileUpdate {
+            name: None,
+            image: None,
+        };
+        let Err(error) = none.validate() else {
+            panic!("empty update must be refused");
+        };
+        assert_eq!(error.code, "BAD_REQUEST");
+        assert_eq!(error.message, "No fields to update");
+        // Empty strings still count as present fields (BA parity), and
+        // `image: null` is a deliberate clear.
+        assert!(
+            UserProfileUpdate {
+                name: Some(String::new()),
+                image: None,
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            UserProfileUpdate {
+                name: None,
+                image: Some(None),
+            }
+            .validate()
+            .is_ok()
+        );
+        // NUL bytes can never enter the text column.
+        assert!(
+            UserProfileUpdate {
+                name: Some("bad\0name".into()),
+                image: None,
+            }
+            .validate()
+            .is_err()
+        );
     }
 }

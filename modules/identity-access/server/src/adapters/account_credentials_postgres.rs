@@ -553,6 +553,73 @@ impl AccountCredentialRepository for PostgresAccountCredentials {
             finish(result)
         })
     }
+    fn sign_up_portal(
+        &self,
+        input: SignUpCredential,
+    ) -> AccountFuture<'_, Option<CreatedPortalCredential>> {
+        Box::pin(async move {
+            let result = self.unit.run(options(), |connection| {
+                let mut input = input.clone();
+                let clock = self.clock.clone();
+                Box::pin(async move {
+                    locks(connection).await?;
+                    input.mail.now = clock.now().get();
+                    // Portal invitations live in their own token namespace;
+                    // no `account_invitations` row is consulted. An existing
+                    // account answers `None` (better-auth generic duplicate),
+                    // creating no proof.
+                    let exists: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM \"user\" WHERE lower(email)=$1)",
+                    )
+                    .bind(input.email.as_str())
+                    .fetch_one(&mut *connection)
+                    .await?;
+                    if exists {
+                        return Ok(None);
+                    }
+                    let user_id = format!("usr_portal_{}", input.credential_id);
+                    let created_at = input.mail.now;
+                    sqlx::query("INSERT INTO \"user\"(id,name,email,\"emailVerified\",\"createdAt\",\"updatedAt\") VALUES($1,$2,$3,0,$4,$4)")
+                        .bind(&user_id)
+                        .bind(&input.name)
+                        .bind(input.email.as_str())
+                        .bind(created_at)
+                        .execute(&mut *connection)
+                        .await?;
+                    sqlx::query("INSERT INTO account(id,\"accountId\",\"providerId\",issuer,\"userId\",password,\"createdAt\",\"updatedAt\") VALUES($1,$2,'credential','local:credential',$2,$3,$4,$4)")
+                        .bind(&input.credential_id)
+                        .bind(&user_id)
+                        .bind(input.password_hash.as_str())
+                        .bind(created_at)
+                        .execute(&mut *connection)
+                        .await?;
+                    sqlx::query("INSERT INTO principals(id,user_id,display_name,status,created_at) VALUES($1,$2,$3,'active',$4)")
+                        .bind(&input.principal_id)
+                        .bind(&user_id)
+                        .bind(&input.name)
+                        .bind(created_at)
+                        .execute(&mut *connection)
+                        .await?;
+                    queue(connection, input.mail.clone(), false).await?;
+                    audit(
+                        connection,
+                        &format!("portal-signup-{}", input.mail.event_id),
+                        &user_id,
+                        "portal_credential_created",
+                        Some(&input.mail.proof_id),
+                        created_at,
+                    )
+                    .await?;
+                    Ok(Some(CreatedPortalCredential {
+                        user_id,
+                        created_at,
+                    }))
+                })
+            })
+            .await;
+            finish(result)
+        })
+    }
 }
 
 #[cfg(test)]

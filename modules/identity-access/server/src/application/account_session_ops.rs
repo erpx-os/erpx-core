@@ -136,11 +136,11 @@ mod tests {
     use crate::{
         application::account_ports::{
             AccountRepository, AuthenticationSecrets, CompleteSignIn, CompletedSignIn,
-            ReserveSignIn, SelectedDevice, SignInReservation,
+            DeviceSelection, ReserveSignIn, SelectedDevice, SignInReservation,
         },
         domain::account_auth::{
-            AccountPolicy, AccountSession, AccountUser, DeviceAccounts, DeviceSelection,
-            HoldingOrigin, SecretPurpose, denied, unauthorized,
+            AccountPolicy, AccountSession, AccountUser, DeviceAccounts, HoldingOrigin,
+            SecretPurpose, denied, unauthorized,
         },
     };
     use erpx_platform_shared_server::public::{Clock, TimestampMillis};
@@ -197,9 +197,9 @@ mod tests {
             password: Password,
             expected: Option<PasswordHash>,
         ) -> AccountFuture<'_, bool> {
-            Box::pin(async move {
-                Ok(expected.is_some() && password.as_bytes() == b"correct-password")
-            })
+            Box::pin(
+                async move { Ok(expected.is_some() && password.as_bytes() == b"correct-password") },
+            )
         }
     }
 
@@ -265,7 +265,7 @@ mod tests {
     #[derive(Default)]
     struct FakeOps {
         calls: Mutex<Vec<String>>,
-        target: Mutex<Option<Option<String>>>,
+        target: Mutex<Option<String>>,
         authed: bool,
         hash: Option<PasswordHash>,
     }
@@ -425,7 +425,11 @@ mod tests {
         .await
         .unwrap();
         let error = ops
-            .verify_password(&presented(), RequestAudience::Account, "wrong-password".into())
+            .verify_password(
+                &presented(),
+                RequestAudience::Account,
+                "wrong-password".into(),
+            )
             .await
             .unwrap_err();
         assert_eq!(error.code, "INVALID_PASSWORD");

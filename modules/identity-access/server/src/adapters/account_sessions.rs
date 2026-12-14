@@ -295,7 +295,12 @@ pub(crate) async fn read_session(
         }
         RequestAudience::Holding { audience } => {
             let row = sqlx::query(HOLDING_SESSION_SQL)
-                .bind(active.as_str()).bind(audience).bind(environment).bind(now).fetch_optional(&mut *connection).await?;
+                .bind(active.as_str())
+                .bind(audience)
+                .bind(environment)
+                .bind(now)
+                .fetch_optional(&mut *connection)
+                .await?;
             row.as_ref()
                 .map(session_row)
                 .transpose()
@@ -377,6 +382,14 @@ pub async fn require_platform_destination(
     }
     Ok(())
 }
+
+// Session-action successors (auth wave 2) are declared here instead
+// of `mod.rs` to stay clear of the wave-1 list/update slice; the
+// lead wiring relocates both declarations beside `account_http`.
+#[path = "account_session_ops_http.rs"]
+pub mod account_session_ops_http;
+#[path = "account_session_ops_postgres.rs"]
+pub mod account_session_ops_postgres;
 
 #[cfg(test)]
 mod tests {

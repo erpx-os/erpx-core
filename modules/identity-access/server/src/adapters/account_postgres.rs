@@ -13,9 +13,10 @@ use crate::{
     },
     application::account_ports::*,
     domain::account_auth::{
-        CredentialSnapshot, DeviceAccounts, EmailAddress, MAX_DEVICE_REVISION,
-        MAXIMUM_SAVED_ACCOUNTS, PasswordHash, RequestAudience, SESSION_LIFETIME_MS,
-        SIGN_IN_RESERVATION_MS, SecretDigest, SessionRenewalMode, denied, stale_device,
+        AccountUser, CredentialSnapshot, DeviceAccounts, EmailAddress, ListedSession,
+        MAX_DEVICE_REVISION, MAXIMUM_SAVED_ACCOUNTS, PasswordHash, RequestAudience,
+        SESSION_LIFETIME_MS, SIGN_IN_RESERVATION_MS, SecretDigest, SessionRenewalMode,
+        UserProfileUpdate, denied, session_is_fresh, session_not_fresh, stale_device, unauthorized,
     },
 };
 use erpx_platform_runtime_server::public::postgres::{
@@ -40,8 +41,20 @@ const SQL_THROTTLE_SIGN_IN: &str = r#"INSERT INTO "rateLimit"(id,key,count,"last
 const SQL_RELEASE_SIGN_IN_PENDING: &str = "UPDATE account_device_browsers SET pending_nonce=NULL,pending_until=NULL WHERE id=$1 AND pending_nonce=$2";
 const SQL_ISSUE_ACCOUNT_SESSION: &str = r#"INSERT INTO session(id,"expiresAt",token,"createdAt","updatedAt","userId") VALUES($1,to_char(to_timestamp($2::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),$3,to_char(to_timestamp($4::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),to_char(to_timestamp($4::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),$5)"#;
 const SQL_ISSUE_ACCOUNT_BINDING: &str = "INSERT INTO sso_session_bindings(session_id,audience,environment,authenticated_at,absolute_expires_at) VALUES($1,'account',$2,$3,$4)";
-const SQL_SIGN_OUT_PARENT: &str = "SELECT parent_session_id FROM sso_session_bindings WHERE session_id=$1 AND environment=$2";
-const SQL_SIGN_OUT_BROWSER: &str = "SELECT browser_id FROM account_device_accounts WHERE session_id=$1";
+const SQL_SIGN_OUT_PARENT: &str =
+    "SELECT parent_session_id FROM sso_session_bindings WHERE session_id=$1 AND environment=$2";
+const SQL_SIGN_OUT_BROWSER: &str =
+    "SELECT browser_id FROM account_device_accounts WHERE session_id=$1";
+/// BA `listSessions(userId, { onlyActiveSessions: true })` database path:
+/// every `session` row for the user with `expiresAt > now`, newest first.
+/// `token` is deliberately not selected (native rows store the labelled
+/// session digest there). The 512 cap bounds one reply; BA sets no limit.
+const SQL_LIST_USER_SESSIONS: &str = r#"SELECT id,"userId",(EXTRACT(EPOCH FROM "expiresAt"::timestamptz)*1000)::bigint expires_at,(EXTRACT(EPOCH FROM "createdAt"::timestamptz)*1000)::bigint created_at,(EXTRACT(EPOCH FROM "updatedAt"::timestamptz)*1000)::bigint updated_at,"ipAddress" ip_address,"userAgent" user_agent FROM session WHERE "userId"=$1 AND "expiresAt"::timestamptz>to_timestamp($2::double precision/1000) ORDER BY "createdAt"::timestamptz DESC LIMIT 512"#;
+/// BA `/update-user` write: only the presented fields move; `updatedAt`
+/// is the epoch-ms column codec value for `now`.
+const SQL_UPDATE_USER_PROFILE: &str = r#"UPDATE "user" SET name=CASE WHEN $2 THEN $3 ELSE name END,image=CASE WHEN $4 THEN $5 ELSE image END,"updatedAt"=$6 WHERE id=$1"#;
+const SQL_USER_PROFILE: &str =
+    r#"SELECT id,name,email,"emailVerified",image FROM "user" WHERE id=$1"#;
 
 /// Account persistence. Child retirement retains a non-retrying Control writer
 /// through monotonic Holding fences; a later Control failure never undoes them.
@@ -104,7 +117,10 @@ pub(crate) async fn browser(
     connection: &mut PgConnection,
     id: &SecretDigest,
 ) -> TxResult<Option<Browser>> {
-    let row = sqlx::query(SQL_BROWSER).bind(id.as_str()).fetch_optional(connection).await?;
+    let row = sqlx::query(SQL_BROWSER)
+        .bind(id.as_str())
+        .fetch_optional(connection)
+        .await?;
     row.map(|row| {
         Ok(Browser {
             revision: row.try_get("revision")?,
@@ -204,7 +220,10 @@ pub(crate) async fn credential(
     connection: &mut PgConnection,
     email: &EmailAddress,
 ) -> TxResult<Option<CredentialSnapshot>> {
-    let rows = sqlx::query(SQL_CREDENTIAL).bind(email.as_str()).fetch_all(connection).await?;
+    let rows = sqlx::query(SQL_CREDENTIAL)
+        .bind(email.as_str())
+        .fetch_all(connection)
+        .await?;
     if rows.len() != 1 {
         return Ok(None);
     }
@@ -230,7 +249,11 @@ async fn throttle(connection: &mut PgConnection, email: &EmailAddress, now: i64)
         "rust-account-sign-in:{}",
         hex::encode(Sha256::digest(email.as_str().as_bytes()))
     );
-    let count: i64 = sqlx::query_scalar(SQL_THROTTLE_SIGN_IN).bind(key).bind(now).fetch_one(connection).await?;
+    let count: i64 = sqlx::query_scalar(SQL_THROTTLE_SIGN_IN)
+        .bind(key)
+        .bind(now)
+        .fetch_one(connection)
+        .await?;
     if count > 10 {
         return Err(BusinessError::new(
             FailureKind::Conflict,
@@ -646,30 +669,194 @@ impl AccountRepository for PostgresAccountRepository {
                         let audience = audience.clone();
                         let holdings = self.holdings.clone();
                         let environment = self.environment.clone();
-                        let invalidation=self.invalidation.clone();
-                        let clock=self.clock.clone();
+                        let invalidation = self.invalidation.clone();
+                        let clock = self.clock.clone();
                         Box::pin(async move {
                             lock_session_writes(connection).await?;
-                            let now=clock.now().get().max(now);
-                            if let Some(session) =
-                                read_session(connection, &proof, &audience, &environment, now, &holdings)
-                                    .await?
+                            let now = clock.now().get().max(now);
+                            if let Some(session) = read_session(
+                                connection,
+                                &proof,
+                                &audience,
+                                &environment,
+                                now,
+                                &holdings,
+                            )
+                            .await?
                             {
                                 match audience {
                                     RequestAudience::Account => {
-                                        let id = browser_key(connection,proof.browser.as_ref()).await?.ok_or_else(denied)?;
-                                        expire_family(connection, &session.id, &environment, &holdings, invalidation.as_ref()).await?;
-                                        select_browser(connection, &id, None, now, &environment, &holdings, invalidation.as_ref()).await?;
+                                        let id = browser_key(connection, proof.browser.as_ref())
+                                            .await?
+                                            .ok_or_else(denied)?;
+                                        expire_family(
+                                            connection,
+                                            &session.id,
+                                            &environment,
+                                            &holdings,
+                                            invalidation.as_ref(),
+                                        )
+                                        .await?;
+                                        select_browser(
+                                            connection,
+                                            &id,
+                                            None,
+                                            now,
+                                            &environment,
+                                            &holdings,
+                                            invalidation.as_ref(),
+                                        )
+                                        .await?;
                                     }
                                     RequestAudience::Holding { .. } => {
-                                        let parent:String=sqlx::query_scalar(SQL_SIGN_OUT_PARENT).bind(&session.id).bind(&environment).fetch_one(&mut *connection).await?;
-                                        let browser:String=sqlx::query_scalar(SQL_SIGN_OUT_BROWSER).bind(&parent).fetch_one(&mut *connection).await?;
-                                        expire_family(connection,&parent,&environment,&holdings,invalidation.as_ref()).await?;
-                                        select_browser(connection,&SecretDigest::new(browser)?,None,now,&environment,&holdings,invalidation.as_ref()).await?;
+                                        let parent: String =
+                                            sqlx::query_scalar(SQL_SIGN_OUT_PARENT)
+                                                .bind(&session.id)
+                                                .bind(&environment)
+                                                .fetch_one(&mut *connection)
+                                                .await?;
+                                        let browser: String =
+                                            sqlx::query_scalar(SQL_SIGN_OUT_BROWSER)
+                                                .bind(&parent)
+                                                .fetch_one(&mut *connection)
+                                                .await?;
+                                        expire_family(
+                                            connection,
+                                            &parent,
+                                            &environment,
+                                            &holdings,
+                                            invalidation.as_ref(),
+                                        )
+                                        .await?;
+                                        select_browser(
+                                            connection,
+                                            &SecretDigest::new(browser)?,
+                                            None,
+                                            now,
+                                            &environment,
+                                            &holdings,
+                                            invalidation.as_ref(),
+                                        )
+                                        .await?;
                                     }
                                 }
                             }
                             Ok(())
+                        })
+                    })
+                    .await,
+            )
+        })
+    }
+    fn list_sessions(
+        &self,
+        proof: DeviceProof,
+        audience: RequestAudience,
+        now: i64,
+    ) -> AccountFuture<'_, Vec<ListedSession>> {
+        Box::pin(async move {
+            finish(
+                self.unit
+                    .run(options(), |connection| {
+                        let proof = proof.clone();
+                        let audience = audience.clone();
+                        let holdings = self.holdings.clone();
+                        let environment = self.environment.clone();
+                        Box::pin(async move {
+                            lock_session_reads(connection).await?;
+                            let session = read_session(
+                                connection,
+                                &proof,
+                                &audience,
+                                &environment,
+                                now,
+                                &holdings,
+                            )
+                            .await?
+                            .ok_or_else(unauthorized)?;
+                            // BA `freshSessionMiddleware`: the presenting
+                            // session must be inside the 24h fresh window.
+                            // Binding `authenticated_at` is the native
+                            // twin of the BA row `createdAt`.
+                            if !session_is_fresh(session.authenticated_at, now) {
+                                return Err(session_not_fresh().into());
+                            }
+                            let rows = sqlx::query(SQL_LIST_USER_SESSIONS)
+                                .bind(&session.user.id)
+                                .bind(now)
+                                .fetch_all(&mut *connection)
+                                .await?;
+                            let mut listed = Vec::with_capacity(rows.len());
+                            for row in rows {
+                                listed.push(ListedSession::new(
+                                    row.try_get("id")?,
+                                    row.try_get("userId")?,
+                                    row.try_get("expires_at")?,
+                                    row.try_get("created_at")?,
+                                    row.try_get("updated_at")?,
+                                    row.try_get("ip_address")?,
+                                    row.try_get("user_agent")?,
+                                )?);
+                            }
+                            Ok(listed)
+                        })
+                    })
+                    .await,
+            )
+        })
+    }
+    fn update_user(
+        &self,
+        proof: DeviceProof,
+        audience: RequestAudience,
+        update: UserProfileUpdate,
+        now: i64,
+    ) -> AccountFuture<'_, AccountUser> {
+        Box::pin(async move {
+            finish(
+                self.unit
+                    .run_once(options(), |connection| {
+                        let proof = proof.clone();
+                        let audience = audience.clone();
+                        let environment = self.environment.clone();
+                        let holdings = self.holdings.clone();
+                        let update = update.clone();
+                        Box::pin(async move {
+                            lock_session_writes(connection).await?;
+                            let session = read_session(
+                                connection,
+                                &proof,
+                                &audience,
+                                &environment,
+                                now,
+                                &holdings,
+                            )
+                            .await?
+                            .ok_or_else(unauthorized)?;
+                            let changed = sqlx::query(SQL_UPDATE_USER_PROFILE)
+                                .bind(&session.user.id)
+                                .bind(update.name.is_some())
+                                .bind(&update.name)
+                                .bind(update.image.is_some())
+                                .bind(&update.image.clone().flatten())
+                                .bind(now)
+                                .execute(&mut *connection)
+                                .await?
+                                .rows_affected();
+                            if changed != 1 {
+                                return Err(unauthorized().into());
+                            }
+                            let row = sqlx::query(SQL_USER_PROFILE)
+                                .bind(&session.user.id)
+                                .fetch_one(&mut *connection)
+                                .await?;
+                            Ok(AccountUser {
+                                id: row.try_get("id")?,
+                                name: row.try_get("name")?,
+                                email: row.try_get("email")?,
+                                email_verified: row.try_get::<i64, _>("emailVerified")? != 0,
+                                image: row.try_get("image")?,
+                            })
                         })
                     })
                     .await,
@@ -696,7 +883,12 @@ pub(crate) async fn issue_account_session(
     clock: &(dyn Clock + Send + Sync),
     holdings: &ConfiguredHoldingRegistry,
 ) -> TxResult<CompletedSignIn> {
-    let accounts=sqlx::query_scalar::<_,String>(SQL_SAVED_ACCOUNT_USER_IDS).bind(input.browser.as_str()).bind(environment).bind(input.now).fetch_all(&mut *connection).await?;
+    let accounts = sqlx::query_scalar::<_, String>(SQL_SAVED_ACCOUNT_USER_IDS)
+        .bind(input.browser.as_str())
+        .bind(environment)
+        .bind(input.now)
+        .fetch_all(&mut *connection)
+        .await?;
     if accounts.len() >= MAXIMUM_SAVED_ACCOUNTS && !accounts.contains(&input.user_id) {
         return Err(BusinessError::new(
             FailureKind::Conflict,
@@ -713,8 +905,21 @@ pub(crate) async fn issue_account_session(
         .now
         .checked_add(SESSION_LIFETIME_MS)
         .ok_or_else(denied)?;
-    sqlx::query(SQL_ISSUE_ACCOUNT_SESSION).bind(&input.session_id).bind(expires).bind(input.session_digest.as_str()).bind(input.now).bind(&input.user_id).execute(&mut *connection).await?;
-    sqlx::query(SQL_ISSUE_ACCOUNT_BINDING).bind(&input.session_id).bind(environment).bind(input.now).bind(expires).execute(&mut *connection).await?;
+    sqlx::query(SQL_ISSUE_ACCOUNT_SESSION)
+        .bind(&input.session_id)
+        .bind(expires)
+        .bind(input.session_digest.as_str())
+        .bind(input.now)
+        .bind(&input.user_id)
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query(SQL_ISSUE_ACCOUNT_BINDING)
+        .bind(&input.session_id)
+        .bind(environment)
+        .bind(input.now)
+        .bind(expires)
+        .execute(&mut *connection)
+        .await?;
     sqlx::query(
         "INSERT INTO account_device_accounts(session_id,browser_id,handle) VALUES($1,$2,$3)",
     )
@@ -767,11 +972,7 @@ mod tests {
     use super::*;
     use erpx_platform_runtime_server::public::postgres::PersistenceError;
 
-    fn browser_row(
-        revision: i64,
-        pending: Option<&str>,
-        until: Option<i64>,
-    ) -> Browser {
+    fn browser_row(revision: i64, pending: Option<&str>, until: Option<i64>) -> Browser {
         Browser {
             revision,
             active: None,
@@ -805,11 +1006,10 @@ mod tests {
             "Check your email, password or approved Directory sign-in."
         );
 
-        let unavailable =
-            finish::<()>(Err(PgTransactionError::Persistence(PersistenceError::new(
-                "ACCOUNT_TEST_SQLSTATE",
-            ))))
-            .unwrap_err();
+        let unavailable = finish::<()>(Err(PgTransactionError::Persistence(
+            PersistenceError::new("ACCOUNT_TEST_SQLSTATE"),
+        )))
+        .unwrap_err();
         assert_eq!(unavailable.kind, FailureKind::Unavailable);
         assert_eq!(unavailable.code, "ACCOUNT_PERSISTENCE_UNAVAILABLE");
         assert_eq!(
@@ -861,7 +1061,11 @@ mod tests {
     // instant, with no expiry, or with no nonce, the fence is open.
     #[test]
     fn revision_blocks_only_an_unexpired_pending_sign_in() {
-        let error = business(revision(&browser_row(1, Some("nonce"), Some(101)), Some(1), 100));
+        let error = business(revision(
+            &browser_row(1, Some("nonce"), Some(101)),
+            Some(1),
+            100,
+        ));
         assert_eq!(error.kind, FailureKind::Conflict);
         assert_eq!(error.code, "ACCOUNT_SIGN_IN_PENDING");
         assert_eq!(
@@ -947,5 +1151,25 @@ mod tests {
         assert_eq!(MAXIMUM_SAVED_ACCOUNTS, 5);
         assert_eq!(SIGN_IN_RESERVATION_MS, 120_000);
         assert_eq!(MAX_DEVICE_REVISION, 9_007_199_254_740_991);
+    }
+
+    // BA `/list-sessions` + `/update-user` native successors: the list
+    // keeps the BA user+expiry predicate newest-first and never selects
+    // the stored token; the update touches only presented fields.
+    #[test]
+    fn self_service_sql_keeps_ba_predicates_without_token() {
+        assert_eq!(
+            SQL_LIST_USER_SESSIONS,
+            r#"SELECT id,"userId",(EXTRACT(EPOCH FROM "expiresAt"::timestamptz)*1000)::bigint expires_at,(EXTRACT(EPOCH FROM "createdAt"::timestamptz)*1000)::bigint created_at,(EXTRACT(EPOCH FROM "updatedAt"::timestamptz)*1000)::bigint updated_at,"ipAddress" ip_address,"userAgent" user_agent FROM session WHERE "userId"=$1 AND "expiresAt"::timestamptz>to_timestamp($2::double precision/1000) ORDER BY "createdAt"::timestamptz DESC LIMIT 512"#
+        );
+        assert!(!SQL_LIST_USER_SESSIONS.contains("token"));
+        assert_eq!(
+            SQL_UPDATE_USER_PROFILE,
+            r#"UPDATE "user" SET name=CASE WHEN $2 THEN $3 ELSE name END,image=CASE WHEN $4 THEN $5 ELSE image END,"updatedAt"=$6 WHERE id=$1"#
+        );
+        assert_eq!(
+            SQL_USER_PROFILE,
+            r#"SELECT id,name,email,"emailVerified",image FROM "user" WHERE id=$1"#
+        );
     }
 }

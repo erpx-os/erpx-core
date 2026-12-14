@@ -1,6 +1,7 @@
 use crate::domain::account_auth::{
-    AccountSession, CredentialSnapshot, DeviceAccounts, EmailAddress, OpaqueSecret, Password,
-    PasswordHash, RequestAudience, SecretDigest, SecretPurpose,
+    AccountSession, AccountUser, CredentialSnapshot, DeviceAccounts, EmailAddress, ListedSession,
+    OpaqueSecret, Password, PasswordHash, RequestAudience, SecretDigest, SecretPurpose,
+    UserProfileUpdate,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use std::{future::Future, pin::Pin};
@@ -87,6 +88,23 @@ pub trait AccountRepository: Send + Sync {
         audience: RequestAudience,
         now: i64,
     ) -> AccountFuture<'_, ()>;
+    /// BA `/list-sessions`: resolve the presented session, enforce the
+    /// 24h freshness window, then list the user's unexpired session rows.
+    fn list_sessions(
+        &self,
+        proof: DeviceProof,
+        audience: RequestAudience,
+        now: i64,
+    ) -> AccountFuture<'_, Vec<ListedSession>>;
+    /// BA `/update-user`: resolve the presented session, apply the
+    /// name/image update, and return the re-read user row.
+    fn update_user(
+        &self,
+        proof: DeviceProof,
+        audience: RequestAudience,
+        update: UserProfileUpdate,
+        now: i64,
+    ) -> AccountFuture<'_, AccountUser>;
 }
 
 pub trait PasswordHashing: Send + Sync {
