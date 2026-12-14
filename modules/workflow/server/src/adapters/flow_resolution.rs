@@ -26,6 +26,7 @@ use crate::domain::flow_resolution::{
 use crate::domain::routing_attention::FlowKind;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
+use serde_json::Value;
 use sqlx::PgConnection;
 
 /// The retained `companyAuthority` default permission.
@@ -595,7 +596,7 @@ impl<G: CommerceFlowPurchaseGuard, F: CommerceOrderFlowFactsPort> PgOrderFlowRes
         )
         .await
         {
-            Ok((_, steps, _)) => Ok(Some(steps)),
+            Ok((_, steps, _, _)) => Ok(Some(steps)),
             Err(PgTransactionError::Business(error))
                 if error.kind == FailureKind::NotFound && error.code == "FLOW_NOT_FOUND" =>
             {
@@ -1441,6 +1442,354 @@ impl<
     }
 }
 
+fn flow_candidate_value(candidate: &crate::domain::flow_resolution::FlowCandidateFact) -> Value {
+    serde_json::json!({
+        "userId": candidate.user_id,
+        "name": candidate.name,
+        "teamId": candidate.team_id,
+        "teamName": candidate.team_name,
+    })
+}
+
+fn flow_step_value(step: &crate::domain::flow_resolution::OrderFlowStepFact) -> Value {
+    let candidates: Vec<Value> = step.candidates.iter().map(flow_candidate_value).collect();
+    let primary = step.primary_user_id.as_ref().and_then(|user_id| {
+        step.candidates
+            .iter()
+            .find(|candidate| &candidate.user_id == user_id)
+            .map(flow_candidate_value)
+    });
+    serde_json::json!({
+        "key": step.key,
+        "action": step.action,
+        "role": step.role,
+        "allowedRoles": step.allowed_roles,
+        "teamName": step.team_name,
+        "primary": primary,
+        "candidates": candidates,
+        "status": step.status,
+        "blocker": step.blocker,
+    })
+}
+
+/// Assemble the retained `FlowView` JSON from one resolved view
+/// read: scalar versions/revision/state, every defined step,
+/// `current`/`next` (the retained request special cases, else
+/// the step after current), `canAct`, the authority-finalized
+/// `canManage`, the view blocker and the full history.
+pub fn flow_view_value(
+    kind: FlowKind,
+    id: &str,
+    fact: &crate::domain::flow_work::EnrichedFlowFact,
+    steps: &[crate::domain::flow_resolution::OrderFlowStepFact],
+    view: &crate::domain::flow_work::FlowViewFacts,
+) -> Value {
+    let step_values: Vec<Value> = steps.iter().map(flow_step_value).collect();
+    let current_index = steps.iter().position(|step| step.status == "current");
+    let current = current_index.map(|index| step_values[index].clone());
+    let next = match (kind, current_index) {
+        (FlowKind::Request, Some(index)) if steps[index].key == "in_progress" => steps
+            .iter()
+            .position(|step| step.key == "confirm")
+            .map(|next| step_values[next].clone()),
+        (FlowKind::Request, Some(index)) if steps[index].key == "waiting_requester" => steps
+            .iter()
+            .position(|step| step.key == "in_progress")
+            .map(|next| step_values[next].clone()),
+        (_, Some(index)) => step_values.get(index + 1).cloned(),
+        (_, None) => None,
+    };
+    let history: Vec<Value> = view
+        .history
+        .iter()
+        .map(|entry| {
+            serde_json::json!({
+                "action": entry.action,
+                "actorName": entry.actor_name,
+                "at": entry.at,
+                "reason": entry.reason,
+                "step": entry.step,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "kind": kind.as_str(),
+        "recordId": id,
+        "recordVersion": view.record_version,
+        "version": view.route_version,
+        "defaultsRevision": view.defaults_revision,
+        "state": fact.state.clone().unwrap_or_default(),
+        "steps": step_values,
+        "current": current,
+        "next": next,
+        "canAct": fact.can_act,
+        "canManage": fact.can_manage,
+        "blocker": fact.blocker,
+        "history": history,
+    })
+}
+
+impl<
+    I: InventoryFlowPurchaseGuard,
+    W: WorkforceFlowPurchaseGuard,
+    J: JournalFlowGuard,
+    G: CommerceFlowPurchaseGuard,
+    F: CommerceOrderFlowFactsPort,
+    V: InvoiceFlowGuard,
+    S: InvoiceFlowFactsPort,
+    E: ExpenseFlowGuard,
+    FE: ExpenseFlowFactsPort,
+    RF: RequestFlowFactsPort,
+    A: MarkedCountAuthorityPort,
+> PgCombinedFlowResolver<I, W, J, G, F, V, S, E, FE, RF, A>
+{
+    /// One full view read (enriched fact + steps + scalar view
+    /// facts) for `kind`, dispatching to the same guard/facts
+    /// combination the enriched sibling binds per kind.
+    pub(crate) async fn resolve_view_parts(
+        &self,
+        connection: &mut PgConnection,
+        actor: &FlowResolutionActor,
+        kind: FlowKind,
+        id: &str,
+        now: TimestampMillis,
+    ) -> Result<
+        (
+            crate::domain::flow_work::EnrichedFlowFact,
+            Vec<crate::domain::flow_resolution::OrderFlowStepFact>,
+            crate::domain::flow_work::FlowViewFacts,
+        ),
+        PgTransactionError<BusinessError>,
+    > {
+        match kind {
+            FlowKind::StockCount | FlowKind::Transfer => {
+                resolve_document_view(
+                    connection,
+                    actor,
+                    kind,
+                    id,
+                    now,
+                    Some(&self.inventory.guard),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(&self.inventory.authority),
+                )
+                .await
+            }
+            FlowKind::Leave => {
+                resolve_document_view(
+                    connection,
+                    actor,
+                    kind,
+                    id,
+                    now,
+                    None,
+                    Some(&self.leave.guard),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+            }
+            FlowKind::Journal => {
+                resolve_document_view(
+                    connection,
+                    actor,
+                    kind,
+                    id,
+                    now,
+                    None,
+                    None,
+                    Some(&self.journal.guard),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+            }
+            FlowKind::Order => {
+                resolve_document_view(
+                    connection,
+                    actor,
+                    kind,
+                    id,
+                    now,
+                    None,
+                    None,
+                    None,
+                    Some(&self.order.guard),
+                    Some(&self.order.facts),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+            }
+            FlowKind::Invoice => {
+                resolve_document_view(
+                    connection,
+                    actor,
+                    kind,
+                    id,
+                    now,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(&self.invoice.guard),
+                    Some(&self.invoice.facts),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+            }
+            FlowKind::Expense => {
+                resolve_document_view(
+                    connection,
+                    actor,
+                    kind,
+                    id,
+                    now,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(&self.expense.guard),
+                    Some(&self.expense.facts),
+                    None,
+                    None,
+                )
+                .await
+            }
+            FlowKind::Payroll => {
+                resolve_document_view(
+                    connection,
+                    actor,
+                    kind,
+                    id,
+                    now,
+                    None,
+                    Some(&self.payroll.guard),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+            }
+            FlowKind::Request => {
+                resolve_document_view(
+                    connection,
+                    actor,
+                    kind,
+                    id,
+                    now,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(&self.request.facts),
+                    None,
+                )
+                .await
+            }
+            FlowKind::StaffTask | FlowKind::Record => {
+                resolve_document_view(
+                    connection, actor, kind, id, now, None, None, None, None, None, None, None,
+                    None, None, None, None,
+                )
+                .await
+            }
+        }
+    }
+
+    /// Authority-finalized single-item resolve to the full
+    /// retained `FlowView` JSON (the exact read the browser
+    /// `GET flows/{kind}/{id}` route returns for generic kinds):
+    /// the per-kind purchase guard runs inside the view read,
+    /// then the one live `companyAuthority` read finalizes
+    /// `canManage` exactly like the enriched batch-of-one.
+    pub async fn resolve_flow_view(
+        &self,
+        connection: &mut PgConnection,
+        actor: &FlowResolutionActor,
+        kind: FlowKind,
+        id: &str,
+        now: TimestampMillis,
+    ) -> Result<Value, PgTransactionError<BusinessError>> {
+        let (mut fact, steps, view) = self
+            .resolve_view_parts(connection, actor, kind, id, now)
+            .await?;
+        let authority = PgCompanyAuthority
+            .company_authority(connection, actor, now)
+            .await?;
+        fact.can_manage = fact.can_manage && authority;
+        Ok(flow_view_value(kind, id, &fact, &steps, &view))
+    }
+
+    /// Authority-finalized single-item resolve projected to the
+    /// routing-attention subset (the retained scan's
+    /// `resolveFlow(...).{state,blocker,canManage,current,
+    /// recordVersion,version}` read).
+    pub async fn resolve_attention_flow(
+        &self,
+        connection: &mut PgConnection,
+        actor: &FlowResolutionActor,
+        kind: FlowKind,
+        id: &str,
+        now: TimestampMillis,
+    ) -> Result<
+        crate::domain::routing_attention::RoutingAttentionFlow,
+        PgTransactionError<BusinessError>,
+    > {
+        let (mut fact, _steps, view) = self
+            .resolve_view_parts(connection, actor, kind, id, now)
+            .await?;
+        let authority = PgCompanyAuthority
+            .company_authority(connection, actor, now)
+            .await?;
+        fact.can_manage = fact.can_manage && authority;
+        Ok(crate::domain::routing_attention::RoutingAttentionFlow::from_enriched(&fact, &view))
+    }
+}
+
 /// The enriched composition seam, parallel to [`PgFlowRouting`]:
 /// holds the bound enriched resolver and resolves refs on the
 /// caller's Holding connection under the exact enriched batch
@@ -1556,6 +1905,7 @@ async fn resolve_document_inner(
     ResolvedFlowFact,
     Vec<crate::domain::flow_resolution::OrderFlowStepFact>,
     crate::domain::flow_work::EnrichedFlowFact,
+    crate::domain::flow_work::FlowViewFacts,
 )> {
     // Retained pre-guard order: purchase access (and its scoped
     // source read) runs before the flow record is read.
@@ -1625,7 +1975,10 @@ async fn resolve_document_inner(
     // name and the retained "Company" team, with the retained
     // actor-name arm for a member who is the actor themselves
     // (`actor.display_name`, exact TS `actor.name` shape).
-    let mut known_people: std::collections::BTreeMap<String, (String, String)> =
+    // (legal name, team display name, team id): the roster plan
+    // also selects `department_id` (`FlowPerson.teamId`); the
+    // members arm below carries no team id (`null` retained).
+    let mut known_people: std::collections::BTreeMap<String, (String, String, Option<String>)> =
         std::collections::BTreeMap::new();
     for row in sqlx::query(SQL_WORKFLOW_FLOW_ROUTING_PEOPLE)
         .bind(&scope.company)
@@ -1636,6 +1989,7 @@ async fn resolve_document_inner(
     {
         let user_id = text_of(&row, "user_id");
         let team_name = text_of(&row, "team_name");
+        let team_id = text_of(&row, "department_id");
         known_people.insert(
             user_id,
             (
@@ -1644,6 +1998,11 @@ async fn resolve_document_inner(
                     "Company".to_owned()
                 } else {
                     team_name
+                },
+                if team_id.is_empty() {
+                    None
+                } else {
+                    Some(team_id)
                 },
             ),
         );
@@ -1684,7 +2043,9 @@ async fn resolve_document_inner(
         } else {
             legal_name
         };
-        known_people.entry(user_id).or_insert((name, "Company".to_owned()));
+        known_people
+            .entry(user_id)
+            .or_insert((name, "Company".to_owned(), None));
     }
     let known: HashSet<String> = known_people.keys().cloned().collect();
 
@@ -2199,7 +2560,7 @@ async fn resolve_document_inner(
     // Saved route primaries and defaults revision, mirroring readFlow's
     // non-shared path (one transaction client, no policy snapshot).
     let route = sqlx::query(
-        "SELECT steps_json,defaults_revision FROM flow_routes \
+        "SELECT steps_json,defaults_revision,version FROM flow_routes \
          WHERE company_id=$1 AND kind=$2 AND record_id=$3",
     )
     .bind(&scope.company)
@@ -2207,11 +2568,16 @@ async fn resolve_document_inner(
     .bind(id)
     .fetch_optional(&mut *connection)
     .await?;
-    let (saved_json, defaults_revision) = match &route {
+    let (saved_json, defaults_revision, route_version) = match &route {
         Some(route) => (
             text_of(route, "steps_json"),
             route
                 .try_get::<Option<i64>, _>("defaults_revision")
+                .ok()
+                .flatten()
+                .unwrap_or(0),
+            route
+                .try_get::<Option<i64>, _>("version")
                 .ok()
                 .flatten()
                 .unwrap_or(0),
@@ -2223,7 +2589,7 @@ async fn resolve_document_inner(
             .bind(&scope.company)
             .fetch_one(&mut *connection)
             .await?;
-            (String::new(), revision)
+            (String::new(), revision, 0)
         }
     };
     let saved_primaries = saved_primaries(&saved_json)?;
@@ -2349,6 +2715,13 @@ async fn resolve_document_inner(
             // candidates; a saved/configured selection outside the
             // candidate pool resolves to null, which is also what
             // drives the step blocker above.
+            let primary_team_name = if has_primary {
+                selected_principal.and_then(|principal| {
+                    known_people.get(principal).map(|(_, team, _)| team.clone())
+                })
+            } else {
+                None
+            };
             step_facts.push(crate::domain::flow_resolution::OrderFlowStepFact {
                 key: step.key.clone(),
                 primary_user_id: if has_primary {
@@ -2358,6 +2731,30 @@ async fn resolve_document_inner(
                 },
                 primary_name: None,
                 blocker: blocker.clone(),
+                action: step.action.clone(),
+                role: step.role.clone(),
+                allowed_roles: step.allowed_roles.clone(),
+                team_name: crate::domain::flow_resolution::resolve_team_name(
+                    step.team_name.as_deref(),
+                    primary_team_name.as_deref(),
+                    &step.role,
+                ),
+                candidates: candidates
+                    .iter()
+                    .filter_map(|principal| {
+                        known_people.get(principal).map(|(name, team, team_id)| {
+                            crate::domain::flow_resolution::FlowCandidateFact {
+                                user_id: principal.clone(),
+                                name: name.clone(),
+                                team_id: team_id.clone(),
+                                team_name: team.clone(),
+                            }
+                        })
+                    })
+                    .collect(),
+                // Filled by the status post-pass after the history
+                // read (`current`/`recorded`/`upcoming`).
+                status: "upcoming".to_owned(),
             });
         }
         if is_current {
@@ -2370,10 +2767,10 @@ async fn resolve_document_inner(
             current_step_team_name = step.team_name.clone();
             if has_primary {
                 if let Some(principal) = selected_principal {
-                    let (name, team) = known_people
+                    let (name, team, _) = known_people
                         .get(principal)
                         .cloned()
-                        .unwrap_or_else(|| (principal.to_owned(), "Company".to_owned()));
+                        .unwrap_or_else(|| (principal.to_owned(), "Company".to_owned(), None));
                     current_primary = Some(crate::domain::flow_work::EnrichedPrimary {
                         user_id: principal.to_owned(),
                         name,
@@ -2385,12 +2782,16 @@ async fn resolve_document_inner(
     }
     // Retained per-record history read (registered plan
     // `wf_native_flow_events_record_history`, one extra column —
-    // `actor_user_id` rides along for v2 callers). Enriched calls
-    // only: routing/order-steps consumers keep the skipped read.
+    // `actor_user_id` rides along for v2 callers). Enriched and
+    // step (view) calls read it; routing calls keep the skipped
+    // read. The full retained row rides along for the FlowView
+    // history projection; the name/id vectors keep their exact
+    // enriched-consumer shape.
     let (mut history_actor_names, mut history_actor_user_ids) = (Vec::new(), Vec::new());
-    if want_history {
+    let mut history_facts: Vec<crate::domain::flow_work::FlowHistoryFact> = Vec::new();
+    if want_history || want_steps {
         for row in sqlx::query(
-            "SELECT actor_name,actor_user_id FROM flow_events \
+            "SELECT action,actor_name,actor_user_id,created_at,reason,step_key FROM flow_events \
              WHERE company_id=$1 AND kind=$2 AND record_id=$3 ORDER BY created_at,id",
         )
         .bind(&scope.company)
@@ -2401,6 +2802,37 @@ async fn resolve_document_inner(
         {
             history_actor_names.push(text_of(&row, "actor_name"));
             history_actor_user_ids.push(text_of(&row, "actor_user_id"));
+            history_facts.push(crate::domain::flow_work::FlowHistoryFact {
+                action: text_of(&row, "action"),
+                actor_name: text_of(&row, "actor_name"),
+                at: row.try_get::<Option<i64>, _>("created_at").ok().flatten(),
+                reason: row.try_get::<Option<String>, _>("reason").ok().flatten(),
+                step: row.try_get::<Option<String>, _>("step_key").ok().flatten(),
+            });
+        }
+    }
+    if want_steps {
+        // Retained step status derivation: `current` for the
+        // current step of a non-terminal flow; else `recorded`
+        // when history shows the step acted on (action other
+        // than assign/configure) or a saved approval step for it
+        // is approved; else `upcoming`.
+        for step in &mut step_facts {
+            step.status = if !resolved.terminal && step.key == resolved.current {
+                "current".to_owned()
+            } else if history_facts.iter().any(|entry| {
+                entry.step.as_deref() == Some(step.key.as_str())
+                    && entry.action != "assign"
+                    && entry.action != "configure"
+            }) || inputs.approval_steps.iter().any(|saved| {
+                (saved.stage.as_deref() == Some(step.key.as_str())
+                    || format!("approval_{}", saved.ordinal) == step.key)
+                    && saved.state == "approved"
+            }) {
+                "recorded".to_owned()
+            } else {
+                "upcoming".to_owned()
+            };
         }
     }
     if want_steps {
@@ -2547,6 +2979,12 @@ async fn resolve_document_inner(
         },
         step_facts,
         enriched,
+        crate::domain::flow_work::FlowViewFacts {
+            record_version: field(&row, "version").parse().unwrap_or(0),
+            route_version,
+            defaults_revision,
+            history: history_facts,
+        },
     ))
 }
 
@@ -2639,6 +3077,57 @@ async fn resolve_document_enriched(
     )
     .await?
     .2)
+}
+
+/// View twin of [`resolve_document_enriched`]: the same shared
+/// read with steps and history, returning the enriched fact,
+/// every defined step and the FlowView scalar facts — the full
+/// retained `FlowView` inputs (existing consumers unchanged).
+#[allow(clippy::too_many_arguments)]
+async fn resolve_document_view(
+    connection: &mut PgConnection,
+    actor: &FlowResolutionActor,
+    kind: FlowKind,
+    id: &str,
+    now: TimestampMillis,
+    inventory_guard: Option<&dyn InventoryFlowPurchaseGuard>,
+    workforce_guard: Option<&dyn WorkforceFlowPurchaseGuard>,
+    journal_guard: Option<&dyn JournalFlowGuard>,
+    order_guard: Option<&dyn CommerceFlowPurchaseGuard>,
+    order_facts: Option<&dyn CommerceOrderFlowFactsPort>,
+    invoice_guard: Option<&dyn InvoiceFlowGuard>,
+    invoice_facts: Option<&dyn InvoiceFlowFactsPort>,
+    expense_guard: Option<&dyn ExpenseFlowGuard>,
+    expense_facts: Option<&dyn ExpenseFlowFactsPort>,
+    request_facts: Option<&dyn RequestFlowFactsPort>,
+    marked_authority: Option<&dyn MarkedCountAuthorityPort>,
+) -> TxResult<(
+    crate::domain::flow_work::EnrichedFlowFact,
+    Vec<crate::domain::flow_resolution::OrderFlowStepFact>,
+    crate::domain::flow_work::FlowViewFacts,
+)> {
+    let (_, steps, enriched, view) = resolve_document_inner(
+        connection,
+        actor,
+        kind,
+        id,
+        now,
+        inventory_guard,
+        workforce_guard,
+        journal_guard,
+        order_guard,
+        order_facts,
+        invoice_guard,
+        invoice_facts,
+        expense_guard,
+        expense_facts,
+        request_facts,
+        marked_authority,
+        true,
+        true,
+    )
+    .await?;
+    Ok((enriched, steps, view))
 }
 
 /// Bounded linked-order resolution for a journal's stock-GL primary:
@@ -3183,6 +3672,85 @@ mod fixture;
 mod tests {
     use super::fixture;
     use super::*;
+
+    #[test]
+    fn flow_view_value_assembles_the_retained_shape() {
+        use crate::domain::flow_resolution::{FlowCandidateFact, OrderFlowStepFact};
+        use crate::domain::flow_work::{EnrichedFlowFact, FlowHistoryFact, FlowViewFacts};
+        let candidate = |user_id: &str| FlowCandidateFact {
+            user_id: user_id.into(),
+            name: format!("Person {user_id}"),
+            team_id: Some("dept-1".into()),
+            team_name: "People".into(),
+        };
+        let step = |key: &str, status: &str, primary: Option<&str>| OrderFlowStepFact {
+            key: key.into(),
+            primary_user_id: primary.map(str::to_owned),
+            primary_name: None,
+            blocker: None,
+            action: format!("Act {key}"),
+            role: "reviewer".into(),
+            allowed_roles: vec!["reviewer".into()],
+            team_name: "People".into(),
+            candidates: vec![candidate("u1"), candidate("u2")],
+            status: status.into(),
+        };
+        let fact = EnrichedFlowFact {
+            can_act: true,
+            has_current: true,
+            current_action: Some("Act in_progress".into()),
+            current_team_name: Some("People".into()),
+            current_primary: None,
+            blocker: None,
+            step_primary_user_ids: vec!["u1".into()],
+            history_actor_names: Vec::new(),
+            history_actor_user_ids: Vec::new(),
+            can_manage: true,
+            current_key: Some("in_progress".into()),
+            state: Some("draft".into()),
+            route_blocked_reason: None,
+        };
+        let view = FlowViewFacts {
+            record_version: 5,
+            route_version: 3,
+            defaults_revision: 9,
+            history: vec![FlowHistoryFact {
+                action: "submit".into(),
+                actor_name: "Ann".into(),
+                at: Some(42),
+                reason: None,
+                step: Some("draft_step".into()),
+            }],
+        };
+        let steps = vec![
+            step("draft_step", "recorded", Some("u9")),
+            step("in_progress", "current", Some("u1")),
+            step("confirm", "upcoming", None),
+        ];
+        let value = flow_view_value(FlowKind::Request, "req-1", &fact, &steps, &view);
+        assert_eq!(value["kind"], "request");
+        assert_eq!(value["recordId"], "req-1");
+        assert_eq!(value["recordVersion"], 5);
+        assert_eq!(value["version"], 3);
+        assert_eq!(value["defaultsRevision"], 9);
+        assert_eq!(value["state"], "draft");
+        assert_eq!(value["canAct"], true);
+        assert_eq!(value["canManage"], true);
+        assert_eq!(value["blocker"], serde_json::Value::Null);
+        // Primary resolves through the candidate pool only.
+        assert_eq!(value["steps"][0]["primary"], serde_json::Value::Null);
+        assert_eq!(value["steps"][1]["primary"]["userId"], "u1");
+        assert_eq!(value["steps"][1]["primary"]["teamId"], "dept-1");
+        assert_eq!(value["steps"][1]["candidates"][1]["name"], "Person u2");
+        assert_eq!(value["steps"][1]["allowedRoles"][0], "reviewer");
+        // Request `next`: in_progress -> confirm (retained special case).
+        assert_eq!(value["current"]["key"], "in_progress");
+        assert_eq!(value["next"]["key"], "confirm");
+        assert_eq!(value["history"][0]["action"], "submit");
+        assert_eq!(value["history"][0]["at"], 42);
+        assert_eq!(value["history"][0]["reason"], serde_json::Value::Null);
+        assert_eq!(value["history"][0]["step"], "draft_step");
+    }
     use crate::domain::flow_resolution::{
         ExpenseRouteFact, InvoiceRequestFact, MarkedCountKind, OrderFlowFacts,
     };

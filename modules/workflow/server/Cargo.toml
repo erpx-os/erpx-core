@@ -19,10 +19,10 @@ sqlx.workspace = true
 sha2.workspace = true
 hex.workspace = true
 ryu-js.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true
-uuid.workspace = true
 
 [[test]]
 name = "source_ordered_json"

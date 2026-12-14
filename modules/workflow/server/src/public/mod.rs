@@ -60,4 +60,6 @@ pub mod source_ordered_json;
 pub mod staff_override;
 pub mod flow_http;
 pub mod flow_http_postgres;
+pub mod flow_assign;
+pub mod flow_http_impl;
 pub mod routing_attention_http;

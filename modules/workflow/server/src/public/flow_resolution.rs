@@ -9,7 +9,7 @@ pub use crate::adapters::flow_resolution::{
     COMPANY_MANAGE_PERMISSION, PgCombinedFlowResolver, PgCompanyAuthority, PgEnrichedFlowRouting,
     PgExpenseFlowResolver, PgFlowRouting, PgInventoryFlowResolver, PgInvoiceFlowResolver,
     PgJournalFlowResolver, PgLeaveFlowResolver, PgOrderFlowResolver, PgPayrollFlowResolver,
-    PgRequestFlowResolver, PgUnguardedFlowResolver,
+    PgRequestFlowResolver, PgUnguardedFlowResolver, flow_view_value,
 };
 pub use crate::application::flow_resolution::{
     CommerceFlowPurchaseGuard, CommerceOrderFlowFactsPort, CompanyAuthorityReader,
@@ -19,13 +19,13 @@ pub use crate::application::flow_resolution::{
 };
 pub use crate::domain::flow_resolution::{
     ApprovalStepFact, DefinitionInputs, Definitions, ExpenseRouteFact, ExpenseRouteStepFact,
-    FlowResolutionActor, FlowResolutionRef, InvoiceRequestFact, LeaveRouteStep, MarkedCountKind,
-    OrderFlowFacts, OrderFlowStepFact, PurchaseGuard, PurchasedAccess, RequestApprovalFact,
-    RequestDecisionFact, RequestRouteStepFact, ResolvedFlowFact, RoutingFlowFact, StaffPersonFact,
-    StepDef, assemble, decoration_manage_blocked, definitions, flow_blocker, flow_can_act,
-    flow_role_allowed, parse_invoice_approval, parse_request_approval, payroll_history_denied,
-    payroll_manage_blocked, purchase_guard, reporting_chain, resolve_team_name, step_blocker,
-    truthy,
+    FlowCandidateFact, FlowResolutionActor, FlowResolutionRef, InvoiceRequestFact, LeaveRouteStep,
+    MarkedCountKind, OrderFlowFacts, OrderFlowStepFact, PurchaseGuard, PurchasedAccess,
+    RequestApprovalFact, RequestDecisionFact, RequestRouteStepFact, ResolvedFlowFact,
+    RoutingFlowFact, StaffPersonFact, StepDef, assemble, decoration_manage_blocked, definitions,
+    flow_blocker, flow_can_act, flow_role_allowed, parse_invoice_approval, parse_request_approval,
+    payroll_history_denied, payroll_manage_blocked, purchase_guard, reporting_chain,
+    resolve_team_name, step_blocker, truthy,
 };
 pub use crate::domain::flow_resolution::{
     BLOCKER_INELIGIBLE_PRIMARY, BLOCKER_NO_ELIGIBLE, BLOCKER_REPAIR, BLOCKER_SELECT_PRIMARY,

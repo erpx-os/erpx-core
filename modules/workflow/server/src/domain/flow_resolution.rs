@@ -688,18 +688,53 @@ pub struct OrderFlowFacts {
     pub fulfillment_stock_gl: bool,
 }
 
+/// One retained `FlowStep` candidate person (`FlowPerson` subset):
+/// canonical user id, display name, team id (the roster
+/// `department_id`, `None` for assignment-only members) and team
+/// display name.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FlowCandidateFact {
+    pub user_id: String,
+    pub name: String,
+    pub team_id: Option<String>,
+    pub team_name: String,
+}
+
 /// One resolved order flow step (retained FlowView step subset):
 /// the step key, its selected primary (canonical user id +
 /// display name) and its effective blocker. Steps are returned
 /// for every defined step in retained order; `primary_user_id`
 /// is `None` when the selected user is not among the step's
 /// candidates (the retained `FlowStep.primary` null rule).
+///
+/// The retained `FlowStep` fields (`action`, `role`,
+/// `allowedRoles`, resolved `teamName`, `candidates`, `status`)
+/// ride along additively so the full FlowView JSON can be
+/// assembled owner-locally (see `adapters::flow_resolution`
+/// `resolve_flow_view`); existing per-step consumers read only
+/// the original subset.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OrderFlowStepFact {
     pub key: String,
     pub primary_user_id: Option<String>,
     pub primary_name: Option<String>,
     pub blocker: Option<String>,
+    /// Retained definition action label (`FlowStep.action`).
+    pub action: String,
+    /// Retained definition role (`FlowStep.role`).
+    pub role: String,
+    /// Retained `allowedRoles` metadata (`FlowStep.allowedRoles`).
+    pub allowed_roles: Vec<String>,
+    /// Resolved `FlowStep.teamName` (definition team name, then
+    /// the primary person's team, then the spaced role).
+    pub team_name: String,
+    /// Retained candidate people in retained order (deduplicated
+    /// canonical principals present in the known roster).
+    pub candidates: Vec<FlowCandidateFact>,
+    /// Retained step status: `current`, `recorded` or `upcoming`.
+    /// The history arm only fires when the caller read history
+    /// (the view path always does).
+    pub status: String,
 }
 
 /// One linked-request fact of an `invoice` flow item (workflow

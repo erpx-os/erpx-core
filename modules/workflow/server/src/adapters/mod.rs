@@ -57,5 +57,7 @@ pub(crate) mod task_reroute;
 pub(crate) mod task_revise;
 pub mod flow_http;
 pub mod flow_http_postgres;
+pub mod flow_assign;
+pub mod flow_http_impl;
 pub mod routing_attention_http;
 pub mod routing_attention_postgres;

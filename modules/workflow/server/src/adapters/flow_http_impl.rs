@@ -1,0 +1,485 @@
+//! Owner-local [`FlowHttpPort`] binding: generic resolve/assign over
+//! the combined resolver and the generic assign executor. Guard and
+//! assign ports are injected because the owning crates depend on this
+//! crate (no reverse edge); composition supplies the real guards,
+//! actor closure and mounts. Native stock-count/journal/invoice
+//! branches stay composition-side (their wire projections live
+//! there), mirroring the retained TS dispatch order.
+use crate::adapters::flow_assign::{FlowAssignPorts, assign_flow_primary};
+use crate::adapters::flow_http_postgres::{FlowHttpContext, FlowHttpPort};
+use crate::adapters::flow_resolution::{
+    PgCombinedFlowResolver, PgExpenseFlowResolver, PgInventoryFlowResolver, PgInvoiceFlowResolver,
+    PgJournalFlowResolver, PgLeaveFlowResolver, PgOrderFlowResolver, PgPayrollFlowResolver,
+    PgRequestFlowResolver,
+};
+use crate::application::flow_resolution::{
+    CommerceFlowPurchaseGuard, CommerceOrderFlowFactsPort, ExpenseFlowFactsPort, ExpenseFlowGuard,
+    InventoryFlowPurchaseGuard, InvoiceFlowFactsPort, InvoiceFlowGuard, JournalFlowGuard,
+    MarkedCountAuthorityPort, RequestFlowFactsPort, WorkforceFlowPurchaseGuard,
+};
+use crate::domain::flow_http::AssignFlowInput;
+use crate::domain::routing_attention::FlowKind;
+use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
+use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
+use serde_json::Value;
+use sqlx::PgConnection;
+use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+type Combined<I, W, J, G, F, V, S, E, FE, RF, A> =
+    PgCombinedFlowResolver<I, W, J, G, F, V, S, E, FE, RF, A>;
+
+/// Injected per-kind guard/facts ports for [`combined`], in the
+/// `work_probe` construction order (inventory, authority, workforce,
+/// journal, order, invoice, expense, request).
+pub struct FlowGuards<I, W, J, G, F, V, S, E, FE, RF, A> {
+    pub inventory: I,
+    pub authority: A,
+    pub workforce: W,
+    pub journal: J,
+    pub order: G,
+    pub order_facts: F,
+    pub invoice: V,
+    pub invoice_facts: S,
+    pub expense: E,
+    pub expense_facts: FE,
+    pub request_facts: RF,
+}
+
+/// Assemble the combined resolver from injected guards; mirrors the
+/// composition `work_probe` construction limb for limb (the shared
+/// workforce guard serves both leave and payroll).
+pub fn combined<I, W, J, G, F, V, S, E, FE, RF, A>(
+    g: FlowGuards<I, W, J, G, F, V, S, E, FE, RF, A>,
+) -> Combined<I, W, J, G, F, V, S, E, FE, RF, A>
+where
+    I: InventoryFlowPurchaseGuard,
+    W: WorkforceFlowPurchaseGuard + Clone,
+    J: JournalFlowGuard,
+    G: CommerceFlowPurchaseGuard,
+    F: CommerceOrderFlowFactsPort,
+    V: InvoiceFlowGuard,
+    S: InvoiceFlowFactsPort,
+    E: ExpenseFlowGuard,
+    FE: ExpenseFlowFactsPort,
+    RF: RequestFlowFactsPort,
+    A: MarkedCountAuthorityPort,
+{
+    PgCombinedFlowResolver::new(
+        PgInventoryFlowResolver::with_authority(g.inventory, g.authority),
+        PgLeaveFlowResolver::new(g.workforce.clone()),
+        PgJournalFlowResolver::new(g.journal),
+        PgOrderFlowResolver::new(g.order, g.order_facts),
+        PgInvoiceFlowResolver::new(g.invoice, g.invoice_facts),
+        PgExpenseFlowResolver::new(g.expense, g.expense_facts),
+        PgPayrollFlowResolver::new(g.workforce),
+        PgRequestFlowResolver::new(g.request_facts),
+    )
+}
+
+fn now() -> TimestampMillis {
+    TimestampMillis::new(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as i64)
+            .unwrap_or(0),
+    )
+}
+
+/// Generic-kind [`FlowHttpPort`] over the combined resolver plus
+/// the generic assign executor. `production` is the composition
+/// environment verdict (`environment == "production"`).
+pub struct FlowHttpPortImpl<I, W, J, G, F, V, S, E, FE, RF, A, P> {
+    resolver: Combined<I, W, J, G, F, V, S, E, FE, RF, A>,
+    ports: P,
+    production: bool,
+}
+
+impl<I, W, J, G, F, V, S, E, FE, RF, A, P> FlowHttpPortImpl<I, W, J, G, F, V, S, E, FE, RF, A, P>
+where
+    I: InventoryFlowPurchaseGuard,
+    W: WorkforceFlowPurchaseGuard + Clone,
+    J: JournalFlowGuard,
+    G: CommerceFlowPurchaseGuard,
+    F: CommerceOrderFlowFactsPort,
+    V: InvoiceFlowGuard,
+    S: InvoiceFlowFactsPort,
+    E: ExpenseFlowGuard,
+    FE: ExpenseFlowFactsPort,
+    RF: RequestFlowFactsPort,
+    A: MarkedCountAuthorityPort,
+{
+    pub fn new(
+        guards: FlowGuards<I, W, J, G, F, V, S, E, FE, RF, A>,
+        ports: P,
+        production: bool,
+    ) -> Self {
+        Self {
+            resolver: combined(guards),
+            ports,
+            production,
+        }
+    }
+}
+
+impl<I, W, J, G, F, V, S, E, FE, RF, A, P> FlowHttpPort
+    for FlowHttpPortImpl<I, W, J, G, F, V, S, E, FE, RF, A, P>
+where
+    I: InventoryFlowPurchaseGuard,
+    W: WorkforceFlowPurchaseGuard + Clone,
+    J: JournalFlowGuard,
+    G: CommerceFlowPurchaseGuard,
+    F: CommerceOrderFlowFactsPort,
+    V: InvoiceFlowGuard,
+    S: InvoiceFlowFactsPort,
+    E: ExpenseFlowGuard,
+    FE: ExpenseFlowFactsPort,
+    RF: RequestFlowFactsPort,
+    A: MarkedCountAuthorityPort,
+    P: FlowAssignPorts,
+{
+    fn resolve<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        context: &'a FlowHttpContext,
+        kind: FlowKind,
+        id: &'a str,
+    ) -> PgWorkFuture<'a, Value, BusinessError> {
+        Box::pin(async move {
+            // Error map (business verbatim, persistence → 503
+            // `NATIVE_WORKFLOW_UNAVAILABLE`) lives in the backend.
+            self.resolver
+                .resolve_flow_view(connection, &context.actor, kind, id, now())
+                .await
+        })
+    }
+
+    fn assign<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        context: &'a FlowHttpContext,
+        kind: FlowKind,
+        id: &'a str,
+        input: &'a AssignFlowInput,
+        key: &'a str,
+    ) -> PgWorkFuture<'a, Value, BusinessError> {
+        Box::pin(async move {
+            let event_id = Uuid::new_v4().to_string();
+            let notification_id = Uuid::new_v4().to_string();
+            assign_flow_primary(
+                connection,
+                &self.resolver,
+                &self.ports,
+                &context.actor,
+                kind.as_str(),
+                id,
+                input,
+                key,
+                now(),
+                self.production,
+                &event_id,
+                &notification_id,
+            )
+            .await
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::flow_resolution::{
+        ExpenseRouteFact, FlowResolutionActor, InvoiceRequestFact, OrderFlowFacts, PurchasedAccess,
+        RequestRouteStepFact,
+    };
+    #[derive(Clone)]
+    struct InvG(&'static str);
+    #[derive(Clone)]
+    struct WfG(&'static str);
+    #[derive(Clone)]
+    struct JournalG(&'static str);
+    #[derive(Clone)]
+    struct OrderG(&'static str);
+    #[derive(Clone)]
+    struct OrderFactsG(&'static str);
+    #[derive(Clone)]
+    struct InvoiceG(&'static str);
+    #[derive(Clone)]
+    struct InvoiceFactsG(&'static str);
+    #[derive(Clone)]
+    struct ExpenseG(&'static str);
+    #[derive(Clone)]
+    struct ExpenseFactsG(&'static str);
+    #[derive(Clone)]
+    struct RequestFactsG(&'static str);
+
+    type Access = PgWorkFuture<'static, Option<PurchasedAccess>, BusinessError>;
+
+    impl InventoryFlowPurchaseGuard for InvG {
+        fn count_access<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _id: &'a str,
+            _auth: &'a dyn MarkedCountAuthorityPort,
+            _now: TimestampMillis,
+        ) -> Access {
+            Box::pin(async { Ok(None) })
+        }
+        fn transfer_access<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _id: &'a str,
+            _now: TimestampMillis,
+        ) -> Access {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    impl WorkforceFlowPurchaseGuard for WfG {
+        fn payroll_access<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _id: &'a str,
+            _now: TimestampMillis,
+        ) -> Access {
+            Box::pin(async { Ok(None) })
+        }
+        fn leave_access<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _id: &'a str,
+            _now: TimestampMillis,
+        ) -> Access {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    impl JournalFlowGuard for JournalG {
+        fn journal_guard<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _id: &'a str,
+            _now: TimestampMillis,
+        ) -> PgWorkFuture<'a, (), BusinessError> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    impl CommerceFlowPurchaseGuard for OrderG {
+        fn order_access<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _id: &'a str,
+            _now: TimestampMillis,
+        ) -> Access {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    impl CommerceOrderFlowFactsPort for OrderFactsG {
+        fn order_facts<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _id: &'a str,
+            _now: TimestampMillis,
+        ) -> PgWorkFuture<'a, Option<OrderFlowFacts>, BusinessError> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    impl InvoiceFlowGuard for InvoiceG {
+        fn invoice_access<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _id: &'a str,
+            _now: TimestampMillis,
+        ) -> Access {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    impl InvoiceFlowFactsPort for InvoiceFactsG {
+        fn invoice_request<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _source: Option<&'a str>,
+            _now: TimestampMillis,
+        ) -> PgWorkFuture<'a, Option<InvoiceRequestFact>, BusinessError> {
+            Box::pin(async { Ok(None) })
+        }
+        fn invoice_journal_posted_by<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _journal: &'a str,
+            _now: TimestampMillis,
+        ) -> PgWorkFuture<'a, Option<String>, BusinessError> {
+            Box::pin(async { Ok(None) })
+        }
+        fn invoice_spending_users<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _branch: Option<&'a str>,
+            _dept: Option<&'a str>,
+            _role: &'a str,
+            _now: TimestampMillis,
+        ) -> PgWorkFuture<'a, Vec<String>, BusinessError> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    impl ExpenseFlowGuard for ExpenseG {
+        fn expense_access<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _id: &'a str,
+            _now: TimestampMillis,
+        ) -> Access {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    fn route() -> ExpenseRouteFact {
+        ExpenseRouteFact {
+            steps: Vec::new(),
+            blocked_reason: None,
+        }
+    }
+
+    impl ExpenseFlowFactsPort for ExpenseFactsG {
+        fn expense_route<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _company: &'a str,
+            _owner: &'a str,
+            _excluded: &'a [&'a str],
+            _payment: bool,
+            _now: TimestampMillis,
+        ) -> PgWorkFuture<'a, ExpenseRouteFact, BusinessError> {
+            Box::pin(async { Ok(route()) })
+        }
+        fn expense_pool_candidates<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _record: &'a str,
+            _ordinal: i64,
+            _now: TimestampMillis,
+        ) -> PgWorkFuture<'a, Vec<String>, BusinessError> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn expense_spending_users<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _branch: Option<&'a str>,
+            _dept: Option<&'a str>,
+            _role: &'a str,
+            _now: TimestampMillis,
+        ) -> PgWorkFuture<'a, Vec<String>, BusinessError> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    impl RequestFlowFactsPort for RequestFactsG {
+        fn request_purchase_route<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _company: &'a str,
+            _owner: &'a str,
+            _excluded: &'a [&'a str],
+            _now: TimestampMillis,
+        ) -> PgWorkFuture<'a, ExpenseRouteFact, BusinessError> {
+            Box::pin(async { Ok(route()) })
+        }
+        fn request_department_route<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _company: &'a str,
+            _owner: &'a str,
+            _excluded: &'a [&'a str],
+            _now: TimestampMillis,
+        ) -> PgWorkFuture<'a, ExpenseRouteFact, BusinessError> {
+            Box::pin(async { Ok(route()) })
+        }
+        fn request_spending_step_candidates<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _a: &'a FlowResolutionActor,
+            _branch: Option<&'a str>,
+            _dept: Option<&'a str>,
+            _owner: &'a str,
+            _preparers: &'a [&'a str],
+            _step: &'a RequestRouteStepFact,
+            _decisions: &[&'a str],
+            _now: TimestampMillis,
+        ) -> PgWorkFuture<'a, Vec<String>, BusinessError> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    fn guards() -> FlowGuards<
+        InvG,
+        WfG,
+        JournalG,
+        OrderG,
+        OrderFactsG,
+        InvoiceG,
+        InvoiceFactsG,
+        ExpenseG,
+        ExpenseFactsG,
+        RequestFactsG,
+        (),
+    > {
+        FlowGuards {
+            inventory: InvG("inv"),
+            authority: (),
+            workforce: WfG("wf"),
+            journal: JournalG("journal"),
+            order: OrderG("order"),
+            order_facts: OrderFactsG("order-facts"),
+            invoice: InvoiceG("invoice"),
+            invoice_facts: InvoiceFactsG("invoice-facts"),
+            expense: ExpenseG("expense"),
+            expense_facts: ExpenseFactsG("expense-facts"),
+            request_facts: RequestFactsG("request-facts"),
+        }
+    }
+
+    #[test]
+    fn combined_wires_each_guard() {
+        let resolver = combined(guards());
+        assert_eq!(resolver.inventory().guard().0, "inv");
+        assert_eq!(resolver.leave().guard().0, "wf");
+        assert_eq!(resolver.payroll().guard().0, "wf");
+        assert_eq!(resolver.journal().guard().0, "journal");
+        assert_eq!(resolver.order().guard().0, "order");
+        assert_eq!(resolver.order().facts().0, "order-facts");
+        assert_eq!(resolver.invoice().guard().0, "invoice");
+        assert_eq!(resolver.invoice().facts().0, "invoice-facts");
+        assert_eq!(resolver.expense().guard().0, "expense");
+        assert_eq!(resolver.expense().facts().0, "expense-facts");
+        assert_eq!(resolver.request().facts().0, "request-facts");
+    }
+
+    #[test]
+    fn new_stores_production_flag() {
+        let port = FlowHttpPortImpl::new(guards(), (), true);
+        assert!(port.production);
+        assert!(now().get() > 0);
+    }
+}
