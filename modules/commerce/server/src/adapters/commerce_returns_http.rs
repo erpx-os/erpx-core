@@ -36,13 +36,23 @@ pub trait CommerceReturnsHttpBackend: Send + Sync {
     /// backend cannot request, decide or complete a return; composition
     /// mounts `crate::adapters::commerce_returns_backend` (or an equivalent
     /// session/journal/invoice-ported backend) per Holding target.
-    fn request_return<'a>(&'a self, _request: CommerceReturnsHttpRequest<'a>) -> CommerceReturnsHttpFuture<'a, Value> {
+    fn request_return<'a>(
+        &'a self,
+        _request: CommerceReturnsHttpRequest<'a>,
+    ) -> CommerceReturnsHttpFuture<'a, Value> {
         Box::pin(async { Err(missing()) })
     }
-    fn decide_return<'a>(&'a self, _approve: bool, _request: CommerceReturnsHttpRequest<'a>) -> CommerceReturnsHttpFuture<'a, Value> {
+    fn decide_return<'a>(
+        &'a self,
+        _approve: bool,
+        _request: CommerceReturnsHttpRequest<'a>,
+    ) -> CommerceReturnsHttpFuture<'a, Value> {
         Box::pin(async { Err(missing()) })
     }
-    fn complete_return<'a>(&'a self, _request: CommerceReturnsHttpRequest<'a>) -> CommerceReturnsHttpFuture<'a, Value> {
+    fn complete_return<'a>(
+        &'a self,
+        _request: CommerceReturnsHttpRequest<'a>,
+    ) -> CommerceReturnsHttpFuture<'a, Value> {
         Box::pin(async { Err(missing()) })
     }
 }
@@ -87,7 +97,9 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
     if values.next().is_some() {
         return Err(malformed());
     }
-    first.map(|v| v.to_str().map_err(|_| malformed())).transpose()
+    first
+        .map(|v| v.to_str().map_err(|_| malformed()))
+        .transpose()
 }
 
 fn valid_origin(origin: &str) -> bool {
@@ -97,7 +109,9 @@ fn valid_origin(origin: &str) -> bool {
             None => (rest, None),
         };
         !host.is_empty()
-            && !host.bytes().any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
+            && !host
+                .bytes()
+                .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|p| {
                 (1..=5).contains(&p.len())
                     && p.bytes().all(|b| b.is_ascii_digit())
@@ -109,7 +123,9 @@ fn valid_origin(origin: &str) -> bool {
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 128
-        && slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -138,7 +154,9 @@ fn bounded(body: Value) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
     response
 }
@@ -162,11 +180,25 @@ pub fn commerce_returns_http_router(
         return Err(configuration_invalid());
     }
     Ok(Router::new()
-        .route("/api/v1/holdings/{holding_slug}/commerce/fulfillments/{id}/returns", post(request_return))
-        .route("/api/v1/holdings/{holding_slug}/commerce/returns/{id}/approve", post(approve))
-        .route("/api/v1/holdings/{holding_slug}/commerce/returns/{id}/reject", post(reject))
-        .route("/api/v1/holdings/{holding_slug}/commerce/returns/{id}/complete", post(complete))
-        .with_state(Arc::new(State2 { targets: configured })))
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/fulfillments/{id}/returns",
+            post(request_return),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/returns/{id}/approve",
+            post(approve),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/returns/{id}/reject",
+            post(reject),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/returns/{id}/complete",
+            post(complete),
+        )
+        .with_state(Arc::new(State2 {
+            targets: configured,
+        })))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -187,7 +219,10 @@ async fn run(state: Arc<State2>, slug: String, id: String, request: Request, op:
             .filter(|v| !v.is_empty())
             .ok_or_else(missing)?
             .to_owned();
-        let target = state.targets.get(&(host, slug.clone())).ok_or_else(missing)?;
+        let target = state
+            .targets
+            .get(&(host, slug.clone()))
+            .ok_or_else(missing)?;
         let origin = unique_header(&headers, ORIGIN_HEADER)?;
         if origin.is_some_and(|value| value != target.origin) {
             return Err(forbidden());
@@ -267,13 +302,23 @@ mod tests {
 
     struct Noop;
     impl CommerceReturnsHttpBackend for Noop {
-        fn request_return<'a>(&'a self, _: CommerceReturnsHttpRequest<'a>) -> CommerceReturnsHttpFuture<'a, Value> {
+        fn request_return<'a>(
+            &'a self,
+            _: CommerceReturnsHttpRequest<'a>,
+        ) -> CommerceReturnsHttpFuture<'a, Value> {
             Box::pin(async { Err(missing()) })
         }
-        fn decide_return<'a>(&'a self, _: bool, _: CommerceReturnsHttpRequest<'a>) -> CommerceReturnsHttpFuture<'a, Value> {
+        fn decide_return<'a>(
+            &'a self,
+            _: bool,
+            _: CommerceReturnsHttpRequest<'a>,
+        ) -> CommerceReturnsHttpFuture<'a, Value> {
             Box::pin(async { Err(missing()) })
         }
-        fn complete_return<'a>(&'a self, _: CommerceReturnsHttpRequest<'a>) -> CommerceReturnsHttpFuture<'a, Value> {
+        fn complete_return<'a>(
+            &'a self,
+            _: CommerceReturnsHttpRequest<'a>,
+        ) -> CommerceReturnsHttpFuture<'a, Value> {
             Box::pin(async { Err(missing()) })
         }
     }
@@ -300,8 +345,7 @@ mod tests {
 
     use std::sync::Mutex;
 
-    const REQUEST_ROUTE: &str =
-        "/api/v1/holdings/acme/commerce/fulfillments/fulfillment-1/returns";
+    const REQUEST_ROUTE: &str = "/api/v1/holdings/acme/commerce/fulfillments/fulfillment-1/returns";
     const APPROVE_ROUTE: &str = "/api/v1/holdings/acme/commerce/returns/return-1/approve";
     const REJECT_ROUTE: &str = "/api/v1/holdings/acme/commerce/returns/return-1/reject";
     const COMPLETE_ROUTE: &str = "/api/v1/holdings/acme/commerce/returns/return-1/complete";
@@ -392,8 +436,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let _ =
-                erpx_platform_runtime_server::public::http_support::serve(listener, router)
-                    .await;
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         addr
     }
@@ -412,16 +455,14 @@ mod tests {
             .and_then(|value| value.parse().ok())
             .unwrap();
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-        (status, serde_json::from_str(body).unwrap_or(Value::Null), text)
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(Value::Null),
+            text,
+        )
     }
 
-    fn post(
-        path: &str,
-        host: &str,
-        origin: Option<&str>,
-        key: Option<&str>,
-        body: &str,
-    ) -> String {
+    fn post(path: &str, host: &str, origin: Option<&str>, key: Option<&str>, body: &str) -> String {
         let origin = origin.map_or_else(String::new, |v| format!("Origin: {v}\r\n"));
         let key = key.map_or_else(String::new, |v| format!("Idempotency-Key: {v}\r\n"));
         format!(
@@ -442,7 +483,13 @@ mod tests {
         // TS route parity (route.ts:142): absent Origin is served; present must be exact.
         let (status, body, headers) = http(
             addr,
-            post(REQUEST_ROUTE, "acme.example.test", None, Some("req-key-0001"), REQUEST_BODY),
+            post(
+                REQUEST_ROUTE,
+                "acme.example.test",
+                None,
+                Some("req-key-0001"),
+                REQUEST_BODY,
+            ),
         )
         .await;
         assert_eq!(status, 200);
@@ -450,9 +497,18 @@ mod tests {
             body,
             serde_json::json!({"data":{"id":"return-req-key-0001","orderId":"order-1","status":"requested","version":1}})
         );
-        assert!(headers.contains("cache-control: private, no-store"), "{headers}");
-        assert!(headers.contains("referrer-policy: no-referrer"), "{headers}");
-        assert!(headers.contains("x-content-type-options: nosniff"), "{headers}");
+        assert!(
+            headers.contains("cache-control: private, no-store"),
+            "{headers}"
+        );
+        assert!(
+            headers.contains("referrer-policy: no-referrer"),
+            "{headers}"
+        );
+        assert!(
+            headers.contains("x-content-type-options: nosniff"),
+            "{headers}"
+        );
 
         for (route, key, req_body, expected) in [
             (
@@ -476,7 +532,13 @@ mod tests {
         ] {
             let (status, body, _) = http(
                 addr,
-                post(route, "acme.example.test", Some("https://acme.example.test"), Some(key), req_body),
+                post(
+                    route,
+                    "acme.example.test",
+                    Some("https://acme.example.test"),
+                    Some(key),
+                    req_body,
+                ),
             )
             .await;
             assert_eq!(status, 200);
@@ -510,7 +572,13 @@ mod tests {
         });
         for (request, expected_status, expected_body) in [
             (
-                post(REQUEST_ROUTE, "evil.example.test", Some("https://acme.example.test"), Some("req-key-0001"), REQUEST_BODY),
+                post(
+                    REQUEST_ROUTE,
+                    "evil.example.test",
+                    Some("https://acme.example.test"),
+                    Some("req-key-0001"),
+                    REQUEST_BODY,
+                ),
                 404,
                 not_found.clone(),
             ),
@@ -526,7 +594,13 @@ mod tests {
                 not_found,
             ),
             (
-                post(REQUEST_ROUTE, "acme.example.test", Some("https://evil.example.test"), Some("req-key-0001"), REQUEST_BODY),
+                post(
+                    REQUEST_ROUTE,
+                    "acme.example.test",
+                    Some("https://evil.example.test"),
+                    Some("req-key-0001"),
+                    REQUEST_BODY,
+                ),
                 403,
                 serde_json::json!({"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the registered application origin."}}),
             ),
@@ -542,22 +616,46 @@ mod tests {
                 malformed.clone(),
             ),
             (
-                post(REQUEST_ROUTE, "acme.example.test", Some("https://acme.example.test"), None, REQUEST_BODY),
+                post(
+                    REQUEST_ROUTE,
+                    "acme.example.test",
+                    Some("https://acme.example.test"),
+                    None,
+                    REQUEST_BODY,
+                ),
                 422,
                 key_required.clone(),
             ),
             (
-                post(REQUEST_ROUTE, "acme.example.test", Some("https://acme.example.test"), Some("bad key"), REQUEST_BODY),
+                post(
+                    REQUEST_ROUTE,
+                    "acme.example.test",
+                    Some("https://acme.example.test"),
+                    Some("bad key"),
+                    REQUEST_BODY,
+                ),
                 422,
                 key_required,
             ),
             (
-                post(APPROVE_ROUTE, "acme.example.test", Some("https://acme.example.test"), Some("approve-key-0001"), "not-json"),
+                post(
+                    APPROVE_ROUTE,
+                    "acme.example.test",
+                    Some("https://acme.example.test"),
+                    Some("approve-key-0001"),
+                    "not-json",
+                ),
                 422,
                 malformed.clone(),
             ),
             (
-                post(COMPLETE_ROUTE, "acme.example.test", Some("https://acme.example.test"), Some("complete-key-0001"), "[1,2]"),
+                post(
+                    COMPLETE_ROUTE,
+                    "acme.example.test",
+                    Some("https://acme.example.test"),
+                    Some("complete-key-0001"),
+                    "[1,2]",
+                ),
                 422,
                 malformed,
             ),
@@ -582,7 +680,11 @@ mod tests {
         // Codes/statuses from adapters/commerce_returns.rs and TS errorResponse mapping.
         for (error, route, body, key, expected_status) in [
             (
-                BusinessError::new(FailureKind::Unauthenticated, "UNAUTHENTICATED", "Sign in to continue."),
+                BusinessError::new(
+                    FailureKind::Unauthenticated,
+                    "UNAUTHENTICATED",
+                    "Sign in to continue.",
+                ),
                 APPROVE_ROUTE,
                 DECISION_BODY,
                 "approve-key-0001",
@@ -611,7 +713,11 @@ mod tests {
                 404,
             ),
             (
-                BusinessError::new(FailureKind::NotFound, "RETURN_NOT_FOUND", "Return request not found."),
+                BusinessError::new(
+                    FailureKind::NotFound,
+                    "RETURN_NOT_FOUND",
+                    "Return request not found.",
+                ),
                 REJECT_ROUTE,
                 DECISION_BODY,
                 "reject-key-0001",
@@ -650,7 +756,13 @@ mod tests {
             .await;
             let (status, body, _) = http(
                 addr,
-                post(route, "acme.example.test", Some("https://acme.example.test"), Some(key), body),
+                post(
+                    route,
+                    "acme.example.test",
+                    Some("https://acme.example.test"),
+                    Some(key),
+                    body,
+                ),
             )
             .await;
             assert_eq!(status, expected_status, "{body}");
@@ -671,7 +783,13 @@ mod tests {
 
         let (status, _, text) = http(
             addr,
-            post(REQUEST_ROUTE, "acme.example.test", None, Some("req-key-0001"), REQUEST_BODY),
+            post(
+                REQUEST_ROUTE,
+                "acme.example.test",
+                None,
+                Some("req-key-0001"),
+                REQUEST_BODY,
+            ),
         )
         .await;
         assert_eq!(status, 200);
@@ -682,7 +800,13 @@ mod tests {
 
         let (status, _, text) = http(
             addr,
-            post(REQUEST_ROUTE, "acme.example.test", Some("https://evil.example.test"), Some("req-key-0001"), REQUEST_BODY),
+            post(
+                REQUEST_ROUTE,
+                "acme.example.test",
+                Some("https://evil.example.test"),
+                Some("req-key-0001"),
+                REQUEST_BODY,
+            ),
         )
         .await;
         assert_eq!(status, 403);
@@ -703,7 +827,10 @@ mod tests {
         )
         .await;
         assert_eq!(status, 404);
-        assert_eq!(raw_body(&text), r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#);
+        assert_eq!(
+            raw_body(&text),
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#
+        );
 
         for duplicate in [
             format!(
@@ -723,7 +850,13 @@ mod tests {
         let oversized = format!("{{\"pad\":\"{}\"}}", "x".repeat(BODY_LIMIT));
         let (status, _, text) = http(
             addr,
-            post(REQUEST_ROUTE, "acme.example.test", Some("https://acme.example.test"), Some("req-key-0001"), &oversized),
+            post(
+                REQUEST_ROUTE,
+                "acme.example.test",
+                Some("https://acme.example.test"),
+                Some("req-key-0001"),
+                &oversized,
+            ),
         )
         .await;
         assert_eq!(status, 422);

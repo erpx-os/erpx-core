@@ -53,9 +53,9 @@ fn configuration_invalid() -> BusinessError {
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 128
-        && slug
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
 }
 
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
@@ -64,7 +64,9 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
     if values.next().is_some() {
         return Err(invalid());
     }
-    first.map(|value| value.to_str().map_err(|_| invalid())).transpose()
+    first
+        .map(|value| value.to_str().map_err(|_| invalid()))
+        .transpose()
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -116,13 +118,20 @@ fn state_with_readers(entries: Vec<(LaneTarget, Reader)>) -> Result<Arc<LaneStat
     if configured.is_empty() {
         return Err(configuration_invalid());
     }
-    Ok(Arc::new(LaneState { targets: configured }))
+    Ok(Arc::new(LaneState {
+        targets: configured,
+    }))
 }
 
 /// Mountable router. Composition supplies one pool and exact targets; the
 /// owner owns the reader, its SQL and its response projection.
 pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, BusinessError> {
-    router_for_holdings(targets.into_iter().map(|target| (target, pool.clone())).collect())
+    router_for_holdings(
+        targets
+            .into_iter()
+            .map(|target| (target, pool.clone()))
+            .collect(),
+    )
 }
 
 /// Per-Holding mount: each target carries its own pool, so a request can only
@@ -133,16 +142,25 @@ pub fn router_for_holdings(
     let readers = targets
         .into_iter()
         .map(|(target, pool)| {
-            (target, Arc::new(PgCommerceReturnLineRead::new(pool)) as Reader)
+            (
+                target,
+                Arc::new(PgCommerceReturnLineRead::new(pool)) as Reader,
+            )
         })
         .collect();
     Ok(mount(state_with_readers(readers)?))
 }
 
 /// Reader-injected constructor used by the owner's own tests.
-pub fn router_with_reader(reader: Reader, targets: Vec<LaneTarget>) -> Result<Router, BusinessError> {
+pub fn router_with_reader(
+    reader: Reader,
+    targets: Vec<LaneTarget>,
+) -> Result<Router, BusinessError> {
     Ok(mount(state_with_readers(
-        targets.into_iter().map(|target| (target, reader.clone())).collect(),
+        targets
+            .into_iter()
+            .map(|target| (target, reader.clone()))
+            .collect(),
     )?))
 }
 
@@ -192,9 +210,9 @@ async fn read(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::application::ReturnLineFuture;
     use super::super::domain::ReturnLine;
+    use super::*;
     use std::sync::Mutex;
 
     #[derive(Clone)]
@@ -241,8 +259,14 @@ mod tests {
     fn headers(host: &str, company: &str, record: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_str(host).expect("host"));
-        headers.insert(CONTEXT_COMPANY, HeaderValue::from_str(company).expect("company"));
-        headers.insert(CONTEXT_RECORD, HeaderValue::from_str(record).expect("record"));
+        headers.insert(
+            CONTEXT_COMPANY,
+            HeaderValue::from_str(company).expect("company"),
+        );
+        headers.insert(
+            CONTEXT_RECORD,
+            HeaderValue::from_str(record).expect("record"),
+        );
         headers
     }
 
@@ -255,13 +279,9 @@ mod tests {
             Arc::new(probe) as Reader,
         )])
         .expect("state");
-        let value = process(
-            &headers("acme.example.test", "co-1", "o-1"),
-            "acme",
-            &lane,
-        )
-        .await
-        .expect("read");
+        let value = process(&headers("acme.example.test", "co-1", "o-1"), "acme", &lane)
+            .await
+            .expect("read");
         assert_eq!(value["data"][0]["id"], "fl-1");
         assert_eq!(value["data"][0]["returned_milli"], 1000);
         assert_eq!(value["data"][0]["sku"], "SKU-1");
@@ -276,28 +296,42 @@ mod tests {
     async fn wrong_host_duplicate_headers_and_bad_scope_fail_closed() {
         let lane = state_with_readers(vec![(
             target("acme.example.test", "acme"),
-            Arc::new(Probe { seen: Arc::new(Mutex::new(Vec::new())) }) as Reader,
+            Arc::new(Probe {
+                seen: Arc::new(Mutex::new(Vec::new())),
+            }) as Reader,
         )])
         .expect("state");
         assert_eq!(
-            process(&headers("attacker.example.test", "co-1", "o-1"), "acme", &lane)
-                .await
-                .unwrap_err()
-                .kind,
+            process(
+                &headers("attacker.example.test", "co-1", "o-1"),
+                "acme",
+                &lane
+            )
+            .await
+            .unwrap_err()
+            .kind,
             FailureKind::NotFound
         );
         assert_eq!(
-            process(&headers("acme.example.test", "bad company!", "o-1"), "acme", &lane)
-                .await
-                .unwrap_err()
-                .kind,
+            process(
+                &headers("acme.example.test", "bad company!", "o-1"),
+                "acme",
+                &lane
+            )
+            .await
+            .unwrap_err()
+            .kind,
             FailureKind::InvalidInput
         );
         assert_eq!(
-            process(&headers("acme.example.test", "co-1", "bad id!"), "acme", &lane)
-                .await
-                .unwrap_err()
-                .kind,
+            process(
+                &headers("acme.example.test", "co-1", "bad id!"),
+                "acme",
+                &lane
+            )
+            .await
+            .unwrap_err()
+            .kind,
             FailureKind::InvalidInput
         );
         let mut duplicate = headers("acme.example.test", "co-1", "o-1");
@@ -310,31 +344,37 @@ mod tests {
 
     #[test]
     fn router_requires_exact_distinct_targets() {
-        let reader: Reader = Arc::new(Probe { seen: Arc::new(Mutex::new(Vec::new())) });
-        assert!(router_with_reader(reader.clone(), vec![target("acme.example.test", "acme")]).is_ok());
+        let reader: Reader = Arc::new(Probe {
+            seen: Arc::new(Mutex::new(Vec::new())),
+        });
+        assert!(
+            router_with_reader(reader.clone(), vec![target("acme.example.test", "acme")]).is_ok()
+        );
         assert!(router_with_reader(reader.clone(), vec![]).is_err());
-        assert!(router_with_reader(
-            reader.clone(),
-            vec![target("acme.example.test", "acme"), target("acme.example.test", "acme")],
-        )
-        .is_err());
-        assert!(router_with_reader(
-            reader,
-            vec![target("", "acme")],
-        )
-        .is_err());
+        assert!(
+            router_with_reader(
+                reader.clone(),
+                vec![
+                    target("acme.example.test", "acme"),
+                    target("acme.example.test", "acme")
+                ],
+            )
+            .is_err()
+        );
+        assert!(router_with_reader(reader, vec![target("", "acme")],).is_err());
     }
 
     async fn serve(probe: Probe) -> std::net::SocketAddr {
         let reader: Reader = Arc::new(probe);
-        let router = router_with_reader(reader, vec![target("acme.example.test", "acme")])
-            .expect("router");
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let router =
+            router_with_reader(reader, vec![target("acme.example.test", "acme")]).expect("router");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let addr = listener.local_addr().expect("addr");
         tokio::spawn(async move {
             let _ =
-                erpx_platform_runtime_server::public::http_support::serve(listener, router)
-                    .await;
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         addr
     }
@@ -358,10 +398,12 @@ mod tests {
 
     fn get(path: &str, host: Option<&str>, company: Option<&str>, record: Option<&str>) -> String {
         let host = host.map_or_else(String::new, |value| format!("Host: {value}\r\n"));
-        let company =
-            company.map_or_else(String::new, |value| format!("x-erpx-context-company: {value}\r\n"));
-        let record =
-            record.map_or_else(String::new, |value| format!("x-erpx-context-record: {value}\r\n"));
+        let company = company.map_or_else(String::new, |value| {
+            format!("x-erpx-context-company: {value}\r\n")
+        });
+        let record = record.map_or_else(String::new, |value| {
+            format!("x-erpx-context-record: {value}\r\n")
+        });
         format!("GET {path} HTTP/1.1\r\n{host}{company}{record}Connection: close\r\n\r\n")
     }
 
@@ -382,10 +424,22 @@ mod tests {
             "{\"data\":[{\"description\":\"part\",\"fulfillment_id\":\"f-1\",\"id\":\"fl-1\",\"item_type\":\"stock\",\"order_line_id\":\"ol-1\",\"product_id\":\"p-1\",\"quantity_milli\":2000,\"returned_milli\":1000,\"sku\":\"SKU-1\",\"subtotal_minor\":500,\"tax_minor\":35,\"value_minor\":500}]}"
         );
         let headers = text.to_ascii_lowercase();
-        assert!(headers.contains("content-type: application/json"), "{headers}");
-        assert!(headers.contains("cache-control: private, no-store"), "{headers}");
-        assert!(headers.contains("referrer-policy: no-referrer"), "{headers}");
-        assert!(headers.contains("x-content-type-options: nosniff"), "{headers}");
+        assert!(
+            headers.contains("content-type: application/json"),
+            "{headers}"
+        );
+        assert!(
+            headers.contains("cache-control: private, no-store"),
+            "{headers}"
+        );
+        assert!(
+            headers.contains("referrer-policy: no-referrer"),
+            "{headers}"
+        );
+        assert!(
+            headers.contains("x-content-type-options: nosniff"),
+            "{headers}"
+        );
         assert_eq!(
             *seen.lock().expect("lock"),
             vec![("co-1".to_owned(), "o-1".to_owned())]
@@ -399,8 +453,7 @@ mod tests {
         })
         .await;
         let path = "/api/v1/holdings/acme/commerce/return-lines";
-        let not_found =
-            "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}";
+        let not_found = "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}";
         let invalid = "{\"error\":{\"code\":\"COMMERCE_RETURN_LINE_READ_REQUEST_INVALID\",\"message\":\"Use one bounded Commerce return-line read.\"}}";
         for (raw, status, body) in [
             (

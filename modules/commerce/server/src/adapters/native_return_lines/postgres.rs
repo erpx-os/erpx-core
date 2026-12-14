@@ -69,17 +69,31 @@ impl CommerceReturnLineRead for PgCommerceReturnLineRead {
                         .map(|row| {
                             Ok(ReturnLine {
                                 id: row.try_get("id").map_err(|_| unavailable())?,
-                                fulfillment_id: row.try_get("fulfillment_id").map_err(|_| unavailable())?,
-                                order_line_id: row.try_get("order_line_id").map_err(|_| unavailable())?,
-                                quantity_milli: row.try_get("quantity_milli").map_err(|_| unavailable())?,
-                                value_minor: row.try_get("value_minor").map_err(|_| unavailable())?,
-                                subtotal_minor: row.try_get("subtotal_minor").map_err(|_| unavailable())?,
+                                fulfillment_id: row
+                                    .try_get("fulfillment_id")
+                                    .map_err(|_| unavailable())?,
+                                order_line_id: row
+                                    .try_get("order_line_id")
+                                    .map_err(|_| unavailable())?,
+                                quantity_milli: row
+                                    .try_get("quantity_milli")
+                                    .map_err(|_| unavailable())?,
+                                value_minor: row
+                                    .try_get("value_minor")
+                                    .map_err(|_| unavailable())?,
+                                subtotal_minor: row
+                                    .try_get("subtotal_minor")
+                                    .map_err(|_| unavailable())?,
                                 tax_minor: row.try_get("tax_minor").map_err(|_| unavailable())?,
                                 product_id: row.try_get("product_id").map_err(|_| unavailable())?,
                                 item_type: row.try_get("item_type").map_err(|_| unavailable())?,
-                                description: row.try_get("description").map_err(|_| unavailable())?,
+                                description: row
+                                    .try_get("description")
+                                    .map_err(|_| unavailable())?,
                                 sku: row.try_get("sku").map_err(|_| unavailable())?,
-                                returned_milli: row.try_get("returned_milli").map_err(|_| unavailable())?,
+                                returned_milli: row
+                                    .try_get("returned_milli")
+                                    .map_err(|_| unavailable())?,
                             })
                         })
                         .collect::<Result<Vec<_>, BusinessError>>()
