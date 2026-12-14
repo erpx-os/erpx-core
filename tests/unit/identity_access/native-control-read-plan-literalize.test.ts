@@ -785,3 +785,11 @@ describe('native-control-read-plan literalize-first cutover (lane 668)', () => {
     }
   });
 });
+
+describe('native-control-read-plan verified() sha pin (fam8)', () => {
+  test('the first-token regex test is gone and the sha256 pin check remains', () => {
+    const bridge = read('adapters/native-control-read-plan.ts');
+    expect(bridge).not.toContain('.test(plan.sql)');
+    expect(bridge).toContain('sha256(plan.sql) !== PLAN_SHAS[kind]');
+  });
+});

@@ -967,13 +967,10 @@ function verified(plan: unknown, kind: string): ControlReadPlan {
     return unavailable('IDENTITY_CONTROL_READ_RESPONSE_INVALID');
   if (new TextEncoder().encode(plan.sql).length > 1_048_576)
     return unavailable('IDENTITY_CONTROL_READ_RESPONSE_INVALID');
-  // The PLAN_SHAS sha256 pin is the integrity boundary (exact registry text
-  // is required regardless of this regex); the first-token check is
-  // defense-in-depth classification. iam_assignment_active( is admitted for
-  // the single pinned guard-fragment kind pc_beta_reviewed_parent_guard
-  // (live via beta-invitation-sources -> planIdentityGuard); other
-  // function-call prefixes remain rejected.
-  if (!/^\s*(?:SELECT\s|WITH\s+(?:RECURSIVE\s+)?|INSERT\s|UPDATE\s|SET\s+LOCAL\s|LOCK\s+TABLE\s|EXISTS\(|\(SELECT\s|NOT |BEGIN\s|SAVEPOINT\s|RELEASE\s+SAVEPOINT\s|COMMIT$|ROLLBACK(?:\s+TO\s+SAVEPOINT\s|$)|iam_assignment_active\(|\?::text\s+IS\s+NULL\s+OR\s+EXISTS\()/.test(plan.sql) || sha256(plan.sql) !== PLAN_SHAS[kind])
+  // The PLAN_SHAS sha256 pin is the integrity boundary: the replied
+  // text must match the pinned registry bytes for this kind exactly.
+  // No separate head classification is applied.
+  if (sha256(plan.sql) !== PLAN_SHAS[kind])
     return unavailable('IDENTITY_CONTROL_READ_RESPONSE_INVALID');
   const binds = BINDS[kind];
   if (!binds || !validBinds(binds, plan.values))

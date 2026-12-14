@@ -148,6 +148,12 @@ describe('planIdentityAssertion caller context', () => {
     await expect(guard(captured).run()).rejects.toBe(sentinel);
     await expect(guard(captured).withContext({ companyId: 'company-1', db: asDb(captured), key: 'k', now: 1 }).run()).rejects.toBe(sentinel);
   });
+
+  it('rejects a one-byte-mutated guard reply on the sha256 pin with the response-invalid code', async () => {
+    const mutated = GUARD_SQL.slice(0, -1) + 'X';
+    setIdentityControlReadForTest(async () => ({ sql: mutated, values: VALUES }));
+    await expect(guard(fakeDb('captured')).run()).rejects.toMatchObject({ code: 'IDENTITY_CONTROL_READ_RESPONSE_INVALID' });
+  });
 });
 
 describe('planIdentityAssertion through the Collaboration guard flush', () => {

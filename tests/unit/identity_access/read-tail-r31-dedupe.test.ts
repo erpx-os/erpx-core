@@ -260,18 +260,18 @@ describe('native-control-read-plan verified() transaction-control shapes', () =>
     }
   });
 
-  test('still rejects garbage prefixes and other function-call fragments', async () => {
+  test('rejects unpinned replies on the sha256 pin with the response-invalid code', async () => {
     for (const sql of ['DROP TABLE t', '/*c*/ SELECT 1', 'ROLLBACKX', 'RELEASE SAVEPOINT', 'SAVEPOINTS x', 'evil_function(?,?)']) {
       setIdentityControlReadForTest(async (_kind, values) => ({ sql, values: [...values] }));
       await expect(planIdentityControlRead('pc_savepoint_provider_context', [])).rejects.toMatchObject({ code: 'IDENTITY_CONTROL_READ_RESPONSE_INVALID' });
     }
   });
 
-  test('accepts the pinned beta guard fragment via the narrow iam_assignment_active alternative', async () => {
+  test('accepts the sha256-pinned beta guard fragment', async () => {
     // pc_beta_reviewed_parent_guard is the single PLAN_SHAS-pinned kind whose
-    // legitimate shape is a bare guard fragment; the sha256 pin remains the
-    // integrity boundary, so only this exact prefix is admitted — arbitrary
-    // function-call prefixes (above) stay rejected. Live route:
+    // legitimate shape is a bare guard fragment; the sha256 pin is the
+    // integrity boundary, so only the exact pinned bytes are admitted and
+    // any other reply for this kind (above) is rejected. Live route:
     // beta-invitation-sources -> planIdentityGuard -> planIdentityControlRead.
     const sql = 'iam_assignment_active(?,?) AND iam_principal_active(?,?,?)';
     setIdentityControlReadForTest(async (_kind, values) => ({ sql, values: [...values] }));
