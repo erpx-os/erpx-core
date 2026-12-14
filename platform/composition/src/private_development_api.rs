@@ -6603,6 +6603,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut beta_targets: Vec<erpx_collaboration_server::public::beta_http::BetaHttpTarget> = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut beta_drafts_targets: Vec<erpx_collaboration_server::public::beta_drafts_http::BetaDraftsTarget> = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut messaging_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut collaboration_inbox_targets = Vec::new();
@@ -8554,11 +8556,7 @@ async fn assemble_checked(
                             config.holdings_registry.clone(),
                         ).map_err(|_| "PRIVATE_API_SOCIAL_ENTRY_INSPECTOR_INVALID")?,
                     );
-                    social_targets.push(crate::collaboration::social_target(
-                        holding.host.clone(),
-                        holding.registration.slug.clone(),
-                        format!("https://{}", holding.host),
-                        Arc::new(crate::collaboration::SocialBackend::new(
+                    let social_backend = Arc::new(crate::collaboration::SocialBackend::new(
                             config.policy.clone(),
                             Arc::new(FinanceJournalReadScopeHeaders),
                             Arc::new(crate::collaboration::SocialService::new(
@@ -8569,8 +8567,21 @@ async fn assemble_checked(
                                 ),
                                 Arc::new(SharedClock(clock.clone())),
                             )),
-                        ).with_entry_inspector(entry_inspector)),
+                    ).with_entry_inspector(entry_inspector));
+                    social_targets.push(crate::collaboration::social_target(
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                        format!("https://{}", holding.host),
+                        social_backend.clone(),
                     ));
+                    beta_drafts_targets.push(
+                        erpx_collaboration_server::public::beta_drafts_http::BetaDraftsTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            backend: social_backend,
+                        },
+                    );
                     beta_targets.push(erpx_collaboration_server::public::beta_http::BetaHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
@@ -13222,6 +13233,13 @@ async fn assemble_checked(
         if !beta_targets.is_empty() {
             router = router.merge(
                 erpx_collaboration_server::public::beta_http::beta_router(beta_targets)
+                    .map_err(|_| "PRIVATE_API_COLLABORATION_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !beta_drafts_targets.is_empty() {
+            router = router.merge(
+                erpx_collaboration_server::public::beta_drafts_http::beta_drafts_router(beta_drafts_targets)
                     .map_err(|_| "PRIVATE_API_COLLABORATION_CONFIGURATION_INVALID")?,
             );
         }
