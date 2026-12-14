@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43448,
+    "revision": 43490,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T12:16:17.595Z",
-      "expiresAt": "2026-12-14T12:46:17.595Z",
+      "heartbeatAt": "2026-12-14T16:43:51.960Z",
+      "expiresAt": "2026-12-14T17:13:51.960Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -304120,17 +304120,39 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+        "lastPushedSha": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src SELECT-token census",
+            "result": "passed",
+            "sourceSha": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close: fam20 surface partitioned to fam21-fam27; fam24 9f1303123f (20->14), fam25 0ead627a02 (14->11), fam26 0eb33ef887 (11->6), fam27 db4fb62c6e (6->0). 217 TS files; executeCommand 2 doc comments only."
+          },
+          {
+            "command": "cargo test -p erpx-commerce-server --lib native_commerce_read_sql",
+            "result": "passed",
+            "sourceSha": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+            "note": "Rerun at db4fb62c6e tree by lead: 57 passed. Prep counts for related suites: commerce-route-branches 12/12, native-lane-13 15/15, native-lane-14 16/16."
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts --check",
+            "result": "passed",
+            "sourceSha": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+            "note": "Global audit sole hit modules/marketing/server/src/adapters/campaigns.ts:34 (pre-existing, outside commerce); commerce 0."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: Operator stopped all subagents at 2026-11-26 11:48 +07; stale generation-177 claims reviewed, WIP preserved on disk and committed through 0fea582cd; lead resumes with Rust-execution route-retirement plan.",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-commerce",
@@ -304150,7 +304172,7 @@
         "resources": [
           "lane:retire-commerce-next-read-family-20"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Inventory then cut the next safe commerce family (345->lower); tests"
+        "nextAction": "migrated: zero-edit close at db4fb62c6e; SELECT census 0/0 over 217 TS files, executeCommand doc comments only; fam11/fam13 generic rows remain open"
       },
       {
         "goalId": "G4",
@@ -441992,8 +442014,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:37:54.215Z",
-          "heartbeatAt": "2026-12-14T12:16:17.595Z",
-          "expiresAt": "2026-12-14T12:46:17.595Z",
+          "heartbeatAt": "2026-12-14T16:43:51.960Z",
+          "expiresAt": "2026-12-14T17:13:51.960Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442869,15 +442891,43 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+        "lastPushedSha": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src SELECT-token census",
+            "result": "passed",
+            "sourceSha": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close: fam20 surface partitioned to fam21-fam27; fam24 9f1303123f (20->14), fam25 0ead627a02 (14->11), fam26 0eb33ef887 (11->6), fam27 db4fb62c6e (6->0). 217 TS files; executeCommand 2 doc comments only."
+          },
+          {
+            "command": "cargo test -p erpx-commerce-server --lib native_commerce_read_sql",
+            "result": "passed",
+            "sourceSha": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+            "note": "Rerun at db4fb62c6e tree by lead: 57 passed. Prep counts for related suites: commerce-route-branches 12/12, native-lane-13 15/15, native-lane-14 16/16."
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts --check",
+            "result": "passed",
+            "sourceSha": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+            "note": "Global audit sole hit modules/marketing/server/src/adapters/campaigns.ts:34 (pre-existing, outside commerce); commerce 0."
+          },
+          {
+            "command": "zero-edit verification",
+            "result": "passed",
+            "sourceSha": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+            "note": "Census before=after at HEAD; files changed: none; single unblock (generic fam20 row partitioned to fam21-fam27) now gone."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -442891,7 +442941,7 @@
         "resources": [
           "lane:zverify-retire-commerce-next-read-family-20"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.commerce.next-read-family-20: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Inventory then cut the next safe commerce family (345->lower); tests",
+        "nextAction": "migrated: zero-edit verification at db4fb62c6e; census before=after 0/0, exact tests passed, files changed: none; single unblock gone",
         "deliverables": "Zero-edit verification verdict for retire.commerce.next-read-family-20: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Inventory then cut the next safe commerce family (345->lower); tests",
         "scope": "Zero-edit verification verdict for retire.commerce.next-read-family-20: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Inventory then cut the next safe commerce family (345->lower); tests"
       },
@@ -444694,8 +444744,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:30.780Z",
-          "heartbeatAt": "2026-12-14T12:16:17.595Z",
-          "expiresAt": "2026-12-14T12:46:17.595Z",
+          "heartbeatAt": "2026-12-14T16:43:51.960Z",
+          "expiresAt": "2026-12-14T17:13:51.960Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444731,8 +444781,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:31.509Z",
-          "heartbeatAt": "2026-12-14T12:16:17.595Z",
-          "expiresAt": "2026-12-14T12:46:17.595Z",
+          "heartbeatAt": "2026-12-14T16:43:51.960Z",
+          "expiresAt": "2026-12-14T17:13:51.960Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444830,8 +444880,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:33.001Z",
-          "heartbeatAt": "2026-12-14T12:16:17.595Z",
-          "expiresAt": "2026-12-14T12:46:17.595Z",
+          "heartbeatAt": "2026-12-14T16:43:51.960Z",
+          "expiresAt": "2026-12-14T17:13:51.960Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444866,8 +444916,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:33.750Z",
-          "heartbeatAt": "2026-12-14T12:16:17.595Z",
-          "expiresAt": "2026-12-14T12:46:17.595Z",
+          "heartbeatAt": "2026-12-14T16:43:51.960Z",
+          "expiresAt": "2026-12-14T17:13:51.960Z",
           "generation": 357
         },
         "baseSha": null,
@@ -445293,20 +445343,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3667,
-      "migratedPackets": 3564,
+      "migratedPackets": 3566,
       "statusCounts": {
-        "pending": 3,
+        "pending": 2,
         "in_progress": 5,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3564,
-        "blocked": 95,
+        "migrated": 3566,
+        "blocked": 94,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T12:17:05.681Z",
+    "updatedAt": "2026-12-14T16:45:25.361Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
