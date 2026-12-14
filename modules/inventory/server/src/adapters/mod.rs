@@ -80,6 +80,7 @@ pub mod native_transfer_detail;
 pub(crate) mod native_r3_initial_stock_detail;
 pub(crate) mod native_landed_cost_detail;
 pub(crate) mod native_count_reads;
+pub(crate) mod native_initial_physical_commands;
 pub(crate) mod native_initial_physical_reads;
 pub(crate) mod native_service_count_dispatch;
 pub mod native_transit_reads;
