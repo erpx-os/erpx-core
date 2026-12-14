@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40824,
+    "revision": 40850,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T23:54:09.910Z",
-      "expiresAt": "2026-12-14T00:24:09.910Z",
+      "heartbeatAt": "2026-12-14T00:28:30.625Z",
+      "expiresAt": "2026-12-14T00:58:30.625Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52293,8 +52293,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T23:54:09.910Z",
-          "expiresAt": "2026-12-14T00:24:09.910Z",
+          "heartbeatAt": "2026-12-14T00:28:30.625Z",
+          "expiresAt": "2026-12-14T00:58:30.625Z",
           "generation": 356
         },
         "baseSha": null,
@@ -259276,8 +259276,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T23:54:09.910Z",
-          "expiresAt": "2026-12-14T00:24:09.910Z",
+          "heartbeatAt": "2026-12-14T00:28:30.625Z",
+          "expiresAt": "2026-12-14T00:58:30.625Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289533,8 +289533,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T23:54:09.910Z",
-          "expiresAt": "2026-12-14T00:24:09.910Z",
+          "heartbeatAt": "2026-12-14T00:28:30.625Z",
+          "expiresAt": "2026-12-14T00:58:30.625Z",
           "generation": 356
         },
         "baseSha": null,
@@ -421030,8 +421030,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T23:54:09.910Z",
-          "expiresAt": "2026-12-14T00:24:09.910Z",
+          "heartbeatAt": "2026-12-14T00:28:30.625Z",
+          "expiresAt": "2026-12-14T00:58:30.625Z",
           "generation": 356
         },
         "baseSha": null,
@@ -422170,17 +422170,244 @@
       {
         "goalId": "G4",
         "owner": "finance",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [
           "retire.finance.tax-register-dead-reconciliation-sql"
         ],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "baseSha": "b52fef8cf8fccca76154644451ecc4931d8ab472",
+        "implementedCommit": "9bdfc76d74f1bfeb8984a7ad9819ba5a9aa21643",
+        "lastPushedSha": "9bdfc76d74f1bfeb8984a7ad9819ba5a9aa21643",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-finance-server --lib",
+            "result": "passed",
+            "sourceSha": "9bdfc76d74f1bfeb8984a7ad9819ba5a9aa21643"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "9bdfc76d74f1bfeb8984a7ad9819ba5a9aa21643"
+          },
+          {
+            "command": "bunx tsc -p modules/finance/server/tsconfig.json --noEmit",
+            "result": "passed",
+            "sourceSha": "9bdfc76d74f1bfeb8984a7ad9819ba5a9aa21643"
+          },
+          {
+            "command": "bunx tsc -p modules/commerce/server/tsconfig.json --noEmit",
+            "result": "passed",
+            "sourceSha": "9bdfc76d74f1bfeb8984a7ad9819ba5a9aa21643"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "9bdfc76d74f1bfeb8984a7ad9819ba5a9aa21643"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/finance/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "9bdfc76d74f1bfeb8984a7ad9819ba5a9aa21643",
+            "before": 86,
+            "after": 79,
+            "residual": [
+              {
+                "path": "modules/finance/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/calendar-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/chart-base-currency-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.projection-sources-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/commerce-page-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.workspace-queries-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.workspace-queries-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/document-purchases.ts",
+                "writes": 21,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/final-root-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.projection-sources-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-charts-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.projection-sources-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-collections.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.workspace-queries-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-journal-lines-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.projection-sources-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-journals-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.projection-sources-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r15-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.projection-sources-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r18-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.projection-sources-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r19-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r22-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r23-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r43-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r44-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r50-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-tail-dedupe-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.projection-sources-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-workspace.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.workspace-queries-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/group-purchase-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.projection-sources-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/last-audit-owner-projection-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.projection-sources-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/native-lane-6/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.projection-sources-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-completion-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-receipt-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/service-no-charge-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/supplier-payment-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/application/workspace.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              },
+              {
+                "path": "modules/finance/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 8,
+                "removalTaskId": "retire.finance.workspace-queries-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim."
+              }
+            ]
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -422205,7 +422432,7 @@
           "owner:finance",
           "owner:commerce"
         ],
-        "nextAction": "Delete supplier-payment-correction-sources TS (7 raw/14 rendered SELECTs already native byte-for-byte, W575); drop dead imports; notification-scope cutover design point in W575 packet."
+        "nextAction": "Migrated Train R8-175; residual 79 bound to projection/read-tail/workspace families + umbrella; generated listings regen held"
       },
       {
         "goalId": "G4",
@@ -422240,13 +422467,20 @@
       {
         "goalId": "G4",
         "owner": "collaboration",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.collaboration.next-read-family-15"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T23:55:39.722Z",
+          "heartbeatAt": "2026-12-14T00:28:30.625Z",
+          "expiresAt": "2026-12-14T00:58:30.625Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -422267,6 +422501,206 @@
           "owner:collaboration"
         ],
         "nextAction": "Residual 9 after fam15: final-root-owner-projection-sources (5) + field-outbox-predicate.generated (4); spec census at claim time."
+      },
+      {
+        "goalId": "G4",
+        "owner": "collaboration",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.collaboration.messaging-harness-transport",
+        "title": "Fix collaboration messaging integration harness transport (test slug control-plane)",
+        "kind": "migration",
+        "allowedPaths": [
+          "tests/support/collaboration/**",
+          "tests/integration/collaboration/messaging.test.ts",
+          "tests/support/native-account-sso.ts"
+        ],
+        "resources": [
+          "collaboration-harness"
+        ],
+        "nextAction": "Suite fails at applyMigrations: fixture holdingSlug=test has no control-plane config (ambient .env.local control-plane holdings=[acme]); publish fixture control-plane config with test slug in setup (or proxy-published matrix) so planRuntimeControlPlane kinds resolve; run suite to green. Evidence: W569 diagnosis + lead probes (control-plane 200 for acme kinds at ec1bb453c9)."
+      },
+      {
+        "goalId": "G4",
+        "owner": "finance",
+        "status": "pending",
+        "dependsOn": [
+          "retire.finance.supplier-payment-correction-sql"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.finance.projection-sources-sql",
+        "title": "Retire finance projection-source SQL (dedupe and owner-projection fragments)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/finance/server/src/adapters/chart-base-currency-dedupe-sql.ts",
+          "modules/finance/server/src/adapters/finance-charts-projection-dedupe-sql.ts",
+          "modules/finance/server/src/adapters/finance-journal-lines-projection-dedupe-sql.ts",
+          "modules/finance/server/src/adapters/finance-journals-projection-dedupe-sql.ts",
+          "modules/finance/server/src/adapters/finance-read-tail-r15-sql.ts",
+          "modules/finance/server/src/adapters/finance-read-tail-r18-sql.ts",
+          "modules/finance/server/src/adapters/finance-tail-dedupe-sql.ts",
+          "modules/finance/server/src/adapters/final-root-owner-projection-sources.ts",
+          "modules/finance/server/src/adapters/hospitality-owner-projection-sources.ts",
+          "modules/finance/server/src/adapters/last-audit-owner-projection-sources.ts",
+          "modules/finance/server/src/adapters/platform-owner-projection-sources.ts",
+          "modules/finance/server/src/adapters/commercial-owner-projection-sources.ts",
+          "modules/finance/server/src/adapters/workflow-final-owner-projections.ts",
+          "modules/finance/server/src/adapters/native_finance_read_sql.rs",
+          "tests/unit/finance/native-finance-read-plan.test.ts",
+          "tests/support/finance-executive-projections-oracle.ts"
+        ],
+        "resources": [
+          "owner:finance"
+        ],
+        "nextAction": "Decomposes retire.finance.next-sql-residual (79 split bound at b52fef8cf8): 21 SELECTs in 11 projection files (R8W581 census). Reuse existing registry SQL for chart-base-currency (exact x4 in HEAD rs) and finance-charts projection (exact x1); remaining 19 projection strings have no exact standalone HEAD rs match, so add zero-bind fragment kinds (W577 precedent) or prove per-consumer whole-kind equivalence at claim. Keep exported owner-projection map shapes for cross-module consumers; re-derive counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "finance",
+        "status": "pending",
+        "dependsOn": [
+          "retire.finance.supplier-payment-correction-sql"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.finance.read-tail-fragments-sql",
+        "title": "Retire finance read-tail fragment and purchase-predicate SQL",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/finance/server/src/adapters/finance-read-tail-r19-sql.ts",
+          "modules/finance/server/src/adapters/finance-read-tail-r22-sql.ts",
+          "modules/finance/server/src/adapters/finance-read-tail-r23-sql.ts",
+          "modules/finance/server/src/adapters/finance-read-tail-r43-sql.ts",
+          "modules/finance/server/src/adapters/finance-read-tail-r44-sql.ts",
+          "modules/finance/server/src/adapters/finance-read-tail-r50-sql.ts",
+          "modules/finance/server/src/adapters/calendar-purchases.ts",
+          "modules/finance/server/src/adapters/group-purchase-sources.ts",
+          "modules/finance/server/src/adapters/supplier-payment-purchases.ts",
+          "modules/finance/server/src/adapters/sales-completion-proof.ts",
+          "modules/finance/server/src/adapters/sales-receipt-sources.ts",
+          "modules/finance/server/src/adapters/document-purchases.ts",
+          "modules/finance/server/src/adapters/manufacturing-initial-stock-journal-sources.ts",
+          "modules/finance/server/src/adapters/pos-initial-stock-journal-sources.ts",
+          "modules/finance/server/src/adapters/service-initial-stock-journal-sources.ts",
+          "modules/finance/server/src/adapters/native_finance_read_sql.rs",
+          "tests/unit/finance/**"
+        ],
+        "resources": [
+          "owner:finance"
+        ],
+        "nextAction": "Decomposes retire.finance.next-sql-residual (79 split bound at b52fef8cf8): 28 true SELECTs (29 split incl. 1 comment at document-purchases:313) in read-tail helpers r19/r22/r23/r43/r44/r50, calendar/group/supplier-batch/sales-completion/sales-receipt purchase predicates, and document-purchases non-notification lines only. Held out: financeNotificationReadScope body at HEAD lines 242-277 (11 SELECTs) stays with retire.finance.supplier-payment-correction-sql. Reuse finance_rd_sales_completion_receipt and existing document whole kinds after byte checks; r22/r43 expansions already verbatim in HEAD kinds; remaining fragments need new fragment kinds per claim-time consumer design. Re-derive at claim HEAD (supplier slice worktree may already sever sales-receipt-sources commerce import)."
+      },
+      {
+        "goalId": "G4",
+        "owner": "finance",
+        "status": "pending",
+        "dependsOn": [
+          "retire.finance.supplier-payment-correction-sql"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.finance.workspace-queries-sql",
+        "title": "Retire finance workspace list-query SQL (collections, workspace, field-outbox)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/finance/server/src/adapters/finance-collections.ts",
+          "modules/finance/server/src/adapters/finance-workspace.ts",
+          "modules/finance/server/src/adapters/commerce-page-sources.ts",
+          "modules/finance/server/src/adapters/crm-purchase-sources.ts",
+          "modules/finance/server/src/public/field-outbox-predicate.generated.ts",
+          "scripts/docs/generate-field-outbox-predicates.ts",
+          "modules/finance/server/src/adapters/native_finance_read_sql.rs",
+          "tests/unit/finance/**"
+        ],
+        "resources": [
+          "owner:finance",
+          "owner:collaboration",
+          "owner:operations"
+        ],
+        "nextAction": "Decomposes retire.finance.next-sql-residual (79 split bound at b52fef8cf8): 14 SELECTs in finance-collections (3), finance-workspace (1), field-outbox-predicate.generated (8 on 1 line), commerce-page-sources (1), crm-purchase-sources (1). Existing finance_rd_collection_* and workspace kinds cover rows/cases, not proven for the page_key list statements, so plan new whole-statement kinds after byte checks; field-outbox has no HEAD finance_rd kind and is generated (copies in collaboration/operations), so repoint the generator instead of hand-editing the generated file. Held: cross-module generated copies need lead resource decision at stamp time. Re-derive at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [
+          "retire.quality.next-read-family-4"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.quality.customer-return-hold-descriptor",
+        "owner": "quality",
+        "title": "quality customer-return hold statement-descriptor port",
+        "scope": "Follow-up split left open by retire.quality.next-read-family-4 (migrated, retainedLegacy writes 1 reads 0 on modules/quality/server/src/adapters/native-customer-return-hold.ts; measured base b52fef8cf8fccca76154644451ecc4931d8ab472; design packet .scratch/dev/lanes/R8W583/REPORT.md). Convert the bespoke customer-return hold pair to the native-quality-read bridge precedent: (1) register four plan-only kinds in modules/quality/server/src/adapters/native_quality_read_sql.rs plan_statement (never data_statement): quality_rd_customer_return_active_spec (2 binds companyId, productId; ?-form of the current $1/$2 lookup, 146 bytes), quality_rd_customer_return_hold_spec_guard (4 binds key, quality-spec, specId, specVersion; 181 bytes), quality_rd_customer_return_hold_insert (16 binds in current Rust order, customer_return bound at position 13, partial stays a SQL literal; 268 bytes), quality_rd_customer_return_hold_notification (2 binds key, id; 2119 bytes). Byte identity is against compiler-decoded Rust literals in customer_return_hold_statement.rs (HOLD_SQL, NOTIFICATION_SQL, inline guard, inline lookup), hashes in the cargo check note. (2) TS: receiptHold in adapters/quality.ts keeps its async application-port signature and step order (guard if spec present, hold, notification); it first reads the witness on the caller write db via nativeQualityPlanFirst with the active-spec kind, reproduces the CUSTOMER_RETURN_HOLD_INVALID empty-id/product and non-positive-quantity rejection, then returns nativeQualityWriteStatement deferred descriptors for guard/hold/notification with complete values (spec binds null when no active spec). Delete adapters/native-customer-return-hold.ts. (3) Rust deletions after registry pins land: customer_return_hold_statement.rs builder and customer_return_hold_http.rs ingress, public re-exports in public/mod.rs:31-44 and adapters/mod.rs:1-2, composition QualityService::customer_return_hold_statement (platform/composition/src/quality.rs:646-688), HoldStatementBackend impl (quality.rs:1481-1496) and mounts/targets in private_development_api.rs (8617, 10400); composition edits are lead-integrated. Accepted tradeoffs to record at execution: the read-plan route (quality_http.rs read_plan) checks only exact Host+slug target with no WorkContext headers and no quality.hold permission check, unlike the bespoke composition path; the bridge plan transport selects holdings[0] while the bespoke TS selected by holdingSlug+holdingId and rejected unknown targets; witness timing moves to a caller-db read during commerce step preparation, with the specGuard CASE assertion still failing closed at batch execution if the active spec moves. Stricter deferred-witness composite descriptor (lookup memoized at first run on the flush context db) is the named alternative if the lead requires the witness inside the flush unit; it needs a custom descriptor in native-quality-read.ts and a fixed three-step array whose guard no-ops when no spec exists. Untouched: modules/quality/server/src/application/quality.ts port shape, commerce caller, and tests/support/quality/customer-return-hold-fixture.ts (separate residual-writers tracking). Removal condition: bespoke TS file and Rust builder/ingress gone, four kinds registered plan-only with exact hashes, cargo and quality unit suites green, audit zero.",
+        "allowedPaths": [
+          "modules/quality/server/src/adapters/native_quality_read_sql.rs",
+          "modules/quality/server/src/adapters/native_quality_read/domain.rs",
+          "modules/quality/server/src/adapters/customer_return_hold_statement.rs",
+          "modules/quality/server/src/adapters/customer_return_hold_http.rs",
+          "modules/quality/server/src/adapters/mod.rs",
+          "modules/quality/server/src/public/mod.rs",
+          "modules/quality/server/src/adapters/native-customer-return-hold.ts",
+          "modules/quality/server/src/adapters/quality.ts",
+          "modules/quality/server/src/adapters/native-quality-read.ts",
+          "platform/composition/src/quality.rs",
+          "platform/composition/src/private_development_api.rs",
+          "tests/unit/quality/**"
+        ],
+        "resources": [
+          "owner:quality",
+          "heavy-build"
+        ],
+        "nextAction": "Lead: accept or amend the two recorded tradeoffs (no quality.hold permission check and holdings[0] selection on the read-plan route, witness read during preparation vs deferred-witness composite), then insert this JSON (refresh baseSha), validate, and claim. Sequence: registry kinds plus hash pins first, TS receiptHold cutover second, bespoke TS/Rust/composition deletions last in the same task; update the six read-tail dedupe pins and the transport adapter pin in existing suites only. Stamp actual check results/sourceShas; never copy fam4 numbers. Keep the fam4 retainedLegacy writes:1 reads:0 entry accurate until this task lands, then remove it by ledger edit at migration stamp.",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "procedureRef": "executionPlan.sliceProcedure"
       }
     ],
     "migrationProgress": {
@@ -422275,21 +422709,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3405,
-      "migratedPackets": 3246,
+      "totalPackets": 3410,
+      "migratedPackets": 3247,
       "statusCounts": {
-        "pending": 9,
-        "in_progress": 4,
+        "pending": 12,
+        "in_progress": 5,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3246,
+        "migrated": 3247,
         "blocked": 143,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T23:54:17.687Z",
+    "updatedAt": "2026-12-14T00:28:43.564Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
