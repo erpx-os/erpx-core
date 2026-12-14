@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41426,
+    "revision": 41436,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T02:56:51.182Z",
-      "expiresAt": "2026-12-14T03:26:51.182Z",
+      "heartbeatAt": "2026-12-14T02:59:47.277Z",
+      "expiresAt": "2026-12-14T03:29:47.277Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52314,8 +52314,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:28:47.222Z",
-          "heartbeatAt": "2026-12-14T02:56:51.182Z",
-          "expiresAt": "2026-12-14T03:26:51.182Z",
+          "heartbeatAt": "2026-12-14T02:59:47.277Z",
+          "expiresAt": "2026-12-14T03:29:47.277Z",
           "generation": 356
         },
         "baseSha": null,
@@ -276849,22 +276849,216 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:50:55.477Z",
-          "heartbeatAt": "2026-12-14T02:56:51.182Z",
-          "expiresAt": "2026-12-14T03:26:51.182Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "0180cbca0aba47f1e502c9390110959ddb7f73af",
+        "lastPushedSha": "0180cbca0aba47f1e502c9390110959ddb7f73af",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src",
+            "result": "passed",
+            "sourceSha": "0180cbca0aba47f1e502c9390110959ddb7f73af",
+            "before": 54,
+            "after": 53,
+            "residual": [
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/entrypoint-facts.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/finance-record-sources.ts",
+                "writes": 19,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/finance-sales-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/guarded-source-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/landed-cost-purchase-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/manufacturing-existing-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/native-commerce-read.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/owner-source-locks.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/projection-source-dedupe-sql.ts",
+                "writes": 8,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/quality-purchase-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/sales-goods-posting-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/service-parts-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              }
+            ],
+            "note": "Split SELECT ruler W1043 census 54->53 fam5-first (hub 7->8, hospitality+platform singles 1->0 deleted via closedProjectionHead constants); residual per-file split counts re-derived at stamp SHA, bound fam6."
+          },
+          {
+            "command": "targeted suites + cargo commerce lib",
+            "result": "passed",
+            "sourceSha": "0180cbca0aba47f1e502c9390110959ddb7f73af",
+            "note": "r31 family 39/39; census files 58 passed (r22 pair + r23 ENOENT baseline); full commerce suite exactly 5 baseline failures, none slice-tied; cargo 249/249; tsc 0 errors in touched files."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src",
+            "result": "passed",
+            "sourceSha": "0180cbca0aba47f1e502c9390110959ddb7f73af",
+            "before": 54,
+            "after": 53,
+            "residual": [
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/entrypoint-facts.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/finance-record-sources.ts",
+                "writes": 19,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/finance-sales-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/guarded-source-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/landed-cost-purchase-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/manufacturing-existing-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/native-commerce-read.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/owner-source-locks.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/projection-source-dedupe-sql.ts",
+                "writes": 8,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/quality-purchase-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/sales-goods-posting-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              },
+              {
+                "path": "0180cbca0aba47f1e502c9390110959ddb7f73af:modules/commerce/server/src/adapters/service-parts-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family-6",
+                "removalCondition": "Removed when fam6 hub completion + consumer cutovers land (W1021 sequencing)."
+              }
+            ],
+            "note": "Split SELECT ruler W1043 census 54->53 fam5-first (hub 7->8, hospitality+platform singles 1->0 deleted via closedProjectionHead constants); residual per-file split counts re-derived at stamp SHA, bound fam6."
+          },
+          {
+            "command": "targeted suites + cargo commerce lib",
+            "result": "passed",
+            "sourceSha": "0180cbca0aba47f1e502c9390110959ddb7f73af",
+            "note": "r31 family 39/39; census files 58 passed (r22 pair + r23 ENOENT baseline); full commerce suite exactly 5 baseline failures, none slice-tied; cargo 249/249; tsc 0 errors in touched files."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -276886,7 +277080,7 @@
         "resources": [
           "owner:commerce"
         ],
-        "nextAction": "Refined R8W952: claim retire.commerce.next-read-family-5 only after a fresh census at the claim HEAD (split ruler over modules/commerce/server/src/**/*.ts, before counts saved in the lane packet; expect 53 over 15 nonzero files if fam4 landed since 032e1ff, else 54 over 16). Probe transit exists guards then attachment version guards first per the original ledger slice; both read 0-foldable at prep, so fold the closed-projection singles pair through closedProjectionHead in projection-source-dedupe-sql.ts with byte-identical renders (pre-fold SHA oracles captured by the worker, r30/r31 method), excluding finance-record-sources.ts (fam-21/fam-2 lead choice), native-commerce-read.ts (fam-26 plus Rust mirror), and every fam-22/23/24/25 remainder named in the scope. Update the census pins at claim HEAD (17 assertions across native-lane-14 and read-tail-r18..r31 at prep; fam4 flips 54 -> 53 first, so fam5 flips 53 -> 52, or 54 -> 53 if fam5 lands first), re-baseline the known pre-existing failures (r22 pair, r23 ENOENT, native-lane-13 form mismatch, native-commerce-read r14, as recorded in R8W834/R8W907) before editing, and record checks: retirement:ts-statements before/after with sole-delta files (projection-source-dedupe-sql.ts +1 builder literal, hospitality-owner-projection-sources.ts 1 -> 0, platform-owner-projection-sources.ts 1 -> 0), targeted commerce unit suites, full tests/unit/commerce suite against the re-baselined failures only, bunx tsc -p modules/commerce/server/tsconfig.json against HEAD-identical output, cargo test -p erpx-commerce-server --lib --offline, and bun scripts/testing/ts-sql-execution-audit.ts = 0. Hand off held-by-packet with the census pair and render proof in the lane REPORT; do not claim any other commerce family in the same lane.",
+        "nextAction": "closed commerce fam5 singles fold (residual bound fam6)",
         "scope": "Refined by R8W952 from the ledger text for retire.commerce.next-read-family-5 (transit exists guards, then attachment version guards). Those census numbers are stale: at the R8W952 prep snapshot (HEAD 032e1ffb209a05d04186367f6ed232baa6a7611e) the census reads 54 SELECT-split over 217 commerce TS files in 16 nonzero files, identical to the R8W907 fam4 stamp; inventory-transit-sources.ts already delegates both guards to native kinds commerce_rd_transit_active_location and commerce_rd_transit_product_version, and attachments-service-facts.ts already maps its version guards to commerce_rd_guard kinds, so the original slice reads 0-foldable. Fam4 (R8W907 packet, refine not yet applied at HEAD) folds the sales-fulfillment head pair 54 -> 53, so this family is scoped on the fam4-landed tree (residual 53) as the next safe commerce read family, in this probe order: (1) re-census at the claim HEAD over modules/commerce/server/src/**/*.ts with the split ruler and record before per-file counts; (2) probe the ledger slice first (transit exists guards, then attachment version guards); (3) if that slice already reads 0-foldable, fold the closed-projection singles pair: hospitality-owner-projection-sources.ts (commerce_fulfillment_evidence list) and platform-owner-projection-sources.ts (commerce_order_lines list) already compose the shared COMMERCE_*_SQL constants from projection-source-dedupe-sql.ts for every other key and differ only in their one remaining closed SELECT list each, so both delegate through one new unexported closedProjectionHead(columns, table) builder in projection-source-dedupe-sql.ts (fulfillmentsHead precedent) plus exported COMMERCE_FULFILLMENT_EVIDENCE_SQL and COMMERCE_ORDER_LINES_SQL constants with verbatim column lists and table names, net -1 SELECT (53 -> 52 on the fam4-landed tree; 54 -> 53 if fam5 lands first). Hard exclusions: finance-record-sources.ts stays out (pending retire.commerce.next-read-family-21 deletion scope; lead fold-or-delete choice also covers the held fam-2 packet); native-commerce-read.ts scheduled literals stay (byte-shared with Rust COMMERCE_SCHEDULED_FEATURE constants; any change needs the paired Rust mirror; fam-26 scope); quality-purchase-sources.ts and landed-cost-purchase-sources.ts all-rows fragments stay (live Quality/Inventory consumers; fam-23 scope); entrypoint-facts.ts and record-purchases.ts fragments stay (fam-24 consumer cutovers); crm-purchase-sources.ts stays (fam-23); guarded-source-dedupe-sql.ts stays (fam-22, single-use parameterized head, no pair); manufacturing-existing-posting-proof.ts and service-parts-posting-proof.ts stay (fam-25 remainder); owner-source-locks.ts single census hit is comment text with no SQL to retire. No live cross-owner fragment or record source is deleted, only the duplicate closed-projection head literal is folded through the hub builder, so every rendered byte, export name, object key, caller, and bind stays unchanged; the folded text remains a retained TS fragment for cross-owner consumers (no byte-identical Rust kind owns either single: RD_PROJECTION_ORDER_LINES at native_commerce_read_sql.rs:714-717 adds an item_type column, and the fulfillment-evidence kinds at lines 1390 and 1527 are different shapes), with deletion riding fam-25 after consumer cutovers. Sequencing is by the shared owner:commerce resource, not by a ledger dependency: dependsOn stays empty because later commerce families already migrated while fam and fam-2 remain held for lead packet close, and claiming this family serializes against every other commerce family through RESOURCE_ALREADY_CLAIMED.",
         "deliverables": [
           "closedProjectionHead builder plus COMMERCE_FULFILLMENT_EVIDENCE_SQL and COMMERCE_ORDER_LINES_SQL in projection-source-dedupe-sql.ts; hospitality-owner-projection-sources.ts and platform-owner-projection-sources.ts delegate with verbatim column lists; census 53 -> 52 on the fam4-landed tree (54 -> 53 if fam5 lands first) with byte-identical renders (pre-fold SHA oracles)",
@@ -289773,8 +289967,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T02:56:51.182Z",
-          "expiresAt": "2026-12-14T03:26:51.182Z",
+          "heartbeatAt": "2026-12-14T02:59:47.277Z",
+          "expiresAt": "2026-12-14T03:29:47.277Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423065,8 +423259,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:49:12.001Z",
-          "heartbeatAt": "2026-12-14T02:56:51.182Z",
-          "expiresAt": "2026-12-14T03:26:51.182Z",
+          "heartbeatAt": "2026-12-14T02:59:47.277Z",
+          "expiresAt": "2026-12-14T03:29:47.277Z",
           "generation": 356
         },
         "baseSha": null,
@@ -425827,8 +426021,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:35:10.216Z",
-          "heartbeatAt": "2026-12-14T02:56:51.182Z",
-          "expiresAt": "2026-12-14T03:26:51.182Z",
+          "heartbeatAt": "2026-12-14T02:59:47.277Z",
+          "expiresAt": "2026-12-14T03:29:47.277Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426558,8 +426752,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:34:09.591Z",
-          "heartbeatAt": "2026-12-14T02:56:51.182Z",
-          "expiresAt": "2026-12-14T03:26:51.182Z",
+          "heartbeatAt": "2026-12-14T02:59:47.277Z",
+          "expiresAt": "2026-12-14T03:29:47.277Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426778,8 +426972,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:36.450Z",
-          "heartbeatAt": "2026-12-14T02:56:51.182Z",
-          "expiresAt": "2026-12-14T03:26:51.182Z",
+          "heartbeatAt": "2026-12-14T02:59:47.277Z",
+          "expiresAt": "2026-12-14T03:29:47.277Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426884,8 +427078,15 @@
           "owner:assets",
           "owner:workflow"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:59:51.130Z",
+          "heartbeatAt": "2026-12-14T02:59:51.130Z",
+          "expiresAt": "2026-12-14T03:29:51.130Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -426907,24 +427108,48 @@
       {
         "goalId": "G4",
         "owner": "legal",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.legal.next-read-family-22"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:35:08.013Z",
-          "heartbeatAt": "2026-12-14T02:56:51.182Z",
-          "expiresAt": "2026-12-14T03:26:51.182Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "eb11d6b57191f1e914d8e0127adcfcaaaef72af9",
+        "lastPushedSha": "eb11d6b57191f1e914d8e0127adcfcaaaef72af9",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/legal/server/src",
+            "result": "passed",
+            "sourceSha": "eb11d6b57191f1e914d8e0127adcfcaaaef72af9",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Split SELECT 0 over 167 files before/after (W994 census): bindsOk/schedOk/schedPlan consolidation in native-legal-read.ts only (+52/-116); reads 575 set-equal Rust LEGAL_RD_KINDS, guards 36 equal lookup. Wider deletion/guard-planner/route items held as follow-on scope per W994 proposed stamp."
+          },
+          {
+            "command": "mention + package-obligations suites",
+            "result": "passed",
+            "sourceSha": "eb11d6b57191f1e914d8e0127adcfcaaaef72af9",
+            "note": "Baseline 34/35 + 32/32; after 66/67 combined, sole failure identical pre-existing r39 stale pin. Cargo held: erpx-legal-server native_read_plan fails at HEAD in erpx-platform-runtime-server unresolved import public/read_tail.rs:8 (zero Rust touched)."
+          },
+          {
+            "command": "retirement:ts-statements modules/legal/server/src",
+            "result": "passed",
+            "sourceSha": "eb11d6b57191f1e914d8e0127adcfcaaaef72af9",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Split SELECT 0 over 167 files before/after (W994 census): bindsOk/schedOk/schedPlan consolidation in native-legal-read.ts only (+52/-116); reads 575 set-equal Rust LEGAL_RD_KINDS, guards 36 equal lookup. Wider deletion/guard-planner/route items held as follow-on scope per W994 proposed stamp."
+          },
+          {
+            "command": "mention + package-obligations suites",
+            "result": "passed",
+            "sourceSha": "eb11d6b57191f1e914d8e0127adcfcaaaef72af9",
+            "note": "Baseline 34/35 + 32/32; after 66/67 combined, sole failure identical pre-existing r39 stale pin. Cargo held: erpx-legal-server native_read_plan fails at HEAD in erpx-platform-runtime-server unresolved import public/read_tail.rs:8 (zero Rust touched)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -426938,7 +427163,7 @@
         "resources": [
           "owner:legal"
         ],
-        "nextAction": "Depends on retire.legal.next-read-family-22 (same file, sequential; family-22 depends on family-21). R8W682 census at a6521153a4e94d5980b3a756d9434c360d607ec4: after families 21 and 22 delete the four SELECT literals at native-legal-read.ts lines 336-339, legal TS carries 0 true SELECT tokens, so this family carries no literal scope. Scope is the remaining TS planner surface in the same file (plannedStatement line 411, exports nativeLegalPlannedStatement 639, nativeLegalReadAll 647, nativeLegalReadFirst 657, nativeLegalGuard 668, nativeLegalWriteStatement 703) and its 35 relative-import consumer files under modules/legal/server/src plus tests/unit/legal at bound HEAD. At claim time, prove kind-by-kind Rust coverage (native_read_plan.rs planned reads first; guard and write kinds need their own coverage proof), expand allowedPaths to the live importer list, and name the apps/* css source and turbo references to this path for lead sweep or deletion. Re-derive the importer census and the SELECT rulers at claim HEAD before editing. If the lead prefers SELECT-only families, no family-23 SELECT scope exists and this row should not be stamped."
+        "nextAction": "closed legal fam23 slice (wider retirement held follow-on)"
       },
       {
         "goalId": "G4",
@@ -428343,13 +428568,28 @@
         "owner": "identity_access",
         "workflowIds": [],
         "kind": "migration",
-        "title": "Identity Access control-read-plan first-token validator regex",
+        "title": "Identity Access control-read-plan first-token validator removal behind PLAN_SHAS pin",
         "dependsOn": [],
         "requiredPorts": [],
         "allowedPaths": [
           "modules/identity-access/server/src/adapters/native-control-read-plan.ts",
-          "modules/identity-access/server/src/adapters/control_read_plan.rs",
-          "tests/unit/identity_access/**"
+          "tests/unit/identity_access/native-control-read-plan-literalize.test.ts",
+          "tests/unit/identity_access/native-control-assertion-context.test.ts",
+          "tests/unit/identity_access/native-connection-read-transport.test.ts",
+          "tests/unit/identity_access/identity-access-services.test.ts",
+          "tests/unit/identity_access/read-tail-r19-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r22-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r28-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r31-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r36-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r36-native-retirement.test.ts",
+          "tests/unit/identity_access/read-tail-r43-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r45-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r46-native-retirement.test.ts",
+          "tests/unit/identity_access/read-tail-r47-native-retirement.test.ts",
+          "tests/unit/identity_access/read-tail-r48-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r49-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r50-dedupe.test.ts"
         ],
         "resources": [
           "owner:identity_access"
@@ -428363,8 +428603,8 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
-        "nextAction": "R8W699 census at c562cc193884a587f15a9ce016313ff3314ae0cd: native-control-read-plan.ts line 922 carries the owner first-token classification regex (2 word SELECT, 1 INSERT, 1 UPDATE, 1 WITH, 0 split SELECT) guarding planIdentityControlRead replies (210 call sites tree-wide); the adjacent comment states the PLAN_SHAS sha256 pin is the integrity boundary and the regex is defense-in-depth. Mirror the assets fam1 re-homing: control_read_plan.rs returns an owner classification proof per kind checked in TS without statement literals, PLAN_SHAS and BINDS checks unchanged. removalCondition: git grep -o -I -w -e SELECT -e INSERT -e UPDATE -e WITH HEAD -- modules/identity-access/server/src/adapters/native-control-read-plan.ts returns no lines for the validator (regex deleted, owner word total INSERT 1/UPDATE 2/DELETE 1/WITH 1 falls to comment-only residue), planIdentityControlRead callers unchanged, native-control-read-plan-literalize and identity-access-services pins re-derived. Re-derive at claim HEAD; families 5-7 add kinds to this same file, so serialize on owner:identity_access."
+        "scopeRefinementRequired": false,
+        "nextAction": "Refined R8W1041 at census HEAD cdfca5db70032dee2aef94e3ebbc15e403c98d12 (HEAD-blob census over modules/identity-access/server/src/**/*.ts; census.py and census.json beside REPORT.md in this lane; ledger revision 41427 at final read): owner split SELECT = 9 in 393 TS files, word 12, word-CI 45, executeCommand 0, String.fromCharCode 0. Ledger states: fam6 (index 4002) migrated at c45063b261d491eb4f619bc07581e94140a76f23 with refinement applied and 44 exact paths; fam7 (index 4003) pending with refinement applied and 19 exact paths, dependsOn fam6; fam8 (index 4004) pending, refinement required, dependsOn empty, draft paths native-control-read-plan.ts plus control_read_plan.rs plus tests glob. Post-fam6 split composition (9): queued-social-source-authority.ts x3 lines 14 and 18 (real predicate fragments), read-tail-family-r34.ts x1 line 35, read-tail-family-r35.ts x1 line 16, read-tail-family-r36.ts x1 line 31, directory-lookup.ts x2 lines 15 and 117 (doc comments, comment-aware true count 0), public/native-session-list.ts x1 line 9 (doc comment, true count 0). Minus the fam7 slice (builders r34/r35/r36 plus the two comment files; fam7 removes 6 split hits) the projected owner residue is queued-social x3 split and x3 word, retained in TS as a separate follow-up (see REPORT.md queue-social sketch; not encoded here). Bridge facts at HEAD: native-control-read-plan.ts has 1156 lines; verified() at line 951 with the first-token regex at line 962; identitySourceSql at line 1019; BINDS at line 33 and PLAN_SHAS at line 460 with 396 kind entries on each side; bridge word counts SELECT 2 (both on the regex line), INSERT 1, UPDATE 1, WITH 1, DELETE 0, split 0. Design A (encoded, recommended): delete only the regex test arm inside verified() and rewrite its comment without statement tokens; keep the object shape check, the 1048576-byte length cap, the sha256 comparison against PLAN_SHAS[kind], and the BINDS validBinds check, in that order, with the same IDENTITY_CONTROL_READ_RESPONSE_INVALID code on every failure path. Rationale: the in-file comment already states the PLAN_SHAS sha256 pin is the integrity boundary and the regex is defense-in-depth; assets fam1 precedent (ledger check note) deleted its TS shape validators outright because the Rust registry owns shape (bare 3 to 0, spaced 1 to 0), and here the sha pin is stronger than a shape check because it requires byte-exact registry text per kind. No Rust edit, no wire change, no testReader change, no caller change: planIdentityControlRead callers stay unchanged (351 occurrences in 77 files tree-wide at census HEAD). Design B (lead alternative, not encoded): control_read_plan.rs returns an owner classification proof per kind (struct at line 2051, plan() at line 2107, handler read_plan at line 3435, reply gains a class field) checked in TS against a token-free kind-to-class map beside BINDS/PLAN_SHAS; if the lead picks B before applying, add the control_read_plan.rs path and expect testReader mock updates in the encoded suites. Sequencing: preferred fam7 then fam8 (fam7 adds 7 kinds to the same BINDS/PLAN_SHAS tables; fam8 claim then pins a post-fam7 baseSha and re-derives counts); fam8-first is allowed by the ledger (dependsOn empty) and fam7 then re-derives anchors only; all families serialize on owner:identity_access. Optional widening not encoded: one-line comment reword in iam-probe-sql.ts line 7 (word SELECT x1 in a doc comment, split 0, true count 0) if the lead wants owner word residue to equal the queued-social fragment count exactly. removalCondition: word grep for SELECT/INSERT/UPDATE/WITH/DELETE over native-control-read-plan.ts returns no lines (regex deleted; new comment token-free), split stays 0 in the bridge, BINDS and PLAN_SHAS entries unchanged at claim count, failure code and caller statement shapes and bind order unchanged; owner split stamp after fam6 plus fam7 plus fam8 is 3 (queued-social only, separate follow-up) and owner word stamp is 4 after fam7 (queued-social 3 plus the iam-probe comment token) or 3 if the optional comment reword is taken; the 17 listed suites re-derived (literalize reads the bridge source and pins both tables; assertion-context drives verified() through setIdentityControlReadForTest with a sha-pinned guard reply; connection-transport mocks the bridge; services pins planIdentityControlRead import and call counts in a consumer; r19/r22/r28/r31/r36/r43/r45/r46/r47/r48/r49/r50 suites import, mock, or read the bridge). Re-derive every count and line anchor at claim HEAD."
       },
       {
         "id": "retire.crm.next-read-family-20",
@@ -429263,8 +429503,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:33:00.562Z",
-          "heartbeatAt": "2026-12-14T02:56:51.182Z",
-          "expiresAt": "2026-12-14T03:26:51.182Z",
+          "heartbeatAt": "2026-12-14T02:59:47.277Z",
+          "expiresAt": "2026-12-14T03:29:47.277Z",
           "generation": 356
         },
         "baseSha": null,
@@ -429364,8 +429604,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:35:11.730Z",
-          "heartbeatAt": "2026-12-14T02:56:51.182Z",
-          "expiresAt": "2026-12-14T03:26:51.182Z",
+          "heartbeatAt": "2026-12-14T02:59:47.277Z",
+          "expiresAt": "2026-12-14T03:29:47.277Z",
           "generation": 356
         },
         "baseSha": null,
@@ -429681,19 +429921,27 @@
         "resources": [
           "owner:people-payroll"
         ],
-        "status": "integrating",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:51:41.872Z",
-          "heartbeatAt": "2026-12-14T02:56:51.182Z",
-          "expiresAt": "2026-12-14T03:26:51.182Z",
-          "generation": 356
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "e97d2fc8dc5b0f94b7f71238f60f69550d098a4d",
-        "lastPushedSha": null,
+        "lastPushedSha": "e97d2fc8dc5b0f94b7f71238f60f69550d098a4d",
         "checks": [
+          {
+            "command": "retirement:ts-statements modules/people-payroll/server/src",
+            "result": "passed",
+            "sourceSha": "e97d2fc8dc5b0f94b7f71238f60f69550d098a4d",
+            "before": 9,
+            "after": 0,
+            "residual": [],
+            "note": "Word-ruler SELECT census W955/W1017: 9 prose hits -> 0 after comment rewords (512 files); split ruler 0 both sides; r21 owner-walk now asserts word total 0 beside split total."
+          },
+          {
+            "command": "strict audit + r21 suite",
+            "result": "passed",
+            "sourceSha": "e97d2fc8dc5b0f94b7f71238f60f69550d098a4d",
+            "note": "Audit exit 0 count 0; r21 owner-walk passes both totals 0 (4/5 suites pass; roster-scope failure identical before/after, pre-existing identity-access clean-tree issue)."
+          },
           {
             "command": "retirement:ts-statements modules/people-payroll/server/src",
             "result": "passed",
@@ -429721,10 +429969,13 @@
           "Census record at claim base for HEAD and working tree under split, word, and lower rulers over the 512-file owner tree",
           "people-payroll unit run for the r21 suite via the sanctioned runner; no cargo or typecheck delta expected (comment-only source diffs)"
         ],
-        "nextAction": "lead integrating people word-guard",
+        "nextAction": "closed people word-prose zero guard",
         "cutover": {
           "removalCondition": "Word-ruler SELECT count 0 and split-ruler SELECT count 0 over modules/people-payroll/server/src/**/*.ts at the claim base; the 9 file diffs are comment-only; r21 owner-walk guard (split and word totals) green.",
-          "retainedLegacy": "None added. Rust contracts, native read/guard kinds, and registry lengths are untouched; lowercase prose and write-token word prose stay as ordinary English in comments unless the lead widens the guard."
+          "retainedLegacy": "None added. Rust contracts, native read/guard kinds, and registry lengths are untouched; lowercase prose and write-token word prose stay as ordinary English in comments unless the lead widens the guard.",
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
         }
       },
       {
@@ -429783,8 +430034,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:49:35.492Z",
-          "heartbeatAt": "2026-12-14T02:56:51.182Z",
-          "expiresAt": "2026-12-14T03:26:51.182Z",
+          "heartbeatAt": "2026-12-14T02:59:47.277Z",
+          "expiresAt": "2026-12-14T03:29:47.277Z",
           "generation": 356
         },
         "baseSha": null,
@@ -430287,20 +430538,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3529,
-      "migratedPackets": 3314,
+      "migratedPackets": 3317,
       "statusCounts": {
-        "pending": 59,
-        "in_progress": 11,
+        "pending": 58,
+        "in_progress": 10,
         "ready_for_integration": 3,
-        "integrating": 1,
-        "migrated": 3314,
+        "integrating": 0,
+        "migrated": 3317,
         "blocked": 141,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:57:38.124Z",
+    "updatedAt": "2026-12-14T02:59:51.140Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
