@@ -16,7 +16,8 @@ pub const FILE_ALLOWED_READ: &str = r#"SELECT EXISTS(SELECT 1 FROM assignments a
 /// Frozen file-reviewer read (9 binds, post-fill).
 pub const FILE_REVIEWER_READ: &str = r#"SELECT ({assignmentRecordsReview} OR {assignmentCommerceApprove}) allowed FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) ecommerce_file_review"#;
 /// Frozen purchase-release read (1 bind, post-fill).
-pub const PURCHASE_RELEASE_READ: &str = r#"SELECT {featurePredicate} allowed FROM (SELECT ?::text company_id) ecommerce_release"#;
+pub const PURCHASE_RELEASE_READ: &str =
+    r#"SELECT {featurePredicate} allowed FROM (SELECT ?::text company_id) ecommerce_release"#;
 /// Frozen purchase module-assignment read (2 binds).
 pub const PURCHASE_MODULE_ASSIGNMENT_READ: &str = r#"SELECT 1 FROM assignments WHERE id=? AND company_id=? AND (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> '["ecommerce"]'::jsonb)"#;
 /// Frozen purchase receipt read (5 binds).
@@ -228,20 +229,32 @@ mod tests {
             serde_json::from_str(ECOMMERCE_READ_TAIL_R33_SOURCES_JSON).unwrap();
         assert_eq!(parsed["ecommerceFileAllowedRead"], FILE_ALLOWED_READ);
         assert_eq!(parsed["ecommerceFileReviewerRead"], FILE_REVIEWER_READ);
-        assert_eq!(parsed["ecommercePurchaseReleaseRead"], PURCHASE_RELEASE_READ);
+        assert_eq!(
+            parsed["ecommercePurchaseReleaseRead"],
+            PURCHASE_RELEASE_READ
+        );
         assert_eq!(
             parsed["ecommercePurchaseModuleAssignmentRead"],
             PURCHASE_MODULE_ASSIGNMENT_READ
         );
-        assert_eq!(parsed["ecommercePurchaseReceiptRead"], PURCHASE_RECEIPT_READ);
-        assert_eq!(parsed["ecommercePackageObligationsRead"], PACKAGE_OBLIGATIONS_READ);
+        assert_eq!(
+            parsed["ecommercePurchaseReceiptRead"],
+            PURCHASE_RECEIPT_READ
+        );
+        assert_eq!(
+            parsed["ecommercePackageObligationsRead"],
+            PACKAGE_OBLIGATIONS_READ
+        );
         assert_eq!(parsed["ecommerceFileAuthorityGuard"], FILE_AUTHORITY_GUARD);
         assert_eq!(parsed["ecommerceFileReviewGuard"], FILE_REVIEW_GUARD);
         assert_eq!(parsed["ecommerceFileModuleGuard"], FILE_MODULE_GUARD);
         let sources = ecommerce_read_tail_r33_sources();
         assert_eq!(sources.ecommerce_file_allowed_read, FILE_ALLOWED_READ);
         assert_eq!(sources.ecommerce_file_reviewer_read, FILE_REVIEWER_READ);
-        assert_eq!(sources.ecommerce_purchase_release_read, PURCHASE_RELEASE_READ);
+        assert_eq!(
+            sources.ecommerce_purchase_release_read,
+            PURCHASE_RELEASE_READ
+        );
         assert_eq!(
             sources.ecommerce_purchase_module_assignment_read,
             PURCHASE_MODULE_ASSIGNMENT_READ

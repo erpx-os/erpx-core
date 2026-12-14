@@ -7,7 +7,9 @@
 //! owner's business rows.
 use crate::domain::wave2::{OwnerWrite, WAVE2_OPERATION, invalid, parse_owner_write};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, TimestampMillis};
+use erpx_platform_shared_server::public::{
+    BusinessError, CommandKey, FailureKind, TimestampMillis,
+};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgConnection;

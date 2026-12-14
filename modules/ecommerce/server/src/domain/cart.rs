@@ -8,9 +8,7 @@
 //! `wave2_postgres` stays the single SQL implementation. Sales order
 //! creation/transition and Finance quoting remain other owners' ports;
 //! their resulting ids/versions are explicit typed inputs here.
-use super::command::{
-    chars_len, js_trim, request_invalid, valid_currency, valid_identifier,
-};
+use super::command::{chars_len, js_trim, request_invalid, valid_currency, valid_identifier};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, RecordId};
 use serde_json::{Value, json};
 
@@ -109,7 +107,13 @@ pub fn valid_date(value: &str) -> bool {
     }
     let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
     let days = match month {
-        2 => if leap { 29 } else { 28 },
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
         4 | 6 | 9 | 11 => 30,
         _ => 31,
     };
@@ -276,7 +280,11 @@ impl AbandonCart {
 
 /// Exact TS `abandonCart` wave2 payload: `[now, cartId, expectedVersion]`.
 pub fn cart_abandon_values(cart: &ValidatedAbandonCart, now: i64) -> Vec<Value> {
-    vec![json!(now), json!(cart.cart_id), json!(cart.expected_version)]
+    vec![
+        json!(now),
+        json!(cart.cart_id),
+        json!(cart.expected_version),
+    ]
 }
 
 #[derive(Clone, Debug)]
@@ -318,11 +326,7 @@ impl CreateCheckout {
 
 /// Exact TS `checkout` wave2 payload:
 /// `[now, cartId, checkoutId, cartId, expectedVersion, orderId, 2, userId, now, now]`.
-pub fn checkout_create_values(
-    checkout: &ValidatedCheckout,
-    user_id: &str,
-    now: i64,
-) -> Vec<Value> {
+pub fn checkout_create_values(checkout: &ValidatedCheckout, user_id: &str, now: i64) -> Vec<Value> {
     vec![
         json!(now),
         json!(checkout.cart_id),
@@ -402,9 +406,15 @@ impl ValidatedCheckoutAction {
 
     pub fn expected_version(&self) -> i64 {
         match self {
-            Self::ApproveOrder { expected_version, .. }
-            | Self::SyncFulfillment { expected_version, .. }
-            | Self::RequestReturn { expected_version, .. } => *expected_version,
+            Self::ApproveOrder {
+                expected_version, ..
+            }
+            | Self::SyncFulfillment {
+                expected_version, ..
+            }
+            | Self::RequestReturn {
+                expected_version, ..
+            } => *expected_version,
         }
     }
 

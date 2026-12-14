@@ -375,7 +375,10 @@ mod tests {
             ("ecommerce_rd_purchase_module_assignment", r#"["a","c"]"#),
             ("ecommerce_rd_purchase_receipt", r#"["k","op","r","u","c"]"#),
             ("ecommerce_rd_package_obligations", r#"["c"]"#),
-            ("ecommerce_guard_file_authority", r#"["a","u","r","c","b","d"]"#),
+            (
+                "ecommerce_guard_file_authority",
+                r#"["a","u","r","c","b","d"]"#,
+            ),
             (
                 "ecommerce_guard_file_review",
                 r#"["a","u","r","a","u","r","c","b","d"]"#,
