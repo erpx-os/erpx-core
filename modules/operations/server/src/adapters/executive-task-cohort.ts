@@ -1,5 +1,5 @@
 import { finalRootOwnerProjectionSources as collaborationProjectionSources } from "@erpx/collaboration-server/public/final-root-owner-projection-sources";
-import { finalRootOwnerProjectionSources as projectsProjectionSources } from "@erpx/projects-server/public/final-root-owner-projection-sources";
+import { finalRootOwnerProjectionSources } from "@erpx/projects-server/public/final-root-owner-projection-sources";
 import "server-only";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import {participantSql} from '@erpx/workflow-server/public/approval-participant-projection';
@@ -25,6 +25,7 @@ export type OperationsMetricId = (typeof operationsMetrics)[number];
  */
 export async function operationsTaskVisibility(actor: WorkContext, referenceAt = Date.now()) {
   const posts = await socialPostScope(actor, "p");
+  const projectsProjectionSources = await finalRootOwnerProjectionSources();
   const access = `(
     iam_same_person(t.creator_user_id,?,t.company_id)
     OR iam_same_person(t.assignee_user_id,?,t.company_id)

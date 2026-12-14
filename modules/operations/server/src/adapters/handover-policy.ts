@@ -9,12 +9,16 @@ import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {nativeOperationsFragment,OPERATIONS_FRAGMENT_HANDOVER_STAFF_TASK_HEAD_HP,OPERATIONS_FRAGMENT_HANDOVER_STAFF_TASK_HEAD_P,OPERATIONS_FRAGMENT_HANDOVER_STAFF_TASK_HEAD_SOCIAL_STORIES} from './native-operations-plan';
 
 /** Same task-participant categories used by task reads, with an SQL user expression. */
-function handoverTaskAccessSql(task: string, user: string) {
+async function handoverTaskAccessSql(task: string, user: string) {
+  const [taskOwner, taskMember] = await Promise.all([
+    projectTaskOwnerSql(task, user),
+    projectTaskMemberSql(task, user),
+  ]);
   return `(iam_same_person(${task}.creator_user_id,${user},${task}.company_id)
     OR iam_same_person(${task}.assignee_user_id,${user},${task}.company_id)
     OR EXISTS(${operationsActiveDelegationSql('1','hd',`${task}.id`,`${task}.company_id`,'floor(extract(epoch FROM clock_timestamp())*1000)::bigint',`\n      AND iam_same_person(hd.delegate_user_id,${user},${task}.company_id)`,' ','\n      AND ')})
-    OR ${projectTaskOwnerSql(task,user)}
-    OR ${projectTaskMemberSql(task,user)}
+    OR ${taskOwner}
+    OR ${taskMember}
     OR ${approverJsonExistsSql(task,'start',user)}
     OR ${approverJsonExistsSql(task,'completion',user)}
     OR ${participantSql("task",task,user)})`;
@@ -32,14 +36,18 @@ const unavailable = (): never => {
 };
 
 /** Handover text is hidden as soon as any linked source is no longer readable. */
-export function handoverSourcesReadableSql(post: string, user: string) {
+export async function handoverSourcesReadableSql(post: string, user: string) {
   const head = HEAD_KINDS.get(post);
   if (!head) return unavailable();
+  const [taskAccess, handoverSource] = await Promise.all([
+    handoverTaskAccessSql("ht", user),
+    projectHandoverSourceSql(post, user),
+  ]);
   return `(${post}.purpose<>'handover' OR NOT ${operationsProjectSourceExists(collaborationProjectionSources.social_post_sources,'hs',`hs.post_id=${post}.id AND (
       (hs.source_kind='staff_task' AND NOT EXISTS(
         ${nativeOperationsFragment(head)}
           AND NOT ${operationsSocialTaskOriginExists('ho','ht.id')}
-          AND ${handoverTaskAccessSql("ht", user)}))
-      OR (hs.source_kind='staff_project' AND NOT EXISTS(${projectHandoverSourceSql(post, user)}))
+          AND ${taskAccess}))
+      OR (hs.source_kind='staff_project' AND NOT EXISTS(${handoverSource}))
     )`,' ','\n    ')})`;
 }
