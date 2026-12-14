@@ -1,4 +1,4 @@
-import {nativeCustomerReturnHoldStatements} from './native-customer-return-hold';
+import {nativeQualityPlanFirst,nativeQualityWriteStatement} from './native-quality-read';
 import {BusinessRuleError} from "@erpx/platform-shared-server/index";
 import 'server-only';
 import {nativeQualityHoldDetail} from '../../../ui/src/public/server';
@@ -7,7 +7,6 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
-import {nativeStatement} from "@erpx/platform-runtime-server/public/native-plan";
 
 import type {SqlStatement} from '@erpx/platform-runtime-server/public/runtime/types';
 import {createQualityApplication,type QualityRepository} from '@erpx/quality-server/application/quality';
@@ -38,10 +37,14 @@ function holdRow(h:NativeQualityWorkContextHold):Row{return {
 function application(actor:WorkContext,provided?:SqlDatabase){let resource:Promise<SqlDatabase>|null=provided?Promise.resolve(provided):null;return createQualityApplication({clock:{now:()=>Date.now()},repository:async()=>repository(await (resource??=holdingResources(actor.holdingId).then(r=>r.write)),actor)});}
 function repository(write:SqlDatabase,actor:WorkContext):QualityRepository<SqlStatement[]>{return {
   receiptHold:async(input,now)=>{
-    const statements=await nativeCustomerReturnHoldStatements(actor,input,actor.userId,now);
+    if(!input.id||!input.productId||!(input.quantityMilli>0))throw new BusinessRuleError(400,'CUSTOMER_RETURN_HOLD_INVALID','Review the customer-return Quality hold request.');
+    const spec=await nativeQualityPlanFirst<{id:string;version:number}>('quality_rd_customer_return_active_spec',[actor.companyId,input.productId],write);
     const steps:SqlStatement[]=[];
-    if(statements.specGuard)steps.push(nativeStatement(write,statements.specGuard));
-    steps.push(nativeStatement(write,statements.hold),nativeStatement(write,statements.notification));
+    if(spec)steps.push(nativeQualityWriteStatement(write,'quality_rd_customer_return_hold_spec_guard',[input.key,'quality-spec',spec.id,Number(spec.version)]));
+    steps.push(
+      nativeQualityWriteStatement(write,'quality_rd_customer_return_hold_insert',[input.id,actor.companyId,input.branchId,input.warehouseId,input.productId,input.reason,input.dueDate,actor.userId,now,now,input.lotId??null,input.quantityMilli,'customer_return',input.sourceId,spec?.id??null,spec?Number(spec.version):null]),
+      nativeQualityWriteStatement(write,'quality_rd_customer_return_hold_notification',[input.key,input.id]),
+    );
     return steps;
   }
  };}

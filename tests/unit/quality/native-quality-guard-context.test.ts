@@ -62,6 +62,7 @@ import {
   nativeQualityWriteStatement,
 } from '../../../modules/quality/server/src/adapters/native-quality-read';
 import { nativeCollaborationCommit } from '../../../modules/collaboration/server/src/adapters/native-command-commit';
+import { receiptQualityHoldSteps } from '../../../modules/quality/server/src/adapters/quality';
 import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 
 // Owner-planned statements returned by the stubbed native transport.
@@ -74,7 +75,7 @@ const WRITE_VALUES = ['spec-1', 'company-1', '3'];
 type AssertionContext = { holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number };
 type Guard = SqlStatement & { withContext(next: AssertionContext): Guard };
 
-function fakeDb(label: string) {
+function fakeDb(label: string, row: unknown = null) {
   const prepared: string[] = [];
   const db = {
     label,
@@ -86,7 +87,7 @@ function fakeDb(label: string) {
         database: db,
         bind() { return statement; },
         async run() { return workflow.result; },
-        async first() { return null; },
+        async first() { return row; },
         async all() { return workflow.result; },
         async raw() { return []; },
       };
@@ -114,11 +115,13 @@ async function listen(): Promise<string> {
     const chunks: Buffer[] = [];
     req.on('data', chunk => chunks.push(Buffer.from(chunk)));
     req.on('end', () => {
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { kind?: string };
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { kind?: string; values?: unknown[] };
       bodies.push(body);
       const statement = body.kind === WRITE_KIND
         ? { sql: WRITE_SQL, values: WRITE_VALUES }
-        : { sql: GUARD_SQL, values: VALUES };
+        : body.kind?.startsWith('quality_rd_customer_return_')
+          ? { sql: (body.values ?? []).map(() => '?').join(','), values: body.values ?? [] }
+          : { sql: GUARD_SQL, values: VALUES };
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ data: { statements: [statement] } }));
     });
@@ -259,5 +262,75 @@ describe('nativeQualityWriteStatement caller context', () => {
 
     await nativeQualityWriteStatement(asDb(captured), WRITE_KIND, WRITE_VALUES).run();
     expect(captured.prepared).toEqual([WRITE_SQL]);
+  });
+});
+
+describe('customer-return receipt hold descriptors', () => {
+  const holdActor = { companyId: 'company-1', userId: 'user-1', holdingId: 'h001' } as unknown as Parameters<typeof receiptQualityHoldSteps>[1];
+  const holdInput = {
+    id: 'hold-1', key: 'key-1', branchId: 'branch-1', warehouseId: 'wh-1', productId: 'product-1',
+    lotId: 'lot-1', quantityMilli: 250, reason: 'damaged', dueDate: '2027-01-01',
+    sourceId: 'source-1', sourceType: 'customer_return',
+  } as unknown as Parameters<typeof receiptQualityHoldSteps>[2];
+  const placeholders = (count: number) => Array.from({ length: count }, () => '?').join(',');
+
+  it('reads the active-spec witness on the caller db during preparation, then runs guard, hold and notification in order', async () => {
+    const db = fakeDb('caller', { id: 'spec-1', version: 3 });
+    const steps = await receiptQualityHoldSteps(asDb(db), holdActor, holdInput);
+    expect(bodies).toEqual([
+      { kind: 'quality_rd_customer_return_active_spec', values: ['company-1', 'product-1'] },
+    ]);
+    expect(steps).toHaveLength(3);
+    for (const step of steps) await step.run();
+    expect(bodies.slice(1)).toEqual([
+      { kind: 'quality_rd_customer_return_hold_spec_guard', values: ['key-1', 'quality-spec', 'spec-1', 3] },
+      {
+        kind: 'quality_rd_customer_return_hold_insert',
+        values: ['hold-1', 'company-1', 'branch-1', 'wh-1', 'product-1', 'damaged', '2027-01-01', 'user-1', expect.any(Number), expect.any(Number), 'lot-1', 250, 'customer_return', 'source-1', 'spec-1', 3],
+      },
+      { kind: 'quality_rd_customer_return_hold_notification', values: ['key-1', 'hold-1'] },
+    ]);
+    const holdValues = (bodies[2] as { values: unknown[] }).values;
+    expect(holdValues[8]).toBe(holdValues[9]);
+    expect(db.prepared).toEqual([placeholders(2), placeholders(4), placeholders(16), placeholders(2)]);
+  });
+
+  it('emits only hold and notification with null spec binds when no active spec witness exists', async () => {
+    const db = fakeDb('caller');
+    const input = { ...(holdInput as unknown as Record<string, unknown>), lotId: undefined } as unknown as Parameters<typeof receiptQualityHoldSteps>[2];
+    const steps = await receiptQualityHoldSteps(asDb(db), holdActor, input);
+    expect(steps).toHaveLength(2);
+    for (const step of steps) await step.run();
+    expect(bodies.map((body) => (body as { kind: string }).kind)).toEqual([
+      'quality_rd_customer_return_active_spec',
+      'quality_rd_customer_return_hold_insert',
+      'quality_rd_customer_return_hold_notification',
+    ]);
+    const holdValues = (bodies[1] as { values: unknown[] }).values;
+    expect(holdValues).toHaveLength(16);
+    expect(holdValues[10]).toBeNull();
+    expect(holdValues[14]).toBeNull();
+    expect(holdValues[15]).toBeNull();
+  });
+
+  it('rejects empty id or non-positive quantity before any witness read', async () => {
+    const db = fakeDb('caller', { id: 'spec-1', version: 3 });
+    const emptyId = { ...(holdInput as unknown as Record<string, unknown>), id: '' } as unknown as Parameters<typeof receiptQualityHoldSteps>[2];
+    await expect(receiptQualityHoldSteps(asDb(db), holdActor, emptyId)).rejects.toMatchObject({ code: 'CUSTOMER_RETURN_HOLD_INVALID', status: 400 });
+    const zeroQuantity = { ...(holdInput as unknown as Record<string, unknown>), quantityMilli: 0 } as unknown as Parameters<typeof receiptQualityHoldSteps>[2];
+    await expect(receiptQualityHoldSteps(asDb(db), holdActor, zeroQuantity)).rejects.toMatchObject({ code: 'CUSTOMER_RETURN_HOLD_INVALID', status: 400 });
+    expect(bodies).toEqual([]);
+    expect(db.prepared).toEqual([]);
+  });
+
+  it('forwards a flush withContext db to the deferred hold write', async () => {
+    const captured = fakeDb('captured', { id: 'spec-1', version: 3 });
+    const caller = fakeDb('caller');
+    const steps = await receiptQualityHoldSteps(asDb(captured), holdActor, holdInput);
+    captured.prepared.length = 0;
+    await (steps[1] as unknown as Guard).withContext({ companyId: 'company-1', db: asDb(caller), key: 'key-1', now: 12345 }).run();
+    expect(caller.prepared).toEqual([placeholders(16)]);
+    expect(captured.prepared).toEqual([]);
+    expect(bodies.at(-1)).toMatchObject({ kind: 'quality_rd_customer_return_hold_insert' });
   });
 });

@@ -31,8 +31,10 @@ describe('quality read-tail r25 protected families', () => {
     expect(read('adapters/attachment-read-sources.ts')).toContain('nativeQualityLock(QUALITY_LOCK_ATTACHMENT_READ_SOURCES');
     expect(read('adapters/sales-package-sources.ts')).toContain('nativeQualityLock(QUALITY_LOCK_SALES_SETTLEMENT');
     expect(read('adapters/attachments-policy-facts.ts')).toContain('descriptorTargets');
-    expect(read('adapters/customer_return_hold_statement.rs')).toContain('customer_return_hold_statements');
-    expect(read('adapters/customer_return_hold_http.rs')).toContain('customer_return_hold');
+    expect(existsSync(resolve(srcRoot, 'adapters/customer_return_hold_statement.rs'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/customer_return_hold_http.rs'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/native-customer-return-hold.ts'))).toBe(false);
+    expect(read('adapters/native_quality_read_sql.rs')).toContain('quality_rd_customer_return_hold_insert');
     const counts: Record<string, number> = {
       'inspection-evidence-source-sql': 1,
       'quality-lineage-recursion-sql': 0, 

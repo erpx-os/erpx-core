@@ -123,7 +123,9 @@ fn scalar(value: &Value) -> bool {
 mod tests {
     use super::*;
     use crate::adapters::native_quality_read_sql::{
-        RD_ATTACHMENT_DESCRIPTOR, RD_HOLD_EXISTS,
+        RD_ATTACHMENT_DESCRIPTOR, RD_CUSTOMER_RETURN_ACTIVE_SPEC,
+        RD_CUSTOMER_RETURN_HOLD_INSERT, RD_CUSTOMER_RETURN_HOLD_NOTIFICATION,
+        RD_CUSTOMER_RETURN_HOLD_SPEC_GUARD, RD_HOLD_EXISTS,
     };
     use serde_json::json;
 
@@ -136,7 +138,15 @@ mod tests {
 
     #[test]
     fn transaction_bound_and_unknown_kinds_fail_closed() {
-        for kind in [RD_ATTACHMENT_DESCRIPTOR, "quality_rd_attach_hold_cas", "unknown"] {
+        for kind in [
+            RD_ATTACHMENT_DESCRIPTOR,
+            RD_CUSTOMER_RETURN_ACTIVE_SPEC,
+            RD_CUSTOMER_RETURN_HOLD_SPEC_GUARD,
+            RD_CUSTOMER_RETURN_HOLD_INSERT,
+            RD_CUSTOMER_RETURN_HOLD_NOTIFICATION,
+            "quality_rd_attach_hold_cas",
+            "unknown",
+        ] {
             assert_eq!(
                 parse_query(&json!({"kind": kind, "values": ["a"]}))
                     .unwrap_err()

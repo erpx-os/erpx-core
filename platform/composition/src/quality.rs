@@ -20,12 +20,6 @@ use erpx_identity_access_server::public::{
     },
     work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest},
 };
-use erpx_quality_server::public::customer_return_hold::{
-    CustomerReturnHoldInput, CustomerReturnHoldStatements, customer_return_hold_statements,
-};
-use erpx_quality_server::public::customer_return_hold_http::{
-    HoldStatementBackend, HoldStatementFuture, HoldStatementRequest,
-};
 use erpx_quality_server::public::quality_commands::{
     HoldStatus, InspectionResult, QualityAlertAcknowledgeCommand,
     QualityAlertAcknowledgementReceipt, QualityDispositionCommand, QualityDispositionReceipt,
@@ -641,53 +635,7 @@ impl<C: Clock + Send + Sync + 'static> QualityService<C> {
             .await
     }
 
-    /// Customer-return Quality hold statement descriptors, generated on the
-    /// caller-authorized serializable Holding unit. No ledger write occurs here.
-    pub async fn customer_return_hold_statement(
-        &self,
-        host: &str,
-        proof: DeviceProof,
-        mut selection: HoldingWorkspaceRequest,
-        input: CustomerReturnHoldInput,
-    ) -> Result<CustomerReturnHoldStatements, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
-        selection.mutation = false;
-        let expected_company = company.clone();
-        self.authorizer
-            .execute_with_sources_deferred(
-                host,
-                proof,
-                move || {
-                    if selection.company_id != expected_company {
-                        return Err(scope());
-                    }
-                    Ok(selection)
-                },
-                Self::access(),
-                QualitySources,
-                move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
-                    let input = input.clone();
-                    Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
-                            return Err(scope().into());
-                        }
-                        current.require_permission("quality.hold")?;
-                        let company_id = CompanyId::new(company.as_str())?;
-                        customer_return_hold_statements(connection, &company_id, &input)
-                            .await
-                            .map_err(Into::into)
-                    })
-                },
-            )
-            .await
-    }
-
-    pub async fn hold_create(
+pub async fn hold_create(
         &self,
         host: &str,
         proof: DeviceProof,
@@ -1476,21 +1424,4 @@ impl<C: Clock + Send + Sync + 'static> QualityHttpBackend for QualityBackend<C> 
 #[allow(dead_code)]
 fn _router(targets: Vec<QualityHttpTarget>) -> Result<axum::Router, BusinessError> {
     quality_router(targets)
-}
-
-impl<C: Clock + Send + Sync + 'static> HoldStatementBackend for QualityBackend<C> {
-    fn statements<'a>(&'a self, request: HoldStatementRequest<'a>) -> HoldStatementFuture<'a> {
-        Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
-            self.service
-                .customer_return_hold_statement(
-                    request.host,
-                    proof,
-                    selection,
-                    request.input.clone(),
-                )
-                .await
-                .map_err(business)
-        })
-    }
 }

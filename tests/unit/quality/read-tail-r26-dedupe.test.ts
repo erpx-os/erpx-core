@@ -182,7 +182,9 @@ describe('quality read-tail r26 evidence-head family (R)', () => {
     expect(recorded).not.toContain('quality-scope-sql');
     expect(recorded).toContain('quality_rd_record_source_visible_records');
     expect(recorded).toContain('quality_rd_record_source_relevant_records');
-    expect(read('adapters/customer_return_hold_statement.rs')).toContain('customer_return_hold_statements');
+    expect(existsSync(resolve(srcRoot, 'adapters/customer_return_hold_statement.rs'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/native-customer-return-hold.ts'))).toBe(false);
+    expect(read('adapters/native_quality_read_sql.rs')).toContain('quality_rd_customer_return_hold_insert');
     const counts: Record<string, number> = {
       'inspection-evidence-source-sql': 1,
       'quality-lineage-recursion-sql': 0, 

@@ -60,6 +60,24 @@ const SQL_LEGACY_ATTACHMENT_SCOPE: &str = "SELECT company_id,branch_id branch_id
 /// Exact two-bind spec owner scope retired from `attachments-operational-facts`.
 const SQL_ATTACHMENT_SPEC_SCOPE: &str = "SELECT company_id,NULL::text branch_id,NULL::text department_id,version FROM inventory_quality_specs WHERE id=? AND company_id=?";
 
+/// Customer-return active spec witness retired from the bespoke hold builder.
+/// Question form of the builder dollar lookup (`$1`/`$2` rewritten to `?`).
+pub const RD_CUSTOMER_RETURN_ACTIVE_SPEC: &str = "quality_rd_customer_return_active_spec";
+const SQL_CUSTOMER_RETURN_ACTIVE_SPEC: &str = r#"SELECT id::text,version::bigint FROM inventory_quality_specs WHERE company_id=? AND product_id=? AND status='active' ORDER BY version DESC LIMIT 1"#;
+
+/// Customer-return hold spec guard retired from the bespoke hold builder.
+pub const RD_CUSTOMER_RETURN_HOLD_SPEC_GUARD: &str = "quality_rd_customer_return_hold_spec_guard";
+const SQL_CUSTOMER_RETURN_HOLD_SPEC_GUARD: &str = r#"INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN EXISTS(SELECT 1 FROM inventory_quality_specs WHERE id=? AND version=? AND status='active') THEN 1 ELSE 0 END)"#;
+
+/// Customer-return Quality hold insert retired from the bespoke hold builder.
+pub const RD_CUSTOMER_RETURN_HOLD_INSERT: &str = "quality_rd_customer_return_hold_insert";
+const SQL_CUSTOMER_RETURN_HOLD_INSERT: &str = r#"INSERT INTO inventory_quality_holds(id,company_id,branch_id,warehouse_id,product_id,reason,due_date,created_by,created_at,updated_at,lot_id,held_quantity_milli,source_type,source_id,spec_id,spec_version,quantity_scope) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'partial')"#;
+
+/// Customer-return hold handoff notification retired from the bespoke hold builder.
+pub const RD_CUSTOMER_RETURN_HOLD_NOTIFICATION: &str = "quality_rd_customer_return_hold_notification";
+const SQL_CUSTOMER_RETURN_HOLD_NOTIFICATION: &str = r#"INSERT INTO staff_notifications(id,company_id,user_id, record_type,record_id,record_version,message,created_at) SELECT DISTINCT ?||'-'||a.user_id, h.company_id,a.user_id,'quality_hold',h.id,h.version,'Quality handoff: review the source record', h.updated_at  FROM (SELECT "id","company_id","branch_id","warehouse_id","product_id","reason", "due_date","status","created_by","last_inspector","last_result","released_by", "release_reason","released_at","version","created_at","updated_at", "cancel_requested_by","cancel_reason","cancelled_by","cancelled_at","lot_id", "held_quantity_milli","source_type","source_id","disposition_kind", "disposition_reason","disposition_requested_by","disposition_count_id","disposed_by", "disposed_at","spec_id","spec_version","quantity_scope","disposition_quantity_milli" FROM inventory_quality_holds) h  JOIN (SELECT "id","user_id","role","modules_json","company_id","branch_id", "valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id", "parent_id","source","source_id" FROM assignments) a  ON ((a.company_id=h.company_id AND (a.scope_kind='holding' OR (a.scope_kind='branch' AND a.scope_node_id=h.branch_id))  AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)  AND iam_role_allows(a.role,a.company_id,CASE WHEN h.status IN ('awaiting_release','cancel_pending')  THEN 'quality.release' ELSE 'quality.inspect' END)  AND NOT iam_same_person(a.user_id,h.created_by,h.company_id)  AND (h.status<>'cancel_pending' OR NOT iam_same_person(a.user_id,h.cancel_requested_by,h.company_id))  AND (h.status<>'awaiting_release' OR NOT iam_same_person(a.user_id,h.last_inspector,h.company_id))  AND h.status NOT IN ('released','cancelled','disposed'))  OR (h.status IN ('released','cancelled','disposed') AND a.company_id=h.company_id  AND a.user_id=h.created_by  AND (a.scope_kind='holding' OR (a.scope_kind='branch' AND a.scope_node_id=h.branch_id))  AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)  AND iam_role_allows(a.role,a.company_id,'quality.read')))  WHERE h.id=? ON CONFLICT DO NOTHING"#;
+
+
 // Owner-planned caller-unit reads retired from the Quality TypeScript tail. Each
 // statement is byte-identical to the literal it replaces; projection fragments from
 // Commerce, Identity, Inventory, Manufacturing and PMS are inlined at their fixed
@@ -1215,6 +1233,31 @@ const READ_RECORD_SOURCE_RELEVANT_RECORDS: QualityReadStatement = QualityReadSta
     bind_count: 0,
 };
 
+
+const READ_CUSTOMER_RETURN_ACTIVE_SPEC: QualityReadStatement = QualityReadStatement {
+    kind: RD_CUSTOMER_RETURN_ACTIVE_SPEC,
+    sql: SQL_CUSTOMER_RETURN_ACTIVE_SPEC,
+    bind_count: 2,
+};
+
+const READ_CUSTOMER_RETURN_HOLD_SPEC_GUARD: QualityReadStatement = QualityReadStatement {
+    kind: RD_CUSTOMER_RETURN_HOLD_SPEC_GUARD,
+    sql: SQL_CUSTOMER_RETURN_HOLD_SPEC_GUARD,
+    bind_count: 4,
+};
+
+const READ_CUSTOMER_RETURN_HOLD_INSERT: QualityReadStatement = QualityReadStatement {
+    kind: RD_CUSTOMER_RETURN_HOLD_INSERT,
+    sql: SQL_CUSTOMER_RETURN_HOLD_INSERT,
+    bind_count: 16,
+};
+
+const READ_CUSTOMER_RETURN_HOLD_NOTIFICATION: QualityReadStatement = QualityReadStatement {
+    kind: RD_CUSTOMER_RETURN_HOLD_NOTIFICATION,
+    sql: SQL_CUSTOMER_RETURN_HOLD_NOTIFICATION,
+    bind_count: 2,
+};
+
 /// Resolve one transaction-bound plan kind. The caller executes the returned
 /// statement on its own already-open unit, so the caller's uncommitted state
 /// and locks stay visible. No SQL is accepted from the wire.
@@ -1271,6 +1314,10 @@ pub fn plan_statement(kind: &str) -> Option<&'static QualityReadStatement> {
         RD_RECORD_SOURCE_VISIBLE_INBOX => Some(&READ_RECORD_SOURCE_VISIBLE_INBOX),
         RD_RECORD_SOURCE_VISIBLE_RECORDS => Some(&READ_RECORD_SOURCE_VISIBLE_RECORDS),
         RD_RECORD_SOURCE_RELEVANT_RECORDS => Some(&READ_RECORD_SOURCE_RELEVANT_RECORDS),
+        RD_CUSTOMER_RETURN_ACTIVE_SPEC => Some(&READ_CUSTOMER_RETURN_ACTIVE_SPEC),
+        RD_CUSTOMER_RETURN_HOLD_SPEC_GUARD => Some(&READ_CUSTOMER_RETURN_HOLD_SPEC_GUARD),
+        RD_CUSTOMER_RETURN_HOLD_INSERT => Some(&READ_CUSTOMER_RETURN_HOLD_INSERT),
+        RD_CUSTOMER_RETURN_HOLD_NOTIFICATION => Some(&READ_CUSTOMER_RETURN_HOLD_NOTIFICATION),
         _ => None,
     }
 }
@@ -1606,6 +1653,36 @@ mod tests {
         assert!(SQL_RECORD_SOURCE_VISIBLE_RECORDS.contains("quality_source.id=workspace_records.id AND quality_source.company_id=workspace_records.company_id"));
         assert!(SQL_RECORD_SOURCE_VISIBLE_STAFF.starts_with("EXISTS(WITH quality_source_clock AS MATERIALIZED "));
         assert!(plan_statement("quality_rd_record_source_visible_missing").is_none());
+    }
+
+    #[test]
+    fn customer_return_hold_write_kinds_are_exact() {
+        use sha2::{Digest, Sha256};
+        let cases = [
+            (RD_CUSTOMER_RETURN_ACTIVE_SPEC, 2, "6605250abbbd82b47e9f766bdce22d2040e67c015e5f363241bcabfb9998863d"),
+            (RD_CUSTOMER_RETURN_HOLD_SPEC_GUARD, 4, "df314be4b0a48dd56a1e804e636fb23f8b307a14b2ddbc84bdc2c427212d852b"),
+            (RD_CUSTOMER_RETURN_HOLD_INSERT, 16, "b688c6291d3d782fe8487eb366934009c10fbaf150bd03b4c81091d03776cf64"),
+            (RD_CUSTOMER_RETURN_HOLD_NOTIFICATION, 2, "3c4fc0fe95cb6b97c1c7f52e2bf4605351890c34364b94ebb06e048640f7937c"),
+        ];
+        for (kind, binds, hash) in cases {
+            let plan = plan_statement(kind).expect("registered write kind");
+            assert_eq!(plan.kind, kind);
+            assert_eq!(plan.bind_count, binds, "{kind}");
+            assert_eq!(plan.sql.matches('?').count(), binds, "{kind}");
+            assert!(!plan.sql.contains("FOR UPDATE"), "{kind}");
+            assert!(!plan.sql.contains("LOCK "), "{kind}");
+            assert!(!plan.sql.contains(';'), "{kind}");
+            assert!(data_statement(kind).is_none(), "{kind}");
+            assert_eq!(format!("{:x}", Sha256::digest(plan.sql.as_bytes())), hash, "{kind}");
+        }
+        assert_eq!(SQL_CUSTOMER_RETURN_ACTIVE_SPEC, "SELECT id::text,version::bigint FROM inventory_quality_specs WHERE company_id=? AND product_id=? AND status='active' ORDER BY version DESC LIMIT 1");
+        assert_eq!(SQL_CUSTOMER_RETURN_HOLD_SPEC_GUARD, "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN EXISTS(SELECT 1 FROM inventory_quality_specs WHERE id=? AND version=? AND status='active') THEN 1 ELSE 0 END)");
+        assert!(SQL_CUSTOMER_RETURN_HOLD_INSERT.starts_with("INSERT INTO inventory_quality_holds(id,company_id,branch_id,warehouse_id,product_id,reason,due_date,created_by,created_at,updated_at,lot_id,held_quantity_milli,source_type,source_id,spec_id,spec_version,quantity_scope) VALUES("));
+        assert!(SQL_CUSTOMER_RETURN_HOLD_INSERT.ends_with(",'partial')"));
+        assert!(SQL_CUSTOMER_RETURN_HOLD_NOTIFICATION.starts_with("INSERT INTO staff_notifications(id,company_id,user_id, record_type,record_id,record_version,message,created_at) SELECT DISTINCT"));
+        assert!(SQL_CUSTOMER_RETURN_HOLD_NOTIFICATION.contains("'quality_hold'"));
+        assert!(SQL_CUSTOMER_RETURN_HOLD_NOTIFICATION.ends_with("WHERE h.id=? ON CONFLICT DO NOTHING"));
+        assert!(plan_statement("quality_rd_customer_return_hold_missing").is_none());
     }
 
     #[test]

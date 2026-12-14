@@ -429,6 +429,10 @@ describe('Quality workspace/detail work-context cutover',()=>{
     expect(adapter).not.toContain('return (await nativeQualityWork(actor)).items;');
     expect(read('modules/quality/server/src/adapters/quality_work.rs')).toContain('pub fn visible_quality_holds');
     expect(adapter).toContain('return holdRow(detail.hold);');
+    expect(adapter).toContain('quality_rd_customer_return_hold_insert');
+    expect(adapter).not.toContain('customer-return-hold-statement');
+    expect(adapter).not.toContain('nativeCustomerReturnHoldStatements');
+    expect(adapter).not.toContain('nativeStatement(');
     expect(barrel).toContain('nativeQualityWork');
     expect(barrel).toContain('nativeQualityHoldDetail');
     expect(page).toContain('native.workspace(await headers(), holdingSlug)');
