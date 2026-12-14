@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43341,
+    "revision": 43347,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T10:09:51.114Z",
-      "expiresAt": "2026-12-14T10:39:51.114Z",
+      "heartbeatAt": "2026-12-14T10:20:01.306Z",
+      "expiresAt": "2026-12-14T10:50:01.306Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -435300,24 +435300,33 @@
       {
         "goalId": "G4",
         "owner": "sales",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.sales.next-read-family-14"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T10:15:43.764Z",
-          "heartbeatAt": "2026-12-14T10:15:43.764Z",
-          "expiresAt": "2026-12-14T10:45:43.764Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "25643c6817f177e6caf4f3bdfdf69b3a9cd67852",
+        "lastPushedSha": "25643c6817f177e6caf4f3bdfdf69b3a9cd67852",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-sales-server --lib -- read_execute native_sales_read_sql (55 passed) + bun stamped suites r22/r26/r27/lane30/pricing (39 passed)",
+            "result": "passed",
+            "sourceSha": "25643c6817f177e6caf4f3bdfdf69b3a9cd67852",
+            "note": "Fam15 landed at HEAD except two stale registry pins flipped 71 to 70; callers already use enrolled pool kinds; sales-services 11 failures pre-exist at HEAD (stash-identical, outside fam15 files)."
+          },
+          {
+            "command": "retirement:ts-statements modules/sales/server/src",
+            "result": "passed",
+            "sourceSha": "25643c6817f177e6caf4f3bdfdf69b3a9cd67852",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Sales TS SELECT census 0 at 25643c6817f177e6caf4f3bdfdf69b3a9cd67852; flat zero via sibling retire.sales.next-read-family-11 migrated after=0 same owner. Settlement locked nativeSalesReadAll site remains S4 plan-only classified under plan-package-settlement."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -435341,7 +435350,12 @@
         "resources": [
           "lane:sales-fam15"
         ],
-        "nextAction": "Land fam15 at HEAD census: notes/notifications/pricing clients switch to enrolled native read-execute kinds with bounded 500-row paging where packets allow (locked-transaction callers stay plan-only S4); flip pins in stamped suites; run cargo read_execute/native_sales_read_sql filters plus stamped bun suites."
+        "nextAction": "done; sales chain complete",
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "goalId": "G4",
@@ -444476,20 +444490,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3548,
+      "migratedPackets": 3549,
       "statusCounts": {
         "pending": 13,
-        "in_progress": 1,
+        "in_progress": 0,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3548,
+        "migrated": 3549,
         "blocked": 95,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T10:15:43.773Z",
+    "updatedAt": "2026-12-14T10:20:01.316Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
