@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41124,
+    "revision": 41129,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -423248,13 +423248,20 @@
       {
         "goalId": "G4",
         "owner": "legal",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.legal.next-read-family-21"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T01:30:10.668Z",
+          "heartbeatAt": "2026-12-14T01:30:10.668Z",
+          "expiresAt": "2026-12-14T02:00:10.668Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -423262,7 +423269,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.legal.next-read-family-22",
         "title": "legal next read family 22 (visibility and scheduled segments)",
         "kind": "migration",
@@ -427140,24 +427147,43 @@
         "id": "retire.legal.next-read-family-21-pin-sweep",
         "goalId": "G4",
         "owner": "legal",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.legal.next-read-family-21"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:28:23.834Z",
-          "heartbeatAt": "2026-12-14T01:28:23.834Z",
-          "expiresAt": "2026-12-14T01:58:23.834Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "4848f1bdfe2589f89e339867c80839d149e92495",
+        "lastPushedSha": "4848f1bdfe2589f89e339867c80839d149e92495",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/legal/read-tail-r31-dedupe.test.ts tests/unit/legal",
+            "result": "passed",
+            "sourceSha": "4848f1bdfe2589f89e339867c80839d149e92495"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "4848f1bdfe2589f89e339867c80839d149e92495"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/legal/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "4848f1bdfe2589f89e339867c80839d149e92495",
+            "before": 3,
+            "after": 3,
+            "residual": [
+              {
+                "path": "4848f1bdfe2589f89e339867c80839d149e92495:modules/legal/server/src/adapters/native-legal-read.ts",
+                "writes": 3,
+                "removalTaskId": "retire.legal.next-read-family-22",
+                "removalCondition": "Fam22 scope removes residual (Train R8-197)."
+              }
+            ]
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -427186,7 +427212,7 @@
         "resources": [
           "owner:legal"
         ],
-        "nextAction": "Apply the 17 single-line edits in .scratch/dev/lanes/R8W762/edits.json: each listed file changes expect(total).toBe(14); to expect(total).toBe(3); at the exact line given (assert one occurrence per file before editing; census is 3 after retire.legal.next-read-family-21). Then re-run the 17 suites (vitest unit config); the 17 census failures must clear. Note: read-tail-r31-dedupe.test.ts still has one pre-existing bind-pin failure (INSPECTION_SOURCE_SQL not-contain '?') that predates family-21 and is out of scope here; do not edit beyond the census line in that file. Source packet: .scratch/dev/lanes/R8W628/REPORT.md (Held items)."
+        "nextAction": "Migrated Train R8-197"
       },
       {
         "goalId": "G4",
@@ -427231,20 +427257,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3505,
-      "migratedPackets": 3269,
+      "migratedPackets": 3270,
       "statusCounts": {
-        "pending": 75,
+        "pending": 74,
         "in_progress": 15,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3269,
+        "migrated": 3270,
         "blocked": 143,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:29:40.411Z",
+    "updatedAt": "2026-12-14T01:30:10.678Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
