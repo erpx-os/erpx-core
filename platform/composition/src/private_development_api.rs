@@ -13053,6 +13053,29 @@ async fn assemble_checked(
             );
         }
         #[cfg(feature = "existing-business")]
+        if !config.holdings.is_empty() {
+            router = router.merge(
+                erpx_sales_server::public::native_r3_followup_detail::router_for_holdings(
+                    config
+                        .holdings
+                        .iter()
+                        .enumerate()
+                        .map(|(i, holding)| {
+                            (
+                                erpx_sales_server::public::native_r3_followup_detail::FollowupDetailPoolTarget {
+                                    host: holding.host.clone(),
+                                    holding_slug: holding.registration.slug.clone(),
+                                    origin: format!("https://{}", holding.host),
+                                },
+                                pools[i + 1].clone(),
+                            )
+                        })
+                        .collect(),
+                )
+                .map_err(|_| "PRIVATE_API_SALES_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
         if !legal_portal_targets.is_empty() {
             let predicate = crate::legal_portal_authority::purchase_predicate()
                 .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?;
