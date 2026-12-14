@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43234,
+    "revision": 43254,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:32:57.738Z",
-      "expiresAt": "2026-12-14T10:02:57.738Z",
+      "heartbeatAt": "2026-12-14T09:36:10.607Z",
+      "expiresAt": "2026-12-14T10:06:10.607Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -271291,17 +271291,45 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "3a2fb33665369f05f29b431a866c9f6df869ebf7",
+        "lastPushedSha": "94c07fc847c91cc17574db26ccefe9544e4f53ef",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/finance-record-sources.ts finance-record fragments",
+            "result": "passed",
+            "sourceSha": "3a2fb33665369f05f29b431a866c9f6df869ebf7",
+            "before": 29,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: R8W468 folds 9bdfc76d74 superseded by fam21 successor 28d815ed67+3a2fb33665 moving finance-record fragments to Rust kinds; finance-record-sources SELECT 0 at HEAD; whole commerce SELECT 24 (was 65 packet). Tests: route-branches 12/12, batches 160/163 + full commerce 224/227 with 3 pre-existing r22/r23 posting-setup failures outside scope."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/finance-record-sources.ts finance-record fragments",
+            "result": "passed",
+            "sourceSha": "3a2fb33665369f05f29b431a866c9f6df869ebf7",
+            "before": 29,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: R8W468 folds 9bdfc76d74 superseded by fam21 successor 28d815ed67+3a2fb33665 moving finance-record fragments to Rust kinds; finance-record-sources SELECT 0 at HEAD; whole commerce SELECT 24 (was 65 packet). Tests: route-branches 12/12, batches 160/163 + full commerce 224/227 with 3 pre-existing r22/r23 posting-setup failures outside scope."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/finance-record-sources.ts finance-record fragments",
+            "result": "passed",
+            "sourceSha": "3a2fb33665369f05f29b431a866c9f6df869ebf7",
+            "before": 29,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: R8W468 folds 9bdfc76d74 superseded by fam21 successor 28d815ed67+3a2fb33665 moving finance-record fragments to Rust kinds; finance-record-sources SELECT 0 at HEAD; whole commerce SELECT 24 (was 65 packet). Tests: route-branches 12/12, batches 160/163 + full commerce 224/227 with 3 pre-existing r22/r23 posting-setup failures outside scope."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "R8W468",
@@ -271321,7 +271349,7 @@
         "resources": [
           "lane:retire-commerce-next-read-family-2"
         ],
-        "nextAction": "R8W468 frozen packet .scratch/dev/lanes/R8W468/REPORT.md; census 65->63 (sole delta finance-record-sources.ts 29->27 via reversalJournalUnion+supplierBatchHead folds, renders byte-identical); 16 files checkpoint-ready; targeted 157/160, full 220/224 (r22x2+r23+lane-13 pre-existing at HEAD); tsc output identical to HEAD (6 pre-existing errors, none in lane file); cargo 249/249; audit 0. Lead: commit 16 files, set checks.json sourceSha=implementedCommit, record retirement:ts-statements 65->63."
+        "nextAction": "migrated zero-edit close"
       },
       {
         "goalId": "G4",
@@ -424711,7 +424739,7 @@
         "owner": "sales",
         "title": "sales calendar followups plan-only reads to native execute",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -424721,19 +424749,28 @@
           "modules/sales/server/src/adapters/native_sales_read_sql.rs",
           "modules/sales/server/src/adapters/native_lane_30/read_execute.rs",
           "tests/unit/sales/native-sales-read-execute.test.ts",
-          "tests/unit/sales/native-sales-read-literals.test.ts"
+          "tests/unit/sales/native-sales-read-literals.test.ts",
+          "modules/work-projection/server/src/application/calendar/**",
+          "tests/unit/work_projection/**"
         ],
         "resources": [
           "owner:sales"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:35:02.915Z",
+          "heartbeatAt": "2026-12-14T09:36:10.607Z",
+          "expiresAt": "2026-12-14T10:06:10.607Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "Work-projection packet caps take at 500 or paginates server-side with bound pin test (calendar index.ts:87; legal max 10201 > 500 cap); then 3 kinds 41->44 + nativeSalesReadRows switch (W149/W135 census).",
+        "blocker": null,
+        "nextAction": "Land packet bound first: work-projection calendar packet loops native read pages of 500 (or caps take <=500 per execute with internal paging) so legal cursor 10000 + limit 200 never exceeds 500-row transport cap, with bound pin test; then sales switch: add 3 calendar kinds to READ_EXECUTE_KINDS (43->46), nativeSalesReadRows in calendar-customer-followups-facts.ts, flip literals pin.",
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
@@ -442316,15 +442353,43 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "3a2fb33665369f05f29b431a866c9f6df869ebf7",
+        "lastPushedSha": "94c07fc847c91cc17574db26ccefe9544e4f53ef",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/finance-record-sources.ts finance-record fragments",
+            "result": "passed",
+            "sourceSha": "3a2fb33665369f05f29b431a866c9f6df869ebf7",
+            "before": 29,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: R8W468 folds 9bdfc76d74 superseded by fam21 successor 28d815ed67+3a2fb33665 moving finance-record fragments to Rust kinds; finance-record-sources SELECT 0 at HEAD; whole commerce SELECT 24 (was 65 packet). Tests: route-branches 12/12, batches 160/163 + full commerce 224/227 with 3 pre-existing r22/r23 posting-setup failures outside scope."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/finance-record-sources.ts finance-record fragments",
+            "result": "passed",
+            "sourceSha": "3a2fb33665369f05f29b431a866c9f6df869ebf7",
+            "before": 29,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: R8W468 folds 9bdfc76d74 superseded by fam21 successor 28d815ed67+3a2fb33665 moving finance-record fragments to Rust kinds; finance-record-sources SELECT 0 at HEAD; whole commerce SELECT 24 (was 65 packet). Tests: route-branches 12/12, batches 160/163 + full commerce 224/227 with 3 pre-existing r22/r23 posting-setup failures outside scope."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/finance-record-sources.ts finance-record fragments",
+            "result": "passed",
+            "sourceSha": "3a2fb33665369f05f29b431a866c9f6df869ebf7",
+            "before": 29,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: R8W468 folds 9bdfc76d74 superseded by fam21 successor 28d815ed67+3a2fb33665 moving finance-record fragments to Rust kinds; finance-record-sources SELECT 0 at HEAD; whole commerce SELECT 24 (was 65 packet). Tests: route-branches 12/12, batches 160/163 + full commerce 224/227 with 3 pre-existing r22/r23 posting-setup failures outside scope."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -442338,7 +442403,7 @@
         "resources": [
           "lane:zverify-retire-commerce-next-read-family-2"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.commerce.next-read-family-2: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: R8W468 frozen packet .scratch/dev/lanes/R8W468/REPORT.md; census 65->63 (sole delta finance-record-sources.ts 29->27 via reversalJournalUnion+supplierBatchHead folds, renders byte-identical); 16 files checkpoint-ready; targeted 157/160, full 220/224 (r22x2+r23+lane-13 pre-existing at HEAD); tsc outp",
+        "nextAction": "migrated zero-edit close",
         "deliverables": "Zero-edit verification verdict for retire.commerce.next-read-family-2: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: R8W468 frozen packet .scratch/dev/lanes/R8W468/REPORT.md; census 65->63 (sole delta finance-record-sources.ts 29->27 via reversalJournalUnion+supplierBatchHead folds, renders byte-identical); 16 files checkpoint-ready; targeted 157/160, full 220/224 (r22x2+r23+lane-13 pre-existing at HEAD); tsc outp",
         "scope": "Zero-edit verification verdict for retire.commerce.next-read-family-2: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: R8W468 frozen packet .scratch/dev/lanes/R8W468/REPORT.md; census 65->63 (sole delta finance-record-sources.ts 29->27 via reversalJournalUnion+supplierBatchHead folds, renders byte-identical); 16 files checkpoint-ready; targeted 157/160, full 220/224 (r22x2+r23+lane-13 pre-existing at HEAD); tsc outp"
       },
@@ -442413,15 +442478,43 @@
       {
         "goalId": "G4",
         "owner": "commerce",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "94c07fc847c91cc17574db26ccefe9544e4f53ef",
+        "lastPushedSha": "94c07fc847c91cc17574db26ccefe9544e4f53ef",
+        "checks": [
+          {
+            "command": "retirement:ts-statements tests/unit/commerce/commerce-route-branches.test.ts fam23 native execution pins",
+            "result": "passed",
+            "sourceSha": "94c07fc847c91cc17574db26ccefe9544e4f53ef",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: quality adapter executes commerce_rd_quality_origin_row, CRM image executes commerce_rd_crm_order_source_image; RD_QUALITY_ORIGIN_ROW/RD_LANDED_COST_RECEIPT(_LINES)/RD_CRM_ORDER_SOURCE_IMAGE defined+wired native; no TS executor for quality/CRM strings. Tests: orders-transport 31/31 (route-branches 12/12) passed. Landed-cost zero-bind fragment remains fam4 scope."
+          },
+          {
+            "command": "retirement:ts-statements tests/unit/commerce/commerce-route-branches.test.ts fam23 native execution pins",
+            "result": "passed",
+            "sourceSha": "94c07fc847c91cc17574db26ccefe9544e4f53ef",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: quality adapter executes commerce_rd_quality_origin_row, CRM image executes commerce_rd_crm_order_source_image; RD_QUALITY_ORIGIN_ROW/RD_LANDED_COST_RECEIPT(_LINES)/RD_CRM_ORDER_SOURCE_IMAGE defined+wired native; no TS executor for quality/CRM strings. Tests: orders-transport 31/31 (route-branches 12/12) passed. Landed-cost zero-bind fragment remains fam4 scope."
+          },
+          {
+            "command": "retirement:ts-statements tests/unit/commerce/commerce-route-branches.test.ts fam23 native execution pins",
+            "result": "passed",
+            "sourceSha": "94c07fc847c91cc17574db26ccefe9544e4f53ef",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: quality adapter executes commerce_rd_quality_origin_row, CRM image executes commerce_rd_crm_order_source_image; RD_QUALITY_ORIGIN_ROW/RD_LANDED_COST_RECEIPT(_LINES)/RD_CRM_ORDER_SOURCE_IMAGE defined+wired native; no TS executor for quality/CRM strings. Tests: orders-transport 31/31 (route-branches 12/12) passed. Landed-cost zero-bind fragment remains fam4 scope."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -442435,7 +442528,7 @@
         "resources": [
           "lane:zverify-retire-commerce-next-read-family-23"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.commerce.next-read-family-23: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Widened stamp (W109): 3 zero-bind fragment kinds, async cached planners, inventory cascade awaits, pin re-pins.",
+        "nextAction": "migrated zero-edit close",
         "deliverables": "Zero-edit verification verdict for retire.commerce.next-read-family-23: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Widened stamp (W109): 3 zero-bind fragment kinds, async cached planners, inventory cascade awaits, pin re-pins.",
         "scope": "Zero-edit verification verdict for retire.commerce.next-read-family-23: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Widened stamp (W109): 3 zero-bind fragment kinds, async cached planners, inventory cascade awaits, pin re-pins."
       },
@@ -444091,20 +444184,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3531,
+      "migratedPackets": 3534,
       "statusCounts": {
-        "pending": 22,
-        "in_progress": 0,
+        "pending": 20,
+        "in_progress": 1,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3531,
-        "blocked": 104,
+        "migrated": 3534,
+        "blocked": 102,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:33:17.886Z",
+    "updatedAt": "2026-12-14T09:36:24.936Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
