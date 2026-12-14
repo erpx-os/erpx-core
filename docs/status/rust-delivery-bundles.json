@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43281,
+    "revision": 43284,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:39:22.700Z",
-      "expiresAt": "2026-12-14T10:09:22.700Z",
+      "heartbeatAt": "2026-12-14T09:39:44.922Z",
+      "expiresAt": "2026-12-14T10:09:44.922Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -19176,15 +19176,8 @@
         "resources": [
           "surface:portal"
         ],
-        "status": "integrating",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:37:45.249Z",
-          "heartbeatAt": "2026-12-14T09:39:22.700Z",
-          "expiresAt": "2026-12-14T10:09:22.700Z",
-          "generation": 357
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "745e79d161c14c1d7027d93b656fc4c695ebde42",
         "lastPushedSha": "745e79d161c14c1d7027d93b656fc4c695ebde42",
@@ -19206,14 +19199,28 @@
             "after": 0,
             "residual": [],
             "note": "Zero-edit close LANDED verdict: 23 files in apps/portal/src delegate to product-portal-ui/platform-workplace; executeCommand/503/nativeRequest/ERPX_NATIVE/fetch/process.env all 0 in allowed paths; delegates fail-closed 503 without native config and bind customer_360/customer_authority/support native ports. Tests: 4 suites 88/88 passed. Residual portal typecheck errors are pms/pos owner lines outside stamp."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/portal/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "745e79d161c14c1d7027d93b656fc4c695ebde42",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Thin wrappers: apps/portal/src 19 code files delegate to product-portal-ui/platform-workplace; executeCommand/nativeRequest/ERPX_NATIVE/fetch/process.env 0; owner module modules/portal/server/src has 0 TS files at sourceSha (canonical zero census); delegates fail-closed 503 without native config. Tests: customer-portal transport/application suites 88/88 passed."
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "integrating zero-edit close",
+        "nextAction": "migrated landed surface close canonical owner census",
         "handoff": null,
         "procedureRef": "executionPlan.sliceProcedure",
-        "scopeRefinementRequired": false
+        "scopeRefinementRequired": false,
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "id": "inventory.surface.legal-portal",
@@ -424814,8 +424821,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:35:02.915Z",
-          "heartbeatAt": "2026-12-14T09:39:22.700Z",
-          "expiresAt": "2026-12-14T10:09:22.700Z",
+          "heartbeatAt": "2026-12-14T09:39:44.922Z",
+          "expiresAt": "2026-12-14T10:09:44.922Z",
           "generation": 357
         },
         "baseSha": null,
@@ -438310,8 +438317,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:37:05.609Z",
-          "heartbeatAt": "2026-12-14T09:39:22.700Z",
-          "expiresAt": "2026-12-14T10:09:22.700Z",
+          "heartbeatAt": "2026-12-14T09:39:44.922Z",
+          "expiresAt": "2026-12-14T10:09:44.922Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444297,20 +444304,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3537,
+      "migratedPackets": 3538,
       "statusCounts": {
         "pending": 17,
         "in_progress": 2,
         "ready_for_integration": 0,
-        "integrating": 1,
-        "migrated": 3537,
+        "integrating": 0,
+        "migrated": 3538,
         "blocked": 100,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:39:22.710Z",
+    "updatedAt": "2026-12-14T09:39:45.690Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
