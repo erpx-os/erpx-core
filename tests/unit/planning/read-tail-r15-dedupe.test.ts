@@ -73,6 +73,7 @@ describe('Planning read-tail r15 parameterized image-source row family', () => {
       jsonbRowByKey: '(SELECT to_jsonb({alias}) FROM {table} {alias} WHERE {predicate})',
       tableLockShare: 'LOCK TABLE planning_scenarios,planning_recommendations,planning_scenario_events,planning_resource_allocations,production_resources,production_resource_calendar IN SHARE MODE',
       tableLockShareRowExclusive: 'LOCK TABLE planning_scenarios,planning_recommendations,planning_scenario_events,planning_resource_allocations,production_resources,production_resource_calendar IN SHARE ROW EXCLUSIVE MODE',
+      resourceLock: 'SELECT id FROM production_resources WHERE id=? FOR UPDATE',
     });
     expect(Object.values(contract).map(sha)).toEqual([
       '477bb78fb7cce2562ef5eff1aa9bb123a87d87ba674df34e72701b83c4a978a4',
@@ -80,6 +81,7 @@ describe('Planning read-tail r15 parameterized image-source row family', () => {
       '5931da2fdf4ed68e3528618423fd40497f1feb480a4891a80486ba105c73a49f',
       '5106be8880c9b99660bb873156929cbb249d3600277d7f805e5abd03c7cfe54c',
       '09ce5386316eab135d463c04aad2f764142fb37f266949a97e6959e2ff428969',
+      'c4bf6da434a10e96e83ed0aad7769690359151108bd286424299463242bad683',
     ]);
     expect(src('planning_read_tail_sources.rs')).toContain('include_str!("planning-read-tail-sources.json")');
     expect(src('planning_read_tail_sources.rs')).toContain('pub const PLANNING_READ_TAIL_SOURCES_JSON');

@@ -3173,7 +3173,6 @@
           "migration": "clean",
           "source": [
             "modules/planning/server/src/adapters/capacity.ts",
-            "modules/planning/server/src/adapters/production-command-sources-read.ts",
             "modules/planning/server/src/adapters/production-read-projections.ts",
             "modules/planning/server/src/adapters/resources.rs",
             "modules/planning/server/src/adapters/scenarios.ts",

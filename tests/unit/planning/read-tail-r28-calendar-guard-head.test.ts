@@ -77,3 +77,59 @@ describe('Planning r28 calendar/guard SELECT head retirement', () => {
     expect(total).toBeLessThan(12);
   });
 });
+
+// retire.planning.read-sources: the allocated-resource row lock inside
+// planningContextGuards was the last TS-owned guard statement. It now runs
+// from the Rust-bound owner contract; byte parity is pinned against the
+// retained native-seed oracle statement.
+const RESOURCE_LOCK = 'SELECT id FROM production_resources WHERE id=? FOR UPDATE';
+
+describe('Planning read-source allocated-resource lock retirement', () => {
+  test('the native contract carries the exact allocated-resource row lock', () => {
+    const contract = JSON.parse(src('planning-read-tail-sources.json')) as Record<string, string>;
+    expect(contract.resourceLock).toBe(RESOURCE_LOCK);
+    expect(sha(contract.resourceLock)).toBe('c4bf6da434a10e96e83ed0aad7769690359151108bd286424299463242bad683');
+    expect((contract.resourceLock.match(/\?/g) ?? []).length).toBe(1);
+
+    const seed = readFileSync(
+      resolve(__dirname, '../../support/planning/native-seed/resources.ts'),
+      'utf8',
+    );
+    expect(seed).toContain(`lockAllocatedResource(resourceId:string){return db.prepare("${RESOURCE_LOCK}").bind(resourceId);}`);
+
+    expect(src('planning_read_tail_sources.rs')).toContain('#[serde(rename = "resourceLock")]');
+    expect(src('planning_read_tail_sources.rs')).toContain(`"${RESOURCE_LOCK}"`);
+  });
+
+  test('planningContextGuards fences lock before the allocated version guards via the native contract', () => {
+    const scenarios = src('scenarios.ts');
+    expect(scenarios).toContain('function planningContextGuards(');
+    expect(scenarios).not.toContain('function lockAllocatedResource(_id');
+    expect(scenarios).toContain('planningReadTailSources.resourceLock');
+    expect(scenarios).toContain('nativeStatement(db,{sql:planningReadTailSources.resourceLock,values:[resourceId]})');
+
+    const lockAt = scenarios.indexOf('lockAllocatedResource(db,allocation.resourceId)');
+    const resourceAt = scenarios.indexOf("'resources.guard-allocated-resource-version'");
+    const calendarAt = scenarios.indexOf("'resources.guard-allocated-calendar-version'");
+    expect(lockAt).toBeGreaterThan(-1);
+    expect(resourceAt).toBeGreaterThan(lockAt);
+    expect(calendarAt).toBeGreaterThan(resourceAt);
+  });
+
+  test('workspace and executive read slices stay on native owner transports; retired read sources stay deleted', () => {
+    const scenarios = src('scenarios.ts');
+    for (const bridge of [
+      'nativePlanningLane36Scenarios',
+      'nativePlanningLane36Recommendations',
+      'nativePlanningLane36Resources',
+      'nativePlanningLane36Calendar',
+      'nativePlanningLane36ExecutiveShortage',
+      'nativePlanningLane36ExecutiveRecommendation',
+    ]) {
+      expect(scenarios).toContain(bridge);
+    }
+    expect(selectCount(scenarios)).toBe(0);
+    expect(existsSync(resolve(srcRoot, 'adapters/production-command-sources-read.ts'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/resources-read.ts'))).toBe(false);
+  });
+});

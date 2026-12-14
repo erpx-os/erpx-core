@@ -27,6 +27,12 @@ pub struct PlanningReadTailSources {
     pub table_lock_share: String,
     #[serde(rename = "tableLockShareRowExclusive")]
     pub table_lock_share_row_exclusive: String,
+    /// Closed native row-lock plan for one allocated production resource.
+    /// `planningContextGuards` fences the allocation's version guards with
+    /// this `FOR UPDATE` read on the caller's unit; no TypeScript adapter
+    /// composes the statement.
+    #[serde(rename = "resourceLock")]
+    pub resource_lock: String,
 }
 
 static SOURCES: OnceLock<PlanningReadTailSources> = OnceLock::new();
@@ -105,7 +111,7 @@ mod tests {
 
     #[test]
     fn contract_is_byte_exact_and_read_only() {
-        assert_eq!(PLANNING_READ_TAIL_SOURCES_JSON.len(), 681);
+        assert_eq!(PLANNING_READ_TAIL_SOURCES_JSON.len(), 760);
         assert_eq!(
             planning_read_tail_sources().source_rows,
             "SELECT {columns}{lead}{fragment} {alias}{tail}{from}"
@@ -125,6 +131,15 @@ mod tests {
         assert_eq!(
             planning_read_tail_sources().table_lock_share_row_exclusive,
             "LOCK TABLE planning_scenarios,planning_recommendations,planning_scenario_events,planning_resource_allocations,production_resources,production_resource_calendar IN SHARE ROW EXCLUSIVE MODE"
+        );
+        assert_eq!(
+            planning_read_tail_sources().resource_lock,
+            "SELECT id FROM production_resources WHERE id=? FOR UPDATE"
+        );
+        assert_eq!(
+            planning_read_tail_sources().resource_lock.matches('?').count(),
+            1,
+            "resource lock binds exactly the allocated resource id"
         );
         for template in [
             &planning_read_tail_sources().source_rows,
