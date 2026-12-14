@@ -42,6 +42,7 @@ use erpx_inventory_server::public::native_initial_physical_commands::{
 };
 use erpx_inventory_server::public::native_initial_physical_reads::{
     CAPABILITIES, InitialFlowHttpRequest, InitialFlowReadPort, InitialHttpFuture,
+    InitialSeedHttpRequest, InitialWorkspaceHttpRequest,
     InitialPhysicalActor, InitialPhysicalSourcePort, InitialSelection,
     InventoryInitialPhysicalReadHttpBackend, PgInitialPhysicalSourcePort, SeedInput,
     capture_initial_physical_seed_pg, read_initial_physical_flow_pg,
