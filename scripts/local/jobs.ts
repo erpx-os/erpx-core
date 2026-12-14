@@ -11,7 +11,10 @@ const filesOutbox="e.event_type IN ('attachment.set.create','attachment.record.b
 // (modules/field-service/server/src/public/field_outbox.rs QUARANTINE =
 // field_outbox_quarantine.sql); keep this verbatim copy in lockstep with that .sql.
 const fieldOutbox="(e.event_type LIKE 'field.order.%' OR e.event_type LIKE 'field.agreement.%')\n";
-import {fieldOutboxQuarantine as operationsOutbox} from '@erpx/operations-server/public/field-outbox-predicate';
+// Operations predicate retired to its native owner
+// (modules/operations/server/src/public/field_outbox_quarantine.sql);
+// keep this verbatim copy in lockstep with that .sql.
+const operationsOutbox="((e.event_type LIKE 'operations.exception.%' AND EXISTS(SELECT 1 FROM operations_exceptions s WHERE s.id=e.aggregate_id AND s.source_kind='field_service_order')) OR (e.event_type LIKE 'operations.policy.%' AND EXISTS(SELECT 1 FROM operations_queue_policies s WHERE s.id=e.aggregate_id AND jsonb_typeof(s.source_kinds_json::jsonb)='array' AND s.source_kinds_json::jsonb<>'[]'::jsonb AND s.source_kinds_json::jsonb <@ '[\"field_service_order\"]'::jsonb)))\n";
 // Collaboration predicate retired to its native owner
 // (modules/collaboration/server/src/public/field_outbox.rs QUARANTINE =
 // field_outbox_quarantine.sql); keep this verbatim copy in lockstep with that .sql.

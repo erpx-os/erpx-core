@@ -4522,6 +4522,6 @@ describe('finance workspace-queries slice (retire.finance.workspace-queries-sql)
     expect(jobs).not.toContain("@erpx/finance-server/public/field-outbox-predicate");
     expect(jobs).toContain('const financeCustomerOutbox=');
     const generator = await readFile(new URL('../../../scripts/docs/generate-field-outbox-predicates.ts', import.meta.url), 'utf8');
-    expect(generator).toContain("new Set(['files','finance'])");
+    expect(generator).toContain("new Set(['files','finance','operations'])");
   });
 });

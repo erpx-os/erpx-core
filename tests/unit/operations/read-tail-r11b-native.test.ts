@@ -166,7 +166,7 @@ describe('operations read-tail r11b attachment purchase witness native cutover',
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(2);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(59);
   });
 });

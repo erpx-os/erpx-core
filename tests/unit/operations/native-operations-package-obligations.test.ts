@@ -1,4 +1,5 @@
 import { readFile, readdir } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { describe, it, expect, vi } from 'vitest';
@@ -130,7 +131,22 @@ describe('operations work-package-obligations native cutover', () => {
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(2);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(58);
+  });
+
+  it('retires the generated field-outbox predicate', async () => {
+    expect(existsSync(new URL('../../../modules/operations/server/src/public/field-outbox-predicate.generated.ts', import.meta.url))).toBe(false);
+    const pkg = await readFile(new URL('../../../modules/operations/server/package.json', import.meta.url), 'utf8');
+    expect(pkg).not.toContain('field-outbox-predicate');
+    const jobs = await readFile(new URL('../../../scripts/local/jobs.ts', import.meta.url), 'utf8');
+    expect(jobs).not.toContain("@erpx/operations-server/public/field-outbox-predicate");
+    expect(jobs).toContain('const operationsOutbox=');
+    const generator = await readFile(new URL('../../../scripts/docs/generate-field-outbox-predicates.ts', import.meta.url), 'utf8');
+    expect(generator).toContain("new Set(['files','finance','operations'])");
+    const literal = jobs.match(/const operationsOutbox=("(?:[^"\\]|\\.)*");/)?.[1];
+    expect(literal).toBeDefined();
+    const sql = await readFile(new URL('../../../modules/operations/server/src/public/field_outbox_quarantine.sql', import.meta.url), 'utf8');
+    expect(sha(JSON.parse(literal!))).toBe(sha(sql));
   });
 });

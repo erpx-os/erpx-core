@@ -50,7 +50,7 @@ describe('operations read-tail r10 receipt-guard retirement', () => {
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(2);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(43);
   });
 });
