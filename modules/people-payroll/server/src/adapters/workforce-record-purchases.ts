@@ -18,7 +18,7 @@ import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtim
 import {checkPurchasedCapability, readPurchasedAccess, purchaseCommandBoundary, purchaseCommandFailure, runPurchaseBoundary, companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-command-boundary';
 import {peoplePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
-import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
+import {nativeCommercialCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import {workforceSourceReadLocks} from '@erpx/people-payroll-server/adapters/workforce-purchases';
 import type {WorkItem} from '@erpx/work-projection-ui/lib/work-item';
 import type {FlowView} from '@erpx/platform-shared-ui/lib/flow';
@@ -42,9 +42,9 @@ async function source(actor:StaffActor,kind:Kind,id:string,company:string,purcha
   const [leaveParticipant, leaveCancellationParticipant] = await Promise.all([participantSql('leave','workforce_native','?','?'),participantSql('leave_cancellation','workforce_native','?','?')]);
   policy={where:`(workforce_native.created_by=? OR workforce_native.decided_by=? OR ${leaveParticipant} OR ${leaveCancellationParticipant} OR (${evidence.where}))`,args:[actor.userId,actor.userId,actor.userId,actor.assignmentId,actor.userId,actor.assignmentId,...evidence.args]};
  }else {const overtimeParticipant=await participantSql('overtime','workforce_native','?','?');policy={where:`(workforce_native.created_by=? OR ${overtimeParticipant})`,args:[actor.userId,actor.userId,actor.assignmentId]};}
- const purpose=time?`CASE WHEN workforce_native.status='submitted' AND workforce_native.submitted_by<>? AND workforce_person.user_id<>? THEN 'settle-existing' ELSE 'new-work' END`:`CASE WHEN workforce_native.state IN ('draft','rejected') THEN 'new-work' ELSE 'settle-existing' END`,purchase=(purpose:CapabilityPurpose)=>purchased?purchasedCapabilityPredicate('workforce_native.company_id','people.workforce',purpose,'workforce_source_clock.now_ms'):'TRUE';
- const canAct=time?`CASE WHEN workforce_native.status='submitted' AND workforce_native.submitted_by<>? AND workforce_person.user_id<>? THEN ${purchase('settle-existing')} ELSE ${purchase('new-work')} END`:`CASE WHEN workforce_native.state IN ('draft','rejected') THEN ${purchase('new-work')} ELSE ${purchase('settle-existing')} END`;
- return {sql:render(time?contract.workforceSourceTime:leave?contract.workforceSourceLeave:contract.workforceSourceOvertime,[['canAct',canAct],['id',id],['company',company],['current',current.where],['policy',policy.where],['purchase',purchase('history')]]),
+ const purpose=time?`CASE WHEN workforce_native.status='submitted' AND workforce_native.submitted_by<>? AND workforce_person.user_id<>? THEN 'settle-existing' ELSE 'new-work' END`:`CASE WHEN workforce_native.state IN ('draft','rejected') THEN 'new-work' ELSE 'settle-existing' END`,purchase=async(purpose:CapabilityPurpose)=>purchased?await nativeCommercialCapabilityPredicate('workforce_native.company_id','people.workforce',purpose,'workforce_source_clock.now_ms'):'TRUE';
+ const canAct=time?`CASE WHEN workforce_native.status='submitted' AND workforce_native.submitted_by<>? AND workforce_person.user_id<>? THEN ${await purchase('settle-existing')} ELSE ${await purchase('new-work')} END`:`CASE WHEN workforce_native.state IN ('draft','rejected') THEN ${await purchase('new-work')} ELSE ${await purchase('settle-existing')} END`;
+ return {sql:render(time?contract.workforceSourceTime:leave?contract.workforceSourceLeave:contract.workforceSourceOvertime,[['canAct',canAct],['id',id],['company',company],['current',current.where],['policy',policy.where],['purchase',await purchase('history')]]),
  args:[...(time?[actor.userId,actor.userId]:[]),actor.branchId,actor.branchId,actor.departmentId,actor.departmentId,...current.args,...policy.args],purpose,current,policy};
 }
 const kinds=Object.keys(tables) as Kind[];
