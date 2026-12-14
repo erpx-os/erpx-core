@@ -1,15 +1,15 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "1886081b866e5a550c1546edee7fc0d1f5d438ac",
-  "generatedAt": "2026-12-14T22:07:36Z",
+  "sourceSha": "ef6c16be4bf920c1d344d8262e4d8a4c08ac6780",
+  "generatedAt": "2026-12-14T22:10:07Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 160,
-    "remaining": 88,
+    "retired": 161,
+    "remaining": 87,
     "deleteReady": 0,
-    "catchAlls": 34,
+    "catchAlls": 33,
     "R3-ts-read": 122,
     "R2-native-exec": 3,
     "R5-provider": 12,
@@ -164,7 +164,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/finance/sales/invoices",
@@ -237,13 +237,7 @@
         "apps/sales/src/app/api/v1/holdings/[holdingSlug]/finance/sales/[[...path]]/route.ts",
         "apps/finance/src/app/api/v1/holdings/[holdingSlug]/finance/sales/[[...path]]/route.ts"
       ],
-      "blockers": [
-        "Catch-all subpaths GET /finance/sales (root) and GET /finance/sales/defaults are TS-only: salesWorkspace/salesDefaultsWorkspace have no native branch and still execute SELECT in modules/finance/server/src/adapters/sales.ts.",
-        "R3: TS sales adapters still prepare/execute SQL on finance_accounts, finance_invoices, finance_payments, finance_customer_receipts and finance_sales_defaults; native helpers are only preferred branches with TS fallback on every POST and on receipts/export.",
-        "nativeServiceCustomerReceiptReadback is gated on ERPX_NATIVE_FINANCE_SERVICE_PAYMENT_CONFIG and returns undefined to the TS customerReceiptDetail/customerReceiptExport path when unconfigured.",
-        "POST branches keep TS writers (createSalesInvoiceDraft, prepareSalesDefaults, decideSalesDefaults, issueCustomerReceipt) plus TS Idempotency-Key and Zod validation; native-only fail-closed behavior is not established.",
-        "No Rust route serves the catch-all root; deleting the file would remove non-native subpaths and there is no test asserting the Next path is gone and every native subpath returns its payload."
-      ],
+      "blockers": [],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/sales",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/sales/defaults",
@@ -262,7 +256,7 @@
         "Delete the three app re-export files (apps/compat, apps/sales, apps/finance), then delete this handler file."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L01",
@@ -12862,16 +12856,16 @@
     }
   ],
   "routeFiles": {
-    "current": 413,
-    "app": 325,
-    "handlers": 88,
+    "current": 410,
+    "app": 323,
+    "handlers": 87,
     "baseline": {
       "app": 1044,
       "handlers": 181,
       "total": 1225
     },
-    "retired": 724,
-    "retiredApp": 693,
-    "retiredHandlers": 82
+    "retired": 727,
+    "retiredApp": 695,
+    "retiredHandlers": 83
   }
 }

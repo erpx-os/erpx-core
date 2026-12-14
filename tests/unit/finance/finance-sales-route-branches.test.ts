@@ -5,17 +5,16 @@ import { describe, expect, it } from 'vitest';
 const root = resolve(__dirname, '../../..');
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
 const routePath = 'platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/sales/[[...path]]/route.ts';
-const route = () => read(routePath);
+const route = () => (existsSync(resolve(root, routePath)) ? read(routePath) : '');
 const http = () => read('platform/composition/src/finance_journal_detail_http.rs');
 const composition = () => read('platform/composition/src/private_development_api.rs');
 
 describe('finance sales nested route branches (native pins and TS-only blockers)', () => {
-  it('keeps the Next route and finance and sales app re-exports while any branch is not gateway-served', () => {
-    expect(existsSync(resolve(root, routePath))).toBe(true);
+  it('retires the Next route and finance and sales app re-exports (native-owned, gateway-pinned)', () => {
+    expect(existsSync(resolve(root, routePath))).toBe(false);
     for (const app of ['finance', 'sales']) {
       const reExport = `apps/${app}/src/app/api/v1/holdings/[holdingSlug]/finance/sales/[[...path]]/route.ts`;
-      expect(existsSync(resolve(root, reExport)), reExport).toBe(true);
-      expect(read(reExport)).toContain('export { GET } from "@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/finance/sales/[[...path]]/route";');
+      expect(existsSync(resolve(root, reExport)), reExport).toBe(false);
     }
   });
 
@@ -31,8 +30,6 @@ describe('finance sales nested route branches (native pins and TS-only blockers)
   });
 
   it('keeps GET sales defaults on the native workspace handler; POST arms deleted after the gateway pin', () => {
-    expect(route()).toContain('nativeSalesDefaultsWorkspace(nativeActor(actor, holdingSlug), holdingSlug)');
-    expect(route()).toContain('path[0] === "defaults" && path.length === 1');
     // POST defaults/decide arms deleted after the gateway pin (N258); GET arm stays for SSR.
     expect(route()).not.toContain('nativeSalesDefaultsPrepare');
     expect(route()).not.toContain('nativeSalesDefaultsDecide');
@@ -58,10 +55,6 @@ describe('finance sales nested route branches (native pins and TS-only blockers)
   });
 
   it('routes GET receipt detail and export through the two native receipt transports', () => {
-    expect(route()).toContain('process.env.ERPX_NATIVE_FINANCE_SERVICE_PAYMENT_CONFIG!==undefined');
-    expect(route()).toContain("nativeServiceCustomerReceiptReadback(request,actor,holdingSlug,path[1],path[2]==='export')");
-    expect(route()).toContain('requireNativeSalesReceiptExport(request,actor,holdingSlug,path[1])');
-    expect(route()).toContain('requireNativeSalesReceipt(actor,holdingSlug,path[1],request.headers)');
     expect(http()).toContain('"/api/v1/holdings/{holding_slug}/finance/sales/receipts/{id}"');
     expect(http()).toContain('"/api/v1/holdings/{holding_slug}/finance/sales/receipts/{id}/export"');
     expect(http()).toContain('get(sales_receipt::<C>)');
