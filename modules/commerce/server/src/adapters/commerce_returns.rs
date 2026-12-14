@@ -11,9 +11,10 @@
 //! purchased-capability gates stay with the composition backend, which
 //! supplies the journal ids bound on approve (see the HTTP transport).
 use crate::domain::commerce_returns::{
-    APPROVE_OPERATION, COMPLETE_OPERATION, REJECT_OPERATION, REQUEST_OPERATION, ReturnCompleteInput,
-    ReturnDecisionInput, ReturnRequestInput, conflict, parse_return_complete, parse_return_decision,
-    parse_return_request, quantity_milli, return_completion_values, scaled_amount,
+    APPROVE_OPERATION, COMPLETE_OPERATION, REJECT_OPERATION, REQUEST_OPERATION,
+    ReturnCompleteInput, ReturnDecisionInput, ReturnRequestInput, conflict, parse_return_complete,
+    parse_return_decision, parse_return_request, quantity_milli, return_completion_values,
+    scaled_amount,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -130,8 +131,10 @@ async fn write_receipt(
 }
 
 /// Request a return against an invoiced fulfillment
-/// (`POST fulfillments/{id}/returns`). Lot allocation validation and
-/// Quality evidence stay with the composition backend.
+/// (`POST fulfillments/{id}/returns`). Purchase financials follow the
+/// posted supplier-bill match; lot allocations and sales Quality
+/// evidence mirror the TS application guards. Attachment binding
+/// stays with the composition backend.
 pub async fn request_return(
     c: &mut PgConnection,
     company_id: &str,
@@ -145,7 +148,17 @@ pub async fn request_return(
     serializable(c).await?;
     let return_id = format!("return-{key}");
     let request_hash = hash(&json!({"fulfillmentId":fulfillment_id,"input":raw}).to_string());
-    if let Some(prev) = receipt(c, key, REQUEST_OPERATION, &return_id, actor_id, company_id, &request_hash).await? {
+    if let Some(prev) = receipt(
+        c,
+        key,
+        REQUEST_OPERATION,
+        &return_id,
+        actor_id,
+        company_id,
+        &request_hash,
+    )
+    .await?
+    {
         return Ok(prev);
     }
     let fulfillment = sqlx::query(
@@ -168,7 +181,7 @@ pub async fn request_return(
                 "INVOICED_FULFILLMENT_NOT_FOUND",
                 "An invoiced receipt or delivery was not found.",
             )
-            .into())
+            .into());
         }
     };
     let invoice_status: String = f.try_get("invoice_status").unwrap_or_default();
@@ -189,22 +202,44 @@ pub async fn request_return(
     }
     let version: i64 = f.try_get("version").unwrap_or(0);
     if version != input.expected_version {
-        return Err(conflict("VERSION_CONFLICT", "The fulfillment changed. Refresh the order.").into());
+        return Err(conflict(
+            "VERSION_CONFLICT",
+            "The fulfillment changed. Refresh the order.",
+        )
+        .into());
     }
     let kind: String = f.try_get("kind").unwrap_or_default();
-    let return_kind = if kind == "purchase" { "supplier_return" } else { "customer_return" };
+    let return_kind = if kind == "purchase" {
+        "supplier_return"
+    } else {
+        "customer_return"
+    };
     let err = crate::domain::commerce_returns::request_invalid();
+    let invoice_id: Option<String> = f.try_get("invoice_id").ok();
+    let warehouse_id: Option<String> = f.try_get("warehouse_id").ok();
     let mut subtotal: i64 = 0;
     let mut tax: i64 = 0;
-    let mut prepared: Vec<(String, String, i64, i64, i64, i64, i64)> = Vec::new();
+    let mut prepared: Vec<(
+        String,
+        String,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        Vec<(String, String, String, i64, i64, i64, i64, i64)>,
+    )> = Vec::new();
     for (index, line) in input.lines.iter().enumerate() {
         let row = sqlx::query(
-            "SELECT fl.id,fl.product_id,fl.quantity_milli,fl.value_minor,fl.subtotal_minor,fl.tax_minor, \
+            "SELECT fl.id,ol.product_id,ol.item_type,p.tracking_mode,fl.quantity_milli,fl.value_minor,fl.subtotal_minor,fl.tax_minor, \
              COALESCE(prior.q,0) prior_q,COALESCE(prior.v,0) prior_v, \
-             COALESCE(prior.s,0) prior_s,COALESCE(prior.t,0) prior_t \
+             COALESCE(prior.s,0) prior_s,COALESCE(prior.t,0) prior_t,COALESCE(prior.e,0) prior_e \
              FROM commerce_fulfillment_lines fl \
+             JOIN commerce_order_lines ol ON ol.id=fl.order_line_id \
+             JOIN commerce_products p ON p.id=ol.product_id \
              LEFT JOIN (SELECT rl.fulfillment_line_id id,SUM(rl.quantity_milli) q,SUM(rl.value_minor) v, \
-               SUM(rl.subtotal_minor) s,SUM(rl.tax_minor) t FROM commerce_return_lines rl \
+               SUM(rl.subtotal_minor) s,SUM(rl.tax_minor) t,SUM(rl.expected_subtotal_minor) e FROM commerce_return_lines rl \
                JOIN commerce_returns r ON r.id=rl.return_id WHERE r.status<>'rejected' \
                GROUP BY rl.fulfillment_line_id) prior ON prior.id=fl.id \
              WHERE fl.id=$1 AND fl.fulfillment_id=$2",
@@ -220,8 +255,51 @@ pub async fn request_return(
                     "RETURN_LINE_INVALID",
                     "Fulfillment line not found.",
                 )
-                .into())
+                .into());
             }
+        };
+        let item_type: String = row.try_get("item_type").unwrap_or_default();
+        if kind == "sales" && item_type != "service" {
+            if line.quality_due_date.is_empty() || line.quality_due_date < input.date {
+                return Err(BusinessError::invalid(
+                    "RETURN_QUALITY_DUE_DATE_REQUIRED",
+                    "Choose a Quality review date on or after the customer return date.",
+                )
+                .into());
+            }
+            if line.condition_note.encode_utf16().count() < 3 {
+                return Err(BusinessError::invalid(
+                    "RETURN_CONDITION_EVIDENCE_REQUIRED",
+                    "Describe the returned item condition for Quality review.",
+                )
+                .into());
+            }
+        }
+        let (financial_subtotal, financial_tax) = if kind == "purchase" {
+            match sqlx::query(
+                "SELECT subtotal_minor,tax_minor FROM procurement_bill_match_lines l \
+                 JOIN procurement_bill_matches m ON m.id=l.match_id \
+                 WHERE m.invoice_id=$1 AND m.status='posted' AND l.fulfillment_line_id=$2",
+            )
+            .bind(invoice_id.as_deref())
+            .bind(&line.line_id)
+            .fetch_optional(&mut *c)
+            .await?
+            {
+                Some(matched) => (
+                    matched.try_get::<i64, _>("subtotal_minor").unwrap_or(0),
+                    matched.try_get::<i64, _>("tax_minor").unwrap_or(0),
+                ),
+                None => (
+                    row.try_get("subtotal_minor").unwrap_or(0),
+                    row.try_get("tax_minor").unwrap_or(0),
+                ),
+            }
+        } else {
+            (
+                row.try_get("subtotal_minor").unwrap_or(0),
+                row.try_get("tax_minor").unwrap_or(0),
+            )
         };
         let qty = quantity_milli(&line.quantity, &err).map_err(Error::from)?;
         let qty_total: i64 = row.try_get("quantity_milli").unwrap_or(0);
@@ -234,23 +312,154 @@ pub async fn request_return(
             .into());
         }
         let exact = qty == remaining;
-        let value = if exact {
-            row.try_get::<i64, _>("value_minor").unwrap_or(0)
-                - row.try_get::<i64, _>("prior_v").unwrap_or(0)
+        let tracking_mode: String = row.try_get("tracking_mode").unwrap_or_default();
+        let mut lots: Vec<(String, String, String, i64, i64, i64, i64, i64)> = Vec::new();
+        let value = if tracking_mode == "none" {
+            if !line.allocations.is_empty() {
+                return Err(BusinessError::invalid(
+                    "RETURN_LOT_NOT_ALLOWED",
+                    "Lot allocations are only valid for tracked products.",
+                )
+                .into());
+            }
+            if exact {
+                row.try_get::<i64, _>("value_minor").unwrap_or(0)
+                    - row.try_get::<i64, _>("prior_v").unwrap_or(0)
+            } else {
+                scaled_amount(row.try_get("value_minor").unwrap_or(0), qty, qty_total)
+                    .ok_or_else(unavailable)?
+            }
         } else {
-            scaled_amount(row.try_get("value_minor").unwrap_or(0), qty, qty_total).ok_or_else(unavailable)?
+            if line.allocations.is_empty() {
+                return Err(BusinessError::invalid(
+                    "RETURN_LOT_REQUIRED",
+                    "Select the fulfilled lot or serial being returned.",
+                )
+                .into());
+            }
+            let mut selected: i64 = 0;
+            let mut lot_value_total: i64 = 0;
+            for (lot_index, selection) in line.allocations.iter().enumerate() {
+                let allocation = sqlx::query(
+                    "SELECT a.id,a.quantity_milli,a.value_minor,l.tracking_mode \
+                     FROM inventory_fulfillment_lot_allocations a \
+                     JOIN inventory_lots l ON l.id=a.lot_id \
+                     WHERE a.fulfillment_line_id=$1 AND a.lot_id=$2",
+                )
+                .bind(&line.line_id)
+                .bind(&selection.lot_id)
+                .fetch_optional(&mut *c)
+                .await?;
+                let allocation = match allocation {
+                    Some(a) => a,
+                    None => {
+                        return Err(BusinessError::invalid(
+                            "RETURN_LOT_INVALID",
+                            "Choose a lot or serial from the original fulfillment.",
+                        )
+                        .into());
+                    }
+                };
+                let allocation_id: String = allocation.try_get("id").unwrap_or_default();
+                let prior_lot = sqlx::query(
+                    "SELECT COALESCE(SUM(a.quantity_milli),0) q,COALESCE(SUM(a.value_minor),0) v \
+                     FROM commerce_return_lot_allocations a \
+                     JOIN commerce_return_lines rl ON rl.id=a.return_line_id \
+                     JOIN commerce_returns r ON r.id=rl.return_id \
+                     WHERE a.fulfillment_allocation_id=$1 AND r.status<>'rejected'",
+                )
+                .bind(&allocation_id)
+                .fetch_one(&mut *c)
+                .await?;
+                let lot_qty = quantity_milli(&selection.quantity, &err).map_err(Error::from)?;
+                let alloc_total: i64 = allocation.try_get("quantity_milli").unwrap_or(0);
+                let lot_remaining = alloc_total - prior_lot.try_get::<i64, _>("q").unwrap_or(0);
+                if lot_qty > lot_remaining {
+                    return Err(BusinessError::invalid(
+                        "OVER_RETURN_LOT",
+                        "Returned lot or serial quantity exceeds the unreturned fulfillment allocation.",
+                    )
+                    .into());
+                }
+                let lot_tracking: String = allocation.try_get("tracking_mode").unwrap_or_default();
+                if lot_tracking == "serial" && lot_qty != 1000 {
+                    return Err(BusinessError::invalid(
+                        "SERIAL_QUANTITY_INVALID",
+                        "Return a serial number as one whole unit.",
+                    )
+                    .into());
+                }
+                let alloc_value: i64 = allocation.try_get("value_minor").unwrap_or(0);
+                let lot_value = if lot_qty == lot_remaining {
+                    alloc_value - prior_lot.try_get::<i64, _>("v").unwrap_or(0)
+                } else {
+                    scaled_amount(alloc_value, lot_qty, alloc_total).ok_or_else(unavailable)?
+                };
+                let balance = sqlx::query(
+                    "SELECT quantity_milli,value_minor,version FROM inventory_lot_balances \
+                     WHERE lot_id=$1 AND warehouse_id=$2",
+                )
+                .bind(&selection.lot_id)
+                .bind(warehouse_id.as_deref())
+                .fetch_optional(&mut *c)
+                .await?;
+                if kind == "purchase"
+                    && balance.as_ref().is_none_or(|b| {
+                        b.try_get::<i64, _>("quantity_milli").unwrap_or(0) < lot_qty
+                    })
+                {
+                    return Err(BusinessError::new(
+                        FailureKind::Conflict,
+                        "RETURN_LOT_STOCK_UNAVAILABLE",
+                        "The selected supplier-return lot is no longer available in this warehouse.",
+                    )
+                    .into());
+                }
+                let (snapshot_q, snapshot_v, snapshot_version) = match &balance {
+                    Some(b) => (
+                        b.try_get("quantity_milli").unwrap_or(0),
+                        b.try_get("value_minor").unwrap_or(0),
+                        b.try_get("version").unwrap_or(0),
+                    ),
+                    None => (0, 0, 0),
+                };
+                lots.push((
+                    format!("{return_id}-{index}-lot-{lot_index}"),
+                    allocation_id,
+                    selection.lot_id.clone(),
+                    lot_qty,
+                    lot_value,
+                    snapshot_q,
+                    snapshot_v,
+                    snapshot_version,
+                ));
+                selected += lot_qty;
+                lot_value_total += lot_value;
+            }
+            if selected != qty {
+                return Err(BusinessError::invalid(
+                    "RETURN_LOT_TOTAL_MISMATCH",
+                    "Returned lot or serial quantities must equal the fulfillment line return quantity.",
+                )
+                .into());
+            }
+            lot_value_total
         };
         let line_subtotal = if exact {
-            row.try_get::<i64, _>("subtotal_minor").unwrap_or(0)
-                - row.try_get::<i64, _>("prior_s").unwrap_or(0)
+            financial_subtotal - row.try_get::<i64, _>("prior_s").unwrap_or(0)
         } else {
-            scaled_amount(row.try_get("subtotal_minor").unwrap_or(0), qty, qty_total).ok_or_else(unavailable)?
+            scaled_amount(financial_subtotal, qty, qty_total).ok_or_else(unavailable)?
         };
         let line_tax = if exact {
-            row.try_get::<i64, _>("tax_minor").unwrap_or(0)
-                - row.try_get::<i64, _>("prior_t").unwrap_or(0)
+            financial_tax - row.try_get::<i64, _>("prior_t").unwrap_or(0)
         } else {
-            scaled_amount(row.try_get("tax_minor").unwrap_or(0), qty, qty_total).ok_or_else(unavailable)?
+            scaled_amount(financial_tax, qty, qty_total).ok_or_else(unavailable)?
+        };
+        let line_subtotal_total: i64 = row.try_get("subtotal_minor").unwrap_or(0);
+        let expected_subtotal = if exact {
+            line_subtotal_total - row.try_get::<i64, _>("prior_e").unwrap_or(0)
+        } else {
+            scaled_amount(line_subtotal_total, qty, qty_total).ok_or_else(unavailable)?
         };
         subtotal += line_subtotal;
         tax += line_tax;
@@ -262,16 +471,21 @@ pub async fn request_return(
             line_subtotal,
             line_tax,
             index as i64,
+            expected_subtotal,
+            lots,
         ));
     }
     let total = subtotal + tax;
     let number = format!(
         "{}-{}",
-        if return_kind == "supplier_return" { "SR" } else { "CR" },
+        if return_kind == "supplier_return" {
+            "SR"
+        } else {
+            "CR"
+        },
         hash(key)[..24].to_uppercase()
     );
     let order_id: String = f.try_get("order_id").unwrap_or_default();
-    let invoice_id: Option<String> = f.try_get("invoice_id").ok();
     let branch_id: Option<String> = f.try_get("branch_id").ok();
     let inserted = sqlx::query(
         "INSERT INTO commerce_returns(id,company_id,branch_id,order_id,fulfillment_id,invoice_id,kind,number,return_date,reason,subtotal_minor,tax_minor,total_minor,requested_by,created_at,updated_at) \
@@ -318,27 +532,65 @@ pub async fn request_return(
         .bind(&line.condition)
         .bind(if line.condition_note.is_empty() { None } else { Some(&line.condition_note) })
         .bind(if line.quality_due_date.is_empty() { None } else { Some(&line.quality_due_date) })
-        .bind(p.4)
+        .bind(p.7)
         .execute(&mut *c)
         .await
         .map_err(|_| unavailable())?;
+        for lot in &p.8 {
+            sqlx::query(
+                "INSERT INTO commerce_return_lot_allocations(id,return_line_id,fulfillment_allocation_id,lot_id,quantity_milli,value_minor,snapshot_quantity_milli,snapshot_value_minor,snapshot_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            )
+            .bind(&lot.0)
+            .bind(&p.0)
+            .bind(&lot.1)
+            .bind(&lot.2)
+            .bind(lot.3)
+            .bind(lot.4)
+            .bind(lot.5)
+            .bind(lot.6)
+            .bind(lot.7)
+            .execute(&mut *c)
+            .await
+            .map_err(|_| unavailable())?;
+        }
     }
-    let bumped = sqlx::query("UPDATE commerce_fulfillments SET version=version+1 WHERE id=$1 AND version=$2")
-        .bind(fulfillment_id)
-        .bind(input.expected_version)
-        .execute(&mut *c)
-        .await
-        .map_err(|_| unavailable())?
-        .rows_affected();
+    let bumped = sqlx::query(
+        "UPDATE commerce_fulfillments SET version=version+1 WHERE id=$1 AND version=$2",
+    )
+    .bind(fulfillment_id)
+    .bind(input.expected_version)
+    .execute(&mut *c)
+    .await
+    .map_err(|_| unavailable())?
+    .rows_affected();
     if bumped != 1 {
-        return Err(conflict("VERSION_CONFLICT", "The fulfillment changed. Refresh the order.").into());
+        return Err(conflict(
+            "VERSION_CONFLICT",
+            "The fulfillment changed. Refresh the order.",
+        )
+        .into());
     }
     let result = json!({"id": return_id, "orderId": order_id, "status": "requested", "version": 1});
-    write_receipt(c, key, REQUEST_OPERATION, actor_id, company_id, &return_id, &request_hash, &result, now).await?;
+    write_receipt(
+        c,
+        key,
+        REQUEST_OPERATION,
+        actor_id,
+        company_id,
+        &return_id,
+        &request_hash,
+        &result,
+        now,
+    )
+    .await?;
     Ok(result)
 }
 
-async fn return_row(c: &mut PgConnection, company_id: &str, return_id: &str) -> Result<Option<sqlx::postgres::PgRow>, Error> {
+async fn return_row(
+    c: &mut PgConnection,
+    company_id: &str,
+    return_id: &str,
+) -> Result<Option<sqlx::postgres::PgRow>, Error> {
     Ok(sqlx::query(
         "SELECT r.id,r.order_id,r.invoice_id,r.kind,r.status,r.version,r.requested_by,r.total_minor,r.subtotal_minor,r.tax_minor,r.return_date \
          FROM commerce_returns r WHERE r.id=$1 AND r.company_id=$2",
@@ -350,8 +602,10 @@ async fn return_row(c: &mut PgConnection, company_id: &str, return_id: &str) -> 
 }
 
 /// Decide a return (`POST returns/{id}/approve|reject`).
-/// Approve binds backend-supplied journal ids; stock/journal effects stay
-/// with the composition backend inside the same unit.
+/// Approve binds backend-supplied journal ids plus the proportional
+/// base credit and goods-FX journal id (TS `prepareCommerceReturns4`);
+/// stock/journal effects stay with the composition backend inside the
+/// same unit.
 pub async fn decide_return(
     c: &mut PgConnection,
     company_id: &str,
@@ -363,19 +617,49 @@ pub async fn decide_return(
     now: i64,
     stock_journal_id: Option<&str>,
     credit_journal_id: Option<&str>,
+    base_credit_minor: Option<i64>,
+    goods_fx_journal_id: Option<&str>,
 ) -> Result<Value, Error> {
     let input: ReturnDecisionInput = parse_return_decision(raw).map_err(Error::from)?;
     serializable(c).await?;
-    let operation = if approve { APPROVE_OPERATION } else { REJECT_OPERATION };
+    let operation = if approve {
+        APPROVE_OPERATION
+    } else {
+        REJECT_OPERATION
+    };
     let request_hash = hash(&raw.to_string());
     let result_version = input.expected_version + 1;
     let result = if approve {
-        json!({"id": return_id, "status": "approved", "version": result_version,
-               "stockJournalId": stock_journal_id, "creditJournalId": credit_journal_id})
+        // TS parity: stockJournalId is present only when a stock journal exists.
+        let mut object = json!({"id": return_id, "status": "approved", "version": result_version,
+               "creditJournalId": credit_journal_id});
+        if let Some(stock) = stock_journal_id {
+            object
+                .as_object_mut()
+                .unwrap()
+                .insert("stockJournalId".into(), json!(stock));
+        }
+        if let Some(goods_fx) = goods_fx_journal_id {
+            object
+                .as_object_mut()
+                .unwrap()
+                .insert("goodsFxJournalId".into(), json!(goods_fx));
+        }
+        object
     } else {
         json!({"id": return_id, "status": "rejected", "version": result_version})
     };
-    if let Some(prev) = receipt(c, key, operation, return_id, actor_id, company_id, &request_hash).await? {
+    if let Some(prev) = receipt(
+        c,
+        key,
+        operation,
+        return_id,
+        actor_id,
+        company_id,
+        &request_hash,
+    )
+    .await?
+    {
         return Ok(prev);
     }
     let row = match return_row(c, company_id, return_id).await? {
@@ -386,23 +670,27 @@ pub async fn decide_return(
                 "RETURN_NOT_FOUND",
                 "Return request not found.",
             )
-            .into())
+            .into());
         }
     };
     let order_id: String = row.try_get("order_id").unwrap_or_default();
     let result = {
         let mut v = result;
-        v.as_object_mut().unwrap().insert("orderId".into(), json!(order_id));
+        v.as_object_mut()
+            .unwrap()
+            .insert("orderId".into(), json!(order_id));
         v
     };
     let rows = if approve {
         sqlx::query(
-            "UPDATE commerce_returns SET status='approved',approved_by=$1,stock_journal_id=$2,credit_journal_id=$3,version=version+1,updated_at=$4 \
-             WHERE id=$5 AND company_id=$6 AND version=$7 AND status='requested'",
+            "UPDATE commerce_returns SET status='approved',approved_by=$1,stock_journal_id=$2,credit_journal_id=$3,base_credit_minor=$4,goods_fx_journal_id=$5,version=version+1,updated_at=$6 \
+             WHERE id=$7 AND company_id=$8 AND version=$9 AND status='requested'",
         )
         .bind(actor_id)
         .bind(stock_journal_id)
         .bind(credit_journal_id)
+        .bind(base_credit_minor)
+        .bind(goods_fx_journal_id)
         .bind(now)
         .bind(return_id)
         .bind(company_id)
@@ -428,9 +716,24 @@ pub async fn decide_return(
         .rows_affected()
     };
     if rows != 1 {
-        return Err(conflict("VERSION_CONFLICT", "The return changed. Refresh and try again.").into());
+        return Err(conflict(
+            "VERSION_CONFLICT",
+            "The return changed. Refresh and try again.",
+        )
+        .into());
     }
-    write_receipt(c, key, operation, actor_id, company_id, return_id, &request_hash, &result, now).await?;
+    write_receipt(
+        c,
+        key,
+        operation,
+        actor_id,
+        company_id,
+        return_id,
+        &request_hash,
+        &result,
+        now,
+    )
+    .await?;
     Ok(result)
 }
 
@@ -453,7 +756,17 @@ pub async fn complete_return(
     let input: ReturnCompleteInput = parse_return_complete(raw).map_err(Error::from)?;
     serializable(c).await?;
     let request_hash = hash(&raw.to_string());
-    if let Some(prev) = receipt(c, key, COMPLETE_OPERATION, return_id, actor_id, company_id, &request_hash).await? {
+    if let Some(prev) = receipt(
+        c,
+        key,
+        COMPLETE_OPERATION,
+        return_id,
+        actor_id,
+        company_id,
+        &request_hash,
+    )
+    .await?
+    {
         return Ok(prev);
     }
     let row = match return_row(c, company_id, return_id).await? {
@@ -464,7 +777,7 @@ pub async fn complete_return(
                 "RETURN_NOT_FOUND",
                 "Return request not found.",
             )
-            .into())
+            .into());
         }
     };
     let total: i64 = row.try_get("total_minor").unwrap_or(0);
@@ -498,13 +811,28 @@ pub async fn complete_return(
     .map_err(|_| unavailable())?
     .rows_affected();
     if rows != 1 {
-        return Err(conflict("VERSION_CONFLICT", "The return changed. Refresh and try again.").into());
+        return Err(conflict(
+            "VERSION_CONFLICT",
+            "The return changed. Refresh and try again.",
+        )
+        .into());
     }
     let result = json!({
         "id": return_id, "orderId": order_id, "status": "posted",
         "version": input.expected_version + 1,
         "creditedMinor": credited, "refundMinor": refund, "refundId": refund_id
     });
-    write_receipt(c, key, COMPLETE_OPERATION, actor_id, company_id, return_id, &request_hash, &result, now).await?;
+    write_receipt(
+        c,
+        key,
+        COMPLETE_OPERATION,
+        actor_id,
+        company_id,
+        return_id,
+        &request_hash,
+        &result,
+        now,
+    )
+    .await?;
     Ok(result)
 }
