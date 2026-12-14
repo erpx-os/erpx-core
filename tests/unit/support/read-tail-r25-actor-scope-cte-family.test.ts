@@ -1,78 +1,32 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, test, vi } from 'vitest';
-
-vi.mock('server-only', () => ({}));
-const workforceCalls = vi.hoisted(() => [] as { database: unknown; actor: unknown }[]);
-vi.mock('@erpx/identity-access-server/public/record-source-authority', () => ({
-    identityAccessWorkforceActorScope: async (database: unknown, actor: unknown) => {
-        workforceCalls.push({ database, actor });
-        return { first: async () => true };
-    },
-}));
-vi.mock('@erpx/commercial-server/public/purchase-command-boundary', () => ({
-    checkPurchasedCapability: async () => true,
-    purchaseCommandFailure: () => null,
-}));
-const moduleChecks = vi.hoisted(() => [] as { companyId: string; moduleId: string }[]);
-vi.mock('@erpx/pms-server/public/feature-availability', () => ({
-    assertProductionModuleEnabled: async (_db: unknown, companyId: string, moduleId: string) => {
-        moduleChecks.push({ companyId, moduleId });
-    },
-}));
-
-import { ticketPortalCapability } from '../../../modules/support/server/src/adapters/ticket-portal-unit';
+import { describe, expect, test } from 'vitest';
 
 const srcRoot = resolve(__dirname, '../../../modules/support/server/src');
 const src = (p: string) => readFileSync(resolve(srcRoot, p), 'utf8');
-const portal = src('adapters/ticket-portal-unit.ts');
 
 /** The workforce probe delegates to identityAccessWorkforceActorScope, whose
  * IA_WORKFORCE_ACTOR_SCOPE_* native kinds render the former actor-scope CTE
  * statement (19/25/23/29 binds); see identity_access read-tail-r31-dedupe pins.
  * The TS actorScopeCteSql helper that used to share that fragment is gone. */
 
-type Call = { sql: string; values: unknown[] };
-function capture() {
-    const calls: Call[] = [];
-    const db = {
-        prepare(sql: string) {
-            const call: Call = { sql, values: [] };
-            calls.push(call);
-            return {
-                bind(...values: unknown[]) { call.values = values; return this; },
-                async first() { return true; },
-            };
-        },
-    } as unknown as import('@erpx/platform-runtime-server/public/runtime/types').SqlDatabase;
-    return { db, calls };
-}
-
-const actor = { companyId: 'company', branchId: 'branch', departmentId: 'department' } as never;
-
 describe('Support read-tail r25 actor-scope CTE family', () => {
     test('the TS workforce scope helper is gone; the native IA workforce scope kinds own the actor-scope CTE', () => {
         expect(existsSync(resolve(srcRoot, 'adapters/workforce-actor-scope-read.ts'))).toBe(false);
         expect(existsSync(resolve(srcRoot, 'adapters/actor-scope-read-sql.ts'))).toBe(false);
-        expect(portal.match(/actorScopeCteSql\(/g) ?? []).toHaveLength(0);
         expect(src('adapters/native_support_read_sql.rs')).toContain('pub const GD_TICKET_VERSION_ACCESS');
     });
 
     test('no TS workforce call site remains', () => {
         expect(existsSync(resolve(srcRoot, 'adapters/workforce-actor-scope-read.ts'))).toBe(false);
-        expect(portal).not.toContain('scheduledFeaturePredicate');
     });
 
-    test('the portal feature probe uses the exported PMS module helper', async () => {
-        const { db } = capture();
-        moduleChecks.length = 0;
-        await ticketPortalCapability(db, 'company', 'history');
-        expect(moduleChecks).toEqual([{ companyId: 'company', moduleId: 'support' }]);
-    });
+    // ticketPortalCapability execution case dropped with the Tier 1-2 chain
+    // (support-preview packet group B); capability enforcement is native-side.
 
     test('keeps locks, purchases, native readers and prior dedupe families intact', () => {
-        expect(portal).toContain('support_lock_ticket_portal_company');
-        expect(portal).toContain('support_lock_ticket_portal_unit');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_COMPANY: &str = "support_lock_ticket_portal_company";');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_UNIT: &str = "support_lock_ticket_portal_unit";');
         expect(src('adapters/native_support_read_sql.rs')).toContain('LOCK TABLE support_tickets,support_ticket_events IN SHARE ROW EXCLUSIVE MODE NOWAIT');
         expect(src('adapters/support-ticket-read.ts')).toContain("nativeSupportLock('support_lock_ticket_source_row'");
         expect(src('adapters/service-access.ts')).not.toContain('activeAssignmentSql');

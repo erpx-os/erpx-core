@@ -99,7 +99,7 @@ describe('Support read-tail r42 incident work native kind', () => {
         expect(src('adapters/native_support_read_sql.rs')).toContain('pub const RD_INCIDENT_WORKSPACE: &str = "support_rd_incident_workspace";');
         expect(src('adapters/native_support_read_sql.rs')).toContain('pub const RD_SALES_TICKET_WORKSPACE: &str = "support_rd_sales_ticket_workspace";');
         expect(src('adapters/support_ticket_read.rs')).toContain('pub async fn read_incident_workspace(');
-        expect(src('adapters/ticket-portal-unit.ts')).toContain('support_lock_ticket_portal_company');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_COMPANY: &str = "support_lock_ticket_portal_company";');
         expect(src('adapters/native_support_read_sql.rs')).toContain('LOCK TABLE support_tickets,support_ticket_events IN SHARE ROW EXCLUSIVE MODE NOWAIT');
         expect(src('adapters/support-ticket-read.ts')).toContain('support_lock_ticket_source_row');
         expect(registry).not.toContain('FOR SHARE');

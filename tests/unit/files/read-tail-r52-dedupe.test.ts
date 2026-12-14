@@ -112,23 +112,21 @@ describe('Files read-tail r52 audit-head fold', () => {
     expect(denied).toContain("nativeFilesReadAll<{id:string;reason:string|null;witness:string}>('RD_FILES_PORTAL_DENIED_READ_AUDITS',[actor.companyId,actor.userId,linkId],database,actor.companyId)");
     expect(count(denied, '.bind(actor.companyId,actor.userId,linkId)')).toBe(0);
 
-    const preview = src(PREVIEW);
-    expect(preview).toContain("nativeFilesReadAll<{id:string;image:string}>('RD_FILES_PORTAL_PREVIEW_AUDITS',[linkId,actor.userId],db)");
-    expect(count(preview, '.bind(linkId,actor.userId)')).toBe(0);
+    const preview = src('domain/files_wave1b.rs');
+    expect(preview).toContain('pub const RD_FILES_PORTAL_PREVIEW_AUDITS');
+    expect(preview).toContain("event.link_id=$1 AND event.actor_id=$2 AND event.variant='preview' AND event.outcome='allowed' ORDER BY event.id");
   });
 
   test('rendered SQL is byte-identical to BASE; binds, locks, native and ORDER BY unchanged', () => {
     const deniedBase = before(DENIED);
     const previewBase = before(PREVIEW);
     // Both audit witnesses retired into native kinds; their statement
-    // literals, binds, locks and ORDER BY left TypeScript. The native
-    // portal-record call stays; the historical record keeps the retired
-    // literals byte-exact.
+    // literals, binds, locks and ORDER BY left TypeScript. The historical
+    // record keeps the retired literals byte-exact.
     expect(sqlLiterals(src(DENIED))).toEqual([]);
-    expect(sqlLiterals(src(PREVIEW))).toEqual([]);
     expect(sqlLiterals(deniedBase)).toHaveLength(1);
     expect(sqlLiterals(previewBase)).toHaveLength(6);
-    expect(count(src(PREVIEW), 'nativeRecordCustomerPortalFileAccess(db, event)')).toBe(1);
+    expect(count(previewBase, 'nativeRecordCustomerPortalFileAccess(db, event)')).toBe(1);
     expect(count(deniedBase, '.bind(actor.companyId,actor.userId,linkId)')).toBe(1);
     expect(count(previewBase, '.bind(linkId,actor.userId)')).toBe(1);
     expect(count(previewBase, 'LOCK TABLE attachment_sets,attachment_links,attachments IN SHARE MODE')).toBe(1);
@@ -137,7 +135,6 @@ describe('Files read-tail r52 audit-head fold', () => {
       'LOCK TABLE', 'IN SHARE MODE', 'pg_advisory_xact_lock', 'ORDER BY',
     ]) {
       expect(count(src(DENIED), needle)).toBe(0);
-      expect(count(src(PREVIEW), needle)).toBe(0);
     }
   });
 });

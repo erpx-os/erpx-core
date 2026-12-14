@@ -13,7 +13,6 @@ const mount = src('../../../platform/composition/src/native_lane_mounts.rs');
 const readBridge = src('../../../modules/support/server/src/adapters/native-support-read.ts');
 const metricsBridge = src('../../../platform/runtime/server/src/adapters/executive/metrics.ts');
 const serviceAccess = src('../../../modules/support/server/src/adapters/service-access.ts');
-const portalSources = src('../../../modules/support/server/src/adapters/ticket-portal-sources.ts');
 const appCommand = src('../../../modules/support/server/src/application/command.ts');
 const appServiceAccess = src('../../../modules/support/server/src/application/service-access.ts');
 const purchaseBoundary = src('../../../modules/commercial/server/src/adapters/purchase-command-boundary.ts');
@@ -150,7 +149,6 @@ describe('native Support workflow receipt ledger', () => {
     expect(count(runtime)).toBe(1);
     expect(count(commit)).toBe(0);
     expect(count(serviceAccess)).toBe(0);
-    expect(count(portalSources)).toBe(0);
     expect(count(appCommand)).toBe(1);
     expect(count(appServiceAccess)).toBe(2);
     expect(runtime).toContain('commit: async');
@@ -160,14 +158,12 @@ describe('native Support workflow receipt ledger', () => {
     expect(commit).not.toContain('Native Support commit.');
     expect(serviceAccess).toContain('team-collection');
     expect(serviceAccess).not.toContain('team-set');
-    expect(portalSources).toContain('binding-id collection');
-    expect(portalSources).not.toContain('binding-id set');
     expect(appCommand).toContain('commit(command: SupportCommand');
     expect(appServiceAccess).toContain('Select an active branch.');
     expect(appServiceAccess).toContain('Select a department in this branch.');
     expect(commit.split('executeCommand').length - 1).toBe(1);
     expect(commit).not.toMatch(/\bexecuteCommand\s*\(/);
-    for (const text of [runtime, commit, serviceAccess, portalSources, appCommand, appServiceAccess])
+    for (const text of [runtime, commit, serviceAccess, appCommand, appServiceAccess])
       expect(text).not.toMatch(/\bSELECT\b/);
     const occurrences = (s: string) => s.split('.sql').length - 1;
     expect(occurrences(readBridge)).toBe(2);

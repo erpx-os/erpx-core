@@ -4389,7 +4389,6 @@
             "modules/files/server/src/adapters/inventory-transit-sources.ts",
             "modules/files/server/src/adapters/overtime-evidence-facts.ts",
             "modules/files/server/src/adapters/pms-booking-publications.ts",
-            "modules/files/server/src/adapters/customer-portal-files.ts",
             "modules/files/server/src/adapters/attachments/migration.ts",
             "modules/files/server/src/adapters/attachments/readiness.ts",
             "modules/files/server/src/adapters/attachments/service-repository.ts",

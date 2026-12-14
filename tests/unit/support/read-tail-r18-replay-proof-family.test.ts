@@ -6,7 +6,6 @@ vi.mock('server-only', () => ({}));
 
 const srcRoot = resolve(__dirname, '../../../modules/support/server/src');
 const src = (p: string) => readFileSync(resolve(srcRoot, p), 'utf8');
-const shared = src('adapters/ticket-portal-sources.ts');
 const rustPortal = src('adapters/ticket_portal.rs');
 const bridge = src('adapters/native-support-read.ts');
 const registry = src('adapters/native_support_read_sql.rs');
@@ -47,8 +46,6 @@ describe('Support read-tail r18 replay-proof family', () => {
     });
 
     test('the TypeScript renderer is deleted and both proofs route natively', () => {
-        expect(shared).not.toContain('portalReplayProofSql');
-        expect(shared).not.toContain('JOIN command_receipts receipt ON receipt.command_id=');
         expect(existsSync(resolve(srcRoot, 'adapters/ticket-portal.ts'))).toBe(false);
         expect(rustPortal).not.toContain('portalReplayProofSql');
         expect(rustPortal).toContain('pub async fn decision_replay_proof(');

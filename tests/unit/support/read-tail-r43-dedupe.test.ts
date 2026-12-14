@@ -20,11 +20,6 @@ const totalSelects = () => {
 describe('support read-tail r43 column-projection head retired', () => {
   test('the TS renderer and its portal caller are gone', () => {
     expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-r43-sql.ts'))).toBe(false);
-    const portal = src('ticket-portal-sources.ts');
-    expect(portal).not.toContain('portalValidBindingRead');
-    expect(portal).not.toContain('readTailR43ColumnsFromSql');
-    expect(portal).not.toContain('nativeSupportReadFragment');
-    expect(portal).not.toContain('supportTicketPortalValidBindings');
     for (const name of readdirSync(resolve(srcRoot, 'adapters'))) {
       if (!name.endsWith('.ts')) continue;
       expect(readFileSync(resolve(srcRoot, 'adapters', name), 'utf8'), name).not.toContain('read-tail-r43-sql');
@@ -54,9 +49,8 @@ describe('support read-tail r43 column-projection head retired', () => {
     expect(bridge).not.toContain('SUPPORT_RD_INCIDENT_WORK');
     const ticket = src('support-ticket-read.ts');
     expect(ticket).toContain("nativeSupportLock('support_lock_ticket_source_row'");
-    const unit = src('ticket-portal-unit.ts');
-    expect(unit).toContain('support_lock_ticket_portal_company');
-    expect(unit).toContain('support_lock_ticket_portal_unit');
+    expect(src('native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_COMPANY: &str = "support_lock_ticket_portal_company";');
+    expect(src('native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_UNIT: &str = "support_lock_ticket_portal_unit";');
     expect(existsSync(resolve(srcRoot, 'adapters', 'eligibility-projection-sources.ts'))).toBe(false);
   });
 

@@ -99,8 +99,8 @@ describe('Support read-tail r40 by-id native family', () => {
         expect(ticketSource).not.toContain('ticketEligibilitySelect');
         expect(incidentSource).not.toContain('incidentEligibilitySelect');
         expect(registry).toContain('pub const GD_TICKET_VERSION_ACCESS: &str = "support_gd_ticket_version_access";');
-        expect(src('adapters/ticket-portal-unit.ts')).toContain('support_lock_ticket_portal_company');
-        expect(src('adapters/ticket-portal-unit.ts')).toContain('support_lock_ticket_portal_unit');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_COMPANY: &str = "support_lock_ticket_portal_company";');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_UNIT: &str = "support_lock_ticket_portal_unit";');
         expect(src('adapters/native_support_read_sql.rs')).toContain('LOCK TABLE support_tickets,support_ticket_events IN SHARE ROW EXCLUSIVE MODE NOWAIT');
         expect(registry).not.toContain('FOR SHARE');
     });

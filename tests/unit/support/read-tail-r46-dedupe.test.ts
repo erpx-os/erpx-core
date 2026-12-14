@@ -22,11 +22,6 @@ const totalSelects = () => {
 describe('support read-tail r46 selected-bindings retirement', () => {
   test('the selected-bindings CTE and its TS renderer are gone', () => {
     expect(existsSync(resolve(srcRoot, 'adapters', 'ticket-portal-image-sql.ts'))).toBe(false);
-    const sources = src('ticket-portal-sources.ts');
-    expect(sources).not.toContain('portalImageSelectedCte');
-    expect(sources).toContain('support_rd_ticket_portal_image_full');
-    expect(sources).not.toContain('SUPPORT_RD_TICKET_PORTAL_IMAGE_CORE');
-    expect(sources).toContain('JSON.stringify(bindingIds)');
   });
 
   test('the native image kinds own the complete selected CTE and aggregate', () => {
@@ -46,9 +41,6 @@ describe('support read-tail r46 selected-bindings retirement', () => {
 
   test('the r43 renderer is retired', () => {
     expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-r43-sql.ts'))).toBe(false);
-    const sources = src('ticket-portal-sources.ts');
-    expect(sources).not.toContain('readTailR43ColumnsFromSql');
-    expect(sources).not.toContain('portalValidBindingRead');
   });
 
   test('native registry kinds and caller-unit locks stay fixed', () => {

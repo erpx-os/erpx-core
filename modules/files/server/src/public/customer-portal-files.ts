@@ -1,1 +1,0 @@
-export { customerPortalFileTarget, customerPortalSharedFileRows, customerPortalPreviewRow, recordCustomerPortalFileAccess,customerPortalSharedPreviewSource,customerPortalPreviewReadAudits } from "@erpx/files-server/adapters/customer-portal-files";

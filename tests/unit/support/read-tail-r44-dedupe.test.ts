@@ -32,10 +32,6 @@ describe('Support read-tail r44 bound-row image aggregate retirement', () => {
     expect(registry).not.toContain('const FRAGMENTS: &[NativeSupportReadFragment] = &[');
     expect(registry).not.toContain('NativeSupportReadFragment');
     expect(existsSync(resolve(srcRoot, 'adapters/ticket-portal-image-sql.ts'))).toBe(false);
-    const sources = src('ticket-portal-sources.ts');
-    expect(sources).toContain('support_rd_ticket_portal_image_full');
-    expect(sources).not.toContain('SUPPORT_RD_TICKET_PORTAL_IMAGE_CORE');
-    expect(sources).not.toContain('portalImageSelectedCte');
   });
 
   test('locks, advisory, eligibility wrappers and r18-r43 helpers stay native', () => {
@@ -50,9 +46,8 @@ describe('Support read-tail r44 bound-row image aggregate retirement', () => {
     expect(bridge).toContain('support_gd_evidence_owner');
     const ticket = src('support-ticket-read.ts');
     expect(ticket).toContain("nativeSupportLock('support_lock_ticket_source_row'");
-    const unit = src('ticket-portal-unit.ts');
-    expect(unit).toContain('support_lock_ticket_portal_unit');
-    expect(unit).toContain('support_lock_ticket_portal_company');
+    expect(src('native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_UNIT: &str = "support_lock_ticket_portal_unit";');
+    expect(src('native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_COMPANY: &str = "support_lock_ticket_portal_company";');
     expect(src('support-evidence.ts')).toContain('nativeSupportGuard');
     expect(existsSync(resolve(srcRoot, 'adapters', 'eligibility-projection-sources.ts'))).toBe(false);
     expect(src('service-access.ts')).toContain('support_rd_service_member');

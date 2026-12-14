@@ -95,7 +95,7 @@ describe('Support read-tail r23 active-assignment family', () => {
         expect(src('adapters/support-ticket-read.ts')).not.toContain('ticketEligibilitySelect');
         expect(src('adapters/support-evidence.ts')).toContain('support_rd_evidence_eligibility');
         expect(src('adapters/support-ticket-read.ts')).toContain('await runtime.requirePurchase("support.tickets")');
-        expect(src('adapters/ticket-portal-unit.ts')).toContain('support_lock_ticket_portal_company');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_COMPANY: &str = "support_lock_ticket_portal_company";');
         expect(src('adapters/native_support_read_sql.rs')).toContain('LOCK TABLE support_tickets,support_ticket_events IN SHARE ROW EXCLUSIVE MODE NOWAIT');
     });
 

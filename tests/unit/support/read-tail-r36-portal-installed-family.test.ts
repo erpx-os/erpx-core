@@ -4,7 +4,6 @@ import { describe, expect, test } from 'vitest';
 
 const srcRoot = resolve(__dirname, '../../../modules/support/server/src');
 const src = (f: string) => readFileSync(resolve(srcRoot, f), 'utf8');
-const portalSources = src('adapters/ticket-portal-sources.ts');
 const bridge = src('adapters/native-support-read.ts');
 const registry = src('adapters/native_support_read_sql.rs');
 const http = src('adapters/service_teams_http.rs');
@@ -27,17 +26,6 @@ function selectCount() {
 }
 
 describe('Support read-tail r36 ticket-portal installed native kind', () => {
-    test('the TS wrapper is a zero-bind bridge call keeping the installed alias and no private SELECT', () => {
-        expect(portalSources).toContain('support_rd_ticket_portal_ticket_image');
-        expect(portalSources).toContain(
-            "export async function supportTicketPortalInstalled(database:SqlDatabase){return Boolean((await nativeSupportReadAll<{installed:boolean}>('support_rd_ticket_portal_installed', [], database)).results[0]?.installed);}"
-        );
-        expect(portalSources).not.toContain(retiredSelect);
-        expect(portalSources.match(/supportTicketPortalInstalled\(/g) ?? []).toHaveLength(1);
-        expect(retiredSelect.match(/\?/g)).toBeNull();
-        expect(retiredSelect).toContain("support_ticket_portal_acknowledgements') IS NOT NULL installed");
-    });
-
     test('the bridge carries no TS arity mirror for the kind', () => {
         expect(bridge).not.toContain('SUPPORT_RD_TICKET_PORTAL_INSTALLED');
         expect(bridge).not.toContain(`'${kind}': 0,`);
@@ -66,7 +54,7 @@ describe('Support read-tail r36 ticket-portal installed native kind', () => {
         expect(bridge).not.toContain('SUPPORT_RD_PORTAL_BINDINGS_INSTALLED');
         expect(bridge).not.toContain("'support_rd_portal_bindings_installed': 0,");
         expect(src('adapters/native_support_lock_sql.rs')).toContain('LOCK TABLE support_tickets,support_ticket_events');
-        expect(src('adapters/ticket-portal-unit.ts')).toContain('support_lock_ticket_portal_company');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_COMPANY: &str = "support_lock_ticket_portal_company";');
         expect(src('adapters/native_support_lock_sql.rs')).toContain('LOCK TABLE command_receipts,command_assertions,audit_events,outbox_events IN SHARE ROW EXCLUSIVE MODE');
         expect(src('adapters/native_support_lock_sql.rs')).toContain('SELECT pg_advisory_xact_lock(hashtextextended(?,0))');
         for (const kept of [

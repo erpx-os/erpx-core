@@ -37,9 +37,8 @@ describe('support read-tail r45 retired: assignment-access SQL owned by the nati
     expect(bridge).not.toContain('SUPPORT_RD_INCIDENT_WORK');
     const ticket = src('support-ticket-read.ts');
     expect(ticket).toContain("nativeSupportLock('support_lock_ticket_source_row'");
-    const unit = src('ticket-portal-unit.ts');
-    expect(unit).toContain('support_lock_ticket_portal_company');
-    expect(unit).toContain('support_lock_ticket_portal_unit');
+    expect(src('native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_COMPANY: &str = "support_lock_ticket_portal_company";');
+    expect(src('native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_UNIT: &str = "support_lock_ticket_portal_unit";');
     expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-r43-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-r44-sql.ts'))).toBe(false);
   });

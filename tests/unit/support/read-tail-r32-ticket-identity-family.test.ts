@@ -72,7 +72,7 @@ describe('Support read-tail r32 ticket-identity parameterized family', () => {
         expect(evidence).not.toContain('supportEvidence(');
         expect(src('adapters/native_support_read_sql.rs')).toContain('pub const RD_EVIDENCE_ITEMS: &str = "support_rd_evidence_items";');
         expect(src('adapters/support_ticket_read.rs')).toContain('pub async fn read_evidence_items(');
-        expect(src('adapters/ticket-portal-unit.ts')).toContain('support_lock_ticket_portal_company');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_COMPANY: &str = "support_lock_ticket_portal_company";');
         expect(src('adapters/native_support_lock_sql.rs')).toContain('LOCK TABLE support_tickets,support_ticket_events');
         expect(src('adapters/native-support-read.ts')).not.toContain('SUPPORT_RD_SLA_ALERTS');
         expect(src('adapters/native-support-read.ts')).toContain("'support_rd_sla_alerts': 6");

@@ -22,13 +22,6 @@ const totalSelects = () => {
 describe('support read-tail r47 valid-binding head retirement', () => {
   test('the renderer file and its dead caller are gone and no source imports it', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/read-tail-r43-sql.ts'))).toBe(false);
-    const sources = src('ticket-portal-sources.ts');
-    expect(sources).not.toContain('portalValidBindingRead');
-    expect(sources).not.toContain('readTailR43ColumnsFromSql');
-    expect(sources).not.toContain('nativeSupportReadFragment');
-    expect(sources).toContain('support_rd_ticket_portal_installed');
-    expect(sources).toContain('support_rd_ticket_portal_ticket_image');
-    expect(sources).toContain('support_rd_ticket_portal_image_full');
     for (const name of readdirSync(resolve(srcRoot, 'adapters'))) {
       if (!name.endsWith('.ts')) continue;
       const text = readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
@@ -47,9 +40,6 @@ describe('support read-tail r47 valid-binding head retirement', () => {
     expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_BINDING: &str = "support_rd_ticket_portal_customer_binding";');
     expect(registry).toContain('assert_eq!(SQL_TICKET_PORTAL_VALID_BINDINGS.matches(\'?\').count(), 0);');
     expect(registry).toContain('assert_eq!(STATEMENTS.len(), 72);');
-    const customer = src('ticket-portal-customer.ts');
-    expect(customer).toContain('support_rd_ticket_portal_customer_binding');
-    expect(customer).not.toContain('portalValidBindingRead');
   });
 
   test('locks stay native and the fragment transport is deregistered', () => {
@@ -151,11 +141,6 @@ describe('support next-read-family-4 portal/PMS/Workflow/Identity contracts', ()
     expect(bridge).not.toContain("'support_rd_ticket_portal_customer_binding_prod': 4,");
     expect(bridge).not.toContain("'support_rd_ticket_portal_customer_binding_eng': 5,");
     expect(bridge).not.toContain("'support_rd_ticket_portal_customer_purchase':");
-    const customer = src('ticket-portal-customer.ts');
-    expect(customer).toContain("scheduledFeaturePredicate('binding.company_id','support')");
-    expect(customer).not.toContain('purchasedCapabilityPredicate');
-    expect(customer).not.toContain('packageClockSql');
-    expect(customer).not.toContain("nativeSupportReadFragment('support_rd_ticket_portal_customer_purchase'");
   });
 
   test('POS/PMS source-id contracts cross to Support as bindings plus denied flags only', () => {
@@ -246,14 +231,11 @@ describe('support next-read-family-5 projection retirement', () => {
     expect(totalSelects()).toBe(0);
   });
 
-  test('the former external consumer no longer imports the projection', () => {
+  test('the portal preview kinds are registered in Rust and retired projection exports stay gone', () => {
     const files = readFileSync(
-      resolve(__dirname, '../../../modules/files/server/src/adapters/customer-portal-files.ts'),
+      resolve(__dirname, '../../../modules/files/server/src/domain/files_wave1b.rs'),
       'utf8',
     );
-    expect(files).not.toContain('supportProjectionSources');
-    expect(files).not.toContain('support_tickets');
-    expect(files).not.toContain('.support_tickets');
     expect(files).toContain('RD_FILES_PORTAL_SHARED_PREVIEW_SOURCE');
     expect(files).toContain('RD_FILES_PORTAL_TARGET_SET');
     const pkg = readFileSync(

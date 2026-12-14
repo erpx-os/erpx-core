@@ -59,11 +59,10 @@ describe('Files scalar projection heads are native-owned', () => {
     expect(src('public/mod.rs')).toContain('pub mod projection_head;');
   });
 
-  test('the four call sites read native projection kinds instead of the exports', () => {
+  test('the three call sites read native projection kinds instead of the exports', () => {
     for (const [rel, fn, kind] of [
       ['adapters/leave-evidence-sources.ts', 'nativeFilesReadAll', 'RD_FILES_LEAVE_AVAILABLE_CANONICAL'],
       ['adapters/attachment-denied-read-audits.ts', 'nativeFilesReadAll', 'RD_FILES_PORTAL_DENIED_READ_AUDITS'],
-      ['adapters/customer-portal-files.ts', 'nativeFilesReadAll', 'RD_FILES_PORTAL_SHARED_FILE_ROWS'],
       ['adapters/attachments/service-repository.ts', 'nativeFilesRead', 'RD_FILES_ATTACHMENT_CHECKSUM'],
     ] as const) {
       const text = src(rel);
@@ -71,6 +70,8 @@ describe('Files scalar projection heads are native-owned', () => {
       expect(text).toContain(`'${kind}'`);
       expect(text).not.toMatch(/DISTINCT_SET_ROW_HEAD_SQL|EVENT_ID_PROJECTION_HEAD_SQL|SOURCE_STATE_HEAD_SQL/);
     }
+    // The retired portal call site's kind lives in the Rust registry.
+    expect(src('domain/files_wave1b.rs')).toContain('pub const RD_FILES_PORTAL_SHARED_FILE_ROWS');
   });
 
   test('retirement:ts-statements is 4, strictly below the preservation BEFORE=204 baseline', () => {

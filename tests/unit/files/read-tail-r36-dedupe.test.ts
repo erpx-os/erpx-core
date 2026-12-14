@@ -108,7 +108,6 @@ describe('Files read-tail r36 parameterized family', () => {
       // r52 read-tail call sites and helper (assigned owner paths).
       'modules/files/server/src/adapters/read-tail-r52-source-sql.ts',
       'modules/files/server/src/adapters/attachment-denied-read-audits.ts',
-      'modules/files/server/src/adapters/customer-portal-files.ts',
       // r53 read-tail call site and helper (assigned owner paths).
       'modules/files/server/src/adapters/attachments/service-repository.ts',
       'modules/files/server/src/adapters/read-tail-r53-source-sql.ts',
@@ -141,7 +140,6 @@ describe('Files read-tail r36 parameterized family', () => {
       'modules/files/server/src/adapters/runtime-minio-preservation-sources.ts',
       'modules/files/server/src/adapters/marketing-creative.ts',
       'modules/files/server/src/adapters/read-tail-r41-source-sql.ts',
-      'modules/files/server/src/adapters/support-ticket-portal-files.ts',
       'modules/files/server/src/adapters/task-private-read-sources.ts',
       'modules/files/server/src/adapters/commerce-delivery-dedupe-sql.ts',
       'modules/files/server/src/adapters/social-draft-image-guard-sql.ts',
@@ -171,7 +169,6 @@ describe('Files read-tail r36 parameterized family', () => {
       'modules/files/server/src/public/messaging-file-settlements.ts',
       'modules/files/server/src/public/native-attachments.ts',
       'modules/files/server/src/public/native-support-attachments.ts',
-      'modules/files/server/src/public/support-ticket-portal-files.ts',
       'modules/files/server/src/public/task-private-read-sources.ts',
           'modules/files/server/src/adapters/read-tail-r38-source-sql.ts',
       'modules/files/server/src/adapters/attachments/policy.ts',

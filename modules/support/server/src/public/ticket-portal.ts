@@ -1,3 +1,3 @@
 export {supportTicketPortalSelectionSchema} from '@erpx/support-server/domain/ticket-portal';
 export type {SupportTicketPortalPrepareInput,SupportTicketPortalDecisionInput,SupportTicketPortalResponseInput,SupportTicketPortalAcknowledgementInput,SupportTicketPortalBinding,SupportTicketPortalWorkspace,SupportTicketPortalProjection,SupportTicketPortalAcknowledgementResult} from '@erpx/support-server/domain/ticket-portal';
-export {supportTicketPortalPreviewRequest} from '@erpx/support-server/adapters/ticket-portal-request';
+

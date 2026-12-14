@@ -2,21 +2,10 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeAll, describe, expect, test, vi } from 'vitest';
 
-const { fragments, reads } = vi.hoisted(() => ({ fragments: { valid: '' }, reads: [] as { kind: string; values: readonly unknown[] }[] }));
+const { fragments } = vi.hoisted(() => ({ fragments: { valid: '' } }));
 
 vi.mock('server-only', () => ({}));
-vi.mock('@erpx/support-server/adapters/native-support-read', async (importOriginal) => {
-    const original = await importOriginal<typeof import('../../../modules/support/server/src/adapters/native-support-read')>();
-    return {
-        ...original,
-        nativeSupportReadAll: async (kind: string, values: readonly unknown[]) => {
-            reads.push({ kind, values });
-            return { results: [{ image: 'native-image' }], success: true, meta: { changes: 0, duration: 0 } };
-        },
-    };
-});
 
-import { supportTicketPortalImage } from '@erpx/support-server/adapters/ticket-portal-sources';
 import { packageClockSql, purchasedCapabilityPredicate } from '@erpx/commercial-server/public/purchased-capability-sql';
 
 const srcRoot = resolve(__dirname, '../../../modules/support/server/src');
@@ -57,14 +46,6 @@ beforeAll(() => {
     fragments.valid = rustFragment('TICKET_PORTAL_VALID_BINDINGS');
 });
 
-function capture() {
-    return {
-        prepare(sql: string) {
-            return { bind: () => ({ first: async () => sql }) };
-        },
-    } as never;
-}
-
 describe('Support read-tail r29 valid-binding + image family', () => {
     test('plans the native valid-binding head inside the fixed-arity 1/4/9 kinds', () => {
         expect(fragments.valid).toBe(validBefore);
@@ -77,35 +58,20 @@ describe('Support read-tail r29 valid-binding + image family', () => {
     test('the static customer purchase scope is byte-identical in the native fragment', () => {
         expect(rustFragment('TICKET_PORTAL_CUSTOMER_PURCHASE')).toBe(purchaseBefore);
         expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_PURCHASE: &str = "support_rd_ticket_portal_customer_purchase";');
-        const customer = src('adapters/ticket-portal-customer.ts');
-        expect(customer).not.toContain("nativeSupportReadFragment('support_rd_ticket_portal_customer_purchase',0)");
-        expect(customer).toContain('support_rd_ticket_portal_customer_binding');
-        expect(customer).toContain("scheduledFeaturePredicate('binding.company_id','support')");
-        expect(customer).not.toContain('purchasedCapabilityPredicate');
-        expect(customer).not.toContain('packageClockSql');
     });
 
     test('the dead TS head renderer is gone and the staff tail is the native binding kind', () => {
-        const sources = src('adapters/ticket-portal-sources.ts');
-        expect(sources).not.toContain('portalValidBindingRead');
-        expect(sources).not.toContain('readTailR43ColumnsFromSql');
         expect(existsSync(resolve(srcRoot, 'adapters/read-tail-r43-sql.ts'))).toBe(false);
         expect(rustConcat('TICKET_PORTAL_BINDING')).toBe(staffBefore);
     });
 
     test('the staff and customer tails are native reads', () => {
-        const customer = src('adapters/ticket-portal-customer.ts');
         expect(existsSync(resolve(srcRoot, 'adapters/ticket-portal.ts'))).toBe(false);
         expect(registry).toContain('pub const RD_TICKET_PORTAL_BINDING: &str = "support_rd_ticket_portal_binding";');
         expect(registry).toContain('pub const RD_TICKET_PORTAL_WORKSPACE: &str = "support_rd_ticket_portal_workspace";');
-        expect(customer).toContain('support_rd_ticket_portal_customer_binding');
-        expect(customer).toContain('support_rd_ticket_portal_customer_binding_prod');
-        expect(customer).toContain('support_rd_ticket_portal_customer_binding_eng');
-        expect(customer).not.toContain('portalValidBindingRead');
+        expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_BINDING: &str = "support_rd_ticket_portal_customer_binding";');
         expect(registry).not.toContain('portalValidBindingRead');
         expect(registry).not.toContain('portalValidBindingSelect');
-        expect(customer).not.toContain('portalValidBindingSelect');
-        expect(src('adapters/ticket-portal-sources.ts')).not.toContain('supportTicketPortalValidBindings');
     });
 
     test('the staff binding and workspace tails are byte-identical native reads', () => {
@@ -127,24 +93,16 @@ describe('Support read-tail r29 valid-binding + image family', () => {
         expect(registry).toContain('pub fn customer_binding_eng_statement(scheduled: &str) -> Option<String>');
     });
 
-    test('image family selects the complete native read kinds with one JSON bind', async () => {
-        reads.length = 0;
-        expect(await supportTicketPortalImage(capture(), ['b1', 'b2'])).toBe('native-image');
-        expect(reads).toEqual([
-            { kind: 'support_rd_ticket_portal_image_full', values: [JSON.stringify(['b1', 'b2'])] },
-        ]);
+    test('the native registry owns the complete image read kind', () => {
+        expect(registry).toContain('pub const RD_TICKET_PORTAL_IMAGE_FULL: &str = "support_rd_ticket_portal_image_full";');
         expect(registry).toContain('WITH selected AS(SELECT * FROM support_ticket_portal_bindings WHERE id IN (SELECT jsonb_array_elements_text(?::jsonb)))');
     });
 
     test('locks, purchase gates and prior helpers stay native', () => {
-        const unit = src('adapters/ticket-portal-unit.ts');
-        expect(unit).toContain('support_lock_ticket_portal_unit');
-        expect(unit).toContain('support_lock_ticket_portal_company');
-        expect(unit).toContain('assertProductionModuleEnabled(');
-        const sources = src('adapters/ticket-portal-sources.ts');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_UNIT: &str = "support_lock_ticket_portal_unit";');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_COMPANY: &str = "support_lock_ticket_portal_company";');
         expect(src('adapters/native_support_read_sql.rs')).toContain('support_rd_ticket_portal_decision_replay');
         expect(src('adapters/native_support_lock_sql.rs')).toContain('LOCK TABLE support_tickets,support_ticket_events');
-        expect(sources).toContain('support_rd_ticket_portal_image_full');
     });
 
     test('retirement:ts-statements drops from the r11 AFTER=24 to 18', () => {

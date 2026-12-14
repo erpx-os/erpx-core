@@ -4,7 +4,6 @@ import { describe, expect, test } from 'vitest';
 
 const srcRoot = resolve(__dirname, '../../../modules/support/server/src');
 const src = (f: string) => readFileSync(resolve(srcRoot, f), 'utf8');
-const portalSources = src('adapters/ticket-portal-sources.ts');
 const bridge = src('adapters/native-support-read.ts');
 const registry = src('adapters/native_support_read_sql.rs');
 
@@ -25,16 +24,6 @@ function selectCount() {
 }
 
 describe('Support read-tail r34 ticket-portal ticket-image native kind', () => {
-    test('the TS wrapper is a bridge call with one bind and no private SELECT', () => {
-        expect(portalSources).toContain('support_rd_ticket_portal_ticket_image');
-        expect(portalSources).toContain("from '@erpx/support-server/adapters/native-support-read'");
-        expect(portalSources).toContain(
-            "export async function supportTicketPortalTicketImage(database:SqlDatabase,ticketId:string){return nativeSupportReadAll<{image:string}>('support_rd_ticket_portal_ticket_image',[ticketId],database).then(result => result.results[0]?.image ?? null);}"
-        );
-        expect(portalSources).not.toContain(retiredSelect);
-        expect(portalSources.match(/supportTicketPortalTicketImage\(/g) ?? []).toHaveLength(1);
-    });
-
     test('the bridge carries no TS arity mirror for the kind', () => {
         expect(bridge).not.toContain('SUPPORT_RD_TICKET_PORTAL_TICKET_IMAGE');
         expect(bridge).not.toContain(`'${kind}': 1,`);
@@ -53,7 +42,7 @@ describe('Support read-tail r34 ticket-portal ticket-image native kind', () => {
 
     test('locks, advisory and other registered kinds stay untouched', () => {
         expect(src('adapters/native_support_lock_sql.rs')).toContain('LOCK TABLE support_tickets,support_ticket_events');
-        expect(src('adapters/ticket-portal-unit.ts')).toContain('support_lock_ticket_portal_company');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_COMPANY: &str = "support_lock_ticket_portal_company";');
         expect(src('adapters/native_support_lock_sql.rs')).toContain('LOCK TABLE command_receipts,command_assertions,audit_events,outbox_events IN SHARE ROW EXCLUSIVE MODE');
         expect(src('adapters/native_support_lock_sql.rs')).toContain('SELECT pg_advisory_xact_lock(hashtextextended(?,0))');
         for (const kept of [

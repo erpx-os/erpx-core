@@ -304,11 +304,8 @@ describe('support service-team coverage native read', () => {
   });
 
   it('keeps the portal preview plan and uses SQLx directly for the attachment witness', async () => {
-    const preview = await source('modules/support/server/src/adapters/portal-preview-sources.ts');
     const bridge = await source('modules/support/server/src/adapters/native-support-read.ts');
     const registry = await source('modules/support/server/src/adapters/native_support_read_sql.rs');
-    expect(preview).not.toContain('to_jsonb(ticket)::text image FROM support_tickets');
-    expect(preview).toContain('support_rd_ticket_source_image');
     expect(bridge).not.toContain('support_rd_ticket_attachment_source_image');
     expect(registry).not.toContain('READ_TICKET_ATTACHMENT_SOURCE_IMAGE');
     expect(registry).toContain('sqlx::query_as(SQL_TICKET_ATTACHMENT_SOURCE_IMAGE)');
@@ -345,27 +342,6 @@ describe('support service-team coverage native read', () => {
       fetchMock.mockClear();
       await expect(legacyAttachmentScopesupport(db, 'unknown', 'ticket-1')).resolves.toBeNull();
       expect(fetchMock).not.toHaveBeenCalled();
-    } finally {
-      fetchMock.mockRestore();
-      delete process.env.ERPX_NATIVE_SUPPORT_PLAN_CONFIG;
-    }
-  });
-
-  it('plans the portal-preview source image in Rust with owner-scoped binds', async () => {
-    const batch = vi.fn(async () => [{ results: [{ image: '{"id":"ticket-1"}', source_record_json: null, order_id: null, customer_id: null }], success: true, meta: { changes: 0, duration: 0 } }]);
-    const db = { prepare: vi.fn(() => ({ bind: vi.fn() })), batch } as unknown as SqlDatabase;
-    process.env.ERPX_NATIVE_SUPPORT_PLAN_CONFIG = config;
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
-      ok('SELECT to_jsonb(ticket)::text image FROM support_tickets ticket WHERE ticket.id=? AND ticket.company_id=?', ['ticket-1', 'company']),
-    );
-    try {
-      const { portalPreviewSupportSourceImage } = await import('@erpx/support-server/public/portal-preview-sources');
-      await expect(portalPreviewSupportSourceImage(db, 'company', 'ticket-1')).resolves.toBe('{"id":"ticket-1"}');
-      expect(JSON.parse(String(fetchMock.mock.calls[0]![1]!.body))).toMatchObject({
-        kind: 'support_rd_ticket_source_image',
-        values: ['ticket-1', 'company'],
-      });
-
     } finally {
       fetchMock.mockRestore();
       delete process.env.ERPX_NATIVE_SUPPORT_PLAN_CONFIG;

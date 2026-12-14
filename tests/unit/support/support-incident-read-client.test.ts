@@ -182,17 +182,6 @@ describe('Support ticket-portal image read-tail r17 parameterized-family dedupe'
     expect(existsSync(new URL('../../../modules/support/server/src/adapters/ticket-portal-image-sql.ts', import.meta.url))).toBe(false);
   });
 
-  it('composes the native image kinds in both portal image readers', async () => {
-    const source = await src('adapters/ticket-portal-sources.ts');
-    expect(source.match(/support_rd_ticket_portal_image_full/g)).toHaveLength(1);
-    expect(source).not.toContain('SUPPORT_RD_TICKET_PORTAL_IMAGE_FULL');
-    expect(source).not.toContain('SUPPORT_RD_TICKET_PORTAL_IMAGE_CORE');
-    expect(source).not.toContain('supportTicketPortalCoreImage');
-    expect(source).toContain('JSON.stringify(bindingIds)');
-    expect(source).not.toContain('jsonb_agg(to_jsonb(binding) ORDER BY binding.id)');
-    expect(source).not.toContain('EXISTS(SELECT 1 FROM selected binding WHERE binding.id=');
-  });
-
   it('retirement:ts-statements stays strictly below the r17 BEFORE=86 baseline', () => {
     const root = new URL('../../../modules/support/server/src/', import.meta.url);
     let total = 0;

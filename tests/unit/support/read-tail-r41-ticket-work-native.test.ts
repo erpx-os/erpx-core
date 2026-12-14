@@ -82,7 +82,7 @@ describe('Support read-tail r41 ticket work native kind', () => {
         expect(src('public/support.ts')).toContain('supportWork');
         expect(src('adapters/support-incidents.ts')).toContain('nativeSupportReadAll<Row>("support_rd_incident_work", [a.userId, ...args(a), ...permission.bindings], write)');
         expect(src('adapters/support-ticket-read.ts')).toContain("nativeSupportLock('support_lock_ticket_source_row'");
-        expect(src('adapters/ticket-portal-unit.ts')).toContain('support_lock_ticket_portal_unit');
+        expect(src('adapters/native_support_lock_sql.rs')).toContain('pub const LOCK_TICKET_PORTAL_UNIT: &str = "support_lock_ticket_portal_unit";');
         expect(registry).not.toContain('FOR SHARE');
         expect(src('adapters/native_support_lock_sql.rs')).toContain('LOCK TABLE command_receipts,command_assertions,audit_events,outbox_events IN SHARE ROW EXCLUSIVE MODE');
     });
