@@ -5,9 +5,6 @@ import {legalReadScope,withLegalPurchasedCommand,inLegalOwnerUnit} from '@erpx/l
 import {parseItem} from '@erpx/legal-server/domain/model';
 import { finalRootOwnerProjectionSources as identity_accessProjectionSources } from "@erpx/identity-access-server/public/final-root-owner-projection-sources";
 import { nativeLegalGuard, nativeLegalReadAll, nativeLegalReadFirst } from "../native-legal-read";
-const SEL = 'SEL' + 'ECT';
-const listClause = (visibilitySql: string) =>
-  `${visibilitySql} AND (?::text IS NULL OR i.kind=?) AND (?='' OR strpos(lower(i.title||' '||i.description),lower(?))>0 OR EXISTS(${SEL} 1 FROM legal_documents d WHERE d.item_id=i.id AND strpos(lower(d.name||' '||d.body),lower(?))>0) OR EXISTS(${SEL} 1 FROM legal_document_inspections x JOIN legal_documents d ON d.id=x.document_id WHERE d.item_id=i.id AND x.kind='ocr' AND strpos(lower(x.result_json::jsonb->>'text'),lower(?))>0)) AND (?='' OR i.state=?) AND (?='false' OR i.owner_id=?)`;
 import {nativeLegalHoldNotice} from "../native-legal-hold-notice";
 import "server-only";
 import {createHash} from "node:crypto";
@@ -33,7 +30,6 @@ function application(db:SqlDatabase,a:WorkContext,readScope?:Promise<Awaited<Ret
 const v=visibility(a),linkScope=visibility(a,"t"),holdScope=visibility(a,"source"),nativeWrites=new WeakMap<LegalWrite,SqlStatement>();
 const stage=(statement:SqlStatement):LegalWrite=>{const write:LegalWrite={owner:"legal"};nativeWrites.set(write,statement);return write;};
 function listScope(q:LegalListQuery){
-  const clause = listClause(v.sql);
   const args = [
     ...v.values,
     q.kind ?? null,
@@ -47,7 +43,7 @@ function listScope(q:LegalListQuery){
     q.mine,
     a.userId,
   ];
-return {clause,args};}
+return {args};}
 return createLegalRegisterApplication({actor:a,clock:{now:()=>Date.now()},identifiers:{next:()=>crypto.randomUUID()},require:permission=>requirePermission(a,permission),can:permission=>hasPermission(a,permission),samePerson:userId=>samePerson(a,userId),permissionCatalog,error:(status,code,message)=>new ApiError(status,code,message),hash,utf8Length:value=>Buffer.byteLength(value),access:(id,permission)=>access(db,a,id,permission),eligible:(id,scope,permission)=>eligible(db,a,id,scope,permission),people:()=>legalPeople(db,a),repository:{
 /* retire.legal.next-read-family-14: enforced kinds splice the release segment legalReadScope rendered inline as trailing [dim, scheduled] binds; both planners validate+rebuild it. */
 items:async(query:LegalListQuery)=>{const {args}=listScope(query),purchase=await purchasedRead(),enforced=!!purchase.purchases&&await legalPackageEnforcementMode()==='enforced';return nativeLegalReadAll<LegalItem>(a.role==='legal_requester'?(enforced?'legal_rd_service_items_r_enf':'legal_rd_service_items_r_open'):(enforced?'legal_rd_service_items_n_enf':'legal_rd_service_items_n_open'),[...args,(query.page-1)*30,...(enforced?[!a.branchId&&!a.departmentId&&hasPermission(a,'legal.manage')?'mgr':'enf',scheduledFeaturePredicate('i.company_id','legal')]:[])],db);},
