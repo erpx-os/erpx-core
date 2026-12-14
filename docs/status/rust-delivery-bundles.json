@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41386,
+    "revision": 41392,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -424600,22 +424600,60 @@
       {
         "goalId": "G4",
         "owner": "operations",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:33:01.958Z",
-          "heartbeatAt": "2026-12-14T02:49:40.934Z",
-          "expiresAt": "2026-12-14T03:19:40.934Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "f2ce58f7b59fdb005a5043297e9046a458fca056",
+        "lastPushedSha": "f2ce58f7b59fdb005a5043297e9046a458fca056",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/operations/server/src",
+            "result": "passed",
+            "sourceSha": "f2ce58f7b59fdb005a5043297e9046a458fca056",
+            "before": 4,
+            "after": 2,
+            "residual": [
+              {
+                "path": "f2ce58f7b59fdb005a5043297e9046a458fca056:modules/operations/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 2,
+                "removalTaskId": "retire.operations.field-outbox-predicate-sql",
+                "removalCondition": "Removed when field-outbox predicate slice lands (W980 design): generated copy deleted, jobs.ts inlines operationsOutbox verbatim."
+              }
+            ],
+            "note": "W978 census 4->2 writes: staffSelect/activeStaffSelect deleted (byte-checked vs Rust head), operations_fragment_executive_cohort_overdue_alert_t kind added (FNV 0x15dd5c9ce0cb38aa), r58 sources deleted last; generated field-outbox file untouched, bound to field-outbox row."
+          },
+          {
+            "command": "cargo plan tests + vitest stamped files + TS SQL audit",
+            "result": "passed",
+            "sourceSha": "f2ce58f7b59fdb005a5043297e9046a458fca056",
+            "note": "Cargo plan tests 4/4 passed; audit 0; vitest 20 stamped files 239 passed 17 failed identical at stashed baseline (pre-existing live-service failures + 5 stale READ pins 283 vs 284 flagged in W978 report)."
+          },
+          {
+            "command": "retirement:ts-statements modules/operations/server/src",
+            "result": "passed",
+            "sourceSha": "f2ce58f7b59fdb005a5043297e9046a458fca056",
+            "before": 4,
+            "after": 2,
+            "residual": [
+              {
+                "path": "f2ce58f7b59fdb005a5043297e9046a458fca056:modules/operations/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 2,
+                "removalTaskId": "retire.operations.field-outbox-predicate-sql",
+                "removalCondition": "Removed when field-outbox predicate slice lands (W980 design): generated copy deleted, jobs.ts inlines operationsOutbox verbatim."
+              }
+            ],
+            "note": "W978 census 4->2 writes: staffSelect/activeStaffSelect deleted (byte-checked vs Rust head), operations_fragment_executive_cohort_overdue_alert_t kind added (FNV 0x15dd5c9ce0cb38aa), r58 sources deleted last; generated field-outbox file untouched, bound to field-outbox row."
+          },
+          {
+            "command": "cargo plan tests + vitest stamped files + TS SQL audit",
+            "result": "passed",
+            "sourceSha": "f2ce58f7b59fdb005a5043297e9046a458fca056",
+            "note": "Cargo plan tests 4/4 passed; audit 0; vitest 20 stamped files 239 passed 17 failed identical at stashed baseline (pre-existing live-service failures + 5 stale READ pins 283 vs 284 flagged in W978 report)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -424656,7 +424694,7 @@
           "owner:operations",
           "owner:people-payroll"
         ],
-        "nextAction": "Refreshed R8W935 at HEAD 855526c1ac2ff69fc23f85d7cb686a2ff391211c (ledger HEAD revision 41278, WT final read 41276, generation 356; scoped source and test trees match HEAD): retire.operations.staff-cohort-reads-sql is pending and unclaimed at index 3941, immediately after migrated retire.operations.handover-access-fragments-sql (index 3940, b51b3d9d99a38c296b5ca1ee7423650973105d81, fragments 24 to 43). retire.operations.field-outbox-predicate-sql (index 3939) stays held behind in-progress retire.finance.workspace-queries-sql, which holds owner:operations and the shared generator. Census modules/operations/server/src (117 TS files) split by retirement KPI SELECT-space ruler: total 4 in 3 files (staff-policy.ts:25 x1, read-tail-r58-sources.ts:12 x1 slice-owned; public/field-outbox-predicate.generated.ts:2 x2 held); audit TS_SQL_EXECUTION_AUDIT:0 before and expected after; raw word census 13 in 10 files (6 comments, 3 identifier uses). Part A: delete staffSelect (adapters/staff-policy.ts:25-33) plus activeStaffSelect (:34) and its public/staff-policy.ts:2 re-export; production readers already dispatch operations_rd_staff_people (:50) and operations_rd_roster_staff_people (:53); orphaned imports identity_accessProjectionSources and operationsProjectSourceExists go with lint proof (D5); sole remaining importer is tests/unit/people_payroll/read-tail-r21-dedupe.test.ts:9,139, repoint the oracle per D4 (Rust SQL_STAFF_PEOPLE prefix extraction from native_operations_read_sql.rs:389 recommended; byte-check the TS-rendered head against RD_STAFF_PEOPLE once before deletion). The roster-notification adapter no longer consumes the literal at HEAD (renders roster-notification-sources.json), so its path drops from the current row (D2). Part B: append one fragment kind operations_fragment_executive_cohort_overdue_alert_t (binds 1) to operations-caller-unit-plans.json (fragments 43 to 44, FNV recomputed from final bytes) holding the byte-exact cohort overdue inner SELECT with alias t baked; add the bridge const in native-operations-plan.ts; the cohort escalations branch (executive-task-cohort.ts:94) splices nativeOperationsFragment inside EXISTS(...); delete operationsOverdueAlertSql (:16-22) and the r58 import (:11); delete read-tail-r58-sources.ts last. Rendered cohort.sql must stay byte-identical because executive-metric-projections.ts:295 and executive-main-evidence-sources.ts:191,217 use it as the native kind match key; non-t alias guard per D3; values stay [referenceAt, actor.userId]. Flip the KPI total 4 to 2 at 24 sites in 19 suites (REPORT section 5 lists every line), r55 sorted fragment keys 43 to 44, the r59 r58-contains pin to the deletion pattern, and the Rust plan_sql FNV, length, and byte-pin asserts; obligations READ_ count 283 unchanged. Stamp proposal in REPORT section 7: baseSha claim HEAD, implemented and pushed SHAs actual at checkpoint, retainedLegacy empty, retirement before 4 after 2 with sole residual field-outbox generated writes 2 bound to retire.operations.field-outbox-predicate-sql, audit 0, cargo native_operations_plan_sql plus flipped vitest suites plus r21 pass. Held decisions D1-D9 in REPORT section 8 stay with lead (slice order, people-payroll holder park vs resource drop, fragment name and alias guard, r21 oracle source, orphaned imports, read registry path drop, KPI flip breadth, stamp freshness, held field-outbox refresh). Re-derive spans and pin lines at claim HEAD if HEAD moved."
+        "nextAction": "closed ops staff-cohort reads (field-outbox residual bound)"
       },
       {
         "goalId": "G4",
@@ -429637,22 +429675,46 @@
         "resources": [
           "owner:customer_authority"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:43:38.479Z",
-          "heartbeatAt": "2026-12-14T02:49:40.934Z",
-          "expiresAt": "2026-12-14T03:19:40.934Z",
-          "generation": 356
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "98c67490abfdcaf3e0921bdfe00c3dadbd7f12a0",
+        "lastPushedSha": "98c67490abfdcaf3e0921bdfe00c3dadbd7f12a0",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/customer-authority/server/src",
+            "result": "passed",
+            "sourceSha": "98c67490abfdcaf3e0921bdfe00c3dadbd7f12a0",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-guard verify-only (W1026 census pin 1bf46fc74b, twice byte-identical): guard slice 18 files/80 lines all rulers 0, audit TS_SQL_EXECUTION_AUDIT:0; consumers remain live over 10 subpaths, deletion deferred to successor."
+          },
+          {
+            "command": "strict audit + vitest owner suites + cargo lib",
+            "result": "passed",
+            "sourceSha": "98c67490abfdcaf3e0921bdfe00c3dadbd7f12a0",
+            "note": "Audit 0 exit 0; KPI owner row 37 files 0/0; vitest 33 files/128 tests passed; cargo lib 91 passed (W1026)."
+          },
+          {
+            "command": "retirement:ts-statements modules/customer-authority/server/src",
+            "result": "passed",
+            "sourceSha": "98c67490abfdcaf3e0921bdfe00c3dadbd7f12a0",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-guard verify-only (W1026 census pin 1bf46fc74b, twice byte-identical): guard slice 18 files/80 lines all rulers 0, audit TS_SQL_EXECUTION_AUDIT:0; consumers remain live over 10 subpaths, deletion deferred to successor."
+          },
+          {
+            "command": "strict audit + vitest owner suites + cargo lib",
+            "result": "passed",
+            "sourceSha": "98c67490abfdcaf3e0921bdfe00c3dadbd7f12a0",
+            "note": "Audit 0 exit 0; KPI owner row 37 files 0/0; vitest 33 files/128 tests passed; cargo lib 91 passed (W1026)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Drafted by prep R8W954 (census.py and census.json beside REPORT.md in this lane; HEAD pinned at cb36d082ab0444a8ce88daf3b132f7e5a32c370c from committed blobs; ledger executionPlan revision 41341 at last read, 4025 tasks, sourceHead 4516ca047dc6f149594d1f0ed5be46680600dbcf; the lead pins baseSha at claim and re-derives the census from committed blobs then; HEAD moved during prep so counts below are pinned-sha counts, run twice identical). Ledger state at last read: retire.customer_authority.next-read-family-3 migrated, retire.customer_authority.next-read-family-4 migrated zero-delta at dae6657fc59d0df7b84d38e9ee03954d6638a94a (verify-only flat zero, R8W914), retire.customer_authority.next-read-family-5 migrated at d8215984e8386ca011cb3f534f8aeb0f32b607c8 (read-head slice deleted, flat zero), no task retire.customer_authority.next-read-family-6 exists and no task lists fam5 in dependsOn, no in-progress task holds owner:customer_authority. Census at pinned HEAD over modules/customer-authority/server/src/**/*.ts (37 files, 962 lines): split SELECT-space 0, word SELECT 0, case-insensitive word 0, audit-ruler hits in string literals 0, literal SQL strings 0, executeCommand 0, nativeExecuteCommand 0 on every file; the sole owner audit-ruler hit is 1 in adapters/portal-support-sources.ts line 5 comment text (until commit) with 0 literal SQL strings there; nativeStatement tokens 4 (2 per bridge file), fetch calls 1 (read bridge planning POST). Fam5 scope verified absent at pinned HEAD: adapter and public last-audit TS files gone, read-head JSON and read_head.rs gone, adapters/mod.rs read_head declaration gone, public/owner_read.rs head symbols gone, package.json 34 export subpaths with 0 fam5 entries. Residual beyond fam3, fam4 and fam5 recorded scopes: 18 TS files, 80 lines (14 public barrels, application/access.ts 26 lines, application/duplicates.ts 16, application/identity.ts 18, domain/portal-invitation.ts 4) reading 0 on every ruler including the audit ruler, with 0 bridge calls. Kinds named in TS: 30 customer_authority_rd, 5 customer_authority_gd, 4 lease kinds plus 1 prefix template fragment. External production consumers at pinned HEAD: 25 package-path import lines in 18 files reach 10 residual public subpaths (customer-access 4 lines, customer-duplicates 5, customer-identity-changes 6, package-obligations 2, attachment-purchases 3, attachment-read 1, attachments-portal-facts 1, portal-read-purchases 1, executive-main-evidence-sources 1, executive-metric-projections 1); zero production lines reach application or domain subpaths; 4 residual public barrels have zero external production lines at this census. removalCondition: verify-only guard stamp only, mirroring fam4: record retirement:ts-statements over the owner TS glob with before 0, after 0, residual empty, sourceSha at the guard commit, plus owner unit suites and cargo lib green; edit no source file under this task; delete no barrel, application file, domain helper or package entry under this task. Held notes: (1) The pending lease entry at tasks[3929] duplicates migrated fam3; the lead closes it as a duplicate and fam6 absorbs no lease scope (the TS lease bridge, its JSON contract and the five lease caller adapters stay live by fam3 design, outside the guard directories). (2) Package entries stay entry-scoped and untouched here: 34 subpaths at pinned HEAD (16 adapters, 14 public, 3 application, 1 domain); the 18 residual entries leave only with a future deletion successor. (3) adapters/portal-support-sources.ts sits in fam3 scope outside the guard directories; its line 5 comment hit stays as recorded legacy text and the guard slice itself reads audit zero. (4) Deletion of the residual surface is held to a renumbered successor after the lead repoints the 18 external consumer files and re-proves zero production consumers from committed blobs; fam6 asserts executed zero only. Packet: .scratch/dev/lanes/R8W954/REPORT.md.",
+        "nextAction": "closed customer fam6 zero-guard",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -429759,20 +429821,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3523,
-      "migratedPackets": 3308,
+      "migratedPackets": 3310,
       "statusCounts": {
         "pending": 55,
-        "in_progress": 15,
+        "in_progress": 13,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3308,
+        "migrated": 3310,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:49:40.950Z",
+    "updatedAt": "2026-12-14T02:50:15.776Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
