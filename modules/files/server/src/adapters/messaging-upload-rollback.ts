@@ -14,7 +14,7 @@ export async function withMessagingUploadRollback<Result>(owner:SqlDatabase,stor
   get:(...args)=>store.get(...args),head:key=>store.head(key),delete:(...args)=>store.delete(...args),list:options=>store.list(options),...(store.destroyPreserved?{destroyPreserved:(...args:Parameters<NonNullable<FileStore['destroyPreserved']>>)=>store.destroyPreserved!(...args)}:{})};
  try{return await run({files,rememberIntent:id=>intents.add(id)});}catch(error){
   if(isTransactionalSqlDatabase(owner)&&created.size)await owner.transaction(async database=>{
-   // All native metadata leases precede the first advisory/data SELECT. A
+   // All native metadata leases precede the first advisory/data read. A
    // competing normal reservation/source must finish before absence is read.
    await nativeFilesReadAll('RD_FILES_MESSAGING_UPLOAD_ROLLBACK_LOCK',[],database);
    for(const intent of [...new Set([...created.values()].map(item=>item.intent))].sort())await nativeFilesRead('RD_FILES_ADVISORY', [`attachment-upload:${scope.companyId}:${intent}`], database);

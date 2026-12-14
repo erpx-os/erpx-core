@@ -516,7 +516,7 @@ export function nativeWrite(kind: string, values: unknown[]): NativeWrite {
 }
 
 /** Owner-planned caller-unit assertion. The Files plan route returns the fixed
- * command_assertions INSERT for a registered guard kind; this descriptor
+ * command_assertions write for a registered guard kind; this descriptor
  * executes it on the caller's open unit so the guard observes uncommitted rows. */
 export function nativeFilesGuard(kind: string, key: string, step: string, values: readonly unknown[]): NativeWrite {
   const descriptor = nativeWrite(kind, [...values]) as NativeWrite & { operation?: string; key?: string };

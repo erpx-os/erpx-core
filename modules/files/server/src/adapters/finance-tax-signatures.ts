@@ -9,7 +9,7 @@ import {
 } from "./native-lane-21/client";
 
 /**
- * Files-owned tax-signature attachment reads. The two SELECTs now belong to
+ * Files-owned tax-signature attachment reads. The two read queries now belong to
  * the native Files lane-21 axum router; this module is a strict transport. The
  * `db` argument is retained for signature compatibility and never issues a
  * fallback query. The signature guard stays here: it is a write assertion

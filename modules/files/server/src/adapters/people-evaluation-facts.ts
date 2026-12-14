@@ -6,7 +6,7 @@ import {
 } from "./native-lane-22/personnel-client";
 
 /**
- * Files-owned evaluation evidence facts. The two SELECTs formerly rendered
+ * Files-owned evaluation evidence facts. The two read queries formerly rendered
  * here are owned by the native Files axum router (lane 22, personnel family);
  * this adapter is a strict transport with no SQL and no fallback. `database`
  * is retained for call-site compatibility only.

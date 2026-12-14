@@ -4,7 +4,7 @@ import { attachmentsV2ReadOnly } from "@erpx/files-server/adapters/attachments/f
 import { readNativeWorkEvidence } from "./native-lane-22/client";
 
 /**
- * Files work-evidence facts. The two SELECTs formerly rendered here are now
+ * Files work-evidence facts. The two read queries formerly rendered here are now
  * owned by the native Files axum router (lane 22); this adapter is a strict
  * transport that emits no SQL and fails closed when the native service is
  * unavailable. `db` is retained only for call-site compatibility.

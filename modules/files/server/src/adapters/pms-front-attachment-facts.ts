@@ -2,7 +2,7 @@ import "server-only";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { nativeFilesRead } from "./native-files-command";
 
-/** PMS front attachment routing/upload facts. The three SELECTs are owned by
+/** PMS front attachment routing/upload facts. The three read queries are owned by
  * native Files read kinds; this module carries no SQL and fails closed without
  * the native transport. `setTarget` reuses the existing target read kind
  * (`RD_PROJECT_ATTACHMENT_TARGET`) because its owner SQL is byte-identical. */
