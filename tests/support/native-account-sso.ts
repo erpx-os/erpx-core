@@ -393,6 +393,10 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
   });
   process.env.ERPX_NATIVE_ASSETS_CONFIG = assetsReadConfig;
   process.env.ERPX_NATIVE_ASSETS_READ_CONFIG = assetsReadConfig;
+  // Legal read-plan transport (native-legal-read bridge): same loopback
+  // publication shape as assets; both keys absent fail closed pre-fetch.
+  process.env.ERPX_NATIVE_LEGAL_CONFIG = assetsReadConfig;
+  process.env.ERPX_NATIVE_LEGAL_READ_CONFIG = assetsReadConfig;
   // Work owner-write transport (native-owner-write.ts): without this
   // publication the ambient .env.local dev-PDA config (127.0.0.1:3197)
   // wins, so calendar command receipts land in the dev database while
