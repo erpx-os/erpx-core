@@ -119,9 +119,9 @@ describe('Finance read-tail r61 protected families and retirement', () => {
     walk(srcRoot);
     // 2 head literals collapse into one renderer (-2 literals, +1 declaration: 1705 -> 1704; r62 then 1704 -> 1703; r63 then 1703 -> 1702; r64 then 1702 -> 1701; native cutovers then 1701 -> 1680).
     expect(CASES).toHaveLength(1);
-    expect(total).toBe(46);
-    expect(total).toBe(46);
-    expect(total).toBe(46);
+    expect(total).toBe(7);
+    expect(total).toBe(7);
+    expect(total).toBe(7);
     expect(total).toBeLessThan(1705);
   });
 });

@@ -11671,6 +11671,306 @@ pub const FINANCE_RD_DOCUMENT_NOTIFICATION_POS_PAYMENT_SOURCE: &str = "finance_r
 const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_PAYMENT_SOURCE: &str = r#"SELECT company_id,finance_payment_id id FROM pos_payments WHERE finance_payment_id IS NOT NULL"#;
 const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_PAYMENT_SOURCE: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_POS_PAYMENT_SOURCE, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_PAYMENT_SOURCE, bind_count: 0, scope: "holding" };
 
+/// Document-purchase read-tail fragments (retire.finance.read-tail-fragments-sql):
+/// roots, clocks, owner-existence segments, calendar probes and the sales
+/// completion fragment formerly rendered as TypeScript literals in
+/// document-purchases, calendar-purchases, group-purchase-sources and the
+/// initial-stock journal sources. Each kind is planned by the Finance
+/// consumer and spliced byte-identically (retained-source style).
+
+/// Root relation fragment: byte-identical to the retired TypeScript roots render; planned zero-bind for the Finance consumer to splice into its owner-existence predicate.
+pub const FINANCE_RD_DOCUMENT_BOOK_ROOTS_D: &str = "finance_rd_document_book_roots_d";
+const SQL_FINANCE_RD_DOCUMENT_BOOK_ROOTS_D: &str = r#"SELECT d.id,d.company_id UNION SELECT book.primary_journal_id,d.company_id FROM finance_book_postings book WHERE book.secondary_journal_id=d.id AND book.company_id=d.company_id"#;
+const READ_FINANCE_RD_DOCUMENT_BOOK_ROOTS_D: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_BOOK_ROOTS_D, sql: SQL_FINANCE_RD_DOCUMENT_BOOK_ROOTS_D, bind_count: 0, scope: "holding" };
+
+/// Root relation fragment: byte-identical to the retired TypeScript roots render; planned zero-bind for the Finance consumer to splice into its owner-existence predicate.
+pub const FINANCE_RD_DOCUMENT_BOOK_ROOTS_INITIAL_FINANCE_DOCUMENT: &str = "finance_rd_document_book_roots_initial_finance_document";
+const SQL_FINANCE_RD_DOCUMENT_BOOK_ROOTS_INITIAL_FINANCE_DOCUMENT: &str = r#"SELECT initial_finance_document.id,initial_finance_document.company_id UNION SELECT book.primary_journal_id,initial_finance_document.company_id FROM finance_book_postings book WHERE book.secondary_journal_id=initial_finance_document.id AND book.company_id=initial_finance_document.company_id"#;
+const READ_FINANCE_RD_DOCUMENT_BOOK_ROOTS_INITIAL_FINANCE_DOCUMENT: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_BOOK_ROOTS_INITIAL_FINANCE_DOCUMENT, sql: SQL_FINANCE_RD_DOCUMENT_BOOK_ROOTS_INITIAL_FINANCE_DOCUMENT, bind_count: 0, scope: "holding" };
+
+/// Root relation fragment: byte-identical to the retired TypeScript roots render; planned zero-bind for the Finance consumer to splice into its owner-existence predicate.
+pub const FINANCE_RD_DOCUMENT_BOOK_ROOTS_J: &str = "finance_rd_document_book_roots_j";
+const SQL_FINANCE_RD_DOCUMENT_BOOK_ROOTS_J: &str = r#"SELECT j.id,j.company_id UNION SELECT book.primary_journal_id,j.company_id FROM finance_book_postings book WHERE book.secondary_journal_id=j.id AND book.company_id=j.company_id"#;
+const READ_FINANCE_RD_DOCUMENT_BOOK_ROOTS_J: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_BOOK_ROOTS_J, sql: SQL_FINANCE_RD_DOCUMENT_BOOK_ROOTS_J, bind_count: 0, scope: "holding" };
+
+/// Root relation fragment: byte-identical to the retired TypeScript roots render; planned zero-bind for the Finance consumer to splice into its owner-existence predicate.
+pub const FINANCE_RD_DOCUMENT_BOOK_ROOTS_WORKSPACE_RECORDS: &str = "finance_rd_document_book_roots_workspace_records";
+const SQL_FINANCE_RD_DOCUMENT_BOOK_ROOTS_WORKSPACE_RECORDS: &str = r#"SELECT workspace_records.id,workspace_records.company_id UNION SELECT book.primary_journal_id,workspace_records.company_id FROM finance_book_postings book WHERE book.secondary_journal_id=workspace_records.id AND book.company_id=workspace_records.company_id"#;
+const READ_FINANCE_RD_DOCUMENT_BOOK_ROOTS_WORKSPACE_RECORDS: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_BOOK_ROOTS_WORKSPACE_RECORDS, sql: SQL_FINANCE_RD_DOCUMENT_BOOK_ROOTS_WORKSPACE_RECORDS, bind_count: 0, scope: "holding" };
+
+/// Materialized clock CTE fragment: byte-identical to the retired TypeScript clock render; planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_CALENDAR_CLOCK: &str = "finance_rd_document_calendar_clock";
+const SQL_FINANCE_RD_DOCUMENT_CALENDAR_CLOCK: &str = r#"WITH finance_calendar_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)"#;
+const READ_FINANCE_RD_DOCUMENT_CALENDAR_CLOCK: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_CALENDAR_CLOCK, sql: SQL_FINANCE_RD_DOCUMENT_CALENDAR_CLOCK, bind_count: 0, scope: "holding" };
+
+/// Purchase probe fragment: byte-identical to the retired TypeScript clock-probe render (commercial purchase predicate at the materialized clock); planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_CALENDAR_PURCHASE_B: &str = "finance_rd_document_calendar_purchase_b";
+const SQL_FINANCE_RD_DOCUMENT_CALENDAR_PURCHASE_B: &str = r#"(SELECT (((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=b.company_id AND starts_at<=finance_calendar_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=b.company_id AND retained_at<=finance_calendar_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='finance' AND purchase.package_version=1))) OR (((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=b.company_id AND starts_at<=finance_calendar_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=b.company_id AND retained_at<=finance_calendar_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))) AND EXISTS(SELECT 1 FROM finance_supplier_instructions owned_item WHERE owned_item.batch_id=b.id) AND NOT EXISTS(SELECT 1 FROM finance_supplier_instructions owned_item WHERE owned_item.batch_id=b.id AND NOT EXISTS(SELECT 1 FROM (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='payable' WHERE o.kind='purchase') owned_source WHERE owned_source.id=owned_item.invoice_id AND owned_source.company_id=b.company_id)))) FROM finance_calendar_clock)"#;
+const READ_FINANCE_RD_DOCUMENT_CALENDAR_PURCHASE_B: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_CALENDAR_PURCHASE_B, sql: SQL_FINANCE_RD_DOCUMENT_CALENDAR_PURCHASE_B, bind_count: 0, scope: "holding" };
+
+/// Purchase probe fragment: byte-identical to the retired TypeScript clock-probe render (commercial purchase predicate at the materialized clock); planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_CALENDAR_PURCHASE_O: &str = "finance_rd_document_calendar_purchase_o";
+const SQL_FINANCE_RD_DOCUMENT_CALENDAR_PURCHASE_O: &str = r#"(SELECT (((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=o.company_id AND starts_at<=finance_calendar_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=o.company_id AND retained_at<=finance_calendar_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='finance' AND purchase.package_version=1)))) FROM finance_calendar_clock)"#;
+const READ_FINANCE_RD_DOCUMENT_CALENDAR_PURCHASE_O: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_CALENDAR_PURCHASE_O, sql: SQL_FINANCE_RD_DOCUMENT_CALENDAR_PURCHASE_O, bind_count: 0, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_CALENDAR_SCOPE_FROM: &str = "finance_rd_document_calendar_scope_from";
+const SQL_FINANCE_RD_DOCUMENT_CALENDAR_SCOPE_FROM: &str = r#" FROM (SELECT "#;
+const READ_FINANCE_RD_DOCUMENT_CALENDAR_SCOPE_FROM: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_CALENDAR_SCOPE_FROM, sql: SQL_FINANCE_RD_DOCUMENT_CALENDAR_SCOPE_FROM, bind_count: 0, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_CLOCK_PROBE_HEAD: &str = "finance_rd_document_clock_probe_head";
+const SQL_FINANCE_RD_DOCUMENT_CLOCK_PROBE_HEAD: &str = r#"(SELECT "#;
+const READ_FINANCE_RD_DOCUMENT_CLOCK_PROBE_HEAD: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_CLOCK_PROBE_HEAD, sql: SQL_FINANCE_RD_DOCUMENT_CLOCK_PROBE_HEAD, bind_count: 0, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_INITIAL_FILTER_HEAD: &str = "finance_rd_document_initial_filter_head";
+const SQL_FINANCE_RD_DOCUMENT_INITIAL_FILTER_HEAD: &str = r#"EXISTS(SELECT 1 FROM finance_journals initial_finance_document WHERE initial_finance_document.id="#;
+const READ_FINANCE_RD_DOCUMENT_INITIAL_FILTER_HEAD: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_INITIAL_FILTER_HEAD, sql: SQL_FINANCE_RD_DOCUMENT_INITIAL_FILTER_HEAD, bind_count: 0, scope: "holding" };
+
+/// Materialized clock CTE fragment: byte-identical to the retired TypeScript clock render; planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_CLOCK: &str = "finance_rd_document_notification_clock";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_CLOCK: &str = r#"WITH finance_notice_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)"#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_CLOCK: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_CLOCK, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_CLOCK, bind_count: 0, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_OWNER_EXISTS_HEAD: &str = "finance_rd_document_owner_exists_head";
+const SQL_FINANCE_RD_DOCUMENT_OWNER_EXISTS_HEAD: &str = r#"EXISTS(SELECT 1 FROM ("#;
+const READ_FINANCE_RD_DOCUMENT_OWNER_EXISTS_HEAD: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_OWNER_EXISTS_HEAD, sql: SQL_FINANCE_RD_DOCUMENT_OWNER_EXISTS_HEAD, bind_count: 0, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_OWNER_EXISTS_JOIN: &str = "finance_rd_document_owner_exists_join";
+const SQL_FINANCE_RD_DOCUMENT_OWNER_EXISTS_JOIN: &str = r#") root JOIN ("#;
+const READ_FINANCE_RD_DOCUMENT_OWNER_EXISTS_JOIN: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_OWNER_EXISTS_JOIN, sql: SQL_FINANCE_RD_DOCUMENT_OWNER_EXISTS_JOIN, bind_count: 0, scope: "holding" };
+
+/// Root relation fragment: byte-identical to the retired TypeScript roots render; planned zero-bind for the Finance consumer to splice into its owner-existence predicate.
+pub const FINANCE_RD_DOCUMENT_ROOTS_JOURNAL_D: &str = "finance_rd_document_roots_journal_d";
+const SQL_FINANCE_RD_DOCUMENT_ROOTS_JOURNAL_D: &str = r#"SELECT d.id,d.company_id UNION SELECT p.id,p.company_id FROM finance_book_postings b JOIN finance_journals p ON p.id=b.primary_journal_id AND p.company_id=d.company_id WHERE b.secondary_journal_id=d.id"#;
+const READ_FINANCE_RD_DOCUMENT_ROOTS_JOURNAL_D: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_ROOTS_JOURNAL_D, sql: SQL_FINANCE_RD_DOCUMENT_ROOTS_JOURNAL_D, bind_count: 0, scope: "holding" };
+
+/// Root relation fragment: byte-identical to the retired TypeScript roots render; planned zero-bind for the Finance consumer to splice into its owner-existence predicate.
+pub const FINANCE_RD_DOCUMENT_ROOTS_JOURNAL_INITIAL_FINANCE_DOCUMENT: &str = "finance_rd_document_roots_journal_initial_finance_document";
+const SQL_FINANCE_RD_DOCUMENT_ROOTS_JOURNAL_INITIAL_FINANCE_DOCUMENT: &str = r#"SELECT initial_finance_document.id,initial_finance_document.company_id UNION SELECT p.id,p.company_id FROM finance_book_postings b JOIN finance_journals p ON p.id=b.primary_journal_id AND p.company_id=initial_finance_document.company_id WHERE b.secondary_journal_id=initial_finance_document.id"#;
+const READ_FINANCE_RD_DOCUMENT_ROOTS_JOURNAL_INITIAL_FINANCE_DOCUMENT: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_ROOTS_JOURNAL_INITIAL_FINANCE_DOCUMENT, sql: SQL_FINANCE_RD_DOCUMENT_ROOTS_JOURNAL_INITIAL_FINANCE_DOCUMENT, bind_count: 0, scope: "holding" };
+
+/// Root relation fragment: byte-identical to the retired TypeScript roots render; planned zero-bind for the Finance consumer to splice into its owner-existence predicate.
+pub const FINANCE_RD_DOCUMENT_ROOTS_PLAIN_D: &str = "finance_rd_document_roots_plain_d";
+const SQL_FINANCE_RD_DOCUMENT_ROOTS_PLAIN_D: &str = r#"SELECT d.id,d.company_id"#;
+const READ_FINANCE_RD_DOCUMENT_ROOTS_PLAIN_D: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_ROOTS_PLAIN_D, sql: SQL_FINANCE_RD_DOCUMENT_ROOTS_PLAIN_D, bind_count: 0, scope: "holding" };
+
+/// Materialized clock CTE fragment: byte-identical to the retired TypeScript clock render; planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_SEARCH_CLOCK: &str = "finance_rd_document_search_clock";
+const SQL_FINANCE_RD_DOCUMENT_SEARCH_CLOCK: &str = r#"WITH finance_search_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)"#;
+const READ_FINANCE_RD_DOCUMENT_SEARCH_CLOCK: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_SEARCH_CLOCK, sql: SQL_FINANCE_RD_DOCUMENT_SEARCH_CLOCK, bind_count: 0, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_SEARCH_INITIAL_HEAD: &str = "finance_rd_document_search_initial_head";
+const SQL_FINANCE_RD_DOCUMENT_SEARCH_INITIAL_HEAD: &str = r#"EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=workspace_records.id AND d.company_id=workspace_records.company_id AND ("#;
+const READ_FINANCE_RD_DOCUMENT_SEARCH_INITIAL_HEAD: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_SEARCH_INITIAL_HEAD, sql: SQL_FINANCE_RD_DOCUMENT_SEARCH_INITIAL_HEAD, bind_count: 0, scope: "holding" };
+
+/// Group history mode probe: non-TRUE sentinel planned in enforced mode; consumers compare against TRUE and discard the value, selecting enforced/plain native kinds.
+pub const FINANCE_RD_GROUP_HISTORY_PROBE: &str = "finance_rd_group_history_probe";
+const SQL_FINANCE_RD_GROUP_HISTORY_PROBE: &str = r#"(SELECT EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=group_purchase.company_id AND purchase.package_version=0) FROM (SELECT 1::text AS company_id) group_purchase CROSS JOIN finance_group_purchase_clock)"#;
+const READ_FINANCE_RD_GROUP_HISTORY_PROBE: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_GROUP_HISTORY_PROBE, sql: SQL_FINANCE_RD_GROUP_HISTORY_PROBE, bind_count: 0, scope: "holding" };
+
+/// Standalone sales completion receipt fragment, alias d: byte-identical to the retired TypeScript query; the whole-read kind wraps the alias-i render. Planned zero-bind.
+pub const FINANCE_RD_SALES_COMPLETION_RECEIPT_FRAGMENT_D: &str = "finance_rd_sales_completion_receipt_fragment_d";
+const SQL_FINANCE_RD_SALES_COMPLETION_RECEIPT_FRAGMENT_D: &str = r#"SELECT sales_invoice.result_json
+    FROM command_receipts sales_invoice
+    JOIN audit_events sales_invoice_audit ON sales_invoice_audit.command_id=sales_invoice.command_id
+      AND sales_invoice_audit.action='finance.sales-invoice.prepare' AND sales_invoice_audit.actor_id=sales_invoice.actor_id
+      AND sales_invoice_audit.record_id=d.id AND sales_invoice_audit.record_version=1
+      AND sales_invoice_audit.assignment_id=sales_invoice.authority_json::jsonb->>'assignmentId'
+    JOIN outbox_events sales_invoice_event ON sales_invoice_event.command_id=sales_invoice.command_id
+      AND sales_invoice_event.event_type='finance.sales-invoice.prepare' AND sales_invoice_event.aggregate_id=d.id
+      AND sales_invoice_event.aggregate_version=1
+    WHERE sales_invoice.record_id=d.id AND sales_invoice.operation='finance.sales-invoice.prepare'
+      AND sales_invoice.authority_json::jsonb->>'companyId'=d.company_id
+      AND sales_invoice.request_hash ~ '^[a-f0-9]{64}$'
+      AND sales_invoice.result_json::jsonb->>'id'=d.id
+      AND sales_invoice.result_json::jsonb->>'status'='draft' AND sales_invoice.result_json::jsonb->>'version'='1'
+      AND sales_invoice.result_json::jsonb->'completionEvidence'->>'confirmedBy'=sales_invoice.actor_id
+      AND sales_invoice.result_json::jsonb->'completionEvidence'->>'invoiceRevision'='1'
+      AND NULLIF(btrim(sales_invoice.result_json::jsonb->'completionEvidence'->>'note'),'') IS NOT NULL
+    ORDER BY sales_invoice.created_at DESC LIMIT 1"#;
+const READ_FINANCE_RD_SALES_COMPLETION_RECEIPT_FRAGMENT_D: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_SALES_COMPLETION_RECEIPT_FRAGMENT_D, sql: SQL_FINANCE_RD_SALES_COMPLETION_RECEIPT_FRAGMENT_D, bind_count: 0, scope: "holding" };
+
+/// Notification-scope fragments (retire.finance.read-tail-fragments-sql):
+/// the current-assignment fragment, twelve purchase probes, per-surface
+/// document/initial heads and the workspace-search purchase probe formerly
+/// rendered as TypeScript literals in financeNotificationReadScope.
+/// Planned zero-bind (current: 6 binds) and spliced byte-identically.
+
+/// Current-assignment fragment for the notification scope: assignment head inlined over the scope-bind relation; 6 binds in textual order (assignmentId, userId, role, companyId, branchId, departmentId).
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_CURRENT: &str = "finance_rd_document_notification_current";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_CURRENT: &str = r#"(SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=finance_notice_scope.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'finance.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=finance_notice_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=finance_notice_scope.department_id)) FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) finance_notice_scope)"#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_CURRENT: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_CURRENT, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_CURRENT, bind_count: 6, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INITIAL_ALLOWED_HEAD: &str = "finance_rd_document_notification_inbox_initial_allowed_head";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INITIAL_ALLOWED_HEAD: &str = r#"EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=e.source_id AND d.company_id=e.company_id AND (SELECT "#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INITIAL_ALLOWED_HEAD: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INITIAL_ALLOWED_HEAD, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INITIAL_ALLOWED_HEAD, bind_count: 0, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INITIAL_JOURNAL_HEAD: &str = "finance_rd_document_notification_inbox_initial_journal_head";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INITIAL_JOURNAL_HEAD: &str = r#"EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=e.source_id AND d.company_id=e.company_id AND "#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INITIAL_JOURNAL_HEAD: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INITIAL_JOURNAL_HEAD, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INITIAL_JOURNAL_HEAD, bind_count: 0, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INVOICE_HEAD: &str = "finance_rd_document_notification_inbox_invoice_head";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INVOICE_HEAD: &str = r#"(e.source_type='invoice' AND EXISTS(SELECT 1 FROM finance_invoices d WHERE d.id=e.source_id AND d.company_id=e.company_id AND "#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INVOICE_HEAD: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INVOICE_HEAD, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INVOICE_HEAD, bind_count: 0, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_JOURNAL_HEAD: &str = "finance_rd_document_notification_inbox_journal_head";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_JOURNAL_HEAD: &str = r#"(e.source_type='journal' AND EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=e.source_id AND d.company_id=e.company_id AND "#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_JOURNAL_HEAD: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_JOURNAL_HEAD, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_JOURNAL_HEAD, bind_count: 0, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_REFUND_HEAD: &str = "finance_rd_document_notification_inbox_refund_head";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_REFUND_HEAD: &str = r#"(e.source_type='refund' AND EXISTS(SELECT 1 FROM finance_refund_obligations d WHERE d.id=e.source_id AND d.company_id=e.company_id AND "#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_REFUND_HEAD: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_REFUND_HEAD, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_REFUND_HEAD, bind_count: 0, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_SUPPLIER_BATCH_HEAD: &str = "finance_rd_document_notification_inbox_supplier_batch_head";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_SUPPLIER_BATCH_HEAD: &str = r#"(e.source_type='supplier_batch' AND EXISTS(SELECT 1 FROM finance_supplier_batches d WHERE d.id=e.source_id AND d.company_id=e.company_id AND "#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_SUPPLIER_BATCH_HEAD: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_SUPPLIER_BATCH_HEAD, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_SUPPLIER_BATCH_HEAD, bind_count: 0, scope: "holding" };
+
+/// Purchase probe fragment: byte-identical to the retired TypeScript clock-probe render (commercial purchase predicate at the materialized clock); planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_ASSETS_PARTS_COSTS: &str = "finance_rd_document_notification_purchase_assets_parts_costs";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_ASSETS_PARTS_COSTS: &str = r#"(SELECT ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=d.company_id AND starts_at<=finance_notice_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=d.company_id AND retained_at<=finance_notice_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='assets-parts-costs' AND purchase.package_version=1) AND EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=d.company_id AND starts_at<=finance_notice_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=d.company_id AND retained_at<=finance_notice_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') parent WHERE parent.package_id='assets' AND parent.package_version IN (1)))) FROM finance_notice_clock)"#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_ASSETS_PARTS_COSTS: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_ASSETS_PARTS_COSTS, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_ASSETS_PARTS_COSTS, bind_count: 0, scope: "holding" };
+
+/// Purchase probe fragment: byte-identical to the retired TypeScript clock-probe render (commercial purchase predicate at the materialized clock); planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ACCOUNTING: &str = "finance_rd_document_notification_purchase_finance_accounting";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ACCOUNTING: &str = r#"(SELECT ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=d.company_id AND starts_at<=finance_notice_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=d.company_id AND retained_at<=finance_notice_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='finance' AND purchase.package_version=1))) FROM finance_notice_clock)"#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ACCOUNTING: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ACCOUNTING, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ACCOUNTING, bind_count: 0, scope: "holding" };
+
+/// Purchase probe fragment: byte-identical to the retired TypeScript clock-probe render (commercial purchase predicate at the materialized clock); planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ASSET_DISPOSAL: &str = "finance_rd_document_notification_purchase_finance_asset_disposal";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ASSET_DISPOSAL: &str = r#"(SELECT ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=d.company_id AND starts_at<=finance_notice_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=d.company_id AND retained_at<=finance_notice_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='assets' AND purchase.package_version=1))) FROM finance_notice_clock)"#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ASSET_DISPOSAL: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ASSET_DISPOSAL, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ASSET_DISPOSAL, bind_count: 0, scope: "holding" };
+
+/// Purchase probe fragment: byte-identical to the retired TypeScript clock-probe render (commercial purchase predicate at the materialized clock); planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ASSET_RECOGNITION: &str = "finance_rd_document_notification_purchase_finance_asset_recognition";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ASSET_RECOGNITION: &str = r#"(SELECT ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=d.company_id AND starts_at<=finance_notice_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=d.company_id AND retained_at<=finance_notice_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='assets' AND purchase.package_version=1))) FROM finance_notice_clock)"#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ASSET_RECOGNITION: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ASSET_RECOGNITION, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ASSET_RECOGNITION, bind_count: 0, scope: "holding" };
+
+/// Purchase probe fragment: byte-identical to the retired TypeScript clock-probe render (commercial purchase predicate at the materialized clock); planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_BANKING: &str = "finance_rd_document_notification_purchase_finance_banking";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_BANKING: &str = r#"(SELECT ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=d.company_id AND starts_at<=finance_notice_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=d.company_id AND retained_at<=finance_notice_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='finance' AND purchase.package_version=1))) FROM finance_notice_clock)"#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_BANKING: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_BANKING, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_BANKING, bind_count: 0, scope: "holding" };
+
+/// Purchase probe fragment: byte-identical to the retired TypeScript clock-probe render (commercial purchase predicate at the materialized clock); planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_HOTEL_POSTING: &str = "finance_rd_document_notification_purchase_finance_hotel_posting";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_HOTEL_POSTING: &str = r#"(SELECT ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=d.company_id AND starts_at<=finance_notice_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=d.company_id AND retained_at<=finance_notice_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1))) FROM finance_notice_clock)"#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_HOTEL_POSTING: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_HOTEL_POSTING, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_HOTEL_POSTING, bind_count: 0, scope: "holding" };
+
+/// Purchase probe fragment: byte-identical to the retired TypeScript clock-probe render (commercial purchase predicate at the materialized clock); planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_INVENTORY_VALUATION: &str = "finance_rd_document_notification_purchase_finance_inventory_valuation";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_INVENTORY_VALUATION: &str = r#"(SELECT ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=d.company_id AND starts_at<=finance_notice_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=d.company_id AND retained_at<=finance_notice_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))) FROM finance_notice_clock)"#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_INVENTORY_VALUATION: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_INVENTORY_VALUATION, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_INVENTORY_VALUATION, bind_count: 0, scope: "holding" };
+
+/// Purchase probe fragment: byte-identical to the retired TypeScript clock-probe render (commercial purchase predicate at the materialized clock); planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_POS_POSTING: &str = "finance_rd_document_notification_purchase_finance_pos_posting";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_POS_POSTING: &str = r#"(SELECT ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=d.company_id AND starts_at<=finance_notice_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=d.company_id AND retained_at<=finance_notice_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1))) FROM finance_notice_clock)"#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_POS_POSTING: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_POS_POSTING, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_POS_POSTING, bind_count: 0, scope: "holding" };
+
+/// Purchase probe fragment: byte-identical to the retired TypeScript clock-probe render (commercial purchase predicate at the materialized clock); planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_PRODUCTION_COSTING: &str = "finance_rd_document_notification_purchase_finance_production_costing";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_PRODUCTION_COSTING: &str = r#"(SELECT ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=d.company_id AND starts_at<=finance_notice_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=d.company_id AND retained_at<=finance_notice_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='manufacturing' AND purchase.package_version=1))) FROM finance_notice_clock)"#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_PRODUCTION_COSTING: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_PRODUCTION_COSTING, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_PRODUCTION_COSTING, bind_count: 0, scope: "holding" };
+
+/// Purchase probe fragment: byte-identical to the retired TypeScript clock-probe render (commercial purchase predicate at the materialized clock); planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_SALES_POSTING: &str = "finance_rd_document_notification_purchase_finance_sales_posting";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_SALES_POSTING: &str = r#"(SELECT ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=d.company_id AND starts_at<=finance_notice_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=d.company_id AND retained_at<=finance_notice_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1))) FROM finance_notice_clock)"#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_SALES_POSTING: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_SALES_POSTING, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_SALES_POSTING, bind_count: 0, scope: "holding" };
+
+/// Purchase probe fragment: byte-identical to the retired TypeScript clock-probe render (commercial purchase predicate at the materialized clock); planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_SERVICE_INVOICE: &str = "finance_rd_document_notification_purchase_finance_service_invoice";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_SERVICE_INVOICE: &str = r#"(SELECT ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=d.company_id AND starts_at<=finance_notice_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=d.company_id AND retained_at<=finance_notice_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='service' AND purchase.package_version=1))) FROM finance_notice_clock)"#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_SERVICE_INVOICE: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_SERVICE_INVOICE, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_SERVICE_INVOICE, bind_count: 0, scope: "holding" };
+
+/// Purchase probe fragment: byte-identical to the retired TypeScript clock-probe render (commercial purchase predicate at the materialized clock); planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_PEOPLE_PAYROLL: &str = "finance_rd_document_notification_purchase_people_payroll";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_PEOPLE_PAYROLL: &str = r#"(SELECT ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=d.company_id AND starts_at<=finance_notice_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=d.company_id AND retained_at<=finance_notice_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='people-payroll' AND purchase.package_version=1) AND EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=d.company_id AND starts_at<=finance_notice_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=d.company_id AND retained_at<=finance_notice_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') parent WHERE parent.package_id='people' AND parent.package_version IN (1)))) FROM finance_notice_clock)"#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_PEOPLE_PAYROLL: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_PEOPLE_PAYROLL, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_PEOPLE_PAYROLL, bind_count: 0, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INITIAL_ALLOWED_HEAD: &str = "finance_rd_document_notification_staff_initial_allowed_head";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INITIAL_ALLOWED_HEAD: &str = r#"EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=record_id AND d.company_id=staff_notifications.company_id AND (SELECT "#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INITIAL_ALLOWED_HEAD: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INITIAL_ALLOWED_HEAD, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INITIAL_ALLOWED_HEAD, bind_count: 0, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INITIAL_JOURNAL_HEAD: &str = "finance_rd_document_notification_staff_initial_journal_head";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INITIAL_JOURNAL_HEAD: &str = r#"EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=record_id AND d.company_id=staff_notifications.company_id AND "#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INITIAL_JOURNAL_HEAD: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INITIAL_JOURNAL_HEAD, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INITIAL_JOURNAL_HEAD, bind_count: 0, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INVOICE_HEAD: &str = "finance_rd_document_notification_staff_invoice_head";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INVOICE_HEAD: &str = r#"(record_type='invoice' AND EXISTS(SELECT 1 FROM finance_invoices d WHERE d.id=record_id AND d.company_id=staff_notifications.company_id AND "#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INVOICE_HEAD: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INVOICE_HEAD, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INVOICE_HEAD, bind_count: 0, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_JOURNAL_HEAD: &str = "finance_rd_document_notification_staff_journal_head";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_JOURNAL_HEAD: &str = r#"(record_type='journal' AND EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=record_id AND d.company_id=staff_notifications.company_id AND "#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_JOURNAL_HEAD: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_JOURNAL_HEAD, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_JOURNAL_HEAD, bind_count: 0, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_REFUND_HEAD: &str = "finance_rd_document_notification_staff_refund_head";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_REFUND_HEAD: &str = r#"(record_type='refund' AND EXISTS(SELECT 1 FROM finance_refund_obligations d WHERE d.id=record_id AND d.company_id=staff_notifications.company_id AND "#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_REFUND_HEAD: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_REFUND_HEAD, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_REFUND_HEAD, bind_count: 0, scope: "holding" };
+
+/// Predicate segment fragment (retire.finance.read-tail-fragments-sql): byte-identical to the retired TypeScript literal segment; planned zero-bind for the Finance consumer to splice.
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_SUPPLIER_BATCH_HEAD: &str = "finance_rd_document_notification_staff_supplier_batch_head";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_SUPPLIER_BATCH_HEAD: &str = r#"(record_type='supplier_batch' AND EXISTS(SELECT 1 FROM finance_supplier_batches d WHERE d.id=record_id AND d.company_id=staff_notifications.company_id AND "#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_SUPPLIER_BATCH_HEAD: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_SUPPLIER_BATCH_HEAD, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_SUPPLIER_BATCH_HEAD, bind_count: 0, scope: "holding" };
+
+/// Purchase probe fragment: byte-identical to the retired TypeScript clock-probe render (commercial purchase predicate at the materialized clock); planned zero-bind.
+pub const FINANCE_RD_DOCUMENT_SEARCH_PURCHASE: &str = "finance_rd_document_search_purchase";
+const SQL_FINANCE_RD_DOCUMENT_SEARCH_PURCHASE: &str = r#"(SELECT ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=workspace_records.company_id AND starts_at<=finance_search_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=workspace_records.company_id AND retained_at<=finance_search_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='finance' AND purchase.package_version=1))) FROM finance_search_clock)"#;
+const READ_FINANCE_RD_DOCUMENT_SEARCH_PURCHASE: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_SEARCH_PURCHASE, sql: SQL_FINANCE_RD_DOCUMENT_SEARCH_PURCHASE, bind_count: 0, scope: "holding" };
+
 /// Owner-projection source fragments (retire.finance.projection-sources-sql):
 /// the closed explicit-column SELECT text formerly held as TypeScript string
 /// constants in the finance dedupe and owner-projection source files. Each
@@ -16061,6 +16361,52 @@ const READS: &[NativeReadStatement] = &[
     READ_ENGINE_CLOSE_DRAFT_JOURNALS,
     READ_ENGINE_CLOSE_DRAFT_INVOICES,
     READ_ENGINE_CLOSE_UNMATCHED_BANK,
+    READ_FINANCE_RD_DOCUMENT_BOOK_ROOTS_D,
+    READ_FINANCE_RD_DOCUMENT_BOOK_ROOTS_INITIAL_FINANCE_DOCUMENT,
+    READ_FINANCE_RD_DOCUMENT_BOOK_ROOTS_J,
+    READ_FINANCE_RD_DOCUMENT_BOOK_ROOTS_WORKSPACE_RECORDS,
+    READ_FINANCE_RD_DOCUMENT_CALENDAR_CLOCK,
+    READ_FINANCE_RD_DOCUMENT_CALENDAR_PURCHASE_B,
+    READ_FINANCE_RD_DOCUMENT_CALENDAR_PURCHASE_O,
+    READ_FINANCE_RD_DOCUMENT_CALENDAR_SCOPE_FROM,
+    READ_FINANCE_RD_DOCUMENT_CLOCK_PROBE_HEAD,
+    READ_FINANCE_RD_DOCUMENT_INITIAL_FILTER_HEAD,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_CLOCK,
+    READ_FINANCE_RD_DOCUMENT_OWNER_EXISTS_HEAD,
+    READ_FINANCE_RD_DOCUMENT_OWNER_EXISTS_JOIN,
+    READ_FINANCE_RD_DOCUMENT_ROOTS_JOURNAL_D,
+    READ_FINANCE_RD_DOCUMENT_ROOTS_JOURNAL_INITIAL_FINANCE_DOCUMENT,
+    READ_FINANCE_RD_DOCUMENT_ROOTS_PLAIN_D,
+    READ_FINANCE_RD_DOCUMENT_SEARCH_CLOCK,
+    READ_FINANCE_RD_DOCUMENT_SEARCH_INITIAL_HEAD,
+    READ_FINANCE_RD_GROUP_HISTORY_PROBE,
+    READ_FINANCE_RD_SALES_COMPLETION_RECEIPT_FRAGMENT_D,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_CURRENT,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INITIAL_ALLOWED_HEAD,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INITIAL_JOURNAL_HEAD,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INVOICE_HEAD,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_JOURNAL_HEAD,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_REFUND_HEAD,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_SUPPLIER_BATCH_HEAD,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_ASSETS_PARTS_COSTS,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ACCOUNTING,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ASSET_DISPOSAL,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ASSET_RECOGNITION,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_BANKING,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_HOTEL_POSTING,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_INVENTORY_VALUATION,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_POS_POSTING,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_PRODUCTION_COSTING,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_SALES_POSTING,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_SERVICE_INVOICE,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_PEOPLE_PAYROLL,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INITIAL_ALLOWED_HEAD,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INITIAL_JOURNAL_HEAD,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INVOICE_HEAD,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_JOURNAL_HEAD,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_REFUND_HEAD,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_SUPPLIER_BATCH_HEAD,
+    READ_FINANCE_RD_DOCUMENT_SEARCH_PURCHASE,
     READ_ENGINE_CLOSE_UNAPPROVED_CALCULATIONS,
 ];
 
@@ -17530,7 +17876,7 @@ mod tests {
             assert_eq!(read.sql.matches('?').count(), read.bind_count, "{kind}");
             assert_eq!(read.scope, "holding", "{kind}");
         }
-        assert_eq!(READS.len(), 1110);
+        assert_eq!(READS.len(), 1156);
         assert!(!is_read("finance_stmt_1"));
         assert!(read_statement("finance_stmt_1").is_none());
     }
@@ -19861,5 +20207,73 @@ mod tests {
         assert!(records.sql.contains("(?='' OR (p.payment_number ILIKE ? OR COALESCE(f.name,'') ILIKE ?))"));
         assert!(records.sql.contains("(?='' OR p.status=?)"));
         assert!(records.sql.contains("CAST(p.payment_date AS text)||':'||p.payment_number AS page_key"));
+    }
+
+    /// Read-tail fragments (retire.finance.read-tail-fragments-sql): every kind
+    /// is registry-planned with its golden length/hash from the retired
+    /// TypeScript renders captured before the literals were deleted.
+    #[test]
+    fn document_read_tail_fragments_match_retired_bytes() {
+        use sha2::{Digest, Sha256};
+        for (kind, sql, len, hash, binds) in [
+            (FINANCE_RD_DOCUMENT_BOOK_ROOTS_D, SQL_FINANCE_RD_DOCUMENT_BOOK_ROOTS_D, 176, "2bc9ec5181c7b800233447369f0274cfdcfd2215f5a15bab844c20ea93260a83", 0),
+            (FINANCE_RD_DOCUMENT_BOOK_ROOTS_INITIAL_FINANCE_DOCUMENT, SQL_FINANCE_RD_DOCUMENT_BOOK_ROOTS_INITIAL_FINANCE_DOCUMENT, 291, "24ec7b040a0e5c736454681363b9220e11b8a7d93b72711c8528f1b1bbed4366", 0),
+            (FINANCE_RD_DOCUMENT_BOOK_ROOTS_J, SQL_FINANCE_RD_DOCUMENT_BOOK_ROOTS_J, 176, "cc3066c801af8a2598be7fc27fc74ee201b81a7e31df2aef36ae9423961edd6f", 0),
+            (FINANCE_RD_DOCUMENT_BOOK_ROOTS_WORKSPACE_RECORDS, SQL_FINANCE_RD_DOCUMENT_BOOK_ROOTS_WORKSPACE_RECORDS, 256, "3a6031d5974f2fbe2f26064299c1ae66ec4611417a139b1d0a58091897cd6b4f", 0),
+            (FINANCE_RD_DOCUMENT_CALENDAR_CLOCK, SQL_FINANCE_RD_DOCUMENT_CALENDAR_CLOCK, 117, "27bf064bba525469a26fa437def503640719b581dde182c980a12f317ce0e9ef", 0),
+            (FINANCE_RD_DOCUMENT_CALENDAR_PURCHASE_B, SQL_FINANCE_RD_DOCUMENT_CALENDAR_PURCHASE_B, 1667, "82cc1f9e482c072e2ddef8f365f0611584f67832af929a917fa93e9bebf96077", 0),
+            (FINANCE_RD_DOCUMENT_CALENDAR_PURCHASE_O, SQL_FINANCE_RD_DOCUMENT_CALENDAR_PURCHASE_O, 572, "38850b071d27fc4a28dfa10a93ca35c564e2d2e2034fec1d6825efa99bdee1b5", 0),
+            (FINANCE_RD_DOCUMENT_CALENDAR_SCOPE_FROM, SQL_FINANCE_RD_DOCUMENT_CALENDAR_SCOPE_FROM, 14, "0d9e7e9da83eaf12757d8bf10a8f99060abab4b215a64df8106209d23a0ecf71", 0),
+            (FINANCE_RD_DOCUMENT_CLOCK_PROBE_HEAD, SQL_FINANCE_RD_DOCUMENT_CLOCK_PROBE_HEAD, 8, "bd57b13e0480dd0756eda6871638319e0032883a439220224d17aa2544ea1844", 0),
+            (FINANCE_RD_DOCUMENT_INITIAL_FILTER_HEAD, SQL_FINANCE_RD_DOCUMENT_INITIAL_FILTER_HEAD, 97, "b90d7b71b6dee8c125de16d2bbf91325e5608e0f3b3c2c2a32d82c5558b883ad", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_CLOCK, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_CLOCK, 114, "c86da03496c51585d53b6f8e87da82a913f45b3389fa939d02d4d6445a503bef", 0),
+            (FINANCE_RD_DOCUMENT_OWNER_EXISTS_HEAD, SQL_FINANCE_RD_DOCUMENT_OWNER_EXISTS_HEAD, 22, "05e233979d90b4f98cf1d3d9a1884a100e3b09c06ff78c83f7cf3655081d2816", 0),
+            (FINANCE_RD_DOCUMENT_OWNER_EXISTS_JOIN, SQL_FINANCE_RD_DOCUMENT_OWNER_EXISTS_JOIN, 13, "e983aaa3d298161a1402c2c24e42fd2572ed7595b71dc5c9441b986cadc6116b", 0),
+            (FINANCE_RD_DOCUMENT_ROOTS_JOURNAL_D, SQL_FINANCE_RD_DOCUMENT_ROOTS_JOURNAL_D, 201, "0bb9af3f35870988e1d475d62c61fdfffbbc717b8dcbeeb8c2567699f60e38b6", 0),
+            (FINANCE_RD_DOCUMENT_ROOTS_JOURNAL_INITIAL_FINANCE_DOCUMENT, SQL_FINANCE_RD_DOCUMENT_ROOTS_JOURNAL_INITIAL_FINANCE_DOCUMENT, 293, "a07da3cd9dd11ea36c69e1fc3ad8d9f68ec9aecf5267e84ccb6c4dae2b2d5735", 0),
+            (FINANCE_RD_DOCUMENT_ROOTS_PLAIN_D, SQL_FINANCE_RD_DOCUMENT_ROOTS_PLAIN_D, 24, "6f8d27104738effad878fd3dfb7a4c7fe6796f3373a83f62c104d58a5b507b2d", 0),
+            (FINANCE_RD_DOCUMENT_SEARCH_CLOCK, SQL_FINANCE_RD_DOCUMENT_SEARCH_CLOCK, 114, "145a2287f567d4393c813806e87bec82cb6716066280de839eff44ab7aef8de6", 0),
+            (FINANCE_RD_DOCUMENT_SEARCH_INITIAL_HEAD, SQL_FINANCE_RD_DOCUMENT_SEARCH_INITIAL_HEAD, 123, "c573b6ec1d671959890284e7652e12efbe6a261c2ad48deca5ac138e7e885419", 0),
+            (FINANCE_RD_GROUP_HISTORY_PROBE, SQL_FINANCE_RD_GROUP_HISTORY_PROBE, 236, "67d52aa35d0d9e873b95eadcb97317d599b6020549c2b36b83adcc1a3684af00", 0),
+            (FINANCE_RD_SALES_COMPLETION_RECEIPT_FRAGMENT_D, SQL_FINANCE_RD_SALES_COMPLETION_RECEIPT_FRAGMENT_D, 1494, "21b4dbb429344674d12ce98c56a41852a6c87f89b9c06accfdb10b7d6239f3f9", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_CURRENT, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_CURRENT, 687, "1d011a804e17474c72ac38c7d2fc2570d0c98ddb8c28a121e9e64ddbb9d111c6", 6),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INITIAL_ALLOWED_HEAD, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INITIAL_ALLOWED_HEAD, 105, "909b6f5983c4da28155332bde82758441d0ff77f57906ca6a06ea88c5765a062", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INITIAL_JOURNAL_HEAD, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INITIAL_JOURNAL_HEAD, 97, "da6afb1a790f1bf26a8aaa3ec2b3d4959010cf77805d9b371d5e28180e9148f8", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INVOICE_HEAD, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_INVOICE_HEAD, 126, "c09dd07e9c0bad29cfb82223a0fb82536ba6abcdf8f76596189f1d54eeeeb92d", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_JOURNAL_HEAD, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_JOURNAL_HEAD, 126, "3c8630f621356b7e5df0c7361b5af9e5e682656dba53a936eebac29f51761036", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_REFUND_HEAD, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_REFUND_HEAD, 135, "c717bfc75b140aedc077cda083156140592dec69ed5b997189e58f7e59de1854", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_SUPPLIER_BATCH_HEAD, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_INBOX_SUPPLIER_BATCH_HEAD, 141, "28756ce6fe982dbd09bc462132f063508bc97841b0a073d0bf9628d6f5a4bd4e", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_ASSETS_PARTS_COSTS, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_ASSETS_PARTS_COSTS, 1103, "b282336510b992b4c23f11320bc056dfe0799198245a54c55f3f8185419c6fff", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ACCOUNTING, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ACCOUNTING, 564, "23b1d948ad66ba54af150ff34ef20641f729c37582a44089c20c72df2814e7d3", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ASSET_DISPOSAL, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ASSET_DISPOSAL, 563, "b15b8a3b054b8badd8c65db9d53cc414d6db17e400dc0bc50ebf0295faf2e0d9", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ASSET_RECOGNITION, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ASSET_RECOGNITION, 563, "b15b8a3b054b8badd8c65db9d53cc414d6db17e400dc0bc50ebf0295faf2e0d9", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_BANKING, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_BANKING, 564, "23b1d948ad66ba54af150ff34ef20641f729c37582a44089c20c72df2814e7d3", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_HOTEL_POSTING, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_HOTEL_POSTING, 560, "051d6eaa70cf52b095b756d8efabe67dd5f1cdc4b694cc1f1874b419f6cd7b28", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_INVENTORY_VALUATION, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_INVENTORY_VALUATION, 563, "00299b50e2e3f59aa5d653804a9a18089973f2adb7234ba269c32bbf8e9a4aa6", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_POS_POSTING, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_POS_POSTING, 560, "15edf8a5385cc0b6d65be37b1b989169fc235bfaf41d59d954064381d9e5392c", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_PRODUCTION_COSTING, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_PRODUCTION_COSTING, 570, "6ee0f1dad4293b71766939c0bd220721bd3bd7a294300fa83263cce350f48cbe", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_SALES_POSTING, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_SALES_POSTING, 562, "3b723058b3689db335c0d0a89d0f6093ad85d9326feb8f00e0f1710bc945b58a", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_SERVICE_INVOICE, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_SERVICE_INVOICE, 564, "abf19b3076d4eeab43bf2c881338b0a46ab08ac62ea64eb702e374147625739d", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_PEOPLE_PAYROLL, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_PEOPLE_PAYROLL, 1099, "8b4d3774449d5dbd20a7f6dff321a51b3cf09f1c1c2240ec8d6d1f2d45a387db", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INITIAL_ALLOWED_HEAD, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INITIAL_ALLOWED_HEAD, 121, "cbb800094989e203d11c0832a243d6d467f5c8b99e527f2a491566952862ad5e", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INITIAL_JOURNAL_HEAD, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INITIAL_JOURNAL_HEAD, 113, "dae46b32b579dd1bbcf7b5994172e1c959cad2596ce0b1f6798b17c3318024d6", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INVOICE_HEAD, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_INVOICE_HEAD, 140, "09e52962ef4ff192008ddbda536a63a7be66904653d2e4576e0b7bd63b3ca54b", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_JOURNAL_HEAD, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_JOURNAL_HEAD, 140, "c6c14d5939bd0508cb331c7877a672cc276c846ec204906f57d3085d7fa7afdc", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_REFUND_HEAD, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_REFUND_HEAD, 149, "61dc85b6ef7007c70ddc1ddd5e25e42725707d68de755989b312de9df4b08f19", 0),
+            (FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_SUPPLIER_BATCH_HEAD, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_SUPPLIER_BATCH_HEAD, 155, "99436bc33d14a78c4e4d1328080f894ee260355ddc81cf3eb5943c9bda095e5f", 0),
+            (FINANCE_RD_DOCUMENT_SEARCH_PURCHASE, SQL_FINANCE_RD_DOCUMENT_SEARCH_PURCHASE, 596, "9d0bcf14ee0a94f6362f8e9f029c31cf81affce3d127bfae61e53f53901e409a", 0),
+        ] {
+            let stmt = read_statement(kind).expect("read kind");
+            assert!(is_read(kind), "{kind}");
+            assert_eq!(stmt.bind_count, binds, "{kind}");
+            assert_eq!(stmt.sql.matches('?').count(), binds, "{kind}");
+            assert_eq!(stmt.sql, sql, "{kind}");
+            assert_eq!(sql.len(), len, "{kind}");
+            let sha = Sha256::digest(sql.as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            assert_eq!(sha, hash, "{kind}");
+        }
     }
 }

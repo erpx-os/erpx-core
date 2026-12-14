@@ -1,6 +1,3 @@
-import { FINANCE_SCOPE_BIND_SQL } from './finance-read-tail-r44-sql';
-import { clockProbeSql } from './finance-read-tail-r50-sql';
-import {rootOwnerExistsSql, materializedClockCteSql} from './finance-read-tail-r19-sql';
 import {nativeFinanceReadFirst, nativeFinanceReadStatement} from './native-finance-read';
 import {serviceInitialStockJournalCapabilities,serviceInitialStockJournalMarked,serviceInitialStockJournalMarkedPredicate,serviceInitialStockJournalPredicate,serviceInitialStockJournalReadPredicate} from '@erpx/finance-server/adapters/service-initial-stock-journal-sources';
 import {posInitialStockJournalCapabilities,posInitialStockJournalMarked,posInitialStockJournalMarkedPredicate,posInitialStockJournalPredicate,posInitialStockJournalReadPredicate} from '@erpx/finance-server/adapters/pos-initial-stock-journal-sources';
@@ -17,7 +14,7 @@ import {assignmentReadSql} from "@erpx/identity-access-server/public/record-sour
 import {assertionPlan} from "@erpx/workflow-server/public/command-assertions";
 import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
-import {purchasedCapabilityPredicate,packageClockSql} from "@erpx/commercial-server/public/purchased-capability-sql";
+import {purchasedCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
 import {pmsFinanceRecordSources} from "@erpx/pms-server/public/finance-record-sources";
 import {payrollFinanceRecordSources} from "@erpx/people-payroll-server/public/finance-record-sources";
 import {commerceFinanceRecordSources,commerceSalesFinanceOrdinaryRecordSources,commercePurchaseFinanceOrdinaryRecordSources,commerceFinanceSourceReadLocks} from "@erpx/commerce-server/public/finance-record-sources";
@@ -29,31 +26,42 @@ import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {requireFinanceCurrentAuthority,requireFinancePurchasedRead,withFinancePurchasedCommand} from "@erpx/finance-server/adapters/purchase-boundary";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {financeSourceAccess} from "@erpx/finance-server/adapters/source-purchases";
-import {standaloneSalesCompletionReceiptQuery} from "@erpx/finance-server/adapters/sales-completion-proof";
 import { clearWorkflowCommandAssertions } from "@erpx/workflow-server/public/command-assertion-effects";
 import {executeWithNativeEffects} from "@erpx/workflow-server/public/native-workflow-evidence";
 export type FinanceDocumentKind="invoice"|"journal"|"payment"|"refund"|"supplier-batch";
 const tables={invoice:"finance_invoices",journal:"finance_journals",payment:"finance_payments",refund:"finance_refund_obligations","supplier-batch":"finance_supplier_batches"} as const;
 const foundations=["finance.pos-posting","finance.hotel-posting","finance.asset-recognition","finance.asset-disposal","people.payroll","finance.sales-posting","finance.inventory-valuation","assets.parts-costs","finance.production-costing","finance.service-invoice"] as const;
 const base=(kind:FinanceDocumentKind)=>kind==="payment"||kind==="refund"||kind==="supplier-batch"?"finance.banking":"finance.accounting";
-function roots(kind:FinanceDocumentKind,alias="d"){
-  // A projected book journal retains the identity of its actual primary. A
-  // free-form source_type/source_id cannot manufacture this book relationship.
-  return kind==="journal"?`SELECT ${alias}.id,${alias}.company_id UNION SELECT p.id,p.company_id FROM finance_book_postings b JOIN finance_journals p ON p.id=b.primary_journal_id AND p.company_id=${alias}.company_id WHERE b.secondary_journal_id=${alias}.id`:`SELECT ${alias}.id,${alias}.company_id`;
+/** Root relations and owner-existence segments are Finance-owned zero-bind
+ * fragments (retire.finance.read-tail-fragments-sql), planned once through
+ * the native Finance read registry and spliced around owner-owned source
+ * texts; the cached promise evicts on rejection. A projected book journal
+ * retains the identity of its actual primary; a free-form
+ * source_type/source_id cannot manufacture this book relationship. */
+const fragmentCache=new Map<string,Promise<string>>();
+function planFragment(kind:string){let sql=fragmentCache.get(kind);if(!sql){sql=nativeFinanceReadStatement(kind,[]).then(s=>s.sql);sql.catch(()=>fragmentCache.delete(kind));fragmentCache.set(kind,sql);}return sql;}
+async function rootsFragment(kind:FinanceDocumentKind,alias="d"){
+  const kindName=kind==="journal"?alias==="d"?'finance_rd_document_roots_journal_d':alias==="initial_finance_document"?'finance_rd_document_roots_journal_initial_finance_document':null:alias==="d"?'finance_rd_document_roots_plain_d':null;
+  if(!kindName)throw new Error(`Unsupported finance document roots alias: ${alias}`);
+  return planFragment(kindName);
+}
+async function rootOwnerExists(root:string,src:string,alias:string){
+  const [head,join]=await Promise.all([planFragment('finance_rd_document_owner_exists_head'),planFragment('finance_rd_document_owner_exists_join')]);
+  return `${head}${root}${join}${src}) ${alias} ON ${alias}.id=root.id AND ${alias}.company_id=root.company_id)`;
 }
 type CommerceProof="ordinary"|"retained";
 const commerceProofs=(kind:FinanceDocumentKind,capability:string):readonly (CommerceProof|undefined)[]=>(capability==="finance.sales-posting"||capability==="finance.inventory-valuation")&&(kind==="journal"||kind==="payment")?["ordinary","retained"]:[undefined];
-function commerceOwnerPredicate(kind:FinanceDocumentKind,capability:string,commerceProof?:CommerceProof){
+async function commerceOwnerPredicate(kind:FinanceDocumentKind,capability:string,commerceProof?:CommerceProof){
   const commerce=capability==="finance.sales-posting"?(commerceProof==="ordinary"?commerceSalesFinanceOrdinaryRecordSources:commerceFinanceRecordSources.sales):capability==="finance.inventory-valuation"?(commerceProof==="ordinary"?commercePurchaseFinanceOrdinaryRecordSources:commerceFinanceRecordSources.purchase):null;
   if(!commerce)return "FALSE";
-  const linked=`${rootOwnerExistsSql(roots(kind), commerce[kind], 'owner_source')}`;
+  const linked=await rootOwnerExists(await rootsFragment(kind), commerce[kind], 'owner_source');
   if(capability!=="finance.sales-posting"||kind!=="invoice")return linked;
   // Standalone service invoices are born from Sales' exact completion command,
   // even though they have no Commerce fulfillment FK. Tie the included Finance
   // history/posting right to that committed command receipt and its normal
   // audit/outbox evidence; source labels and a caller-supplied invoice ID alone
   // never establish Sales ownership.
-  const standalone=`(d.kind='receivable' AND d.source_type='standalone' AND d.source_id IS NULL AND EXISTS(${standaloneSalesCompletionReceiptQuery("d")}))`;
+  const standalone=`(d.kind='receivable' AND d.source_type='standalone' AND d.source_id IS NULL AND EXISTS(${await planFragment('finance_rd_sales_completion_receipt_fragment_d')}))`;
   return `(${linked} OR ${standalone})`;
 }
 /** POS record sources for the pos-posting foundation are Finance-owned
@@ -68,38 +76,47 @@ function posRecordSource(kind:"invoice"|"journal"|"payment"){
   return sql;
 }
 async function ownerPredicate(kind:FinanceDocumentKind,capability:string,commerceProof?:CommerceProof,retainedJournalSource?:(capability:string)=>Promise<string>){
-  if(capability==="finance.service-invoice")return kind==="journal"?serviceInitialStockJournalPredicate("d"):"FALSE";
+  if(capability==="finance.service-invoice")return kind==="journal"?await serviceInitialStockJournalPredicate("d"):"FALSE";
   if(capability==="finance.sales-posting"||capability==="finance.inventory-valuation"){
-    const commerce=kind==="journal"&&commerceProof!=="ordinary"&&retainedJournalSource?rootOwnerExistsSql(roots(kind),await retainedJournalSource(capability),'owner_source'):commerceOwnerPredicate(kind,capability,commerceProof);
+    const commerce=kind==="journal"&&commerceProof!=="ordinary"&&retainedJournalSource?await rootOwnerExists(await rootsFragment(kind),await retainedJournalSource(capability),'owner_source'):await commerceOwnerPredicate(kind,capability,commerceProof);
     const inventory=capability==="finance.inventory-valuation"?await inventoryFinanceRecordSourcesJournal():await salesCountJournal();
-    return kind==="journal"?`(${commerce} OR ${rootOwnerExistsSql(roots(kind), inventory, 'owner_source')})`:commerce;
+    return kind==="journal"?`(${commerce} OR ${await rootOwnerExists(await rootsFragment(kind), inventory, 'owner_source')})`:commerce;
   }
-  if(capability==="assets.parts-costs")return kind==="journal"?`${rootOwnerExistsSql(roots(kind), (await maintenanceFinanceJournalSourceStatement()).sql, 'owner_source')}`:"FALSE";
-  if(capability==="finance.production-costing")return kind==="journal"?`(${rootOwnerExistsSql(roots(kind), (await manufacturingFinanceJournalSourceStatement()).sql, 'owner_source')} OR ${manufacturingInitialStockJournalPredicate("d")})`:"FALSE";
+  if(capability==="assets.parts-costs")return kind==="journal"?await rootOwnerExists(await rootsFragment(kind), (await maintenanceFinanceJournalSourceStatement()).sql, 'owner_source'):"FALSE";
+  if(capability==="finance.production-costing")return kind==="journal"?`(${await rootOwnerExists(await rootsFragment(kind), (await manufacturingFinanceJournalSourceStatement()).sql, 'owner_source')} OR ${await manufacturingInitialStockJournalPredicate("d")})`:"FALSE";
   if(kind==="refund"||kind==="supplier-batch")return "FALSE";
   const source=capability==="finance.pos-posting"?await posRecordSource(kind):capability==="finance.hotel-posting"?pmsFinanceRecordSources[kind]:null;
   if(source){
-    const direct=`${rootOwnerExistsSql(roots(kind), source, 'owner_source')}`;
-    if(kind!=="payment")return kind==='journal'&&capability==='finance.pos-posting'?`(${direct} OR ${posInitialStockJournalPredicate('d')})`:direct;
+    const direct=await rootOwnerExists(await rootsFragment(kind), source, 'owner_source');
+    if(kind!=="payment")return kind==='journal'&&capability==='finance.pos-posting'?`(${direct} OR ${await posInitialStockJournalPredicate('d')})`:direct;
     const journals=capability==="finance.pos-posting"?await posRecordSource("journal"):pmsFinanceRecordSources.journal;
-    return `(${direct} OR EXISTS(SELECT 1 FROM (${journals}) owner_journal WHERE owner_journal.company_id=d.company_id AND owner_journal.id=d.journal_id))`;
+    const head=await planFragment('finance_rd_document_owner_exists_head');
+    return `(${direct} OR ${head}${journals}) owner_journal WHERE owner_journal.company_id=d.company_id AND owner_journal.id=d.journal_id))`;
   }
-  if(kind==="journal"&&capability==="finance.asset-recognition")return `EXISTS(SELECT 1 FROM (${roots(kind)}) root JOIN finance_assets a ON a.activation_journal_id=root.id AND a.company_id=root.company_id)`;
-  if(kind==="journal"&&capability==="finance.asset-disposal")return `EXISTS(SELECT 1 FROM (${roots(kind)}) root JOIN finance_asset_disposals a ON a.journal_id=root.id AND a.company_id=root.company_id AND a.status='posted')`;
-  if(kind==="journal"&&capability==="people.payroll")return `${rootOwnerExistsSql(roots(kind), payrollFinanceRecordSources.journal, 'owner_source')}`;
+  if(kind==="journal"&&capability==="finance.asset-recognition"){const [head,root]=await Promise.all([planFragment('finance_rd_document_owner_exists_head'),rootsFragment(kind)]);return `${head}${root}) root JOIN finance_assets a ON a.activation_journal_id=root.id AND a.company_id=root.company_id)`;}
+  if(kind==="journal"&&capability==="finance.asset-disposal"){const [head,root]=await Promise.all([planFragment('finance_rd_document_owner_exists_head'),rootsFragment(kind)]);return `${head}${root}) root JOIN finance_asset_disposals a ON a.journal_id=root.id AND a.company_id=root.company_id AND a.status='posted')`;}
+  if(kind==="journal"&&capability==="people.payroll")return await rootOwnerExists(await rootsFragment(kind), payrollFinanceRecordSources.journal, 'owner_source');
   return "FALSE";
 }
 /** Known private initial sources never fall back to an unrelated purchase or
  * legacy disabled mode. The fixed owner proof is checked separately below. */
 export async function initialPhysicalStockJournalMarked(database:SqlDatabase,companyId:string,id:string){return !!(await nativeFinanceReadFirst<Record<string,unknown>>('finance_rd_document_initial_stock_marked',[id,companyId],database));}
-const initialStockJournalPredicate=`${rootOwnerExistsSql(roots('journal'), inventoryFinanceRecordSources.salesInitialPhysicalCountJournal, 'source')}`;
+const initialStockJournalPredicate=async()=>rootOwnerExists(await rootsFragment('journal'), inventoryFinanceRecordSources.salesInitialPhysicalCountJournal, 'source');
 /** Row-specific filter for this source; ordinary Finance visibility is left to
  * its original collection, notification and record policies. */
-export function initialPhysicalStockFinanceJournalFilter(alias:string,clock:string,current=true){
- const rootsSql=roots('journal','initial_finance_document');
- const marked=`EXISTS(SELECT 1 FROM finance_journals initial_finance_document WHERE initial_finance_document.id=${alias}.id AND initial_finance_document.company_id=${alias}.company_id AND (${rootOwnerExistsSql(rootsSql, inventoryFinanceRecordSources.initialPhysicalCountMarkedJournal, 'marker')} OR ${manufacturingInitialStockJournalMarkedPredicate('initial_finance_document')} OR ${posInitialStockJournalMarkedPredicate('initial_finance_document')} OR ${serviceInitialStockJournalMarkedPredicate('initial_finance_document')}))`;
- const valid=`EXISTS(SELECT 1 FROM finance_journals initial_finance_document WHERE initial_finance_document.id=${alias}.id AND initial_finance_document.company_id=${alias}.company_id AND ${rootOwnerExistsSql(rootsSql, inventoryFinanceRecordSources.salesInitialPhysicalCountJournal, 'source')} AND ${['sales.orders','inventory.stock-core','finance.sales-posting'].map(cap=>purchasedCapabilityPredicate('initial_finance_document.company_id',cap,'history',clock)).join(' AND ')} AND ${['sales','inventory','finance'].map(module=>scheduledFeaturePredicate('initial_finance_document.company_id',module)).join(' AND ')})`;
- return `(NOT (${marked}) OR (${current?'TRUE':'FALSE'} AND (CASE WHEN ${serviceInitialStockJournalMarkedPredicate(alias)} THEN ${serviceInitialStockJournalReadPredicate(alias,clock)} WHEN ${posInitialStockJournalMarkedPredicate(alias)} THEN ${posInitialStockJournalReadPredicate(alias,clock)} WHEN ${manufacturingInitialStockJournalMarkedPredicate(alias)} THEN ${manufacturingInitialStockJournalReadPredicate(alias,clock)} ELSE ${valid} END)))`;
+async function initialStockValid(alias:string,clock:string){
+ const [filterHead,head,join]=await Promise.all([planFragment('finance_rd_document_initial_filter_head'),planFragment('finance_rd_document_owner_exists_head'),planFragment('finance_rd_document_owner_exists_join')]);
+ const rootsSql=await rootsFragment('journal','initial_finance_document');
+ const sourceJoin=`${head}${rootsSql}${join}${inventoryFinanceRecordSources.salesInitialPhysicalCountJournal}) source ON source.id=root.id AND source.company_id=root.company_id)`;
+ return `${filterHead}${alias}.id AND initial_finance_document.company_id=${alias}.company_id AND ${sourceJoin} AND ${['sales.orders','inventory.stock-core','finance.sales-posting'].map(cap=>purchasedCapabilityPredicate('initial_finance_document.company_id',cap,'history',clock)).join(' AND ')} AND ${['sales','inventory','finance'].map(module=>scheduledFeaturePredicate('initial_finance_document.company_id',module)).join(' AND ')})`;
+}
+export async function initialPhysicalStockFinanceJournalFilter(alias:string,clock:string,current=true){
+ const [filterHead,head,join]=await Promise.all([planFragment('finance_rd_document_initial_filter_head'),planFragment('finance_rd_document_owner_exists_head'),planFragment('finance_rd_document_owner_exists_join')]);
+ const rootsSql=await rootsFragment('journal','initial_finance_document');
+ const markerJoin=`${head}${rootsSql}${join}${inventoryFinanceRecordSources.initialPhysicalCountMarkedJournal}) marker ON marker.id=root.id AND marker.company_id=root.company_id)`;
+ const marked=`${filterHead}${alias}.id AND initial_finance_document.company_id=${alias}.company_id AND (${markerJoin} OR ${await manufacturingInitialStockJournalMarkedPredicate('initial_finance_document')} OR ${await posInitialStockJournalMarkedPredicate('initial_finance_document')} OR ${await serviceInitialStockJournalMarkedPredicate('initial_finance_document')}))`;
+ const valid=await initialStockValid(alias,clock);
+ return `(NOT (${marked}) OR (${current?'TRUE':'FALSE'} AND (CASE WHEN ${await serviceInitialStockJournalMarkedPredicate(alias)} THEN ${await serviceInitialStockJournalReadPredicate(alias,clock)} WHEN ${await posInitialStockJournalMarkedPredicate(alias)} THEN ${await posInitialStockJournalReadPredicate(alias,clock)} WHEN ${await manufacturingInitialStockJournalMarkedPredicate(alias)} THEN ${await manufacturingInitialStockJournalReadPredicate(alias,clock)} ELSE ${valid} END)))`;
 }
 async function additionalCapabilities(database:SqlDatabase,actor:Pick<WorkContext,"companyId">,kind:FinanceDocumentKind,id:string,capability:string){if(kind==='journal'&&await initialPhysicalStockJournalMarked(database,actor.companyId,id))return await serviceInitialStockJournalMarked(database,actor.companyId,id)?serviceInitialStockJournalCapabilities.filter(cap=>cap!=='finance.service-invoice'):await posInitialStockJournalMarked(database,actor.companyId,id)?posInitialStockJournalCapabilities.filter(cap=>cap!=='finance.pos-posting'):await manufacturingInitialStockJournalMarked(database,actor.companyId,id)?manufacturingInitialStockJournalCapabilities.filter(cap=>'finance.production-costing'!==cap):['sales.orders','inventory.stock-core'];return capability==="finance.service-invoice"&&kind==="journal"&&await nativeFinanceReadFirst('finance_rd_document_service_parts_journal', [id,actor.companyId], database)?["service.parts-assets"]:[];}
 function documentHistoryKind(kind:FinanceDocumentKind,capability:string,commerceProof?:CommerceProof){
@@ -236,11 +253,12 @@ export function withFinanceFlowAssignment<Result>(actor:WorkContext,key:string,r
 export async function financeWorkspaceSearchScope(database:SqlDatabase,actor:WorkContext){
  const mode=await financePackageEnforcementMode();
  if(mode==='shadow')await checkPurchasedCapability(database,mode,{companyId:actor.companyId,capability:'finance.accounting',purpose:'history'});
- const purchase=mode==='enforced'?clockProbeSql(purchasedCapabilityPredicate('workspace_records.company_id','finance.accounting','history','finance_search_clock.now_ms'),'finance_search_clock'):'TRUE';
- const initial=`EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=workspace_records.id AND d.company_id=workspace_records.company_id AND (${initialStockJournalPredicate} OR ${manufacturingInitialStockJournalPredicate('d')} OR ${posInitialStockJournalPredicate('d')} OR ${serviceInitialStockJournalPredicate('d')}))`;
- const rowFilter=clockProbeSql(initialPhysicalStockFinanceJournalFilter('workspace_records','finance_search_clock.now_ms'),'finance_search_clock');
- const authority=assignmentReadSql('workspace_records','finance.read');
- return {clock:`${materializedClockCteSql('finance_search_clock', packageClockSql)} `,where:`(module_id<>'finance' OR ((CASE WHEN ${initial} THEN ${rowFilter} AND ${authority} ELSE ${rowFilter} AND ${purchase}${mode==='enforced'?` AND ${authority}`:''} END)))`,args:mode==='enforced'?[actor.assignmentId,actor.userId,actor.role,actor.assignmentId,actor.userId,actor.role]:[actor.assignmentId,actor.userId,actor.role]};
+ const purchase=mode==='enforced'?await planFragment('finance_rd_document_search_purchase'):'TRUE';
+ const initialHead=await planFragment('finance_rd_document_search_initial_head');
+ const initial=`${initialHead}${await initialStockJournalPredicate()} OR ${await manufacturingInitialStockJournalPredicate('d')} OR ${await posInitialStockJournalPredicate('d')} OR ${await serviceInitialStockJournalPredicate('d')}))`;
+ const rowFilter=`${await planFragment('finance_rd_document_clock_probe_head')}${await initialPhysicalStockFinanceJournalFilter('workspace_records','finance_search_clock.now_ms')} FROM finance_search_clock)`;
+ const authority=await assignmentReadSql('workspace_records','finance.read');
+ return {clock:`${await planFragment('finance_rd_document_search_clock')} `,where:`(module_id<>'finance' OR ((CASE WHEN ${initial} THEN ${rowFilter} AND ${authority} ELSE ${rowFilter} AND ${purchase}${mode==='enforced'?` AND ${authority}`:''} END)))`,args:mode==='enforced'?[actor.assignmentId,actor.userId,actor.role,actor.assignmentId,actor.userId,actor.role]:[actor.assignmentId,actor.userId,actor.role]};
 }
 
 /** Notifications remain durable; visibility is rechecked at read time before
@@ -248,7 +266,10 @@ export async function financeWorkspaceSearchScope(database:SqlDatabase,actor:Wor
 export async function financeNotificationReadScope(database:SqlDatabase,actor:WorkContext,surface:"staff"|"inbox"){
   const mode=await financePackageEnforcementMode();
   const type=surface==="staff"?"record_type":"e.source_type",id=surface==="staff"?"record_id":"e.source_id",company=surface==="staff"?"staff_notifications.company_id":"e.company_id";
-  const purchase=(capability:string)=>clockProbeSql(purchasedCapabilityPredicate("d.company_id",capability,"history","finance_notice_clock.now_ms"),'finance_notice_clock');
+  const purchaseKinds:Record<string,string>={'finance.accounting':'finance_rd_document_notification_purchase_finance_accounting','finance.banking':'finance_rd_document_notification_purchase_finance_banking','finance.pos-posting':'finance_rd_document_notification_purchase_finance_pos_posting','finance.hotel-posting':'finance_rd_document_notification_purchase_finance_hotel_posting','finance.asset-recognition':'finance_rd_document_notification_purchase_finance_asset_recognition','finance.asset-disposal':'finance_rd_document_notification_purchase_finance_asset_disposal','people.payroll':'finance_rd_document_notification_purchase_people_payroll','finance.sales-posting':'finance_rd_document_notification_purchase_finance_sales_posting','finance.inventory-valuation':'finance_rd_document_notification_purchase_finance_inventory_valuation','assets.parts-costs':'finance_rd_document_notification_purchase_assets_parts_costs','finance.production-costing':'finance_rd_document_notification_purchase_finance_production_costing','finance.service-invoice':'finance_rd_document_notification_purchase_finance_service_invoice'};
+  const purchase=async(capability:string)=>{const kind=purchaseKinds[capability];if(!kind)throw new Error(`Unsupported finance notification capability: ${capability}`);return planFragment(kind);};
+  const [journalHead,allowedHead]=await Promise.all([planFragment(`finance_rd_document_notification_${surface}_initial_journal_head`),planFragment(`finance_rd_document_notification_${surface}_initial_allowed_head`)]);
+  const currentArgs=[actor.assignmentId,actor.userId,actor.role,actor.companyId,actor.branchId,actor.departmentId];
   // Retained journal proofs splice the native zero-bind source fragments;
   // each kind is planned once per scope build.
   const retainedJournalSources=new Map<string,string>();
@@ -257,42 +278,42 @@ export async function financeNotificationReadScope(database:SqlDatabase,actor:Wo
     const cached=retainedJournalSources.get(sourceKind);if(cached)return cached;
     const sql=(await nativeFinanceReadStatement(sourceKind,[])).sql;retainedJournalSources.set(sourceKind,sql);return sql;
   };
-  const document=async(kind:"invoice"|"journal"|"refund"|"supplier-batch")=>`(${type}='${kind==="supplier-batch"?"supplier_batch":kind}' AND EXISTS(SELECT 1 FROM ${tables[kind]} d WHERE d.id=${id} AND d.company_id=${company} AND (${purchase(base(kind))} OR ${(await Promise.all(foundations.map(async capability=>`(${purchase(capability)} AND ${await ownerPredicate(kind,capability,undefined,retainedJournalSource)})`))).join(" OR ")})))`;
-  const initialRow=`EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=${id} AND d.company_id=${company} AND (${initialStockJournalPredicate} OR ${manufacturingInitialStockJournalPredicate('d')} OR ${posInitialStockJournalPredicate('d')} OR ${serviceInitialStockJournalPredicate('d')}))`;
-  const knownInitial=`EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=${id} AND d.company_id=${company} AND (${rootOwnerExistsSql(roots('journal'), inventoryFinanceRecordSources.initialPhysicalCountMarkedJournal, 'marker')} OR ${manufacturingInitialStockJournalMarkedPredicate('d')} OR ${posInitialStockJournalMarkedPredicate('d')} OR ${serviceInitialStockJournalMarkedPredicate('d')}))`;
-  const initialAllowed=`EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=${id} AND d.company_id=${company} AND ${clockProbeSql(initialPhysicalStockFinanceJournalFilter('d','finance_notice_clock.now_ms'),'finance_notice_clock')})`;
-  const current=`(SELECT ${assignmentReadSql('finance_notice_scope','finance.read')} FROM (${FINANCE_SCOPE_BIND_SQL}) finance_notice_scope)`;
+  const document=async(kind:"invoice"|"journal"|"refund"|"supplier-batch")=>{const kindName=kind==="supplier-batch"?"supplier_batch":kind;const head=await planFragment(`finance_rd_document_notification_${surface}_${kindName}_head`);return `${head}(${await purchase(base(kind))} OR ${(await Promise.all(foundations.map(async capability=>`(${await purchase(capability)} AND ${await ownerPredicate(kind,capability,undefined,retainedJournalSource)})`))).join(" OR ")})))`;}
+  const initialRow=`${journalHead}(${await initialStockJournalPredicate()} OR ${await manufacturingInitialStockJournalPredicate('d')} OR ${await posInitialStockJournalPredicate('d')} OR ${await serviceInitialStockJournalPredicate('d')}))`;
+  const knownInitial=`${journalHead}(${await rootOwnerExists(await rootsFragment('journal'), inventoryFinanceRecordSources.initialPhysicalCountMarkedJournal, 'marker')} OR ${await manufacturingInitialStockJournalMarkedPredicate('d')} OR ${await posInitialStockJournalMarkedPredicate('d')} OR ${await serviceInitialStockJournalMarkedPredicate('d')}))`;
+  const initialAllowed=`${allowedHead}${await initialPhysicalStockFinanceJournalFilter('d','finance_notice_clock.now_ms')} FROM finance_notice_clock))`;
+  const current=(await nativeFinanceReadStatement('finance_rd_document_notification_current',currentArgs)).sql;
   const ordinary=mode==='enforced'?`(${await document('invoice')} OR ${await document('journal')} OR ${await document('refund')} OR ${await document('supplier-batch')})`:'TRUE';
   // Per-kind alternatives for body-bounded plan requests: each entry is one
   // disjunct of the unsplit predicate (pass-through, initial-journal per
   // marker, ordinary per document-kind foundation branch), so unioning the
   // alternatives reproduces the unsplit where exactly. Binds are exact:
   // only the shared current-assignment fragment carries placeholders.
-  const currentArgs=[actor.assignmentId,actor.userId,actor.role,actor.companyId,actor.branchId,actor.departmentId];
   const docBranches=async(kind:"invoice"|"journal"|"refund"|"supplier-batch")=>{
     const kindName=kind==="supplier-batch"?"supplier_batch":kind;
-    const exists=(condition:string)=>`(${type}='${kindName}' AND EXISTS(SELECT 1 FROM ${tables[kind]} d WHERE d.id=${id} AND d.company_id=${company} AND ${condition}))`;
+    const head=await planFragment(`finance_rd_document_notification_${surface}_${kindName}_head`);
+    const exists=(condition:string)=>`${head}${condition}))`;
     return [
-      exists(purchase(base(kind))),
-      ...(await Promise.all(foundations.map(async capability=>exists(`(${purchase(capability)} AND ${await ownerPredicate(kind,capability,undefined,retainedJournalSource)})`)))),
+      exists(await purchase(base(kind))),
+      ...(await Promise.all(foundations.map(async capability=>exists(`(${await purchase(capability)} AND ${await ownerPredicate(kind,capability,undefined,retainedJournalSource)})`)))),
     ];
   };
-  const markers=[rootOwnerExistsSql(roots('journal'), inventoryFinanceRecordSources.initialPhysicalCountMarkedJournal, 'marker'),manufacturingInitialStockJournalMarkedPredicate('d'),posInitialStockJournalMarkedPredicate('d'),serviceInitialStockJournalMarkedPredicate('d')];
-  const knownInitialOf=(marker:string)=>`EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=${id} AND d.company_id=${company} AND ${marker})`;
+  const markers=[await rootOwnerExists(await rootsFragment('journal'), inventoryFinanceRecordSources.initialPhysicalCountMarkedJournal, 'marker'),await manufacturingInitialStockJournalMarkedPredicate('d'),await posInitialStockJournalMarkedPredicate('d'),await serviceInitialStockJournalMarkedPredicate('d')];
+  const knownInitialOf=(marker:string)=>`${journalHead}${marker})`;
   // Initial-journal branch, fully distributed: knownInitial (per marker)
   // AND initialRow (per row source) AND initialAllowed (per CASE branch,
   // with negated higher-priority markers) AND current. Unioning these
   // alternatives reproduces the unsplit THEN branch exactly.
-  const rowBranches=[initialStockJournalPredicate,manufacturingInitialStockJournalPredicate('d'),posInitialStockJournalPredicate('d'),serviceInitialStockJournalPredicate('d')];
-  const rowOf=(branch:string)=>`EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=${id} AND d.company_id=${company} AND ${branch})`;
-  const validInitial=`EXISTS(SELECT 1 FROM finance_journals initial_finance_document WHERE initial_finance_document.id=d.id AND initial_finance_document.company_id=d.company_id AND ${rootOwnerExistsSql(roots('journal','initial_finance_document'), inventoryFinanceRecordSources.salesInitialPhysicalCountJournal, 'source')} AND ${['sales.orders','inventory.stock-core','finance.sales-posting'].map(cap=>purchasedCapabilityPredicate('initial_finance_document.company_id',cap,'history','finance_notice_clock.now_ms')).join(' AND ')} AND ${['sales','inventory','finance'].map(module=>scheduledFeaturePredicate('initial_finance_document.company_id',module)).join(' AND ')})`;
+  const rowBranches=[await initialStockJournalPredicate(),await manufacturingInitialStockJournalPredicate('d'),await posInitialStockJournalPredicate('d'),await serviceInitialStockJournalPredicate('d')];
+  const rowOf=(branch:string)=>`${journalHead}${branch})`;
+  const validInitial=await initialStockValid('d','finance_notice_clock.now_ms');
   const allowedBranches=[
-    `${serviceInitialStockJournalMarkedPredicate('d')} AND ${serviceInitialStockJournalReadPredicate('d','finance_notice_clock.now_ms')}`,
-    `NOT ${serviceInitialStockJournalMarkedPredicate('d')} AND ${posInitialStockJournalMarkedPredicate('d')} AND ${posInitialStockJournalReadPredicate('d','finance_notice_clock.now_ms')}`,
-    `NOT ${serviceInitialStockJournalMarkedPredicate('d')} AND NOT ${posInitialStockJournalMarkedPredicate('d')} AND ${manufacturingInitialStockJournalMarkedPredicate('d')} AND ${manufacturingInitialStockJournalReadPredicate('d','finance_notice_clock.now_ms')}`,
-    `NOT ${serviceInitialStockJournalMarkedPredicate('d')} AND NOT ${posInitialStockJournalMarkedPredicate('d')} AND NOT ${manufacturingInitialStockJournalMarkedPredicate('d')} AND ${validInitial}`,
+    `${await serviceInitialStockJournalMarkedPredicate('d')} AND ${await serviceInitialStockJournalReadPredicate('d','finance_notice_clock.now_ms')}`,
+    `NOT ${await serviceInitialStockJournalMarkedPredicate('d')} AND ${await posInitialStockJournalMarkedPredicate('d')} AND ${await posInitialStockJournalReadPredicate('d','finance_notice_clock.now_ms')}`,
+    `NOT ${await serviceInitialStockJournalMarkedPredicate('d')} AND NOT ${await posInitialStockJournalMarkedPredicate('d')} AND ${await manufacturingInitialStockJournalMarkedPredicate('d')} AND ${await manufacturingInitialStockJournalReadPredicate('d','finance_notice_clock.now_ms')}`,
+    `NOT ${await serviceInitialStockJournalMarkedPredicate('d')} AND NOT ${await posInitialStockJournalMarkedPredicate('d')} AND NOT ${await manufacturingInitialStockJournalMarkedPredicate('d')} AND ${validInitial}`,
   ];
-  const allowedOf=(branch:string)=>`EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=${id} AND d.company_id=${company} AND (SELECT ${branch} FROM finance_notice_clock))`;
+  const allowedOf=(branch:string)=>`${allowedHead}${branch} FROM finance_notice_clock))`;
   const journalInitial=markers.flatMap(marker=>rowBranches.flatMap(branch=>allowedBranches.map(allowed=>({where:`(${type}='journal' AND ${knownInitialOf(marker)} AND ${rowOf(branch)} AND ${allowedOf(allowed)} AND ${current})`,args:currentArgs}))));
   const alternatives=[
     {where:`(${type} NOT IN ('invoice','journal','refund','supplier_batch'))`,args:[] as unknown[]},
@@ -306,7 +327,7 @@ export async function financeNotificationReadScope(database:SqlDatabase,actor:Wo
         ]
       : [{where:`(${type} IN ('invoice','refund','supplier_batch') OR (${type}='journal' AND NOT ${knownInitial}))`,args:[] as unknown[]}]),
   ];
-  return {clock:`${materializedClockCteSql('finance_notice_clock', packageClockSql)} `,where:`(${type} NOT IN ('invoice','journal','refund','supplier_batch') OR CASE WHEN ${type}='journal' AND ${knownInitial} THEN ${initialRow} AND ${initialAllowed} AND ${current} ELSE ${mode==='enforced'?`${current} AND `:''}${ordinary} END)`,args:mode==='enforced'?[actor.assignmentId,actor.userId,actor.role,actor.companyId,actor.branchId,actor.departmentId,actor.assignmentId,actor.userId,actor.role,actor.companyId,actor.branchId,actor.departmentId]:[actor.assignmentId,actor.userId,actor.role,actor.companyId,actor.branchId,actor.departmentId],alternatives};
+  return {clock:`${await planFragment('finance_rd_document_notification_clock')} `,where:`(${type} NOT IN ('invoice','journal','refund','supplier_batch') OR CASE WHEN ${type}='journal' AND ${knownInitial} THEN ${initialRow} AND ${initialAllowed} AND ${current} ELSE ${mode==='enforced'?`${current} AND `:''}${ordinary} END)`,args:mode==='enforced'?[actor.assignmentId,actor.userId,actor.role,actor.companyId,actor.branchId,actor.departmentId,actor.assignmentId,actor.userId,actor.role,actor.companyId,actor.branchId,actor.departmentId]:[actor.assignmentId,actor.userId,actor.role,actor.companyId,actor.branchId,actor.departmentId],alternatives};
 }
 export type FinanceProductEntryScope={companyId:string;branchId:string|null;departmentId:string|null;userId:string;assignmentId:string;assignmentVersion:number;role:string};
 function documentProductKind(kind:FinanceDocumentKind,capability:string,commerceProof:CommerceProof|undefined,mode:string){

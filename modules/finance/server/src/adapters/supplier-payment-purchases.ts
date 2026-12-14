@@ -8,7 +8,6 @@ import {financeSourceAccess} from "@erpx/finance-server/adapters/source-purchase
 import {requireFinanceDocumentHistory} from "@erpx/finance-server/adapters/document-purchases";
 import {readPurchasedAccesses, checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
-import {commerceFinanceRecordSources} from "@erpx/commerce-server/public/finance-record-sources";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 
 import {supplierPaymentPresentation,type SupplierPaymentSourcePurchase} from "@erpx/finance-server/domain/supplier-payment-purchase";
@@ -16,7 +15,6 @@ export type {SupplierPaymentSourcePurchase} from "@erpx/finance-server/domain/su
 
 type BatchTarget={type:"batch"|"instruction";id:string};
 type ReadTarget=BatchTarget|{type:"invoice";id:string};
-export function supplierBatchOwnedSql(alias:string){return `EXISTS(SELECT 1 FROM finance_supplier_instructions owned_item WHERE owned_item.batch_id=${alias}.id) AND NOT EXISTS(SELECT 1 FROM finance_supplier_instructions owned_item WHERE owned_item.batch_id=${alias}.id AND NOT EXISTS(SELECT 1 FROM (${commerceFinanceRecordSources.purchase.invoice}) owned_source WHERE owned_source.id=owned_item.invoice_id AND owned_source.company_id=${alias}.company_id))`;}
 async function source(database:SqlDatabase,actor:WorkContext,target:BatchTarget){
  const kind=target.type==="batch"?'supplier_payment_batch_source':'supplier_payment_instruction_source';
  const batch=await nativeFinanceReadFirst<{id:string}>(kind,[target.id,actor.companyId],database);

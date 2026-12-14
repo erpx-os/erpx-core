@@ -1,13 +1,10 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import {
-  FINANCE_SCOPE_BIND_SQL,
-} from '../../../modules/finance/server/src/adapters/finance-read-tail-r44-sql';
 
 const srcRoot = resolve(__dirname, '../../../modules/finance/server/src');
 const read = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
-const helper = read('finance-read-tail-r44-sql.ts');
+const helperGone = () => expect(() => read('finance-read-tail-r44-sql.ts')).toThrow();
 const count = (src: string, needle: string) => src.split(needle).length - 1;
 
 const SCOPE = 'SELECT ?::text company_id,?::text branch_id,?::text department_id';
@@ -15,10 +12,11 @@ const BANK_UNMATCHED = "SELECT count(*) FROM finance_bank_transactions WHERE com
 
 describe('Finance read-tail r44 byte-identical NEW families', () => {
   test('workforce scope bind renders byte-identically at all four retained non-assertion sites', () => {
-    expect(FINANCE_SCOPE_BIND_SQL).toBe(SCOPE);
+    helperGone();
     const doc = read('document-purchases.ts');
     const src = [doc, read('legal-setup.ts'), read('source-purchases.ts')];
-    expect(count(doc, '${FINANCE_SCOPE_BIND_SQL}')).toBe(1);
+    expect(count(doc, 'FINANCE_SCOPE_BIND_SQL')).toBe(0);
+    expect(doc).toContain('finance_rd_document_notification_current');
     expect(count(src[1], '${FINANCE_SCOPE_BIND_SQL}')).toBe(0);
     expect(count(src[2], '${FINANCE_SCOPE_BIND_SQL}')).toBe(0);
     expect(read('sales-customer-receipts.ts')).not.toContain('FINANCE_SCOPE_BIND_SQL');
@@ -29,7 +27,7 @@ describe('Finance read-tail r44 byte-identical NEW families', () => {
   });
 
   test('unmatched bank-transaction count renders byte-identically at its retained TS site', () => {
-    expect(helper).not.toContain('UNMATCHED_BANK_TXN_COUNT_SQL');
+    helperGone();
     expect(read('native_finance_read_sql.rs')).toContain(BANK_UNMATCHED);
     // finance-invoice-read.ts no longer renders this helper: native lane 2 owns
     // the statement and the TS adapter is a fail-closed client.
@@ -41,11 +39,10 @@ describe('Finance read-tail r44 byte-identical NEW families', () => {
   });
 
   test('each r44 family is defined exactly once', () => {
-    for (const name of ['FINANCE_SCOPE_BIND_SQL']) {
-      expect(count(helper, `export const ${name} =`)).toBe(1);
-    }
+    helperGone();
+    expect(read('native_finance_read_sql.rs')).toContain('pub const FINANCE_RD_DOCUMENT_NOTIFICATION_CURRENT');
     expect(read('native_finance_read_sql.rs')).toContain('SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE ');
-    expect(read('finance-read-tail-r43-sql.ts')).not.toContain('BOOKS_AGGREGATE_IMAGE_SQL');
+    expect(() => read('finance-read-tail-r43-sql.ts')).toThrow();
   });
 });
 
@@ -63,7 +60,7 @@ describe('Finance read-tail r44 retirement check', () => {
     // r44 collapsed 21 inline into five helpers (1884 -> 1868); r45 removes eight more (-> 1860); r46 removes nine more (-> 1851); r48 removes seven more (-> 1844); r49 removes 32 more (-> 1812); r50 removes seven more (-> 1805); r51 removes 22 (-> 1783); r52 removes 19 (-> 1764); r53 removes 10 (-> 1754); r54 routes 14 point reads into two helpers (-> 1742).
     // r55 folds 18 company count literals into two helpers (-18 literals, +2 declarations: 1742 -> 1726).
     // r56 folds 11 head literals into three helpers (-11 literals, +3 declarations: 1726 -> 1718).
-    expect(total).toBe(46);
+    expect(total).toBe(7);
     expect(total).toBeLessThanOrEqual(1718);
     expect(total).toBeLessThan(1884);
   });

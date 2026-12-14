@@ -1,19 +1,23 @@
 import "server-only";
-import {nativeFinanceReadAll,nativeFinanceReadFirst} from './native-finance-read';
+import {nativeFinanceReadAll,nativeFinanceReadFirst,nativeFinanceReadStatement} from './native-finance-read';
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import {checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
-import { purchasedCapabilityPredicate } from "@erpx/commercial-server/public/purchased-capability-sql";
 
 export const groupCompanyPurchases = (companies: readonly string[]) => [...new Set(companies.filter(company=>typeof company==="string"&&company.length>0))].map(companyId => ({companyId,capability:"finance.accounting",purpose:"history" as const}));
 export async function requireGroupCompanyHistory(database: SqlDatabase, companyId: string) {
   await checkPurchasedCapability(database,await financePackageEnforcementMode(),{companyId,capability:"finance.accounting",purpose:"history"});
 }
 export async function groupHistoryPredicate() {
-  const enforced = await financePackageEnforcementMode() === "enforced";
-  return (company: string) => enforced ? `(SELECT ${purchasedCapabilityPredicate("group_purchase.company_id","finance.accounting","history","finance_group_purchase_clock.now_ms")} FROM (SELECT ${company} AS company_id) group_purchase CROSS JOIN finance_group_purchase_clock)` : "TRUE";
+  // Mode probe only (retire.finance.read-tail-fragments-sql): every consumer
+  // compares the result against "TRUE" and otherwise discards it, selecting
+  // the plain or enforced native kind. Enforced mode plans the zero-bind
+  // probe fragment so the comparison stays exact without composing SQL here.
+  if (await financePackageEnforcementMode() !== "enforced") return (_company: string) => "TRUE";
+  const probe = (await nativeFinanceReadStatement('finance_rd_group_history_probe', [])).sql;
+  return (_company: string) => probe;
 }
 /** A retained edition contains complete source books; never substitute zero
  * balances for a Company whose financial history is unavailable. */

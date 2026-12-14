@@ -1,9 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import {
-  clockProbeSql,
-} from '../../../modules/finance/server/src/adapters/finance-read-tail-r50-sql';
 
 const srcRoot = resolve(__dirname, '../../../modules/finance/server/src');
 const adapters = resolve(srcRoot, 'adapters');
@@ -14,27 +11,29 @@ const tableByIdSql = (table: string) => `SELECT * FROM ${table} WHERE id=? AND c
 
 describe('Finance read-tail r50 Rank1 clock scalar probes', () => {
   test('renders byte-identically to the retired scalar probes', () => {
-    expect(clockProbeSql('P', 'finance_search_clock')).toBe('(SELECT P FROM finance_search_clock)');
-    expect(clockProbeSql('Q', 'finance_notice_clock')).toBe('(SELECT Q FROM finance_notice_clock)');
-    expect(clockProbeSql("a'b+c?", 'finance_search_clock')).toBe("(SELECT a'b+c? FROM finance_search_clock)");
-    expect(clockProbeSql('P', 'finance_search_clock')).not.toBe(clockProbeSql('P', 'finance_notice_clock'));
+    expect(() => read('finance-read-tail-r50-sql.ts')).toThrow();
+    expect(rust).toContain('pub const FINANCE_RD_DOCUMENT_CLOCK_PROBE_HEAD');
+    expect(rust).toContain('const SQL_FINANCE_RD_DOCUMENT_CLOCK_PROBE_HEAD: &str = r#"(SELECT "#;');
+    expect(rust).toContain('pub const FINANCE_RD_DOCUMENT_SEARCH_PURCHASE');
+    expect(rust).toContain('pub const FINANCE_RD_DOCUMENT_NOTIFICATION_PURCHASE_FINANCE_ACCOUNTING');
   });
 
   test('all four sites delegate; outer EXISTS, CTEs and bind order stay intact', () => {
     const doc = read('document-purchases.ts');
-    expect(count(doc, 'clockProbeSql(')).toBe(4);
-    expect(doc).toContain("clockProbeSql(purchasedCapabilityPredicate('workspace_records.company_id','finance.accounting','history','finance_search_clock.now_ms'),'finance_search_clock')");
-    expect(doc).toContain("clockProbeSql(initialPhysicalStockFinanceJournalFilter('workspace_records','finance_search_clock.now_ms'),'finance_search_clock')");
-    expect(doc).toContain('clockProbeSql(purchasedCapabilityPredicate("d.company_id",capability,"history","finance_notice_clock.now_ms"),\'finance_notice_clock\')');
-    expect(doc).toContain("clockProbeSql(initialPhysicalStockFinanceJournalFilter('d','finance_notice_clock.now_ms'),'finance_notice_clock')");
+    expect(count(doc, 'clockProbeSql')).toBe(0);
+    expect(doc).toContain("'finance_rd_document_search_purchase'");
+    expect(doc).toContain("'finance_rd_document_clock_probe_head'");
+    expect(doc).toContain('finance_rd_document_notification_purchase_finance_accounting');
+    expect(doc).toContain("initialPhysicalStockFinanceJournalFilter('workspace_records','finance_search_clock.now_ms')");
+    expect(doc).toContain("initialPhysicalStockFinanceJournalFilter('d','finance_notice_clock.now_ms')");
     expect(doc).not.toContain('`(SELECT ${purchasedCapabilityPredicate(');
     expect(doc).not.toContain('`(SELECT ${initialPhysicalStockFinanceJournalFilter(');
     expect(doc).not.toContain("(SELECT ${initialPhysicalStockFinanceJournalFilter('d'");
-    expect(doc).toContain('EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=${id} AND d.company_id=${company} AND ${clockProbeSql(');
-    expect(doc).toContain("materializedClockCteSql('finance_search_clock', packageClockSql)");
-    expect(doc).toContain("materializedClockCteSql('finance_notice_clock', packageClockSql)");
+    expect(doc).not.toContain('EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=${id}');
+    expect(doc).toContain("'finance_rd_document_search_clock'");
+    expect(doc).toContain("'finance_rd_document_notification_clock'");
     expect(doc).toContain("args:mode==='enforced'?[actor.assignmentId,actor.userId,actor.role,actor.assignmentId,actor.userId,actor.role]:[actor.assignmentId,actor.userId,actor.role]");
-    expect(doc).toContain('assignmentReadSql(\'finance_notice_scope\',\'finance.read\')');
+    expect(doc).toContain("'finance_rd_document_notification_current'");
   });
 });
 
@@ -61,10 +60,7 @@ describe('Finance read-tail r50 Rank4 reporting table-by-id reads', () => {
 
 describe('Finance read-tail r50 helper definitions and retirement', () => {
   test('each new r50 family is defined exactly once', () => {
-    const helper = read('finance-read-tail-r50-sql.ts');
-    for (const name of ['clockProbeSql']) {
-      expect(count(helper, `export const ${name} =`)).toBe(1);
-    }
+    expect(() => read('finance-read-tail-r50-sql.ts')).toThrow();
     expect(() => read('finance-read-tail-r49-sql.ts')).toThrow();
   });
 
@@ -86,7 +82,7 @@ describe('Finance read-tail r50 helper definitions and retirement', () => {
     // r54 routes 14 point reads into two helpers (-14 literals, +2 declarations: 1754 -> 1742).
     // r55 folds 18 company count literals into two helpers (-18 literals, +2 declarations: 1742 -> 1726).
     // r56 folds 11 head literals into three helpers (-11 literals, +3 declarations: 1726 -> 1718).
-    expect(total).toBe(46);
+    expect(total).toBe(7);
     expect(total).toBeLessThan(1812);
   });
 });

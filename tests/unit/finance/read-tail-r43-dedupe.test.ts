@@ -1,13 +1,10 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import {
-  journalLineCountSql,
-} from '../../../modules/finance/server/src/adapters/finance-read-tail-r43-sql';
 
 const srcRoot = resolve(__dirname, '../../../modules/finance/server/src');
 const read = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
-const helper = read('finance-read-tail-r43-sql.ts');
+const helperGone = () => expect(() => read('finance-read-tail-r43-sql.ts')).toThrow();
 
 const assets = read('assets-package-obligations.ts');
 const benefits = read('benefits-package-obligations.ts');
@@ -28,16 +25,13 @@ const CHILD_HEAD = 'SELECT 1 FROM finance_business_billing_runs child WHERE chil
 
 describe('Finance read-tail r43 byte-identical NEW families', () => {
   test('journal-line count probes render byte-identically at all nine remaining sites', () => {
-    expect(journalLineCountSql('journal.id')).toBe(`${COUNT_HEAD}journal.id`);
-    expect(journalLineCountSql('secondary.id')).toBe(`${COUNT_HEAD}secondary.id`);
-    expect(journalLineCountSql('j.id')).toBe(`${COUNT_HEAD}j.id`);
-    expect(journalLineCountSql('original.id')).toBe(`${COUNT_HEAD}original.id`);
-    expect(journalLineCountSql('correction.id')).toBe(`${COUNT_HEAD}correction.id`);
-    expect(journalLineCountSql('original_secondary.id')).toBe(`${COUNT_HEAD}original_secondary.id`);
-    expect(journalLineCountSql('correction_secondary.id')).toBe(`${COUNT_HEAD}correction_secondary.id`);
-    expect(assets.split('${journalLineCountSql(').length - 1).toBe(0);
-    expect(benefits.split('${journalLineCountSql(').length - 1).toBe(0);
-    expect(manufacturing.split('${journalLineCountSql(').length - 1).toBe(0);
+    helperGone();
+    const rust = read('native_finance_read_sql.rs');
+    for (const ref of ['journal.id', 'secondary.id', 'j.id', 'original.id', 'correction.id', 'original_secondary.id', 'correction_secondary.id'])
+      expect(rust).toContain(`${COUNT_HEAD}${ref}`);
+    expect(assets.split('journalLineCountSql').length - 1).toBe(0);
+    expect(benefits.split('journalLineCountSql').length - 1).toBe(0);
+    expect(manufacturing.split('journalLineCountSql').length - 1).toBe(0);
     // The supplier correction source file retired; its five count probes
     // live only in the native registry citizens.
     expect(existsSync(resolve(srcRoot, 'adapters', 'supplier-payment-correction-sources.ts'))).toBe(false);
@@ -47,8 +41,7 @@ describe('Finance read-tail r43 byte-identical NEW families', () => {
       expect(src).not.toContain(COUNT_HEAD);
     }
     // Non-byte-identical uppercase/alias siblings retired to the native registry.
-    expect(read('finance-read-tail-r23-sql.ts')).not.toContain('SELECT COUNT(*) FROM finance_journal_lines l WHERE l.journal_id=j.id');
-    expect(read('finance-read-tail-r23-sql.ts')).toContain('export const bookRootUnionSql =');
+    expect(() => read('finance-read-tail-r23-sql.ts')).toThrow();
     expect(read('ledger.ts')).not.toContain('SELECT COUNT(*) FROM finance_journal_lines WHERE journal_id=j.id');
     expect(existsSync(resolve(srcRoot, 'adapters', 'payroll-other-remittance-obligations.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters', 'crm-analytics-sources.ts'))).toBe(false);
@@ -59,7 +52,7 @@ describe('Finance read-tail r43 byte-identical NEW families', () => {
     const journalLineNetSql = (journalRef: string) => `${NET_HEAD}${journalRef}`;
     expect(journalLineNetSql('journal.id')).toBe(`${NET_HEAD}journal.id`);
     expect(journalLineNetSql('secondary.id')).toBe(`${NET_HEAD}secondary.id`);
-    expect(helper).not.toContain('journalLineNetSql');
+    helperGone();
     expect(assets.split('${journalLineNetSql(').length - 1).toBe(0);
     expect(manufacturing.split('${journalLineNetSql(').length - 1).toBe(0);
     for (const src of [assets, manufacturing]) {
@@ -87,7 +80,7 @@ describe('Finance read-tail r43 byte-identical NEW families', () => {
     const childBillingRunExistsSql = (parentRef: string) => `${CHILD_HEAD}${parentRef}`;
     expect(childBillingRunExistsSql('finance_business_billing_runs.id')).toBe(`${CHILD_HEAD}finance_business_billing_runs.id`);
     expect(childBillingRunExistsSql('b.id')).toBe(`${CHILD_HEAD}b.id`);
-    expect(helper).not.toContain('childBillingRunExistsSql');
+    helperGone();
     expect(childBillingRunExistsSql('r.id')).toBe(`${CHILD_HEAD}r.id`);
     expect(attachments.split('${childBillingRunExistsSql(').length - 1).toBe(0);
     expect(contracts.split('${childBillingRunExistsSql(').length - 1).toBe(0);
@@ -105,17 +98,15 @@ describe('Finance read-tail r43 byte-identical NEW families', () => {
   });
 
   test('each r43 family is defined exactly once and r15-r42 helpers stay in place', () => {
-    for (const name of ['journalLineCountSql']) {
-      expect(helper.split(`export const ${name} =`).length - 1).toBe(1);
-    }
+    helperGone();
     expect(read('finance-read-tail-r15-sql.ts')).not.toContain('OPEN_PERIOD_LIST_SQL');
-    expect(read('finance-read-tail-r22-sql.ts')).toContain('journalLineEvidenceSql');
+    expect(() => read('finance-read-tail-r22-sql.ts')).toThrow();
     expect(() => read('finance-read-tail-r41-sql.ts')).toThrow();
     expect(() => read('finance-read-tail-r42-sql.ts')).toThrow();
     expect(read('native_finance_read_sql.rs')).toContain('SELECT 1 FROM finance_consolidation_eliminations WHERE run_id=? AND ');
     expect(read('native_finance_lock_sql.rs')).toContain('SELECT pg_advisory_xact_lock(hashtextextended(?,0))');
     expect(read('finance-business-contracts.ts')).not.toContain('idCompanyStatusVersionGuard');
-    expect(read('finance-read-tail-r43-sql.ts')).not.toContain('BOOKS_AGGREGATE_IMAGE_SQL');
+    helperGone();
     expect(read('finance-tax-register.ts')).toContain('finance_rd_tax_register_reconciliation_rows');
     expect(assets).toContain('finance_lock_assets_share');
   });
