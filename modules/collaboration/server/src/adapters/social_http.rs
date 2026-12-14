@@ -7,15 +7,22 @@
 //! belong to the composition backend, which must implement
 //! [`SocialHttpBackend`]. The router never mints an actor, Company or permission.
 use crate::adapters::collaboration_work_http::canonical_destination_links;
+use crate::adapters::handover_view::{
+    HandoverViewData, HandoverViewFacts, project as project_handover_view,
+};
 use crate::adapters::http_ingress::{
-    bounded, command_key, content_invalid, error_response, json_body, json_body_with_source, unique_header, valid_origin,
+    BODY_LIMIT, bounded, command_key, content_invalid, error_response, json_body,
+    json_body_with_source, unique_header, valid_origin,
 };
 use crate::adapters::social::{FeedFilter, FeedPost};
-use crate::adapters::handover_view::{HandoverViewData, HandoverViewFacts, project as project_handover_view};
-use crate::adapters::social_http_wire::decode_social_command;
+use crate::adapters::social_http_wire::{
+    decode_beta_post_command, decode_public_post_action, decode_social_command,
+};
+use crate::domain::beta_reads::{MAX_BODY, command_key_required, valid_command_key};
 use crate::domain::social::{Change, FeedCursor, Receipt};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, IntoResponse, Json, Path, Query, Request, Response, Router, State, StatusCode,
+    body::to_bytes,
     header,
     routing::{get, post, put},
 };
@@ -598,6 +605,10 @@ pub fn social_router(targets: Vec<SocialHttpTarget>) -> Result<Router, BusinessE
             get(read_handover_view).post(publish_handover),
         )
         .route(
+            "/api/v1/holdings/{holding_slug}/handover",
+            get(read_handover_view).post(publish_handover),
+        )
+        .route(
             "/api/v1/holdings/{holding_slug}/feed/drafts",
             post(save_draft),
         )
@@ -636,7 +647,7 @@ pub fn social_router(targets: Vec<SocialHttpTarget>) -> Result<Router, BusinessE
         .route("/api/v1/holdings/{holding_slug}/page", get(read_page_http))
         .route(
             "/api/v1/holdings/{holding_slug}/posts/{post_id}",
-            get(read_post_detail),
+            get(read_post_detail).post(post_command),
         )
         .route(
             "/api/v1/holdings/{holding_slug}/posts/{post_id}/source-entry",
@@ -914,6 +925,21 @@ pub async fn read_stories(
     }
 }
 
+/// The public `GET|POST /handover` path segment (vs the native transport
+/// `/feed/handovers`): public replies pass through
+/// `canonicalDestinationLinks`, like the retained route wrapper.
+fn is_public_handover(request: &Request) -> bool {
+    request.uri().path().split('/').nth(5) == Some("handover")
+}
+
+/// TS `POST /handover` publish-key rule: `/^[a-f0-9-]{36}$/i`.
+fn valid_publish_key(value: &str) -> bool {
+    value.len() == 36
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+}
+
 /// Handover view for the current actor. Mirrors the retained
 /// `GET /handover` -> `handoverView` contract in the `{data}` envelope;
 /// composition facts arrive through the backend port and the retained
@@ -924,6 +950,7 @@ pub async fn read_handover_view(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
+    let public = is_public_handover(&request);
     let result = async {
         let target = target(&state, &headers, &slug)?;
         let facts = target
@@ -938,6 +965,9 @@ pub async fn read_handover_view(
     }
     .await;
     match result {
+        Ok(view) if public => bounded(canonical_destination_links(
+            &serde_json::to_value(&view).unwrap_or_else(|_| serde_json::json!(view)),
+        )),
         Ok(view) => bounded::<HandoverViewData>(view),
         Err(error) => error_response(error),
     }
@@ -1004,15 +1034,19 @@ async fn read_source_entry(
                 "The proposed assignment version is invalid.",
             ));
         }
-        target.backend.source_entry(SocialHttpSourceEntryRequest {
-            host: &target.host,
-            headers,
-            post_id: &post_id,
-            company_id: &query.company_id,
-            assignment_id: &query.assignment_id,
-            assignment_version: query.assignment_version,
-        }).await
-    }.await;
+        target
+            .backend
+            .source_entry(SocialHttpSourceEntryRequest {
+                host: &target.host,
+                headers,
+                post_id: &post_id,
+                company_id: &query.company_id,
+                assignment_id: &query.assignment_id,
+                assignment_version: query.assignment_version,
+            })
+            .await
+    }
+    .await;
     match result {
         Ok(data) => bounded(data),
         Err(error) => error_response(error),
@@ -1025,6 +1059,10 @@ struct PreparedSocialCommand {
     input: Value,
     ordered_input: Option<String>,
     key: CommandKey,
+    /// Public-route replies pass through `canonicalDestinationLinks`
+    /// (the retained beta/stories/handover wrappers); native transport
+    /// replies keep the bare receipt the Next caller unwraps.
+    canonical: bool,
 }
 
 async fn prepare_command(
@@ -1039,7 +1077,8 @@ async fn prepare_command(
     check_origin(&target, request.headers())?;
     let headers = request.headers().clone();
     let key = command_key(&headers)?;
-    let (raw, ordered_input) = json_body_with_source(request, operation == "social.draft.save").await?;
+    let (raw, ordered_input) =
+        json_body_with_source(request, operation == "social.draft.save").await?;
     if !raw.is_object() {
         return Err(content_invalid());
     }
@@ -1051,6 +1090,7 @@ async fn prepare_command(
         input: decoded.input,
         ordered_input,
         key,
+        canonical: false,
     })
 }
 
@@ -1061,6 +1101,7 @@ async fn execute_command(prepared: PreparedSocialCommand, headers: HeaderMap) ->
         input,
         ordered_input,
         key,
+        canonical,
     } = prepared;
     match target
         .backend
@@ -1075,6 +1116,9 @@ async fn execute_command(prepared: PreparedSocialCommand, headers: HeaderMap) ->
         })
         .await
     {
+        Ok(receipt) if canonical => bounded(canonical_destination_links(
+            &serde_json::to_value(&receipt).unwrap_or_else(|_| serde_json::json!(receipt)),
+        )),
         Ok(receipt) => bounded(receipt),
         Err(error) => error_response(error),
     }
@@ -1114,7 +1158,13 @@ pub async fn create_story(
 ) -> Response {
     let headers = request.headers().clone();
     let prepared = prepare_command(state, slug, request, "social.story.publish", None, None).await;
-    command_response(prepared, headers).await
+    let mut response = command_response(prepared, headers).await;
+    // The public `POST /stories` route answers 201 for a created story;
+    // the native transport caller only checks `response.ok`.
+    if response.status() == StatusCode::OK {
+        *response.status_mut() = StatusCode::CREATED;
+    }
+    response
 }
 
 pub async fn archive_story(
@@ -1185,6 +1235,7 @@ pub async fn comment_action(
             input: decoded.input,
             ordered_input: None,
             key,
+            canonical: false,
         })
     }
     .await;
@@ -1228,21 +1279,33 @@ pub async fn set_post_follow(
 }
 
 async fn public_active_command(
-    state: Arc<SocialHttpState>, slug: String, post_id: String, request: Request,
-    operation: &'static str, message: &'static str,
+    state: Arc<SocialHttpState>,
+    slug: String,
+    post_id: String,
+    request: Request,
+    operation: &'static str,
+    message: &'static str,
 ) -> Response {
     let headers = request.headers().clone();
     let prepared = async {
         if unique_header(&headers, header::HeaderName::from_static("idempotency-key"))?
-            .is_none_or(str::is_empty) {
-            return Err(BusinessError::invalid("IDEMPOTENCY_KEY_REQUIRED", "Idempotency-Key is required."));
+            .is_none_or(str::is_empty)
+        {
+            return Err(BusinessError::invalid(
+                "IDEMPOTENCY_KEY_REQUIRED",
+                "Idempotency-Key is required.",
+            ));
         }
         let raw = json_body(request).await.map_err(|error| {
             if error.code == "COLLABORATION_INPUT_INVALID" {
                 BusinessError::invalid("VALIDATION_FAILED", message)
-            } else { error }
+            } else {
+                error
+            }
         })?;
-        let active = raw.get("active").and_then(Value::as_bool)
+        let active = raw
+            .get("active")
+            .and_then(Value::as_bool)
             .ok_or_else(|| BusinessError::invalid("VALIDATION_FAILED", message))?;
         let target = target(&state, &headers, &slug)?.clone();
         check_origin(&target, &headers)?;
@@ -1250,21 +1313,49 @@ async fn public_active_command(
         // Next's Zod object strips unknown keys before calling the native POST.
         let normalized = json!({ "active": active });
         let decoded = decode_social_command(operation, Some(&post_id), None, &normalized)?;
-        Ok(PreparedSocialCommand { target, change: decoded.change, input: decoded.input, ordered_input: None, key })
-    }.await;
+        Ok(PreparedSocialCommand {
+            target,
+            change: decoded.change,
+            input: decoded.input,
+            ordered_input: None,
+            key,
+            canonical: false,
+        })
+    }
+    .await;
     command_response(prepared, headers).await
 }
 
 pub async fn set_public_reaction(
-    State(state): State<Arc<SocialHttpState>>, Path((slug, post_id)): Path<(String, String)>, request: Request,
+    State(state): State<Arc<SocialHttpState>>,
+    Path((slug, post_id)): Path<(String, String)>,
+    request: Request,
 ) -> Response {
-    public_active_command(state, slug, post_id, request, "social.post.appreciate", "Invalid appreciation state.").await
+    public_active_command(
+        state,
+        slug,
+        post_id,
+        request,
+        "social.post.appreciate",
+        "Invalid appreciation state.",
+    )
+    .await
 }
 
 pub async fn set_public_follow(
-    State(state): State<Arc<SocialHttpState>>, Path((slug, post_id)): Path<(String, String)>, request: Request,
+    State(state): State<Arc<SocialHttpState>>,
+    Path((slug, post_id)): Path<(String, String)>,
+    request: Request,
 ) -> Response {
-    public_active_command(state, slug, post_id, request, "social.post.follow", "Invalid follow state.").await
+    public_active_command(
+        state,
+        slug,
+        post_id,
+        request,
+        "social.post.follow",
+        "Invalid follow state.",
+    )
+    .await
 }
 
 pub async fn set_topic_follow(
@@ -1324,6 +1415,7 @@ pub async fn post_action(
             input: decoded.input,
             ordered_input: None,
             key,
+            canonical: false,
         })
     }
     .await;
@@ -1346,7 +1438,15 @@ pub async fn update_draft(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
-    let prepared = prepare_command(state, slug, request, "social.draft.save", Some(draft_id), None).await;
+    let prepared = prepare_command(
+        state,
+        slug,
+        request,
+        "social.draft.save",
+        Some(draft_id),
+        None,
+    )
+    .await;
     command_response(prepared, headers).await
 }
 
@@ -1356,9 +1456,136 @@ pub async fn publish_handover(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
-    let prepared =
-        prepare_command(state, slug, request, "social.handover.publish", None, None).await;
+    let public = is_public_handover(&request);
+    let mut prepared = async {
+        if public {
+            // TS `POST /handover`: strict origin, then the UUID
+            // publish-key rule, before body parsing and the native call.
+            let target = target(&state, &headers, &slug)?;
+            check_origin(target, &headers)?;
+            let key = unique_header(&headers, header::HeaderName::from_static("idempotency-key"))?
+                .unwrap_or("");
+            if !valid_publish_key(key) {
+                return Err(BusinessError::invalid(
+                    "COMMAND_KEY_REQUIRED",
+                    "Provide a valid publish key.",
+                ));
+            }
+        }
+        prepare_command(state, slug, request, "social.handover.publish", None, None).await
+    }
+    .await;
+    if let Ok(command) = &mut prepared {
+        command.canonical = public;
+    }
     command_response(prepared, headers).await
+}
+
+/// TS beta fall-through errors keep their status: the 24000-byte cap
+/// answers `413 INPUT_TOO_LARGE`, which no `FailureKind` maps to.
+fn beta_error_response(error: BusinessError) -> Response {
+    if error.code == "INPUT_TOO_LARGE" {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({"error": {"code": error.code, "message": error.message}})),
+        )
+            .into_response();
+    }
+    error_response(error)
+}
+
+/// Public post command for `POST /posts/{post_id}`. Mirrors the retained
+/// `workSocialPost` route: a present Idempotency-Key plus a string `action`
+/// in the native set dispatches to the native owner operations (strict
+/// origin, bounded key); every other call falls through to the beta
+/// handler order (origin-if-present, 24000-byte cap, `INVALID_JSON`, key
+/// rule, command schema) and its canonical-linked envelope.
+pub async fn post_command(
+    State(state): State<Arc<SocialHttpState>>,
+    Path((slug, post_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let key_header = header::HeaderName::from_static("idempotency-key");
+    let prepared = async {
+        let target = target(&state, &headers, &slug)?.clone();
+        let key_present =
+            unique_header(&headers, key_header.clone())?.is_some_and(|value| !value.is_empty());
+        let bytes = to_bytes(request.into_body(), BODY_LIMIT)
+            .await
+            .map_err(|_| {
+                BusinessError::invalid("INPUT_TOO_LARGE", "Shorten the content before saving.")
+            })?;
+        let parsed: Option<Value> = serde_json::from_slice(&bytes)
+            .ok()
+            .filter(|value: &Value| value.is_object());
+        let action = parsed
+            .as_ref()
+            .and_then(|value| value.get("action"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let native = matches!(
+            action.as_deref(),
+            Some("comment" | "edit" | "retract" | "hide" | "appreciate" | "follow" | "report")
+        );
+        if key_present && native {
+            check_origin(&target, &headers)?;
+            let key = command_key(&headers)?;
+            let decoded = decode_public_post_action(
+                action.as_deref().unwrap_or_default(),
+                &post_id,
+                parsed.as_ref().unwrap_or(&Value::Null),
+            )?;
+            return Ok(PreparedSocialCommand {
+                target,
+                change: decoded.change,
+                input: decoded.input,
+                ordered_input: None,
+                key,
+                canonical: false,
+            });
+        }
+        // Beta fall-through (`betaBody` order first, then the key rule and
+        // the command schema in `decode_beta_post_command`).
+        if let Some(origin) = unique_header(&headers, header::ORIGIN)?
+            && origin != target.origin
+        {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the application origin.",
+            ));
+        }
+        if bytes.len() > MAX_BODY {
+            return Err(BusinessError::invalid(
+                "INPUT_TOO_LARGE",
+                "Please shorten your request.",
+            ));
+        }
+        let raw = parsed
+            .ok_or_else(|| BusinessError::invalid("INVALID_JSON", "Provide a JSON request."))?;
+        let key_text = unique_header(&headers, key_header)?
+            .unwrap_or("")
+            .to_owned();
+        if !valid_command_key(&key_text) {
+            return Err(command_key_required());
+        }
+        let decoded = decode_beta_post_command(&raw, &post_id)?;
+        let key = CommandKey::new(key_text).map_err(|_| command_key_required())?;
+        Ok(PreparedSocialCommand {
+            target,
+            change: decoded.change,
+            input: decoded.input,
+            ordered_input: None,
+            key,
+            canonical: true,
+        })
+    }
+    .await;
+    match prepared {
+        Ok(command) => execute_command(command, headers).await,
+        Err(error) => beta_error_response(error),
+    }
 }
 
 pub async fn create_comment_upload(
@@ -1547,7 +1774,10 @@ mod tests {
             &'a self,
             request: SocialHttpCommandRequest<'a>,
         ) -> SocialHttpFuture<'a, Receipt> {
-            self.command_inputs.lock().unwrap().push(request.input.clone());
+            self.command_inputs
+                .lock()
+                .unwrap()
+                .push(request.input.clone());
             self.commands.lock().unwrap().push((
                 request.host.into(),
                 request.holding_slug.into(),
@@ -1609,10 +1839,10 @@ mod tests {
             &'a self,
             request: SocialHttpStoriesRequest<'a>,
         ) -> SocialHttpFuture<'a, Vec<crate::adapters::social::StoryRow>> {
-            self.story_reads.lock().unwrap().push((
-                request.host.into(),
-                request.holding_slug.into(),
-            ));
+            self.story_reads
+                .lock()
+                .unwrap()
+                .push((request.host.into(), request.holding_slug.into()));
             Box::pin(async move {
                 if let Some(error) = &self.failure {
                     return Err(error.clone());
@@ -1635,10 +1865,10 @@ mod tests {
             &'a self,
             request: SocialHttpHandoverViewRequest<'a>,
         ) -> SocialHttpFuture<'a, HandoverViewFacts> {
-            self.handover_reads.lock().unwrap().push((
-                request.host.into(),
-                request.holding_slug.into(),
-            ));
+            self.handover_reads
+                .lock()
+                .unwrap()
+                .push((request.host.into(), request.holding_slug.into()));
             Box::pin(async move {
                 if let Some(error) = &self.failure {
                     return Err(error.clone());
@@ -1697,9 +1927,10 @@ mod tests {
             &'a self,
             request: SocialHttpCommentsRequest<'a>,
         ) -> SocialHttpFuture<'a, SocialCommentsData> {
-            self.comment_cursors.lock().unwrap().push(
-                request.cursor.as_ref().map(|cursor| cursor.encode()),
-            );
+            self.comment_cursors
+                .lock()
+                .unwrap()
+                .push(request.cursor.as_ref().map(|cursor| cursor.encode()));
             Box::pin(async move {
                 if let Some(error) = &self.failure {
                     return Err(error.clone());
@@ -1751,21 +1982,44 @@ mod tests {
         for (follow, active) in [(false, true), (true, false)] {
             let request = post_request(
                 &format!(r#"{{"active":{active},"ignored":"value"}}"#),
-                Some("https://acme.example.test"), Some("social-key-0004"),
+                Some("https://acme.example.test"),
+                Some("social-key-0004"),
             );
             let response = if follow {
-                set_public_follow(State(state.clone()), Path(("acme".into(), "post-1".into())), request).await
+                set_public_follow(
+                    State(state.clone()),
+                    Path(("acme".into(), "post-1".into())),
+                    request,
+                )
+                .await
             } else {
-                set_public_reaction(State(state.clone()), Path(("acme".into(), "post-1".into())), request).await
+                set_public_reaction(
+                    State(state.clone()),
+                    Path(("acme".into(), "post-1".into())),
+                    request,
+                )
+                .await
             };
             assert_eq!(body(response).await.0, StatusCode::OK);
         }
-        assert_eq!(*backend.command_inputs.lock().unwrap(), vec![json!({"active":true}), json!({"active":false})]);
-        for (payload, key, code) in [(r#"{"active":"true"}"#, Some("social-key-0004"), "VALIDATION_FAILED"), (r#"{"active":true}"#, None, "IDEMPOTENCY_KEY_REQUIRED")] {
+        assert_eq!(
+            *backend.command_inputs.lock().unwrap(),
+            vec![json!({"active":true}), json!({"active":false})]
+        );
+        for (payload, key, code) in [
+            (
+                r#"{"active":"true"}"#,
+                Some("social-key-0004"),
+                "VALIDATION_FAILED",
+            ),
+            (r#"{"active":true}"#, None, "IDEMPOTENCY_KEY_REQUIRED"),
+        ] {
             let response = set_public_reaction(
-                State(state.clone()), Path(("acme".into(), "post-1".into())),
+                State(state.clone()),
+                Path(("acme".into(), "post-1".into())),
                 post_request(payload, Some("https://acme.example.test"), key),
-            ).await;
+            )
+            .await;
             let (status, value) = body(response).await;
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
             assert_eq!(value["error"]["code"], code);
@@ -1781,12 +2035,17 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let router = social_router(vec![make_target(backend.clone())]).unwrap();
         let task = tokio::spawn(async move {
-            erpx_platform_runtime_server::public::http_support::serve(listener, router).await.unwrap();
+            erpx_platform_runtime_server::public::http_support::serve(listener, router)
+                .await
+                .unwrap();
         });
         for suffix in ["reaction", "follow"] {
             let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
             let body = r#"{"active":true}"#;
-            let request = format!("PUT /api/v1/holdings/acme/posts/post-1/{suffix} HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: social-key-0004\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let request = format!(
+                "PUT /api/v1/holdings/acme/posts/post-1/{suffix} HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: social-key-0004\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
             stream.write_all(request.as_bytes()).await.unwrap();
             let mut reply = String::new();
             stream.read_to_string(&mut reply).await.unwrap();
@@ -2233,8 +2492,7 @@ mod tests {
             [("acme.example.test".into(), "acme".into())]
         );
 
-        let response =
-            read_handover_view(State(state), Path("other".into()), get_request()).await;
+        let response = read_handover_view(State(state), Path("other".into()), get_request()).await;
         assert_eq!(body(response).await.0, StatusCode::NOT_FOUND);
         assert_eq!(backend.handover_reads.lock().unwrap().len(), 1);
     }
@@ -2263,11 +2521,13 @@ mod tests {
             origin: "https://acme.example.test".into(),
             backend: Arc::new(MinimalBackend),
         });
-        let response =
-            read_handover_view(State(state), Path("acme".into()), get_request()).await;
+        let response = read_handover_view(State(state), Path("acme".into()), get_request()).await;
         let (status, value) = body(response).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(value["error"]["code"], "SOCIAL_HANDOVER_VIEW_PORT_UNAVAILABLE");
+        assert_eq!(
+            value["error"]["code"],
+            "SOCIAL_HANDOVER_VIEW_PORT_UNAVAILABLE"
+        );
     }
 
     #[tokio::test]
@@ -2382,10 +2642,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(
-                listener, router,
-            )
-            .await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         addr
     }
@@ -2453,11 +2711,7 @@ mod tests {
         assert_eq!(raw_status(&resp), 422, "{resp}");
         assert_eq!(raw_json(&resp)["error"]["code"], "INVALID_FILTER");
 
-        let resp = raw_http(
-            addr,
-            raw_get("/api/v1/holdings/acme/feed?limit=0&limit=10"),
-        )
-        .await;
+        let resp = raw_http(addr, raw_get("/api/v1/holdings/acme/feed?limit=0&limit=10")).await;
         assert_eq!(raw_status(&resp), 422, "{resp}");
         assert_eq!(raw_json(&resp)["error"]["code"], "SOCIAL_LIMIT_INVALID");
 
@@ -2469,7 +2723,13 @@ mod tests {
         assert_eq!(raw_status(&resp), 200, "{resp}");
         assert_eq!(
             backend.pages.lock().unwrap().as_slice(),
-            [("acme.example.test".into(), "acme".into(), true, false, false)]
+            [(
+                "acme.example.test".into(),
+                "acme".into(),
+                true,
+                false,
+                false
+            )]
         );
 
         let resp = raw_http(
@@ -2531,7 +2791,10 @@ mod tests {
         )
         .await;
         assert_eq!(raw_status(&resp), 422, "{resp}");
-        assert_eq!(raw_json(&resp)["error"]["code"], "SOCIAL_SOURCE_ENTRY_INVALID");
+        assert_eq!(
+            raw_json(&resp)["error"]["code"],
+            "SOCIAL_SOURCE_ENTRY_INVALID"
+        );
 
         let resp = raw_http(
             addr,
@@ -2571,6 +2834,234 @@ mod tests {
             backend.post_detail_reads.lock().unwrap().as_slice(),
             [("acme.example.test".into(), "acme".into(), "post-9".into())]
         );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn post_command_dispatches_native_actions_to_the_owner() {
+        let backend = Arc::new(FakeBackend::default());
+        let state = http_state(make_target(backend.clone()));
+        let origin = Some("https://acme.example.test");
+        for payload in [
+            r#"{"action":"comment","body":"Reply","parentCommentId":"c1","mentions":[],"ignored":1}"#,
+            r#"{"action":"edit","body":"Edited","expectedVersion":2,"mentions":[]}"#,
+            r#"{"action":"appreciate","active":true}"#,
+            r#"{"action":"follow","active":false}"#,
+            r#"{"action":"report","body":"spam"}"#,
+            r#"{"action":"retract","expectedVersion":2}"#,
+            r#"{"action":"hide"}"#,
+        ] {
+            let response = post_command(
+                State(state.clone()),
+                Path(("acme".into(), "post-1".into())),
+                post_request(payload, origin, Some("social-key-0007")),
+            )
+            .await;
+            assert_eq!(body(response).await.0, StatusCode::OK);
+        }
+        let changes: Vec<String> = backend
+            .commands
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, _, change)| format!("{change:?}"))
+            .collect();
+        assert!(changes[0].starts_with("PublishComment"), "{}", changes[0]);
+        assert!(changes[1].starts_with("EditPost"), "{}", changes[1]);
+        assert!(changes[2].starts_with("SetReaction"), "{}", changes[2]);
+        assert!(changes[3].starts_with("SetFollow"), "{}", changes[3]);
+        assert!(changes[4].starts_with("ReportPost"), "{}", changes[4]);
+        assert!(changes[5].starts_with("RetractPost"), "{}", changes[5]);
+        assert!(changes[6].starts_with("ModeratePost"), "{}", changes[6]);
+        // The comment branch forwards only the picked comment fields.
+        assert_eq!(
+            backend.command_inputs.lock().unwrap()[0],
+            json!({"body":"Reply","parentCommentId":"c1","mentions":[]})
+        );
+        // The report branch forwards `{reason}` from `body`, not the raw body.
+        assert_eq!(
+            backend.command_inputs.lock().unwrap()[4],
+            json!({"reason":"spam"})
+        );
+        // A native action without the exact origin never reaches the owner.
+        let response = post_command(
+            State(state.clone()),
+            Path(("acme".into(), "post-1".into())),
+            post_request(
+                r#"{"action":"hide"}"#,
+                Some("https://evil.test"),
+                Some("social-key-0007"),
+            ),
+        )
+        .await;
+        assert_eq!(body(response).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(backend.commands.lock().unwrap().len(), 7);
+    }
+
+    #[tokio::test]
+    async fn post_command_fall_through_mirrors_beta_body_order() {
+        let backend = Arc::new(FakeBackend::default());
+        let state = http_state(make_target(backend.clone()));
+        let origin = Some("https://acme.example.test");
+        // No key: the dispatch is skipped and the beta key rule answers.
+        let response = post_command(
+            State(state.clone()),
+            Path(("acme".into(), "post-1".into())),
+            post_request(r#"{"action":"comment","body":"Reply"}"#, origin, None),
+        )
+        .await;
+        let (status, value) = body(response).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(value["error"]["code"], "COMMAND_KEY_REQUIRED");
+        assert_eq!(value["error"]["message"], "Provide an Idempotency-Key.");
+        // Invalid JSON falls through to betaBody's INVALID_JSON.
+        let response = post_command(
+            State(state.clone()),
+            Path(("acme".into(), "post-1".into())),
+            post_request("not-json", origin, Some("social-key-0007")),
+        )
+        .await;
+        let (status, value) = body(response).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(value["error"]["code"], "INVALID_JSON");
+        // Unknown actions fail the beta command schema.
+        let response = post_command(
+            State(state.clone()),
+            Path(("acme".into(), "post-1".into())),
+            post_request(r#"{"action":"explode"}"#, origin, Some("social-key-0007")),
+        )
+        .await;
+        let (status, value) = body(response).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(value["error"]["code"], "VALIDATION_FAILED");
+        // A mismatched present origin is forbidden on the fall-through too.
+        let response = post_command(
+            State(state.clone()),
+            Path(("acme".into(), "post-1".into())),
+            post_request(
+                r#"{"action":"delete_comment","commentId":"c1","expectedVersion":3}"#,
+                Some("https://evil.test"),
+                Some("social-key-0007"),
+            ),
+        )
+        .await;
+        assert_eq!(body(response).await.0, StatusCode::FORBIDDEN);
+        assert!(backend.commands.lock().unwrap().is_empty());
+        // Delete-comment maps to the owner tombstone; origin may be absent.
+        let response = post_command(
+            State(state.clone()),
+            Path(("acme".into(), "post-1".into())),
+            post_request(
+                r#"{"action":"delete_comment","commentId":"c1","expectedVersion":3}"#,
+                None,
+                Some("social-key-0007"),
+            ),
+        )
+        .await;
+        assert_eq!(body(response).await.0, StatusCode::OK);
+        let commands = backend.commands.lock().unwrap();
+        assert!(format!("{:?}", commands[0].2).starts_with("TombstoneComment"));
+    }
+
+    #[tokio::test]
+    async fn create_story_answers_201_and_validates_the_public_schema() {
+        let backend = Arc::new(FakeBackend::default());
+        let state = http_state(make_target(backend.clone()));
+        let response = create_story(
+            State(state.clone()),
+            Path("acme".into()),
+            post_request(
+                r#"{"title":"Launch","body":"Hello"}"#,
+                Some("https://acme.example.test"),
+                Some("social-key-0009"),
+            ),
+        )
+        .await;
+        let (status, value) = body(response).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(value["data"]["id"], "post-key");
+        let response = create_story(
+            State(state),
+            Path("acme".into()),
+            post_request(
+                r#"{"title":"Launch","body":"Hello","theme":"neon"}"#,
+                Some("https://acme.example.test"),
+                Some("social-key-0009"),
+            ),
+        )
+        .await;
+        let (status, value) = body(response).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(value["error"]["code"], "VALIDATION_FAILED");
+        assert_eq!(backend.commands.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn public_post_and_handover_paths_route_on_the_social_router() {
+        let backend = Arc::new(FakeBackend::default());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = social_router(vec![make_target(backend.clone())]).unwrap();
+        let task = tokio::spawn(async move {
+            erpx_platform_runtime_server::public::http_support::serve(listener, router)
+                .await
+                .unwrap();
+        });
+        async fn raw(address: std::net::SocketAddr, request: &str) -> String {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).await.unwrap();
+            reply
+        }
+        // Public post dispatch: comment action reaches the owner.
+        let payload = r#"{"action":"comment","body":"Reply","mentions":[]}"#;
+        let reply = raw(
+            address,
+            &format!(
+                "POST /api/v1/holdings/acme/posts/post-1 HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: social-key-0010\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            ),
+        )
+        .await;
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert_eq!(backend.commands.lock().unwrap().len(), 1);
+        // Public handover view: canonical destination rewriting applies.
+        let reply = raw(
+            address,
+            "GET /api/v1/holdings/acme/handover HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert!(
+            reply.contains("/projects-routines/tasks/task-1/overview"),
+            "{reply}"
+        );
+        // Public handover publish: a non-UUID key fails before the owner.
+        let payload = r#"{"date":"2024-02-29","body":"Handover","recipientIds":["u-1"],"sources":[{"id":"task-1","sourceVersion":4}]}"#;
+        let reply = raw(
+            address,
+            &format!(
+                "POST /api/v1/holdings/acme/handover HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: shortkey1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            ),
+        )
+        .await;
+        assert!(reply.starts_with("HTTP/1.1 422"), "{reply}");
+        assert!(reply.contains("Provide a valid publish key."), "{reply}");
+        assert_eq!(backend.commands.lock().unwrap().len(), 1);
+        // A UUID-shaped publish key reaches the owner.
+        let reply = raw(
+            address,
+            &format!(
+                "POST /api/v1/holdings/acme/handover HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: 01234567-89ab-cdef-0123-456789abcdef\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            ),
+        )
+        .await;
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert_eq!(backend.commands.lock().unwrap().len(), 2);
         task.abort();
     }
 }

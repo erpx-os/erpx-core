@@ -351,7 +351,9 @@ pub mod beta_http;
 /// One-post view projection shared with composition bindings
 /// (Organization member-profile view `posts` port).
 pub mod beta_reads {
-    pub use crate::domain::beta_reads::assemble_post_view;
+    pub use crate::domain::beta_reads::{
+        AiDraftKind, AiDraftRequest, assemble_post_view, parse_ai_request,
+    };
 }
 
 pub mod daily_plan_http;
@@ -370,5 +372,7 @@ pub mod social_ai {
         valid_iso_datetime_offset,
     };
 }
+
+pub mod beta_drafts_http;
 
 pub mod operations_http;

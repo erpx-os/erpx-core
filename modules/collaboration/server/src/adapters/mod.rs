@@ -162,6 +162,8 @@ pub(crate) mod push_session_actor;
 
 pub(crate) mod beta_http;
 
+pub(crate) mod beta_drafts_http;
+
 pub(crate) mod beta_pg;
 
 pub(crate) mod daily_plan_http;
