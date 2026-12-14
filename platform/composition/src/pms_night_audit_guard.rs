@@ -131,7 +131,7 @@ async fn category(
 
 /// Retained timezone: configured non-empty value, else the TS default.
 /// Malformed JSON fails closed (the TS `JSON.parse` throws too).
-fn property_timezone(config_json: &str) -> Result<String, BusinessError> {
+pub(crate) fn property_timezone(config_json: &str) -> Result<String, BusinessError> {
     let value: serde_json::Value = serde_json::from_str(config_json).map_err(|_| unavailable())?;
     Ok(value
         .get("timezone")
@@ -143,7 +143,7 @@ fn property_timezone(config_json: &str) -> Result<String, BusinessError> {
 
 /// Sequential `hospitalityDayControls` counts in TS order, start only.
 /// Display totals are not part of the guard and are not read.
-async fn night_day_controls(
+pub(crate) async fn night_day_controls(
     c: &mut PgConnection,
     s: &PmsNightControlScope,
     tz: &str,

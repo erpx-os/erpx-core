@@ -287,6 +287,7 @@ pub mod platform_assignments_active_http;
 pub mod platform_iam;
 pub mod pms;
 pub mod pms_night_audit_guard;
+pub mod pms_workspace_facts;
 #[cfg(feature = "existing-business")]
 pub mod pms_import_http;
 #[cfg(feature = "existing-business")]
