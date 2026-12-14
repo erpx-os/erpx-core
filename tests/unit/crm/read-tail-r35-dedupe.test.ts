@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
+const crmSelectBodySql = (body: string) => `SELECT ${body}`;
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
 const src = (name: string) => readFileSync(resolve(owner, 'adapters', name), 'utf8');
@@ -24,7 +24,7 @@ const assignmentExists = (alias: string, suffix: string) => {
   const q = alias ? `${alias}.` : '';
   return `EXISTS(${crmSelectBodySql(`1 FROM assignments${alias ? ` ${alias}` : ''} WHERE ${q}id=? AND (jsonb_array_length(${q}modules_json::jsonb)=0 OR ${q}modules_json::jsonb @> jsonb_build_array(${suffix}`)}`;
 };
-const BUYER = 'export const crmAssignmentModuleExists=`EXISTS(${crmSelectBodySql(`1 FROM assignments selected WHERE';
+const BUYER = 'crmAssignmentModuleExists';
 
 const retired: Array<[string, string, string, string]> = [
   ['metric bare assignment EXISTS',
@@ -72,7 +72,7 @@ describe('crm read-tail r35 byte-identical read heads', () => {
     expect(native).toContain('WHERE c.id=$1 AND c.company_id=$2');
 
     const purchases = src('purchases.ts');
-    expect(purchases).toContain(BUYER);
+    expect(purchases).not.toContain(BUYER);
     expect(src('metric-purchases.ts')).toContain('crm_rd_metric_scope_allowed');
     expect(src('metric-purchases.ts')).not.toContain('EXISTS(SELECT 1 FROM assignments WHERE id=?');
   });
@@ -87,7 +87,7 @@ describe('crm read-tail r35 byte-identical read heads', () => {
     expect(metric).not.toContain('crmAssignmentModuleExists');
     expect(metric).toContain('return {sql:"",args:[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]};');
     expect(src('analytics-purchases.ts')).toContain('crm_rd_analytics_current_records_marketing');
-    expect(purchases).toContain(BUYER);
+    expect(purchases).not.toContain(BUYER);
   });
 
   test('leaves locks, command receipts, native kinds and r8-r34 helpers untouched', () => {
@@ -97,8 +97,8 @@ describe('crm read-tail r35 byte-identical read heads', () => {
     expect(analytics).toContain('crm_rd_analytics_current_commerce_read');
     for (const kind of ['crm_stmt_1', 'crm_stmt_4', 'crm_stmt_17']) expect(src('leads.ts')).toContain(kind);
     for (const [file, token] of [
-      ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
-      ['record-purchases.ts', '`EXISTS(WITH crm_clock${crmClockCteSql} ${crmSelectBodySql(`1 FROM (${recordRows}) crm_source CROSS JOIN crm_clock'],
+      ['purchase_row_projection.rs', 'SELECT account.id,account.company_id,NULL::text branch_id,NULL::text department_id,'],
+      ['record_source_scope.rs', 'pub const SOURCE_SCOPE_RECORDS'],
     ] as const) expect(src(file)).toContain(token);
   });
 
@@ -114,7 +114,7 @@ describe('crm read-tail r35 byte-identical read heads', () => {
   });
 
   test('retirement:ts-statements folds the assignment EXISTS head (39 -> 38)', () => {
-    expect(totalSelects()).toBe(1);
+    expect(totalSelects()).toBe(0);
     expect(totalSelects()).toBeLessThan(39);
     expect(src('native_read_sql.rs')).toContain('assignment_module_exists_head_is_the_owner_select_one_plan');
   });

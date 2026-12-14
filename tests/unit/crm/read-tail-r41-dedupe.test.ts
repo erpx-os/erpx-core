@@ -17,9 +17,11 @@ const totalSelects = () => {
 describe('crm read-tail r41 retired to Rust', () => {
   test('dead r40 symbol is absent from TS; Rust successor owns the reads', () => {
     expect(existsSync(resolve(owner, 'adapters/read-tail-r40-sql.ts'))).toBe(false);
-    expect(readFileSync(resolve(owner, 'adapters/record-purchases.ts'), 'utf8')).toContain("crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows})");
+    expect(readFileSync(resolve(owner, 'adapters/record-purchases.ts'), 'utf8')).not.toContain("`${head}lead.* FROM (${crmPurchaseLeadRows(head)})");
+    expect(readFileSync(resolve(owner, 'adapters/record-purchases.ts'), 'utf8')).toContain('crm_rd_source_scope_');
+    expect(readFileSync(resolve(owner, 'adapters/record_source_scope.rs'), 'utf8')).toContain('SELECT lead.* FROM (');
     expect(readFileSync(resolve(owner, 'adapters/metric-purchases.ts'), 'utf8')).not.toContain("crmSelectBodySql(`lead.* FROM crm_leads lead");
     expect(readFileSync(resolve(owner, 'adapters/native_read_records_sql.rs'), 'utf8')).toContain('crm_leads');
-    expect(totalSelects()).toBe(1);
+    expect(totalSelects()).toBe(0);
   });
 });

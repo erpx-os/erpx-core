@@ -1,7 +1,8 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { crmProjectionFromSql, crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
+const crmSelectBodySql = (body: string) => `SELECT ${body}`;
+const crmProjectionFromSql = (projection: string, from: string) => crmSelectBodySql(`${projection} FROM ${from}`);
 const crmSelectOneSql = (body: string) => crmSelectBodySql(`1 FROM ${body}`);
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
@@ -53,7 +54,7 @@ const retired = [
   },
   {
     name: 'r37 qualified Sales opportunity head',
-    file: 'read-tail-r46-sql.ts',
+    file: 'native_read_sql.rs',
     rendered: crmSelectOneSql('crm_lead_activities c JOIN crm_leads l ON l.id=c.lead_id WHERE c.id='),
     sql: 'SELECT 1 FROM crm_lead_activities c JOIN crm_leads l ON l.id=c.lead_id WHERE c.id=',
   },
@@ -67,9 +68,10 @@ describe('crm read-tail r46 byte-identical projection/FROM head', () => {
   });
 
   test('the projection/FROM head folds into the single owner select-body plan', () => {
-    const helper = src('read-tail-r46-sql.ts');
-    expect(helper.match(/crmProjectionFromSql =/g)).toHaveLength(1);
-    expect((helper.match(/SELECT /g) ?? []).length).toBe(1);
+    const helper = src('native_read_sql.rs');
+    expect(helper).toContain('pub const CRM_RD_SELECT_BODY_HEAD: &str = "crm_rd_select_body_head";');
+    expect(helper).toContain('const SQL_SELECT_BODY_HEAD: &str = "SELECT ";');
+    expect(() => src('read-tail-r46-sql.ts')).toThrow();
     expect(crmProjectionFromSql('id', 'accounts a WHERE a.id=?')).toBe('SELECT id FROM accounts a WHERE a.id=?');
     expect(crmProjectionFromSql('1', 'crm_leads lead WHERE lead.id=? ORDER BY lead.id')).toBe(
       'SELECT 1 FROM crm_leads lead WHERE lead.id=? ORDER BY lead.id',
@@ -84,7 +86,7 @@ describe('crm read-tail r46 byte-identical projection/FROM head', () => {
     const purchases = src('purchases.ts');
     expect(purchases).not.toContain('crmSalesOpportunitySql(');
     expect(purchases).not.toContain('read-tail-r37-sql');
-    expect(purchases).toContain('crmSelectBodySql(`1 FROM ');
+    expect(purchases).not.toContain('${head}1 FROM ');
     expect(purchases).not.toContain('read-tail-r42-sql');
     expect(purchases).not.toContain('crmSelectOneSql(');
   });
@@ -111,8 +113,10 @@ describe('crm read-tail r46 byte-identical projection/FROM head', () => {
     expect(src('attachment-purchases.ts')).toContain('crm_rd_attachment_opportunity_source');
     expect(src('attachment-read.ts')).toContain('crm_rd_attachment_opportunity_image');
     expect(purchases).not.toContain('crmSalesOpportunitySql(');
-    expect(purchases).toContain('crmOpportunityExistsSql=crmSelectBodySql(`1 FROM ');
-    expect(purchases).toContain("crmOpportunityLeadSql=crmSelectBodySql('1 FROM ");
+    expect(purchases).not.toContain('crmOpportunityExistsSql');
+    expect(purchases).not.toContain('crmOpportunityLeadSql');
+    expect(src('purchase_row_projection.rs')).toContain('macro_rules! crm_opportunity_exists_head');
+    expect(src('purchase_row_projection.rs')).toContain('SELECT 1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=');
     expect(src('native-crm-sales-projection.ts')).not.toContain('crmSalesOpportunitySql(');
     expect(src('native-crm-sales-projection.ts')).toContain('/crm/sales-projection/opportunity-counts');
     expect(src('sales_projection_postgres.rs')).toContain('COUNTS_SQL');
@@ -122,8 +126,11 @@ describe('crm read-tail r46 byte-identical projection/FROM head', () => {
 
   test('leaves the canonical select-body renderer, locks, receipts and cross-owner exports untouched', () => {
     expect(() => src('read-tail-r42-sql.ts')).toThrow();
-    expect(src('read-tail-r46-sql.ts')).toContain('export const crmSelectBodySql = (body: string) => `SELECT ${body}`');
-    expect(src('record-purchases.ts')).toContain('UNION ALL ${crmSelectBodySql(`activity.id');
+    expect(src('native_read_sql.rs')).toContain('const SQL_SELECT_BODY_HEAD: &str = "SELECT ";');
+    expect(() => src('read-tail-r46-sql.ts')).toThrow();
+    expect(src('purchases.ts')).not.toContain('crmSelectBodyHead');
+    expect(src('record-purchases.ts')).toContain('crm_rd_source_scope_');
+    expect(src('record_source_scope.rs')).toContain('UNION ALL SELECT activity.id');
     expect(src('sales-package-obligations.ts')).toContain('crm_rd_sales_package_obligations');
     expect(src('sales-package-obligations.ts')).not.toContain('crm_lead_activity_events event JOIN command_receipts receipt');
     expect(src('purchases.ts')).toContain('crm_lock_purchase_sources');
@@ -150,7 +157,7 @@ describe('crm read-tail r46 byte-identical projection/FROM head', () => {
   });
 
   test('retirement:ts-statements folds the projection/FROM head (40 -> 39)', () => {
-    expect(totalSelects()).toBe(1);
+    expect(totalSelects()).toBe(0);
     expect(totalSelects()).toBeLessThan(40);
   });
 });

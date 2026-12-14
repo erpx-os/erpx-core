@@ -34,6 +34,54 @@ pub fn crm_purchase_row_projection(alias: &str, branch: &str, department: &str) 
     select_body_sql(&format!("{alias}.id,{alias}.company_id,{branch},{department},"))
 }
 
+
+/// Byte-identical purchase-row fragment texts retired from `purchases.ts`
+/// (family-18): each is the owner-planned `SELECT ` head plus the exact
+/// row body the retired TypeScript builders rendered. Macros because
+/// `concat!` composes only literals; the record-scope consts in
+/// `record_source_scope` compose them at compile time.
+macro_rules! crm_account_rows { () => { r#"SELECT account.id,account.company_id,NULL::text branch_id,NULL::text department_id,account.created_by,jsonb_build_array(account.id,account.company_id,account.kind,account.created_by) witness FROM crm_accounts account LEFT JOIN (SELECT id,company_id,kind,status FROM finance_parties) customer ON customer.id=account.finance_party_id AND customer.company_id=account.company_id AND customer.kind='customer' WHERE account.finance_party_id IS NULL OR customer.id IS NOT NULL"# }; }
+pub(crate) use crm_account_rows;
+macro_rules! crm_contact_rows { () => { r#"SELECT contact.id,contact.company_id,NULL::text branch_id,NULL::text department_id,account.created_by,jsonb_build_array(contact.id,contact.company_id,contact.account_id,contact.created_by) witness FROM crm_contacts contact JOIN (SELECT account.id,account.company_id,NULL::text branch_id,NULL::text department_id,account.created_by,jsonb_build_array(account.id,account.company_id,account.kind,account.created_by) witness FROM crm_accounts account LEFT JOIN (SELECT id,company_id,kind,status FROM finance_parties) customer ON customer.id=account.finance_party_id AND customer.company_id=account.company_id AND customer.kind='customer' WHERE account.finance_party_id IS NULL OR customer.id IS NOT NULL) account ON account.id=contact.account_id AND account.company_id=contact.company_id"# }; }
+pub(crate) use crm_contact_rows;
+macro_rules! crm_lead_rows { () => { r#"SELECT lead.id,lead.company_id,lead.branch_id,lead.department_id,
+ jsonb_build_object('lead',jsonb_build_array(lead.id,lead.company_id,lead.branch_id,lead.department_id,lead.account_id,lead.contact_id,lead.created_by),'account',jsonb_build_array(account.id,account.company_id,account.kind,account.created_by),'contact',jsonb_build_array(contact.id,contact.company_id,contact.account_id,contact.created_by),'customer',jsonb_build_array(customer.id,customer.company_id,customer.kind)) witness
+ FROM crm_leads lead JOIN crm_accounts account ON account.id=lead.account_id AND account.company_id=lead.company_id
+ JOIN crm_contacts contact ON contact.id=lead.contact_id AND contact.account_id=account.id AND contact.company_id=lead.company_id
+ LEFT JOIN (SELECT id,company_id,kind,status FROM finance_parties) customer ON customer.id=account.finance_party_id AND customer.company_id=lead.company_id AND customer.kind='customer'
+ WHERE account.finance_party_id IS NULL OR customer.id IS NOT NULL"# }; }
+pub(crate) use crm_lead_rows;
+macro_rules! crm_activity_rows { () => { r#"SELECT activity.id,activity.company_id,lead.branch_id,lead.department_id,jsonb_build_object('activity',jsonb_build_array(activity.id,activity.company_id,activity.lead_id,activity.created_by),'lead',lead.witness) witness FROM crm_lead_activities activity JOIN (SELECT lead.id,lead.company_id,lead.branch_id,lead.department_id,
+ jsonb_build_object('lead',jsonb_build_array(lead.id,lead.company_id,lead.branch_id,lead.department_id,lead.account_id,lead.contact_id,lead.created_by),'account',jsonb_build_array(account.id,account.company_id,account.kind,account.created_by),'contact',jsonb_build_array(contact.id,contact.company_id,contact.account_id,contact.created_by),'customer',jsonb_build_array(customer.id,customer.company_id,customer.kind)) witness
+ FROM crm_leads lead JOIN crm_accounts account ON account.id=lead.account_id AND account.company_id=lead.company_id
+ JOIN crm_contacts contact ON contact.id=lead.contact_id AND contact.account_id=account.id AND contact.company_id=lead.company_id
+ LEFT JOIN (SELECT id,company_id,kind,status FROM finance_parties) customer ON customer.id=account.finance_party_id AND customer.company_id=lead.company_id AND customer.kind='customer'
+ WHERE account.finance_party_id IS NULL OR customer.id IS NOT NULL) lead ON lead.id=activity.lead_id AND lead.company_id=activity.company_id"# }; }
+pub(crate) use crm_activity_rows;
+macro_rules! crm_opportunity_rows { () => { r#"SELECT lead.id,lead.company_id,lead.branch_id,lead.department_id,jsonb_build_object('lead',lead.witness,'opportunity',jsonb_build_array(opportunity.id,opportunity.lead_id,opportunity.customer_id,opportunity.currency,opportunity.quote_id,opportunity.sales_id,opportunity.reservation_id),'quote',to_jsonb(quote),'sale',to_jsonb(sale),'reservation',to_jsonb(reservation)) witness
+ FROM (SELECT lead.id,lead.company_id,lead.branch_id,lead.department_id,
+ jsonb_build_object('lead',jsonb_build_array(lead.id,lead.company_id,lead.branch_id,lead.department_id,lead.account_id,lead.contact_id,lead.created_by),'account',jsonb_build_array(account.id,account.company_id,account.kind,account.created_by),'contact',jsonb_build_array(contact.id,contact.company_id,contact.account_id,contact.created_by),'customer',jsonb_build_array(customer.id,customer.company_id,customer.kind)) witness
+ FROM crm_leads lead JOIN crm_accounts account ON account.id=lead.account_id AND account.company_id=lead.company_id
+ JOIN crm_contacts contact ON contact.id=lead.contact_id AND contact.account_id=account.id AND contact.company_id=lead.company_id
+ LEFT JOIN (SELECT id,company_id,kind,status FROM finance_parties) customer ON customer.id=account.finance_party_id AND customer.company_id=lead.company_id AND customer.kind='customer'
+ WHERE account.finance_party_id IS NULL OR customer.id IS NOT NULL) lead JOIN crm_leads native ON native.id=lead.id JOIN crm_accounts account ON account.id=native.account_id
+ JOIN crm_opportunities opportunity ON opportunity.lead_id=lead.id JOIN (SELECT id,company_id,kind,status FROM finance_parties) customer ON customer.id=opportunity.customer_id AND customer.company_id=lead.company_id AND customer.kind='customer' AND account.finance_party_id=customer.id AND account.reviewed_by IS NOT NULL
+ LEFT JOIN (SELECT id,company_id,branch_id,department_id,kind,party_id,currency,source_id FROM commerce_orders) quote ON quote.id=opportunity.quote_id AND quote.company_id=lead.company_id AND quote.branch_id=lead.branch_id AND quote.department_id IS NOT DISTINCT FROM lead.department_id AND quote.party_id=customer.id AND quote.currency=opportunity.currency AND quote.kind='quote'
+ LEFT JOIN (SELECT id,company_id,branch_id,department_id,kind,party_id,currency,source_id FROM commerce_orders) sale ON sale.id=opportunity.sales_id AND sale.company_id=lead.company_id AND sale.branch_id=lead.branch_id AND sale.department_id IS NOT DISTINCT FROM lead.department_id AND sale.party_id=customer.id AND sale.currency=opportunity.currency AND sale.kind='sales' AND sale.source_id=quote.id
+ LEFT JOIN (SELECT reservation.id,property.company_id,property.branch_id,property.id property_id,reservation.data_json::jsonb->>'guestId' guest_id FROM pms_records reservation JOIN pms_properties property ON property.id=reservation.property_id WHERE reservation.kind='reservation') reservation ON reservation.id=opportunity.reservation_id AND reservation.company_id=lead.company_id AND reservation.branch_id=lead.branch_id AND EXISTS(SELECT 1 FROM crm_guest_links guest_link WHERE guest_link.contact_id=native.contact_id AND guest_link.company_id=lead.company_id AND guest_link.guest_id=reservation.guest_id AND guest_link.property_id=reservation.property_id)
+ WHERE (opportunity.quote_id IS NULL OR quote.id IS NOT NULL) AND (opportunity.sales_id IS NULL OR sale.id IS NOT NULL) AND (opportunity.reservation_id IS NULL OR reservation.id IS NOT NULL)"# }; }
+pub(crate) use crm_opportunity_rows;
+macro_rules! crm_guest_link_rows { () => { r#"SELECT link.id,link.company_id,guest.branch_id,NULL::text department_id,account.created_by,
+ jsonb_build_object('link',jsonb_build_array(link.id,link.company_id,link.contact_id,link.guest_id,link.property_id),'contact',jsonb_build_array(contact.id,contact.company_id,contact.account_id,contact.created_by),'guest',to_jsonb(guest)) witness FROM crm_guest_links link
+ JOIN crm_contacts contact ON contact.id=link.contact_id AND contact.company_id=link.company_id
+ JOIN crm_accounts account ON account.id=contact.account_id AND account.company_id=link.company_id
+ JOIN (SELECT guest.id,property.company_id,property.branch_id,property.id property_id FROM pms_records guest JOIN pms_properties property ON property.id=guest.property_id WHERE guest.kind='guest') guest ON guest.id=link.guest_id AND guest.property_id=link.property_id AND guest.company_id=link.company_id"# }; }
+pub(crate) use crm_guest_link_rows;
+macro_rules! crm_opportunity_lead_head { () => { r#"SELECT 1 FROM crm_opportunities opportunity WHERE opportunity.lead_id="# }; }
+pub(crate) use crm_opportunity_lead_head;
+macro_rules! crm_opportunity_exists_head { () => { concat!("SELECT 1 FROM (", crm_opportunity_rows!(), ") opportunity WHERE ") }; }
+pub(crate) use crm_opportunity_exists_head;
+
 /// Convert a registered plan's `?` markers to Postgres `$n` binds, in
 /// placeholder order (same conversion as `crm_work::positional`).
 fn positional(sql: &str) -> String {

@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
+const crmSelectBodySql = (body: string) => `SELECT ${body}`;
+const HEAD = 'SELECT ';
 const crmSelectOneSql = (body: string) => crmSelectBodySql(`1 FROM ${body}`);
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
@@ -100,19 +101,20 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
 
   test('retires the r42 wrapper into the canonical r46 renderer', () => {
     expect(existsSync(resolve(owner, 'adapters', 'read-tail-r42-sql.ts'))).toBe(false);
-    const helper = src('read-tail-r46-sql.ts');
-    expect((helper.match(/crmSelectBodySql =/g) ?? []).length).toBe(1);
-    expect((helper.match(/SELECT /g) ?? []).length).toBe(1);
+    const helper = src('native_read_sql.rs');
+    expect((helper.match(/CRM_RD_SELECT_BODY_HEAD/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(helper).toContain('const SQL_SELECT_BODY_HEAD: &str = "SELECT ";');
+    expect(() => src('read-tail-r46-sql.ts')).toThrow();
   });
 
   test('every retired site uses the renderer and keeps its wrapper', () => {
     for (const [file, count] of [
-      ['purchases.ts', 5],
-      ['record-purchases.ts', 4],
+      ['purchases.ts', 0],
+      ['record-purchases.ts', 0],
     ] as const) {
       const text = src(file);
       expect(text).not.toContain("read-tail-r42-sql");
-      expect((text.match(/crmSelectBodySql\(`1 FROM |crmSelectBodySql\('1 FROM /g) ?? []).length).toBe(count);
+      expect((text.match(/\$\{head\}1 FROM /g) ?? []).length).toBe(count);
     }
     // The analytics reads are native owner reads now.
     expect(src('analytics.ts')).not.toContain('crmSelectOneSql(');
@@ -127,7 +129,7 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
       ['purchases.ts', [
         'EXISTS(SELECT 1 FROM (${sourceRows[kind]})',
         'NOT EXISTS(SELECT 1 FROM crm_opportunities native_opportunity',
-        'EXISTS(SELECT 1 FROM (${crmPurchaseOpportunityRows})',
+        'EXISTS(SELECT 1 FROM (${crmPurchaseOpportunityRows(HEAD)})',
       ]],
       ['record-purchases.ts', [
         'EXISTS(SELECT 1 FROM (${validLeads}) scoped_lead',
@@ -153,8 +155,8 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
       for (const needle of needles) expect(text).not.toContain(needle);
     }
     const p = src('purchases.ts');
-    expect(p).toContain('EXISTS(${crmSelectBodySql(`1 FROM ');
-    expect(p).not.toContain('NOT EXISTS(${crmSelectBodySql(`1 FROM ');
+    expect(p).not.toContain('EXISTS(${head}1 FROM ');
+    expect(p).not.toContain('NOT EXISTS(${head}1 FROM ');
     expect(p).not.toContain('crmNativeReadFilter');
     const r = src('record-purchases.ts');
     expect(r).not.toContain('nativeCrmReadFirst(');
@@ -164,7 +166,7 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
   test('keeps every caller bind order unchanged', () => {
     const p = src('purchases.ts'), r = src('record-purchases.ts'), a = src('analytics.ts');
     const s = src('attachments-service-facts.ts'), m = src('marketing-package-obligations.ts'), sales = src('sales-package-obligations.ts');
-    expect(p).not.toContain('(kind===\'lead\'?` AND (NOT EXISTS(${crmSelectBodySql(`1 FROM ');
+    expect(p).not.toContain('(kind===\'lead\'?` AND (NOT EXISTS(${head}1 FROM ');
     expect(p).toContain('crm_rd_purchase_opportunity_exists');
     expect(r).toContain('[actor.assignmentId,actor.userId,actor.role,actor.userId,actor.userId,actor.companyId,ids.join(\',\'),...visible.args]');
     expect(r).toContain("nativeCrmReadAll<{id:string;kind:string;can_act:boolean}>(kind,[actor.assignmentId,actor.userId,actor.role,actor.userId,actor.userId,actor.companyId,ids.join(','),...visible.args],database)");
@@ -181,7 +183,7 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
     const p = src('purchases.ts'), r = src('attachment-read.ts');
     expect(p).toContain('crm_lock_purchase_sources');
     expect(p).toContain('crm_rd_command_receipt_exists');
-    expect(p).toContain('EXISTS(${crmSelectBodySql(`1 FROM crm_guest_links guest_link WHERE guest_link.contact_id=');
+    expect(src('purchase_row_projection.rs')).toContain('EXISTS(SELECT 1 FROM crm_guest_links guest_link WHERE guest_link.contact_id=native.contact_id');
     expect(p).not.toContain('crmHotelReservationProbeSql');
     expect(p).not.toContain('crmCaseEventReceiptWitnessSql');
     expect(src('sales-package-obligations.ts')).toContain('crm_rd_sales_package_obligations');
@@ -189,14 +191,14 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
     expect(r).toContain('nativeCrmReadFirst(currentKind,[actor.companyId,actor.branchId,actor.departmentId,...current.args],database)');
     expect(r).not.toContain('SELECT 1 FROM${actorScopeSql}workforce_actor_scope');
     for (const [file, token] of [
-      ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
-      ['record-purchases.ts', '`EXISTS(WITH crm_clock${crmClockCteSql} ${crmSelectBodySql(`1 FROM (${recordRows}) crm_source CROSS JOIN crm_clock'],
-      ['record-purchases.ts', "const validLeads=crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows}) lead WHERE NOT EXISTS"],
+      ['purchase_row_projection.rs', 'SELECT account.id,account.company_id,NULL::text branch_id,NULL::text department_id,'],
+      ['record_source_scope.rs', 'pub const RECORD_ROWS'],
+      ['record_source_scope.rs', 'pub const VALID_LEADS'],
     ] as const) expect(src(file)).toContain(token);
   });
 
   test('retirement:ts-statements holds at the canonical renderer (1 SELECT token)', () => {
-    expect(totalSelects()).toBe(1);
+    expect(totalSelects()).toBe(0);
     expect(totalSelects()).toBeLessThan(61);
   });
 });

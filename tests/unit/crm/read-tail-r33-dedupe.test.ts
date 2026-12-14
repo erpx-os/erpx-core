@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
+const crmSelectBodySql = (body: string) => `SELECT ${body}`;
 const crmSelectOneSql = (body: string) => crmSelectBodySql(`1 FROM ${body}`);
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
@@ -68,9 +68,12 @@ describe('crm read-tail r33 clocked-source EXISTS head folded into canonical sel
     }
 
     const rp = src('record-purchases.ts');
-    expect(rp).toContain('`EXISTS(WITH crm_clock${crmClockCteSql} ${crmSelectBodySql(`1 FROM (${recordRows}) crm_source CROSS JOIN crm_clock WHERE crm_source.id=${id} AND crm_source.company_id=${company} AND ');
-    expect(rp).toContain('`EXISTS(WITH crm_projection_clock${crmClockCteSql} ${crmSelectBodySql(`1 FROM (${validLeads}) crm_projection CROSS JOIN crm_projection_clock WHERE crm_projection.id=${alias}.id AND crm_projection.company_id=${alias}.company_id AND ');
+    expect(rp).toContain('`crm_rd_source_scope_${surface}');
+    expect(rp).toContain('crm_rd_lead_projection_scope');
+    expect(rp).not.toContain('crmClockCteSql');
     expect(rp).not.toContain('crmClockedSourceScopeSql(');
+    expect(src('record_source_scope.rs')).toContain('pub const SOURCE_SCOPE_RECORDS');
+    expect(src('record_source_scope.rs')).toContain('pub const LEAD_PROJECTION_SCOPE');
   });
 
   test('leaves locks, command receipts, native kinds and r8-r32 helpers untouched', () => {
@@ -80,12 +83,13 @@ describe('crm read-tail r33 clocked-source EXISTS head folded into canonical sel
     expect(purchases).not.toContain('crmCaseEventReceiptWitnessSql');
     expect(rp).not.toContain('crmWorkLeadOwnerProbeSql');
     expect(rp).toContain('crm_rd_analytics_work_filter');
-    expect(rp).toContain('crmAssignmentScopeExistsSql');
+    expect(rp).not.toContain('crmAssignmentScopeExistsSql');
+    expect(rp).toContain('crm_rd_source_scope_');
     expect(analytics).toContain('crm_rd_analytics_events');
     expect(analytics).toContain('crm_rd_analytics_qualification_events');
     for (const kind of ['crm_stmt_1', 'crm_stmt_4', 'crm_stmt_17']) expect(src('leads.ts')).toContain(kind);
     for (const [file, token] of [
-      ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
+      ['purchase_row_projection.rs', 'SELECT account.id,account.company_id,NULL::text branch_id,NULL::text department_id,'],
     ] as const) expect(src(file)).toContain(token);
   });
 
@@ -103,7 +107,7 @@ describe('crm read-tail r33 clocked-source EXISTS head folded into canonical sel
   });
 
   test('retirement:ts-statements folds the clocked-source EXISTS head into r46 (canonical-only)', () => {
-    expect(totalSelects()).toBe(1);
+    expect(totalSelects()).toBe(0);
     expect(totalSelects()).toBeLessThan(120);
     expect(src('native_read_sql.rs')).toContain('clocked_source_exists_head_is_the_owner_select_one_plan');
   });

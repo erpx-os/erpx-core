@@ -42,7 +42,60 @@ const READ_SELECT_BODY_HEAD: NativeReadStatement = NativeReadStatement {
     bind_count: 0,
 };
 
-const READS: &[NativeReadStatement] = &[READ_COLLAB_NOTIFICATION_LEAD, READ_SELECT_BODY_HEAD];
+/// Owner fragment successors of the purchase-row and record-scope builders
+/// retired from `purchases.ts` / `record-purchases.ts` (family-18): the
+/// closed enforced source-scope texts per surface x permission flags and
+/// the lead-projection scope texts. Callers plan these kinds for their SQL
+/// bytes only, splice the text at the retired sites and bind their own
+/// positional values (19 for a source scope, 3 for a projection scope);
+/// the statements themselves carry no binds at plan time.
+pub const CRM_RD_SOURCE_SCOPE_RECORDS: &str = "crm_rd_source_scope_records";
+const READ_SOURCE_SCOPE_RECORDS: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_RECORDS, sql: super::record_source_scope::SOURCE_SCOPE_RECORDS, bind_count: 0 };
+pub const CRM_RD_SOURCE_SCOPE_RECORDS_READ_DENIED: &str = "crm_rd_source_scope_records_read_denied";
+const READ_SOURCE_SCOPE_RECORDS_READ_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_RECORDS_READ_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_RECORDS_READ_DENIED, bind_count: 0 };
+pub const CRM_RD_SOURCE_SCOPE_RECORDS_PMS_DENIED: &str = "crm_rd_source_scope_records_pms_denied";
+const READ_SOURCE_SCOPE_RECORDS_PMS_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_RECORDS_PMS_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_RECORDS_PMS_DENIED, bind_count: 0 };
+pub const CRM_RD_SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED: &str = "crm_rd_source_scope_records_read_denied_pms_denied";
+const READ_SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED, bind_count: 0 };
+pub const CRM_RD_SOURCE_SCOPE_STAFF: &str = "crm_rd_source_scope_staff";
+const READ_SOURCE_SCOPE_STAFF: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_STAFF, sql: super::record_source_scope::SOURCE_SCOPE_STAFF, bind_count: 0 };
+pub const CRM_RD_SOURCE_SCOPE_STAFF_READ_DENIED: &str = "crm_rd_source_scope_staff_read_denied";
+const READ_SOURCE_SCOPE_STAFF_READ_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_STAFF_READ_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_STAFF_READ_DENIED, bind_count: 0 };
+pub const CRM_RD_SOURCE_SCOPE_STAFF_PMS_DENIED: &str = "crm_rd_source_scope_staff_pms_denied";
+const READ_SOURCE_SCOPE_STAFF_PMS_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_STAFF_PMS_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_STAFF_PMS_DENIED, bind_count: 0 };
+pub const CRM_RD_SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED: &str = "crm_rd_source_scope_staff_read_denied_pms_denied";
+const READ_SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED, bind_count: 0 };
+pub const CRM_RD_SOURCE_SCOPE_INBOX: &str = "crm_rd_source_scope_inbox";
+const READ_SOURCE_SCOPE_INBOX: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_INBOX, sql: super::record_source_scope::SOURCE_SCOPE_INBOX, bind_count: 0 };
+pub const CRM_RD_SOURCE_SCOPE_INBOX_READ_DENIED: &str = "crm_rd_source_scope_inbox_read_denied";
+const READ_SOURCE_SCOPE_INBOX_READ_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_INBOX_READ_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_INBOX_READ_DENIED, bind_count: 0 };
+pub const CRM_RD_SOURCE_SCOPE_INBOX_PMS_DENIED: &str = "crm_rd_source_scope_inbox_pms_denied";
+const READ_SOURCE_SCOPE_INBOX_PMS_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_INBOX_PMS_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_INBOX_PMS_DENIED, bind_count: 0 };
+pub const CRM_RD_SOURCE_SCOPE_INBOX_READ_DENIED_PMS_DENIED: &str = "crm_rd_source_scope_inbox_read_denied_pms_denied";
+const READ_SOURCE_SCOPE_INBOX_READ_DENIED_PMS_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_INBOX_READ_DENIED_PMS_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_INBOX_READ_DENIED_PMS_DENIED, bind_count: 0 };
+pub const CRM_RD_LEAD_PROJECTION_SCOPE: &str = "crm_rd_lead_projection_scope";
+const READ_LEAD_PROJECTION_SCOPE: NativeReadStatement = NativeReadStatement { kind: CRM_RD_LEAD_PROJECTION_SCOPE, sql: super::record_source_scope::LEAD_PROJECTION_SCOPE, bind_count: 0 };
+pub const CRM_RD_LEAD_PROJECTION_SCOPE_READ_DENIED: &str = "crm_rd_lead_projection_scope_read_denied";
+const READ_LEAD_PROJECTION_SCOPE_READ_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_LEAD_PROJECTION_SCOPE_READ_DENIED, sql: super::record_source_scope::LEAD_PROJECTION_SCOPE_READ_DENIED, bind_count: 0 };
+
+const READS: &[NativeReadStatement] = &[
+    READ_COLLAB_NOTIFICATION_LEAD,
+    READ_SELECT_BODY_HEAD,
+    READ_SOURCE_SCOPE_RECORDS,
+    READ_SOURCE_SCOPE_RECORDS_READ_DENIED,
+    READ_SOURCE_SCOPE_RECORDS_PMS_DENIED,
+    READ_SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED,
+    READ_SOURCE_SCOPE_STAFF,
+    READ_SOURCE_SCOPE_STAFF_READ_DENIED,
+    READ_SOURCE_SCOPE_STAFF_PMS_DENIED,
+    READ_SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED,
+    READ_SOURCE_SCOPE_INBOX,
+    READ_SOURCE_SCOPE_INBOX_READ_DENIED,
+    READ_SOURCE_SCOPE_INBOX_PMS_DENIED,
+    READ_SOURCE_SCOPE_INBOX_READ_DENIED_PMS_DENIED,
+    READ_LEAD_PROJECTION_SCOPE,
+    READ_LEAD_PROJECTION_SCOPE_READ_DENIED,
+];
 
 /// Whether a kind is an allow-listed owner read (never a write command).
 pub fn is_read(kind: &str) -> bool {

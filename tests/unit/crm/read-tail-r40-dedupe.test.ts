@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
+const crmSelectBodySql = (body: string) => `SELECT ${body}`;
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
 const src = (name: string) => readFileSync(resolve(owner, 'adapters', name), 'utf8');
@@ -66,9 +66,11 @@ describe('crm read-tail r40 byte-identical tail composition', () => {
     // canonical composition must not change a byte.
     expect(createHash('sha256').update(retired[0][1]).digest('hex')).toBe('51a0842e5b8d0e0f4a291ab8ec1c680504061dffbf125134d09e6a44918a65e7');
     expect(createHash('sha256').update(retired[1][1]).digest('hex')).toBe('4369624648a1b8cb86be6cb8fea2cbc8227724df0fe098b30d3fd52deeb40d74');
-    const r46 = src('read-tail-r46-sql.ts');
-    expect(r46.match(/crmSelectBodySql =/g)).toHaveLength(1);
-    expect((r46.match(/SELECT /g) ?? []).length).toBe(1);
+    const r46 = src('native_read_sql.rs');
+    expect(r46).toContain('pub const CRM_RD_SELECT_BODY_HEAD: &str = "crm_rd_select_body_head";');
+    expect(r46).toContain('const SQL_SELECT_BODY_HEAD: &str = "SELECT ";');
+    expect(() => src('read-tail-r46-sql.ts')).toThrow();
+    expect((r46.match(/const SQL_SELECT_BODY_HEAD/g) ?? []).length).toBe(1);
     expect(crmSelectBodySql('lead.* FROM crm_leads')).toBe('SELECT lead.* FROM crm_leads');
     expect(crmSelectBodySql('DISTINCT id FROM assignments')).toBe('SELECT DISTINCT id FROM assignments');
     expect(crmSelectBodySql('id FROM accounts ORDER BY id')).toBe('SELECT id FROM accounts ORDER BY id');
@@ -123,9 +125,12 @@ describe('crm read-tail r40 byte-identical tail composition', () => {
     const r = src('record-purchases.ts');
     expect(r.match(/crmLeadRowSourceSql\(/g) ?? []).toHaveLength(0);
     expect(r).not.toContain('read-tail-r40-sql');
-    expect(r).toContain("const validLeads=crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows}) lead WHERE NOT EXISTS");
-    expect(r).toContain('WHERE NOT EXISTS(${crmOpportunityLeadSql}lead.id) OR EXISTS(${crmOpportunityExistsSql}opportunity.id=lead.id AND opportunity.company_id=lead.company_id)`)');
-    expect(r).not.toContain('`SELECT lead.* FROM (${crmPurchaseLeadRows})');
+    expect(r).not.toContain('validLeads');
+    expect(r).not.toContain('crmPurchaseLeadRows');
+    expect(r).not.toContain('crmOpportunityLeadSql');
+    expect(r).not.toContain('crmOpportunityExistsSql');
+    expect(r).toContain('crm_rd_source_scope_');
+    expect(src('record_source_scope.rs')).toContain('pub const VALID_LEADS');
   });
 
   test('keeps every caller bind order unchanged', () => {
@@ -143,13 +148,13 @@ describe('crm read-tail r40 byte-identical tail composition', () => {
     expect(src('purchases.ts')).toContain('crm_rd_command_receipt_exists');
     for (const kind of ['crm_stmt_1', 'crm_stmt_4', 'crm_stmt_17']) expect(src('leads.ts')).toContain(kind);
     for (const [file, token] of [
-      ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
-      ['record-purchases.ts', '`EXISTS(WITH crm_clock${crmClockCteSql} ${crmSelectBodySql(`1 FROM (${recordRows}) crm_source CROSS JOIN crm_clock'],
+      ['purchase_row_projection.rs', 'SELECT account.id,account.company_id,NULL::text branch_id,NULL::text department_id,'],
+      ['record_source_scope.rs', 'pub const RECORD_ROWS'],
     ] as const) expect(src(file)).toContain(token);
   });
 
   test('retirement:ts-statements drops from the r39 AFTER=99 to 91 after r41 reuse', () => {
-    expect(totalSelects()).toBe(1);
+    expect(totalSelects()).toBe(0);
     expect(totalSelects()).toBeLessThan(95);
   });
 });

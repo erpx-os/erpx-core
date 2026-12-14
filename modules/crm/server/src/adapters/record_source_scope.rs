@@ -1,10 +1,12 @@
-//! Rust successor of the records-surface enforced source scope in
-//! `record-purchases.ts` (`scope` at lines 28-34, `crmSourceReadScope`
-//! records arm at lines 35-39): `(NOT relevant OR visible)`, where
-//! `relevant` is actual native identity in the six CRM tables for
-//! `workspace_records.id`, and `visible` is the clocked `crm_source`
-//! EXISTS over the purchase `recordRows` union. Pure renderer: the
-//! caller binds the returned values on its own unit, in order.
+//! Rust successor of the enforced source scopes in `record-purchases.ts`
+//! (family-18): `(NOT relevant OR visible)` per surface, where `relevant`
+//! is actual native identity in the six CRM tables (records arm) or the
+//! typed relevance disjunction (staff/inbox arms), and `visible` is the
+//! clocked `crm_source` EXISTS over the purchase record-row union. The
+//! fragment consts below are registered zero-bind kinds in
+//! `native_read_sql`; the TypeScript caller plans the closed variant for
+//! its surface/permission flags, splices the text at the retired sites
+//! and binds the returned values on its own unit, in order.
 //!
 //! Purchase predicates are the commercial history renderer output for
 //! the two closed candidates (`sales` v1 for `sales.crm`, `pms` v1 for
@@ -27,93 +29,130 @@ pub struct CrmRecordSourceActor {
     pub modules: Vec<String>,
 }
 
+use crate::adapters::purchase_row_projection::{
+    crm_account_rows, crm_activity_rows, crm_contact_rows, crm_guest_link_rows,
+    crm_lead_rows, crm_opportunity_exists_head, crm_opportunity_lead_head,
+    crm_opportunity_rows,
+};
+
 fn has(actor: &CrmRecordSourceActor, permission: &str) -> bool {
     actor.permissions.iter().any(|value| value == permission)
 }
 
-/// Successor of `assignmentReadSql(alias, permission)`: current
-/// assignment, principal activity and role permission over `alias`.
-fn assignment_read_sql(alias: &str, permission: &str) -> String {
-    format!(
-        "EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id={alias}.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'{permission}')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id={alias}.branch_id OR g.scope_kind='department' AND g.scope_node_id={alias}.department_id))"
-    )
-}
+/// Owner-planned clock CTE head retired from `purchases.ts` (family-18).
+macro_rules! crm_clock_cte { () => { r#" AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)"# }; }
+pub const CLOCK_CTE: &str = crm_clock_cte!();
 
-/// History-purpose `purchasedCapabilityPredicate` bytes for one closed
-/// package candidate over `crm_source.company_id` / `crm_clock.now_ms`.
-fn history_predicate(package_id: &str) -> String {
-    let sources = "SELECT package_id,package_version FROM company_package_grants WHERE company_id=crm_source.company_id AND starts_at<=crm_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=crm_source.company_id AND retained_at<=crm_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>''";
-    format!(
-        "((EXISTS(SELECT 1 FROM ({sources}) purchase WHERE purchase.package_id='{package_id}' AND purchase.package_version=1)))"
-    )
-}
+macro_rules! crm_assign_crm_authority { () => { r#"EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=crm_authority.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=crm_authority.branch_id OR g.scope_kind='department' AND g.scope_node_id=crm_authority.department_id))"# }; }
 
-const FINANCE_CUSTOMER: &str = "SELECT id,company_id,kind,status FROM finance_parties";
-const COMMERCE_ORDERS: &str = "SELECT id,company_id,branch_id,department_id,kind,party_id,currency,source_id FROM commerce_orders";
-const HOTEL_GUEST: &str = "SELECT guest.id,property.company_id,property.branch_id,property.id property_id FROM pms_records guest JOIN pms_properties property ON property.id=guest.property_id WHERE guest.kind='guest'";
-const HOTEL_RESERVATION: &str = "SELECT reservation.id,property.company_id,property.branch_id,property.id property_id,reservation.data_json::jsonb->>'guestId' guest_id FROM pms_records reservation JOIN pms_properties property ON property.id=reservation.property_id WHERE reservation.kind='reservation'";
-const ACCOUNT_IDENTITY: &str =
-    "jsonb_build_array(account.id,account.company_id,account.kind,account.created_by)";
-const CONTACT_IDENTITY: &str =
-    "jsonb_build_array(contact.id,contact.company_id,contact.account_id,contact.created_by)";
+macro_rules! crm_assign_crm_source { () => { r#"EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=crm_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'pms.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=crm_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=crm_source.department_id))"# }; }
 
-fn account_rows() -> String {
-    format!(
-        "SELECT account.id,account.company_id,NULL::text branch_id,NULL::text department_id,account.created_by,{ACCOUNT_IDENTITY} witness FROM crm_accounts account LEFT JOIN ({FINANCE_CUSTOMER}) customer ON customer.id=account.finance_party_id AND customer.company_id=account.company_id AND customer.kind='customer' WHERE account.finance_party_id IS NULL OR customer.id IS NOT NULL"
-    )
-}
+macro_rules! crm_assign_projection { () => { r#"EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=crm_projection.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=crm_projection.branch_id OR g.scope_kind='department' AND g.scope_node_id=crm_projection.department_id))"# }; }
 
-fn contact_rows() -> String {
-    format!(
-        "SELECT contact.id,contact.company_id,NULL::text branch_id,NULL::text department_id,account.created_by,{CONTACT_IDENTITY} witness FROM crm_contacts contact JOIN ({}) account ON account.id=contact.account_id AND account.company_id=contact.company_id",
-        account_rows()
-    )
-}
+macro_rules! crm_history_crm_sales { () => { r#"((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=crm_source.company_id AND starts_at<=crm_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=crm_source.company_id AND retained_at<=crm_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1)))"# }; }
 
-fn lead_rows() -> String {
-    format!(
-        "SELECT lead.id,lead.company_id,lead.branch_id,lead.department_id,\n jsonb_build_object('lead',jsonb_build_array(lead.id,lead.company_id,lead.branch_id,lead.department_id,lead.account_id,lead.contact_id,lead.created_by),'account',{ACCOUNT_IDENTITY},'contact',{CONTACT_IDENTITY},'customer',jsonb_build_array(customer.id,customer.company_id,customer.kind)) witness\n FROM crm_leads lead JOIN crm_accounts account ON account.id=lead.account_id AND account.company_id=lead.company_id\n JOIN crm_contacts contact ON contact.id=lead.contact_id AND contact.account_id=account.id AND contact.company_id=lead.company_id\n LEFT JOIN ({FINANCE_CUSTOMER}) customer ON customer.id=account.finance_party_id AND customer.company_id=lead.company_id AND customer.kind='customer'\n WHERE account.finance_party_id IS NULL OR customer.id IS NOT NULL"
-    )
-}
+macro_rules! crm_history_crm_pms { () => { r#"((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=crm_source.company_id AND starts_at<=crm_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=crm_source.company_id AND retained_at<=crm_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1)))"# }; }
 
-fn opportunity_rows() -> String {
-    format!(
-        "SELECT lead.id,lead.company_id,lead.branch_id,lead.department_id,jsonb_build_object('lead',lead.witness,'opportunity',jsonb_build_array(opportunity.id,opportunity.lead_id,opportunity.customer_id,opportunity.currency,opportunity.quote_id,opportunity.sales_id,opportunity.reservation_id),'quote',to_jsonb(quote),'sale',to_jsonb(sale),'reservation',to_jsonb(reservation)) witness\n FROM ({}) lead JOIN crm_leads native ON native.id=lead.id JOIN crm_accounts account ON account.id=native.account_id\n JOIN crm_opportunities opportunity ON opportunity.lead_id=lead.id JOIN ({FINANCE_CUSTOMER}) customer ON customer.id=opportunity.customer_id AND customer.company_id=lead.company_id AND customer.kind='customer' AND account.finance_party_id=customer.id AND account.reviewed_by IS NOT NULL\n LEFT JOIN ({COMMERCE_ORDERS}) quote ON quote.id=opportunity.quote_id AND quote.company_id=lead.company_id AND quote.branch_id=lead.branch_id AND quote.department_id IS NOT DISTINCT FROM lead.department_id AND quote.party_id=customer.id AND quote.currency=opportunity.currency AND quote.kind='quote'\n LEFT JOIN ({COMMERCE_ORDERS}) sale ON sale.id=opportunity.sales_id AND sale.company_id=lead.company_id AND sale.branch_id=lead.branch_id AND sale.department_id IS NOT DISTINCT FROM lead.department_id AND sale.party_id=customer.id AND sale.currency=opportunity.currency AND sale.kind='sales' AND sale.source_id=quote.id\n LEFT JOIN ({HOTEL_RESERVATION}) reservation ON reservation.id=opportunity.reservation_id AND reservation.company_id=lead.company_id AND reservation.branch_id=lead.branch_id AND EXISTS(SELECT 1 FROM crm_guest_links guest_link WHERE guest_link.contact_id=native.contact_id AND guest_link.company_id=lead.company_id AND guest_link.guest_id=reservation.guest_id AND guest_link.property_id=reservation.property_id)\n WHERE (opportunity.quote_id IS NULL OR quote.id IS NOT NULL) AND (opportunity.sales_id IS NULL OR sale.id IS NOT NULL) AND (opportunity.reservation_id IS NULL OR reservation.id IS NOT NULL)",
-        lead_rows()
-    )
-}
+macro_rules! crm_history_projection_sales { () => { r#"((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=crm_projection.company_id AND starts_at<=crm_projection_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=crm_projection.company_id AND retained_at<=crm_projection_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1)))"# }; }
 
-fn activity_rows() -> String {
-    format!(
-        "SELECT activity.id,activity.company_id,lead.branch_id,lead.department_id,jsonb_build_object('activity',jsonb_build_array(activity.id,activity.company_id,activity.lead_id,activity.created_by),'lead',lead.witness) witness FROM crm_lead_activities activity JOIN ({}) lead ON lead.id=activity.lead_id AND lead.company_id=activity.company_id",
-        lead_rows()
-    )
-}
 
-fn guest_link_rows() -> String {
-    format!(
-        "SELECT link.id,link.company_id,guest.branch_id,NULL::text department_id,account.created_by,\n jsonb_build_object('link',jsonb_build_array(link.id,link.company_id,link.contact_id,link.guest_id,link.property_id),'contact',{CONTACT_IDENTITY},'guest',to_jsonb(guest)) witness FROM crm_guest_links link\n JOIN crm_contacts contact ON contact.id=link.contact_id AND contact.company_id=link.company_id\n JOIN crm_accounts account ON account.id=contact.account_id AND account.company_id=link.company_id\n JOIN ({HOTEL_GUEST}) guest ON guest.id=link.guest_id AND guest.property_id=link.property_id AND guest.company_id=link.company_id"
-    )
-}
+/// Assignment-scoped EXISTS guard over the `crm_authority` projection,
+/// retired from `purchases.ts` (family-18). Binds stay with the caller.
+macro_rules! crm_assignment_scope_exists { () => { concat!("EXISTS(SELECT 1 FROM (SELECT crm_source.company_id,COALESCE(crm_source.branch_id,?::text) branch_id,COALESCE(crm_source.department_id,?::text) department_id) crm_authority WHERE ", crm_assign_crm_authority!(), ")") }; }
+pub const ASSIGNMENT_SCOPE_EXISTS: &str = crm_assignment_scope_exists!();
 
-fn valid_leads() -> String {
-    format!(
-        "SELECT lead.* FROM ({}) lead WHERE NOT EXISTS(SELECT 1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=lead.id) OR EXISTS(SELECT 1 FROM ({}) opportunity WHERE opportunity.id=lead.id AND opportunity.company_id=lead.company_id)",
-        lead_rows(),
-        opportunity_rows()
-    )
-}
+/// Six-table native identity union retired from `record-purchases.ts`.
+macro_rules! crm_native_ids { () => { r#"SELECT id FROM crm_leads UNION ALL SELECT id FROM crm_lead_activities UNION ALL SELECT id FROM crm_opportunities UNION ALL SELECT id FROM crm_accounts UNION ALL SELECT id FROM crm_contacts UNION ALL SELECT id FROM crm_guest_links"# }; }
+pub const NATIVE_IDS: &str = crm_native_ids!();
 
-fn record_rows() -> String {
-    let valid = valid_leads();
-    format!(
-        "SELECT lead.id,'lead' kind,lead.id target_id,lead.company_id,lead.branch_id,lead.department_id,NULL::text created_by,NULL::text account_id,NULL::text contact_id FROM ({valid}) lead\n UNION ALL SELECT activity.id,'activity',activity.id,activity.company_id,activity.branch_id,activity.department_id,NULL,NULL,NULL FROM ({}) activity JOIN ({valid}) lead ON lead.id=(SELECT lead_id FROM crm_lead_activities WHERE id=activity.id) AND lead.company_id=activity.company_id\n UNION ALL SELECT opportunity.id,'lead',lead.id,lead.company_id,lead.branch_id,lead.department_id,NULL,NULL,NULL FROM crm_opportunities opportunity JOIN ({valid}) lead ON lead.id=opportunity.lead_id\n UNION ALL SELECT account.id,'account',account.id,account.company_id,NULL,NULL,account.created_by,account.id,NULL FROM ({}) account\n UNION ALL SELECT contact.id,'contact',contact.id,contact.company_id,NULL,NULL,contact.created_by,NULL,contact.id FROM ({}) contact\n UNION ALL SELECT link.id,'guest-link',link.id,link.company_id,link.branch_id,NULL,link.created_by,NULL,native.contact_id FROM ({}) link JOIN crm_guest_links native ON native.id=link.id",
-        activity_rows(),
-        account_rows(),
-        contact_rows(),
-        guest_link_rows()
-    )
-}
+/// Valid-lead projection retired from `record-purchases.ts` (family-18).
+macro_rules! crm_valid_leads { () => { concat!("SELECT lead.* FROM (", crm_lead_rows!(), ") lead WHERE NOT EXISTS(", crm_opportunity_lead_head!(), "lead.id) OR EXISTS(", crm_opportunity_exists_head!(), "opportunity.id=lead.id AND opportunity.company_id=lead.company_id)") }; }
+pub const VALID_LEADS: &str = crm_valid_leads!();
+
+/// Six-arm record-row union retired from `record-purchases.ts` (family-18).
+macro_rules! crm_record_rows { () => { concat!("SELECT lead.id,'lead' kind,lead.id target_id,lead.company_id,lead.branch_id,lead.department_id,NULL::text created_by,NULL::text account_id,NULL::text contact_id FROM (", crm_valid_leads!(), ") lead\n UNION ALL SELECT activity.id,'activity',activity.id,activity.company_id,activity.branch_id,activity.department_id,NULL,NULL,NULL FROM (", crm_activity_rows!(), ") activity JOIN (", crm_valid_leads!(), ") lead ON lead.id=(SELECT lead_id FROM crm_lead_activities WHERE id=activity.id) AND lead.company_id=activity.company_id\n UNION ALL SELECT opportunity.id,'lead',lead.id,lead.company_id,lead.branch_id,lead.department_id,NULL,NULL,NULL FROM crm_opportunities opportunity JOIN (", crm_valid_leads!(), ") lead ON lead.id=opportunity.lead_id\n UNION ALL SELECT account.id,'account',account.id,account.company_id,NULL,NULL,account.created_by,account.id,NULL FROM (", crm_account_rows!(), ") account\n UNION ALL SELECT contact.id,'contact',contact.id,contact.company_id,NULL,NULL,contact.created_by,NULL,contact.id FROM (", crm_contact_rows!(), ") contact\n UNION ALL SELECT link.id,'guest-link',link.id,link.company_id,link.branch_id,NULL,link.created_by,NULL,native.contact_id FROM (", crm_guest_link_rows!(), ") link JOIN crm_guest_links native ON native.id=link.id") }; }
+pub const RECORD_ROWS: &str = crm_record_rows!();
+
+macro_rules! crm_case_tail { () => { concat!("\n AND CASE WHEN crm_source.kind IN ('lead','activity') THEN (?::text IS NULL OR crm_source.branch_id=?) AND (?::text IS NULL OR crm_source.department_id=?) ELSE (?::text IS NULL OR crm_source.created_by=? OR EXISTS(SELECT 1 FROM (", crm_valid_leads!(), ") scoped_lead JOIN crm_leads native ON native.id=scoped_lead.id WHERE scoped_lead.company_id=crm_source.company_id AND (native.account_id=crm_source.account_id OR native.contact_id=crm_source.contact_id) AND scoped_lead.branch_id=? AND (?::text IS NULL OR scoped_lead.department_id=?))) END\n AND ", crm_assignment_scope_exists!(), "\n AND (crm_source.kind<>'guest-link' OR (") }; }
+
+
+macro_rules! crm_guest_link_pms { () => { concat!("TRUE AND (?::text IS NULL OR crm_source.branch_id=?) AND ", crm_history_crm_pms!(), " AND ", crm_assign_crm_source!(), ")))") }; }
+
+macro_rules! crm_guest_link_pms_denied { () => { concat!("FALSE AND (?::text IS NULL OR crm_source.branch_id=?) AND ", crm_history_crm_pms!(), " AND ", crm_assign_crm_source!(), ")))") }; }
+
+
+macro_rules! crm_visible_records { () => { concat!("EXISTS(WITH crm_clock", crm_clock_cte!(), " SELECT 1 FROM (", crm_record_rows!(), ") crm_source CROSS JOIN crm_clock WHERE crm_source.id=workspace_records.id AND crm_source.company_id=workspace_records.company_id AND TRUE AND ", crm_history_crm_sales!(), crm_case_tail!(), crm_guest_link_pms!()) }; }
+
+macro_rules! crm_visible_records_pms_denied { () => { concat!("EXISTS(WITH crm_clock", crm_clock_cte!(), " SELECT 1 FROM (", crm_record_rows!(), ") crm_source CROSS JOIN crm_clock WHERE crm_source.id=workspace_records.id AND crm_source.company_id=workspace_records.company_id AND TRUE AND ", crm_history_crm_sales!(), crm_case_tail!(), crm_guest_link_pms_denied!()) }; }
+
+macro_rules! crm_visible_records_read_denied { () => { concat!("EXISTS(WITH crm_clock", crm_clock_cte!(), " SELECT 1 FROM (", crm_record_rows!(), ") crm_source CROSS JOIN crm_clock WHERE crm_source.id=workspace_records.id AND crm_source.company_id=workspace_records.company_id AND FALSE AND ", crm_history_crm_sales!(), crm_case_tail!(), crm_guest_link_pms!()) }; }
+
+macro_rules! crm_visible_records_read_denied_pms_denied { () => { concat!("EXISTS(WITH crm_clock", crm_clock_cte!(), " SELECT 1 FROM (", crm_record_rows!(), ") crm_source CROSS JOIN crm_clock WHERE crm_source.id=workspace_records.id AND crm_source.company_id=workspace_records.company_id AND FALSE AND ", crm_history_crm_sales!(), crm_case_tail!(), crm_guest_link_pms_denied!()) }; }
+
+macro_rules! crm_visible_staff { () => { concat!("EXISTS(WITH crm_clock", crm_clock_cte!(), " SELECT 1 FROM (", crm_record_rows!(), ") crm_source CROSS JOIN crm_clock WHERE crm_source.id=staff_notifications.record_id AND crm_source.company_id=staff_notifications.company_id AND TRUE AND ", crm_history_crm_sales!(), crm_case_tail!(), crm_guest_link_pms!()) }; }
+
+macro_rules! crm_visible_staff_pms_denied { () => { concat!("EXISTS(WITH crm_clock", crm_clock_cte!(), " SELECT 1 FROM (", crm_record_rows!(), ") crm_source CROSS JOIN crm_clock WHERE crm_source.id=staff_notifications.record_id AND crm_source.company_id=staff_notifications.company_id AND TRUE AND ", crm_history_crm_sales!(), crm_case_tail!(), crm_guest_link_pms_denied!()) }; }
+
+macro_rules! crm_visible_staff_read_denied { () => { concat!("EXISTS(WITH crm_clock", crm_clock_cte!(), " SELECT 1 FROM (", crm_record_rows!(), ") crm_source CROSS JOIN crm_clock WHERE crm_source.id=staff_notifications.record_id AND crm_source.company_id=staff_notifications.company_id AND FALSE AND ", crm_history_crm_sales!(), crm_case_tail!(), crm_guest_link_pms!()) }; }
+
+macro_rules! crm_visible_staff_read_denied_pms_denied { () => { concat!("EXISTS(WITH crm_clock", crm_clock_cte!(), " SELECT 1 FROM (", crm_record_rows!(), ") crm_source CROSS JOIN crm_clock WHERE crm_source.id=staff_notifications.record_id AND crm_source.company_id=staff_notifications.company_id AND FALSE AND ", crm_history_crm_sales!(), crm_case_tail!(), crm_guest_link_pms_denied!()) }; }
+
+macro_rules! crm_visible_inbox { () => { concat!("EXISTS(WITH crm_clock", crm_clock_cte!(), " SELECT 1 FROM (", crm_record_rows!(), ") crm_source CROSS JOIN crm_clock WHERE crm_source.id=e.source_id AND crm_source.company_id=e.company_id AND TRUE AND ", crm_history_crm_sales!(), crm_case_tail!(), crm_guest_link_pms!()) }; }
+
+macro_rules! crm_visible_inbox_pms_denied { () => { concat!("EXISTS(WITH crm_clock", crm_clock_cte!(), " SELECT 1 FROM (", crm_record_rows!(), ") crm_source CROSS JOIN crm_clock WHERE crm_source.id=e.source_id AND crm_source.company_id=e.company_id AND TRUE AND ", crm_history_crm_sales!(), crm_case_tail!(), crm_guest_link_pms_denied!()) }; }
+
+macro_rules! crm_visible_inbox_read_denied { () => { concat!("EXISTS(WITH crm_clock", crm_clock_cte!(), " SELECT 1 FROM (", crm_record_rows!(), ") crm_source CROSS JOIN crm_clock WHERE crm_source.id=e.source_id AND crm_source.company_id=e.company_id AND FALSE AND ", crm_history_crm_sales!(), crm_case_tail!(), crm_guest_link_pms!()) }; }
+
+macro_rules! crm_visible_inbox_read_denied_pms_denied { () => { concat!("EXISTS(WITH crm_clock", crm_clock_cte!(), " SELECT 1 FROM (", crm_record_rows!(), ") crm_source CROSS JOIN crm_clock WHERE crm_source.id=e.source_id AND crm_source.company_id=e.company_id AND FALSE AND ", crm_history_crm_sales!(), crm_case_tail!(), crm_guest_link_pms_denied!()) }; }
+
+
+macro_rules! crm_source_scope_records { () => { concat!("(NOT EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=workspace_records.id) OR ", crm_visible_records!(), ")") }; }
+pub const SOURCE_SCOPE_RECORDS: &str = crm_source_scope_records!();
+macro_rules! crm_source_scope_records_pms_denied { () => { concat!("(NOT EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=workspace_records.id) OR ", crm_visible_records_pms_denied!(), ")") }; }
+pub const SOURCE_SCOPE_RECORDS_PMS_DENIED: &str = crm_source_scope_records_pms_denied!();
+macro_rules! crm_source_scope_records_read_denied { () => { concat!("(NOT EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=workspace_records.id) OR ", crm_visible_records_read_denied!(), ")") }; }
+pub const SOURCE_SCOPE_RECORDS_READ_DENIED: &str = crm_source_scope_records_read_denied!();
+macro_rules! crm_source_scope_records_read_denied_pms_denied { () => { concat!("(NOT EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=workspace_records.id) OR ", crm_visible_records_read_denied_pms_denied!(), ")") }; }
+pub const SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED: &str = crm_source_scope_records_read_denied_pms_denied!();
+macro_rules! crm_source_scope_staff { () => { concat!("(NOT (staff_notifications.record_type IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=staff_notifications.record_id)) OR ", crm_visible_staff!(), ")") }; }
+pub const SOURCE_SCOPE_STAFF: &str = crm_source_scope_staff!();
+macro_rules! crm_source_scope_staff_pms_denied { () => { concat!("(NOT (staff_notifications.record_type IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=staff_notifications.record_id)) OR ", crm_visible_staff_pms_denied!(), ")") }; }
+pub const SOURCE_SCOPE_STAFF_PMS_DENIED: &str = crm_source_scope_staff_pms_denied!();
+macro_rules! crm_source_scope_staff_read_denied { () => { concat!("(NOT (staff_notifications.record_type IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=staff_notifications.record_id)) OR ", crm_visible_staff_read_denied!(), ")") }; }
+pub const SOURCE_SCOPE_STAFF_READ_DENIED: &str = crm_source_scope_staff_read_denied!();
+macro_rules! crm_source_scope_staff_read_denied_pms_denied { () => { concat!("(NOT (staff_notifications.record_type IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=staff_notifications.record_id)) OR ", crm_visible_staff_read_denied_pms_denied!(), ")") }; }
+pub const SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED: &str = crm_source_scope_staff_read_denied_pms_denied!();
+macro_rules! crm_source_scope_inbox { () => { concat!("(NOT (e.source_type IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=e.source_id)) OR ", crm_visible_inbox!(), ")") }; }
+pub const SOURCE_SCOPE_INBOX: &str = crm_source_scope_inbox!();
+macro_rules! crm_source_scope_inbox_pms_denied { () => { concat!("(NOT (e.source_type IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=e.source_id)) OR ", crm_visible_inbox_pms_denied!(), ")") }; }
+pub const SOURCE_SCOPE_INBOX_PMS_DENIED: &str = crm_source_scope_inbox_pms_denied!();
+macro_rules! crm_source_scope_inbox_read_denied { () => { concat!("(NOT (e.source_type IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=e.source_id)) OR ", crm_visible_inbox_read_denied!(), ")") }; }
+pub const SOURCE_SCOPE_INBOX_READ_DENIED: &str = crm_source_scope_inbox_read_denied!();
+macro_rules! crm_source_scope_inbox_read_denied_pms_denied { () => { concat!("(NOT (e.source_type IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=e.source_id)) OR ", crm_visible_inbox_read_denied_pms_denied!(), ")") }; }
+pub const SOURCE_SCOPE_INBOX_READ_DENIED_PMS_DENIED: &str = crm_source_scope_inbox_read_denied_pms_denied!();
+
+macro_rules! crm_lead_projection_scope { () => { concat!("EXISTS(WITH crm_projection_clock", crm_clock_cte!(), " SELECT 1 FROM (", crm_valid_leads!(), ") crm_projection CROSS JOIN crm_projection_clock WHERE crm_projection.id=l.id AND crm_projection.company_id=l.company_id AND TRUE AND ", crm_assign_projection!(), " AND ", crm_history_projection_sales!(), ")") }; }
+pub const LEAD_PROJECTION_SCOPE: &str = crm_lead_projection_scope!();
+macro_rules! crm_lead_projection_scope_read_denied { () => { concat!("EXISTS(WITH crm_projection_clock", crm_clock_cte!(), " SELECT 1 FROM (", crm_valid_leads!(), ") crm_projection CROSS JOIN crm_projection_clock WHERE crm_projection.id=l.id AND crm_projection.company_id=l.company_id AND FALSE AND ", crm_assign_projection!(), " AND ", crm_history_projection_sales!(), ")") }; }
+pub const LEAD_PROJECTION_SCOPE_READ_DENIED: &str = crm_lead_projection_scope_read_denied!();
 
 /// Records-surface enforced scope: `(NOT relevant OR visible)` for
 /// `workspace_records.id` / `workspace_records.company_id`.
@@ -127,32 +166,14 @@ fn record_rows() -> String {
 /// (`commerce.read`), 15-16 branch (guest-link guard+compare),
 /// 17-19 assignment/user/role (`pms.read`).
 pub fn crm_records_source_scope(actor: &CrmRecordSourceActor) -> (String, Vec<Option<String>>) {
-    let branch = if has(actor, "commerce.read") {
-        "TRUE"
-    } else {
-        "FALSE"
+    let read = has(actor, "commerce.read");
+    let pms = has(actor, "pms.read");
+    let where_sql = match (read, pms) {
+        (true, true) => SOURCE_SCOPE_RECORDS,
+        (true, false) => SOURCE_SCOPE_RECORDS_PMS_DENIED,
+        (false, true) => SOURCE_SCOPE_RECORDS_READ_DENIED,
+        (false, false) => SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED,
     };
-    let pms = if has(actor, "pms.read") {
-        "TRUE"
-    } else {
-        "FALSE"
-    };
-    let valid = valid_leads();
-    let scope_exists = format!(
-        "EXISTS(SELECT 1 FROM (SELECT crm_source.company_id,COALESCE(crm_source.branch_id,?::text) branch_id,COALESCE(crm_source.department_id,?::text) department_id) crm_authority WHERE {})",
-        assignment_read_sql("crm_authority", "commerce.read")
-    );
-    let tail = format!(
-        "{branch} AND {}\n AND CASE WHEN crm_source.kind IN ('lead','activity') THEN (?::text IS NULL OR crm_source.branch_id=?) AND (?::text IS NULL OR crm_source.department_id=?) ELSE (?::text IS NULL OR crm_source.created_by=? OR EXISTS(SELECT 1 FROM ({valid}) scoped_lead JOIN crm_leads native ON native.id=scoped_lead.id WHERE scoped_lead.company_id=crm_source.company_id AND (native.account_id=crm_source.account_id OR native.contact_id=crm_source.contact_id) AND scoped_lead.branch_id=? AND (?::text IS NULL OR scoped_lead.department_id=?))) END\n AND {scope_exists}\n AND (crm_source.kind<>'guest-link' OR ({pms} AND (?::text IS NULL OR crm_source.branch_id=?) AND {} AND {})))",
-        history_predicate("sales"),
-        history_predicate("pms"),
-        assignment_read_sql("crm_source", "pms.read")
-    );
-    let relevant = "EXISTS(SELECT 1 FROM (SELECT id FROM crm_leads UNION ALL SELECT id FROM crm_lead_activities UNION ALL SELECT id FROM crm_opportunities UNION ALL SELECT id FROM crm_accounts UNION ALL SELECT id FROM crm_contacts UNION ALL SELECT id FROM crm_guest_links) native_crm WHERE native_crm.id=workspace_records.id)";
-    let visible = format!(
-        "EXISTS(WITH crm_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM ({}) crm_source CROSS JOIN crm_clock WHERE crm_source.id=workspace_records.id AND crm_source.company_id=workspace_records.company_id AND {tail}",
-        record_rows()
-    );
     let b = &actor.branch_id;
     let d = &actor.department_id;
     let u = || Some(actor.user_id.clone());
@@ -179,7 +200,7 @@ pub fn crm_records_source_scope(actor: &CrmRecordSourceActor) -> (String, Vec<Op
         u(),
         r(),
     ];
-    (format!("(NOT {relevant} OR {visible})"), binds)
+    (where_sql.to_string(), binds)
 }
 
 #[cfg(test)]
@@ -290,6 +311,45 @@ mod tests {
             &ours[at.saturating_sub(40)..(at + 60).min(ours.len())],
             &inner[at.saturating_sub(40)..(at + 60).min(inner.len())]
         );
+    }
+
+    #[test]
+    fn family18_fragment_consts_are_registered_with_zero_binds() {
+        let scopes = [
+            (SOURCE_SCOPE_RECORDS, "workspace_records.id"),
+            (SOURCE_SCOPE_RECORDS_READ_DENIED, "workspace_records.id"),
+            (SOURCE_SCOPE_RECORDS_PMS_DENIED, "workspace_records.id"),
+            (SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED, "workspace_records.id"),
+            (SOURCE_SCOPE_STAFF, "staff_notifications.record_id"),
+            (SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED, "staff_notifications.record_id"),
+            (SOURCE_SCOPE_INBOX, "e.source_id"),
+            (SOURCE_SCOPE_INBOX_READ_DENIED, "e.source_id"),
+            (SOURCE_SCOPE_INBOX_PMS_DENIED, "e.source_id"),
+        ];
+        for (sql, id_expr) in scopes {
+            assert_eq!(sql.matches('?').count(), 19, "{id_expr}");
+            assert!(sql.contains(&format!("crm_source.id={id_expr}")), "{id_expr}");
+            assert!(sql.starts_with("(NOT "), "{id_expr}");
+            assert!(balanced(sql), "{id_expr}");
+        }
+        assert!(SOURCE_SCOPE_STAFF.contains("staff_notifications.record_type IN ('crm_lead'"));
+        assert!(SOURCE_SCOPE_INBOX.contains("e.source_type IN ('crm_lead'"));
+        assert!(SOURCE_SCOPE_RECORDS.contains("AND TRUE AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=crm_source.company_id"));
+        assert!(SOURCE_SCOPE_RECORDS_READ_DENIED.contains("AND FALSE AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=crm_source.company_id"));
+        assert!(SOURCE_SCOPE_RECORDS_PMS_DENIED.contains("(crm_source.kind<>'guest-link' OR (FALSE AND (?::text IS NULL OR crm_source.branch_id=?)"));
+        assert_eq!(LEAD_PROJECTION_SCOPE.matches('?').count(), 3);
+        assert_eq!(LEAD_PROJECTION_SCOPE_READ_DENIED.matches('?').count(), 3);
+        assert!(LEAD_PROJECTION_SCOPE.contains("crm_projection.id=l.id AND crm_projection.company_id=l.company_id AND TRUE AND EXISTS(SELECT 1 FROM assignments g"));
+        assert!(LEAD_PROJECTION_SCOPE_READ_DENIED.contains("AND FALSE AND EXISTS(SELECT 1 FROM assignments g"));
+        assert!(balanced(LEAD_PROJECTION_SCOPE));
+        assert_eq!(CLOCK_CTE, " AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)");
+        assert!(VALID_LEADS.starts_with("SELECT lead.* FROM (SELECT lead.id,lead.company_id,lead.branch_id,lead.department_id,"));
+        assert!(RECORD_ROWS.contains("UNION ALL SELECT activity.id,'activity'"));
+        assert_eq!(read_statement("crm_rd_source_scope_records").expect("registered").bind_count, 0);
+        assert_eq!(read_statement("crm_rd_source_scope_staff_read_denied_pms_denied").expect("registered").sql, SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED);
+        assert_eq!(read_statement("crm_rd_source_scope_inbox").expect("registered").sql, SOURCE_SCOPE_INBOX);
+        assert_eq!(read_statement("crm_rd_lead_projection_scope").expect("registered").sql, LEAD_PROJECTION_SCOPE);
+        assert_eq!(read_statement("crm_rd_lead_projection_scope_read_denied").expect("registered").sql, LEAD_PROJECTION_SCOPE_READ_DENIED);
     }
 
     #[test]

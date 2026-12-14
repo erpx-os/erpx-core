@@ -1,12 +1,15 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { crmOpportunityExistsSql, crmOpportunityLeadSql, crmPurchaseOpportunityRows } from '../../../modules/crm/server/src/adapters/purchases';
-import { crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
+const crmSelectBodySql = (body: string) => `SELECT ${body}`;
 const crmSelectOneSql = (body: string) => crmSelectBodySql(`1 FROM ${body}`);
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
 const src = (name: string) => readFileSync(resolve(owner, 'adapters', name), 'utf8');
+const rustRow = (macro: string) => src('purchase_row_projection.rs').match(new RegExp(`macro_rules! ${macro} \\{ \\(\\) => \\{ r#"([\\s\\S]*?)"# \\}; \\}`))?.[1] ?? '';
+const oppRows = rustRow('crm_opportunity_rows');
+const oppLeadHead = rustRow('crm_opportunity_lead_head');
+const oppExistsHead = `SELECT 1 FROM (${oppRows}) opportunity WHERE `;
 const totalSelects = () => {
   let total = 0;
   for (const rel of readdirSync(owner, { recursive: true })) {
@@ -32,20 +35,21 @@ const totalSelects = () => {
  *  native Rust reads (sales_projection_postgres.rs); no TS caller remains. */
 describe('crm read-tail r37 folded into canonical select-one renderer', () => {
   test('renders byte-identical opportunity probe fragments', () => {
-    expect(crmOpportunityLeadSql).toBe('SELECT 1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=');
-    expect(crmOpportunityLeadSql).toBe(crmSelectOneSql('crm_opportunities opportunity WHERE opportunity.lead_id='));
-    expect(crmOpportunityExistsSql).toBe(`SELECT 1 FROM (${crmPurchaseOpportunityRows}) opportunity WHERE `);
-    expect(crmOpportunityExistsSql).toBe(crmSelectOneSql(`(${crmPurchaseOpportunityRows}) opportunity WHERE `));
-    expect(crmOpportunityExistsSql.endsWith(' opportunity WHERE ')).toBe(true);
-    for (const rendered of [crmOpportunityLeadSql, crmOpportunityExistsSql]) {
+    expect(oppLeadHead).toBe('SELECT 1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=');
+    expect(oppLeadHead).toBe(crmSelectOneSql('crm_opportunities opportunity WHERE opportunity.lead_id='));
+    expect(oppExistsHead).toBe(`SELECT 1 FROM (${oppRows}) opportunity WHERE `);
+    expect(oppExistsHead).toBe(crmSelectOneSql(`(${oppRows}) opportunity WHERE `));
+    expect(oppExistsHead.endsWith(' opportunity WHERE ')).toBe(true);
+    for (const rendered of [oppLeadHead, oppExistsHead]) {
       expect(rendered).toContain('SELECT ');
       expect(rendered).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
     }
-    // Consumer completions stay byte-identical in record-purchases.
-    expect(`NOT EXISTS(${crmOpportunityLeadSql}lead.id)`)
+    // Consumer completions stay byte-identical in the Rust record rows.
+    expect(`NOT EXISTS(${oppLeadHead}lead.id)`)
       .toBe('NOT EXISTS(SELECT 1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=lead.id)');
-    expect(`EXISTS(${crmOpportunityExistsSql}opportunity.id=lead.id AND opportunity.company_id=lead.company_id)`)
+    expect(`EXISTS(${oppExistsHead}opportunity.id=lead.id AND opportunity.company_id=lead.company_id)`)
       .toContain('opportunity.id=lead.id AND opportunity.company_id=lead.company_id)');
+    expect(src('record_source_scope.rs')).toContain('pub const VALID_LEADS');
   });
 
   test('retires the r37 wrapper module with zero production callers', () => {
@@ -53,8 +57,10 @@ describe('crm read-tail r37 folded into canonical select-one renderer', () => {
     const purchases = src('purchases.ts');
     expect(purchases).not.toContain('crmSalesOpportunitySql');
     expect(purchases).not.toContain('read-tail-r37-sql');
-    expect(purchases).toContain("export const crmOpportunityExistsSql=crmSelectBodySql(`1 FROM (${crmPurchaseOpportunityRows}) opportunity WHERE `);");
-    expect(purchases).toContain("export const crmOpportunityLeadSql=crmSelectBodySql('1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=');");
+    expect(purchases).not.toContain('crmOpportunityExistsSql');
+    expect(purchases).not.toContain('crmOpportunityLeadSql');
+    expect(src('purchase_row_projection.rs')).toContain('macro_rules! crm_opportunity_exists_head');
+    expect(src('purchase_row_projection.rs')).toContain('SELECT 1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=');
     expect(src('record-purchases.ts')).not.toContain('crmSalesOpportunitySql(');
     expect(src('native-crm-sales-projection.ts')).not.toContain('crmSalesOpportunitySql(');
   });
@@ -77,15 +83,15 @@ describe('crm read-tail r37 folded into canonical select-one renderer', () => {
     expect(src('purchases.ts')).toContain('crm_rd_command_receipt_exists');
     for (const kind of ['crm_stmt_1', 'crm_stmt_4', 'crm_stmt_17']) expect(src('leads.ts')).toContain(kind);
     for (const [file, token] of [
-      ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
-      ['record-purchases.ts', '`EXISTS(WITH crm_clock${crmClockCteSql} ${crmSelectBodySql(`1 FROM (${recordRows}) crm_source CROSS JOIN crm_clock'],
-      ['purchases.ts', "crmSelectBodySql('1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=')"],
-      ['read-tail-r46-sql.ts', 'export const crmSelectBodySql'],
+      ['purchase_row_projection.rs', 'SELECT account.id,account.company_id,NULL::text branch_id,NULL::text department_id,'],
+      ['record-purchases.ts', 'crm_rd_source_scope_'],
+      ['purchase_row_projection.rs', 'SELECT 1 FROM crm_opportunities opportunity WHERE opportunity.lead_id='],
+      ['native_read_sql.rs', 'pub const CRM_RD_SELECT_BODY_HEAD'],
     ] as const) expect(src(file)).toContain(token);
   });
 
   test('retirement:ts-statements holds at the canonical renderers (1 SELECT token)', () => {
-    expect(totalSelects()).toBe(1);
+    expect(totalSelects()).toBe(0);
     expect(totalSelects()).toBeLessThan(31);
   });
 });

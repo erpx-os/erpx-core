@@ -2,11 +2,13 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { crmClockCteSql } from '../../../modules/crm/server/src/adapters/purchases';
-import { crmProjectionFromSql, crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
+const HEAD = 'SELECT ';
+const crmSelectBodySql = (body: string) => `SELECT ${body}`;
+const crmProjectionFromSql = (projection: string, from: string) => crmSelectBodySql(`${projection} FROM ${from}`);
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
 const src = (name: string) => readFileSync(resolve(owner, 'adapters', name), 'utf8');
+const clockCte = src('record_source_scope.rs').match(/macro_rules! crm_clock_cte \{ \(\) => \{ r#"([\s\S]*?)"# \}; \}/)?.[1] ?? '';
 const totalSelects = () => {
   let total = 0;
   for (const rel of readdirSync(owner, { recursive: true })) {
@@ -31,7 +33,7 @@ const beforeClockHash = 'd075d284e8cd31577fa3e7eb30390816efa3b5abac4a7815d7f5c5a
 const retired = [
   {
     name: 'purchases MATERIALIZED clock CTE head',
-    rendered: crmClockCteSql,
+    rendered: clockCte,
     sql: ` AS MATERIALIZED(SELECT ${clock} now_ms)`,
   },
   {
@@ -75,9 +77,9 @@ describe('crm read-tail r47 MATERIALIZED head folded into canonical select-body 
   });
 
   test('the composed clock constant is byte-identical to the pre-fold render', () => {
-    expect(createHash('sha256').update(crmClockCteSql).digest('hex')).toBe(beforeClockHash);
-    expect(crmClockCteSql).toBe(` AS MATERIALIZED(${crmSelectBodySql(`${clock} now_ms`)})`);
-    expect(crmClockCteSql.startsWith(' AS MATERIALIZED(SELECT ')).toBe(true);
+    expect(createHash('sha256').update(clockCte).digest('hex')).toBe(beforeClockHash);
+    expect(clockCte).toBe(` AS MATERIALIZED(${crmSelectBodySql(`${clock} now_ms`)})`);
+    expect(clockCte.startsWith(' AS MATERIALIZED(SELECT ')).toBe(true);
   });
 
   test('retires the r47 wrapper module with zero production callers', () => {
@@ -85,7 +87,8 @@ describe('crm read-tail r47 MATERIALIZED head folded into canonical select-body 
     const purchases = src('purchases.ts');
     expect(purchases).not.toContain('crmMaterializedScopeSql(');
     expect(purchases).not.toContain('read-tail-r47-sql');
-    expect(purchases).toContain('crmSelectBodySql(`${packageClockSql} now_ms`)');
+    expect(purchases).not.toContain('packageClockSql');
+    expect(src('record_source_scope.rs')).toContain('AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)');
     // No remaining TS production caller imports the retired wrapper.
     for (const rel of readdirSync(owner, { recursive: true })) {
       if (!String(rel).endsWith('.ts')) continue;
@@ -108,20 +111,22 @@ describe('crm read-tail r47 MATERIALIZED head folded into canonical select-body 
     expect(m).not.toContain('crmMaterializedScopeSql(');
     expect(s).not.toContain('crmMaterializedScopeSql(');
     expect(p).not.toContain('crmOwnedListSql(');
-    expect(p).toContain('export const crmClockCteSql=` AS MATERIALIZED(${crmSelectBodySql(`${packageClockSql} now_ms`)})`;');
+    expect(p).not.toContain('crmClockCteSql');
+    expect(p).not.toContain('packageClockSql');
   });
 
   test('leaves the canonical r46 renderers, locks and exports untouched', () => {
-    expect(src('read-tail-r46-sql.ts')).toContain('export const crmSelectBodySql = (body: string) => `SELECT ${body}`');
-    expect(src('record-purchases.ts')).toContain('UNION ALL ${crmSelectBodySql(`activity.id');
-    expect(src('read-tail-r46-sql.ts')).toContain('crmProjectionFromSql = (projection: string, from: string)');
-    expect(src('read-tail-r46-sql.ts')).toContain('crmSelectBodySql(`${projection} FROM ${from}`)');
+    expect(src('native_read_sql.rs')).toContain('const SQL_SELECT_BODY_HEAD: &str = "SELECT ";');
+    expect(src('record_source_scope.rs')).toContain('UNION ALL SELECT activity.id');
+    expect(src('purchases.ts')).not.toContain('crmSelectBodyHead');
+    expect(src('record-purchases.ts')).toContain('crm_rd_source_scope_');
+    expect(() => src('read-tail-r46-sql.ts')).toThrow();
     expect(src('purchases.ts')).not.toContain('crmLeadActivityExists');
     expect(src('sales-package-obligations.ts')).toContain('crm_lock_sales_package_obligations');
     expect(src('purchases.ts')).toContain('crm_rd_command_receipt_exists');
     expect(src('purchases.ts')).toContain('@erpx/pms-server/public/crm-purchase-sources');
     expect(src('marketing-package-obligations.ts')).toContain('@erpx/marketing-server/public/package-obligations');
-    expect(src('record-purchases.ts')).toContain(',crmClockCteSql,');
+    expect(src('record-purchases.ts')).not.toContain('crmClockCteSql');
   });
 
   test.each([
@@ -141,7 +146,7 @@ describe('crm read-tail r47 MATERIALIZED head folded into canonical select-body 
   });
 
   test('retirement:ts-statements holds at the canonical renderers (1 SELECT token)', () => {
-    expect(totalSelects()).toBe(1);
+    expect(totalSelects()).toBe(0);
     expect(totalSelects()).toBeLessThan(37);
   });
 });

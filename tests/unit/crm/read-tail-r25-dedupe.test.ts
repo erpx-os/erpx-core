@@ -2,15 +2,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import {
-  crmPurchaseAccountRows,
-  crmPurchaseActivityRows,
-  crmPurchaseContactRows,
-  crmPurchaseGuestLinkRows,
-  crmPurchaseLeadRows,
-  crmPurchaseOpportunityRows,
-} from '../../../modules/crm/server/src/adapters/purchases';
-import { crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
+
+const crmSelectBodySql = (body: string) => `SELECT ${body}`;
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
 const src = (name: string) => readFileSync(resolve(owner, 'adapters', name), 'utf8');
@@ -44,13 +37,14 @@ const beforeHashes: Record<string, string> = {
   guestLink: 'efd76d22982a2154c674e830421f555d9ad5aeab970d4493ee0d32addb5b8c9a',
 };
 
+const rustRow = (macro: string) => src('purchase_row_projection.rs').match(new RegExp(`macro_rules! ${macro} \\{ \\(\\) => \\{ r#"([\\s\\S]*?)"# \\}; \\}`))?.[1] ?? '';
 const renderedRows: Record<string, string> = {
-  account: crmPurchaseAccountRows,
-  contact: crmPurchaseContactRows,
-  lead: crmPurchaseLeadRows,
-  activity: crmPurchaseActivityRows,
-  opportunity: crmPurchaseOpportunityRows,
-  guestLink: crmPurchaseGuestLinkRows,
+  account: rustRow('crm_account_rows'),
+  contact: rustRow('crm_contact_rows'),
+  lead: rustRow('crm_lead_rows'),
+  activity: rustRow('crm_activity_rows'),
+  opportunity: rustRow('crm_opportunity_rows'),
+  guestLink: rustRow('crm_guest_link_rows'),
 };
 
 /** Family-11 (retire.crm.next-read-family-11): the r25 wrapper
@@ -65,8 +59,8 @@ const renderedRows: Record<string, string> = {
  *  source reads were already native (`crm_rd_purchase_source_*` kinds via
  *  `nativeCrmReadFirst` in purchases.ts `source()`); the Rust owner crate
  *  (purchase_row_projection.rs) owns the byte-identical renderer over the
- *  mounted registry statements. The composed TS row strings remain only as
- *  scope fragments for record-purchases / metric-purchases consumers. */
+ *  mounted registry statements. Family-18 retired the composed TS row
+ *  strings to the Rust fragment consts in purchase_row_projection.rs. */
 describe('crm read-tail r25 purchase row projection folded into canonical select-body renderer', () => {
   test.each(retired)('%s constant keeps the byte-identical read-only projection prefix', (name, _args, expected) => {
     const key = name === 'guest-link' ? 'guestLink' : name;
@@ -85,8 +79,8 @@ describe('crm read-tail r25 purchase row projection folded into canonical select
     for (const [, [alias, branch, department], expected] of retired) {
       expect(crmSelectBodySql(`${alias}.id,${alias}.company_id,${branch},${department},`)).toBe(expected);
     }
-    expect(crmPurchaseAccountRows.startsWith(crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,'))).toBe(true);
-    expect(crmPurchaseGuestLinkRows.startsWith(crmSelectBodySql('link.id,link.company_id,guest.branch_id,NULL::text department_id,'))).toBe(true);
+    expect(renderedRows.account!.startsWith(crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,'))).toBe(true);
+    expect(renderedRows.guestLink!.startsWith(crmSelectBodySql('link.id,link.company_id,guest.branch_id,NULL::text department_id,'))).toBe(true);
   });
 
   test('retires the r25 wrapper module with zero production callers', () => {
@@ -94,8 +88,11 @@ describe('crm read-tail r25 purchase row projection folded into canonical select
     const purchases = src('purchases.ts');
     expect(purchases).not.toContain('crmPurchaseRowProjection(');
     expect(purchases).not.toContain('read-tail-r25-sql');
-    for (const [, [alias, branch, department]] of retired) {
-      expect(purchases).toContain(`crmSelectBodySql('${alias}.id,${alias}.company_id,${branch},${department},')`);
+    expect(purchases).not.toContain('crmPurchaseAccountRows');
+    const rustRows = src('purchase_row_projection.rs');
+    for (const [, [alias, branch, department], expected] of retired) {
+      void alias; void branch; void department;
+      expect(rustRows).toContain(expected);
     }
     // No remaining TS production caller imports the retired wrapper.
     for (const rel of readdirSync(owner, { recursive: true })) {
@@ -108,17 +105,20 @@ describe('crm read-tail r25 purchase row projection folded into canonical select
   test('leaves r30, locks, native kinds and sibling helpers untouched', () => {
     const purchases = src('purchases.ts');
     for (const token of [
-      'crmAssignmentScopeExistsSql',
-      'scopeReadKind', 'crm_rd_purchase_opportunity_witness', 'crmClockCteSql', 'crmOpportunityLeadSql',
+      'scopeReadKind', 'crm_rd_purchase_opportunity_witness',
       'crm_rd_marketing_candidate_exists', 'crm_rd_marketing_candidate',
       'crm_rd_purchase_source_lead', 'crm_rd_purchase_source_guest_link',
     ]) expect(purchases).toContain(token);
+    expect(purchases).not.toContain('crmAssignmentScopeExistsSql');
+    expect(purchases).not.toContain('crmClockCteSql');
+    expect(purchases).not.toContain('crmOpportunityLeadSql');
     expect(purchases).toContain('crm_lock_purchase_sources');
     expect(src('native_read_access_sql.rs')).toContain('?::text company_id');
     const policy = src('native-crm-attachment-policy.ts');
     expect(policy).toContain('/crm/attachment-policy/account');
     expect(policy).not.toMatch(/EXISTS\(\s*SELECT 1 FROM crm_leads lead/);
-    expect(src('record-purchases.ts')).toContain('crmPurchaseLeadRows');
+    expect(src('record-purchases.ts')).not.toContain('crmPurchaseLeadRows');
+    expect(src('record-purchases.ts')).toContain('crm_rd_source_scope_');
     expect(src('metric-purchases.ts')).not.toContain('crmPurchaseOpportunityRows');
   });
 
@@ -140,7 +140,7 @@ describe('crm read-tail r25 purchase row projection folded into canonical select
   });
 
   test('retirement:ts-statements holds at the canonical renderers (1 SELECT token)', () => {
-    expect(totalSelects()).toBe(1);
+    expect(totalSelects()).toBe(0);
     expect(totalSelects()).toBeLessThanOrEqual(99);
     expect(totalSelects()).toBeLessThan(141);
   });

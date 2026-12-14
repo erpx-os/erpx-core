@@ -22,6 +22,6 @@ describe('crm read-tail r34 retired to Rust', () => {
       expect(readFileSync(resolve(owner, String(rel)), 'utf8'), String(rel)).not.toContain('crmOwnedSourceRowSql');
     }
     expect(readFileSync(resolve(owner, 'adapters', 'native_read_lead_sql.rs'), 'utf8')).toContain('witness::text witness');
-    expect(totalSelects()).toBe(1);
+    expect(totalSelects()).toBe(0);
   });
 });

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
+const crmSelectBodySql = (body: string) => `SELECT ${body}`;
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
 const src = (name: string) => readFileSync(resolve(owner, 'adapters', name), 'utf8');
@@ -80,7 +80,8 @@ describe('crm read-tail r43 scalar-subquery head folded into canonical select-bo
     const rp = src('record-purchases.ts');
     expect(rp).not.toContain('crmScalarSubquerySql(');
     expect(rp).not.toContain('read-tail-r43-sql');
-    expect(rp).toContain("lead.id=(${crmSelectBodySql('lead_id FROM crm_lead_activities WHERE id=activity.id')})");
+    expect(rp).not.toContain("lead.id=(${head}lead_id FROM crm_lead_activities WHERE id=activity.id)");
+    expect(src('record_source_scope.rs')).toContain('(SELECT lead_id FROM crm_lead_activities WHERE id=activity.id)');
     // No remaining TS production caller imports the retired wrapper.
     for (const rel of readdirSync(owner, { recursive: true })) {
       if (!String(rel).endsWith('.ts')) continue;
@@ -137,18 +138,19 @@ describe('crm read-tail r43 scalar-subquery head folded into canonical select-bo
     const p = src('purchases.ts');
     expect(p).toContain('crm_lock_purchase_sources');
     expect(p).toContain('crm_rd_command_receipt_exists');
-    expect(p).toContain('EXISTS(${crmSelectBodySql(`1 FROM crm_guest_links guest_link WHERE guest_link.contact_id=');
+    expect(src('purchase_row_projection.rs')).toContain('EXISTS(SELECT 1 FROM crm_guest_links guest_link WHERE guest_link.contact_id=native.contact_id');
     expect(p).not.toContain('crmHotelReservationProbeSql');
     expect(p).not.toContain('crmCaseEventReceiptWitnessSql');
-    expect(src('record-purchases.ts')).toContain('const nativeIds=[crmNativeIdSql(');
+    expect(src('record-purchases.ts')).not.toContain('const nativeIds=');
+    expect(src('record_source_scope.rs')).toContain('pub const NATIVE_IDS');
     expect(src('attachment-purchases.ts')).toContain('await nativeClearCommandAssertions(database, actor.companyId, key)');
     expect(src('analytics.ts')).not.toContain('(SELECT MIN(stay.checked_in_at) FROM (${crmHotelAnalyticsStays}) stay');
     expect(src('analytics.ts')).toContain('crm_rd_analytics_base_rows_scoped');
     for (const [file, token] of [
-      ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
-      ['record-purchases.ts', '`EXISTS(WITH crm_clock${crmClockCteSql} ${crmSelectBodySql(`1 FROM (${recordRows}) crm_source CROSS JOIN crm_clock'],
-      ['record-purchases.ts', "const validLeads=crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows}) lead WHERE NOT EXISTS"],
-      ['purchases.ts', "crmSelectBodySql('1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=')"],
+      ['purchase_row_projection.rs', 'SELECT account.id,account.company_id,NULL::text branch_id,NULL::text department_id,'],
+      ['record_source_scope.rs', 'AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)'],
+      ['record_source_scope.rs', 'pub const VALID_LEADS'],
+      ['purchase_row_projection.rs', 'SELECT 1 FROM crm_opportunities opportunity WHERE opportunity.lead_id='],
     ] as const) expect(src(file)).toContain(token);
   });
 
@@ -161,7 +163,7 @@ describe('crm read-tail r43 scalar-subquery head folded into canonical select-bo
   });
 
   test('retirement:ts-statements folds the scalar-subquery head (33 -> 32)', () => {
-    expect(totalSelects()).toBe(1);
+    expect(totalSelects()).toBe(0);
     expect(totalSelects()).toBeLessThan(33);
   });
 });

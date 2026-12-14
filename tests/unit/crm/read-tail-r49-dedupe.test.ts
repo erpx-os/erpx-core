@@ -22,6 +22,6 @@ describe('crm read-tail r49 retired to Rust', () => {
       expect(readFileSync(resolve(owner, String(rel)), 'utf8'), String(rel)).not.toContain('crmJsonbAggregateSql');
     }
     expect(readFileSync(resolve(owner, 'adapters', 'native_read_workspace_sql.rs'), 'utf8')).toContain('jsonb_agg(to_jsonb(');
-    expect(totalSelects()).toBe(1);
+    expect(totalSelects()).toBe(0);
   });
 });

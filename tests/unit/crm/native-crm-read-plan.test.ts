@@ -23,10 +23,11 @@ import {
 } from '../../../modules/crm/server/src/adapters/native-crm-read';
 import { nativeCrmCollaborationLead } from '../../../modules/crm/server/src/adapters/native-crm-collaboration-lead';
 import { nativeCrmAttachmentAccountPolicy, nativeCrmAttachmentOpportunityPolicy } from '../../../modules/crm/server/src/adapters/native-crm-attachment-policy';
-import { crmAssignmentModuleExists, crmAssignmentScopeExistsSql, crmClockCteSql, crmPurchaseAccountRows, crmPurchaseActivityRows, crmPurchaseContactRows, crmPurchaseGuestLinkRows, crmPurchaseLeadRows, crmPurchaseOpportunityRows, crmOpportunityExistsSql, crmOpportunityLeadSql } from '../../../modules/crm/server/src/adapters/purchases';
+
 import { commercialOwnerProjectionSources as organizationProjectionSources } from '../../support/organization-commercial-projection-oracle';
 import { crmMarketingCandidateSources } from '@erpx/marketing-server/adapters/crm-purchase-sources';
-import { crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
+const crmSelectBodySql = (body: string) => `SELECT ${body}`;
+const HEAD = 'SELECT ';;
 import { crmHotelReservationSources } from '@erpx/pms-server/public/crm-purchase-sources';
 import { crmCommerceOrderSources } from '@erpx/commerce-server/public/crm-purchase-sources';
 import { crmLeadProjectionScope } from '../../../modules/crm/server/src/adapters/record-purchases';
@@ -62,6 +63,22 @@ const crmBranchOptionsSql = (nameAlias: string, activeOnly: boolean) => `SELECT 
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
 const src = (name: string) => readFileSync(resolve(owner, 'adapters', name), 'utf8');
+// Family-18: the purchase-row fragment texts retired from purchases.ts to
+// the Rust fragment consts; extract them as the byte oracle for the
+// workspace/purchase registries below. The assignment fragments stay as
+// local frozen oracles over the cross-owner assignmentReadSql renderer.
+const rustRow = (macro: string) => src('purchase_row_projection.rs').match(new RegExp(`macro_rules! ${macro} \\{ \\(\\) => \\{ r#"([\\s\\S]*?)"# \\}; \\}`))?.[1] ?? '';
+const accountRows = rustRow('crm_account_rows');
+const contactRows = rustRow('crm_contact_rows');
+const leadRows = rustRow('crm_lead_rows');
+const activityRows = rustRow('crm_activity_rows');
+const opportunityRows = rustRow('crm_opportunity_rows');
+const guestLinkRows = rustRow('crm_guest_link_rows');
+const oppLeadHead = rustRow('crm_opportunity_lead_head');
+const oppExistsHead = `SELECT 1 FROM (${opportunityRows}) opportunity WHERE `;
+const clockCteText = src('record_source_scope.rs').match(/macro_rules! crm_clock_cte \{ \(\) => \{ r#"([\s\S]*?)"# \}; \}/)?.[1] ?? '';
+const moduleExistsText = `EXISTS(${HEAD}1 FROM assignments selected WHERE selected.id=? AND (jsonb_array_length(selected.modules_json::jsonb)=0 OR selected.modules_json::jsonb @> jsonb_build_array(`;
+const assignmentScopeExistsText = (columns: string, alias: string, permission: string) => `EXISTS(${HEAD}1 FROM (${HEAD}${columns}) ${alias} WHERE ${assignmentReadSql(alias, permission)})`;
 
 /** Every kind in the lead and purchase-witness read family, with the exact
  *  positional bind count registered by the Rust owner. */
@@ -248,12 +265,12 @@ const nativeImage = (rows: string, predicate: string) =>
 const accountImage = crmAccountImageReadSql(
   relatedAgg('contact', 'crm_contacts contact WHERE contact.account_id=account.id AND contact.company_id=account.company_id'),
   relatedAgg('lead', 'crm_leads lead WHERE lead.account_id=account.id AND lead.company_id=account.company_id'),
-  nativeImage(crmPurchaseAccountRows, 'native.id=account.id AND native.company_id=account.company_id'),
+  nativeImage(accountRows, 'native.id=account.id AND native.company_id=account.company_id'),
 );
 const opportunityImage = crmOpportunitySourceAnchorSql(
   `jsonb_build_object('opportunity',to_jsonb(opportunity),'lead',to_jsonb(lead),'account',to_jsonb(account),'contact',to_jsonb(contact),
   'guestLinks',(${relatedAgg('link', 'crm_guest_links link WHERE link.company_id=lead.company_id AND link.contact_id=lead.contact_id')}),
-  ${nativeImage(crmPurchaseOpportunityRows, 'native.id=lead.id AND native.company_id=lead.company_id')})::text image,
+  ${nativeImage(opportunityRows, 'native.id=lead.id AND native.company_id=lead.company_id')})::text image,
   opportunity.customer_id,opportunity.quote_id,opportunity.sales_id,opportunity.reservation_id`,
   `
   LEFT JOIN crm_accounts account ON account.id=lead.account_id AND account.company_id=lead.company_id
@@ -262,12 +279,12 @@ const opportunityImage = crmOpportunitySourceAnchorSql(
 );
 const opportunitySource = crmOpportunitySourceAnchorSql(
   `jsonb_build_object('opportunity',to_jsonb(opportunity)-'version'-'updated_at','lead',to_jsonb(lead)-'version'-'updated_at','native',native.witness)::text\n`,
-  ` JOIN (${crmPurchaseOpportunityRows}) native ON native.id=lead.id AND native.company_id=lead.company_id
+  ` JOIN (${opportunityRows}) native ON native.id=lead.id AND native.company_id=lead.company_id
  WHERE opportunity.id=? AND lead.company_id=? AND (?::text IS NULL OR lead.branch_id=?) AND (?::text IS NULL OR lead.department_id=?)`,
 );
-const accountSource = crmAccountAttachmentSourceSql(crmPurchaseAccountRows, `${crmAccountCreatedByScopeSql}`);
-const clock = `report_clock${crmClockCteSql}`;
-const propertyOptions = (access: boolean) => crmClockedReadSql(clock, `property.id,property.name FROM pms_properties property CROSS JOIN report_clock WHERE property.company_id=? AND (?::text IS NULL OR property.branch_id=?) ${access ? `AND ${purchasedCapabilityPredicate('property.company_id', 'pms.reservations', 'history', 'report_clock.now_ms')} AND ${crmAssignmentScopeExistsSql('property.company_id,property.branch_id,?::text department_id', 'hotel_scope', 'pms.read')}` : ''} ORDER BY property.name`);
+const accountSource = crmAccountAttachmentSourceSql(accountRows, `${crmAccountCreatedByScopeSql}`);
+const clock = `report_clock${clockCteText}`;
+const propertyOptions = (access: boolean) => crmClockedReadSql(clock, `property.id,property.name FROM pms_properties property CROSS JOIN report_clock WHERE property.company_id=? AND (?::text IS NULL OR property.branch_id=?) ${access ? `AND ${purchasedCapabilityPredicate('property.company_id', 'pms.reservations', 'history', 'report_clock.now_ms')} AND ${assignmentScopeExistsText('property.company_id,property.branch_id,?::text department_id', 'hotel_scope', 'pms.read')}` : ''} ORDER BY property.name`);
 const nativeIdentity = 'SELECT 1 FROM (SELECT id FROM crm_leads UNION ALL SELECT id FROM crm_lead_activities UNION ALL SELECT id FROM crm_opportunities UNION ALL SELECT id FROM crm_accounts UNION ALL SELECT id FROM crm_contacts UNION ALL SELECT id FROM crm_guest_links) actual WHERE id=?';
 const opportunityGuard = crmOpportunityOwnerGuardSql(salesRecipientEligibility('l', 'l.owner_id'));
 const accountGuard = crmAccountVersionGuardSql(`${crmAccountCreatedByScopeSql}`);
@@ -412,8 +429,8 @@ const purchaseReads = [
 
 const purchaseScope = '(?::text IS NULL OR actual.branch_id=?) AND (?::text IS NULL OR actual.department_id=?)';
 const purchaseSourceRows: Record<string, string> = {
-  lead: crmPurchaseLeadRows, activity: crmPurchaseActivityRows, account: crmPurchaseAccountRows,
-  contact: crmPurchaseContactRows, 'guest-link': crmPurchaseGuestLinkRows,
+  lead: leadRows, activity: activityRows, account: accountRows,
+  contact: contactRows, 'guest-link': guestLinkRows,
 };
 const purchaseSourceLiteral = (kind: string) => {
   const identity = kind === 'account' ? 'l.account_id' : 'l.contact_id';
@@ -441,13 +458,13 @@ const purchaseLiterals: Record<string, string> = {
   LEAD_OPPORTUNITY_EVIDENCE: `${crmLeadVersionProjection}v.stage,v.expected_minor,v.currency,v.close_date,v.version opportunity_version
  FROM crm_opportunities v JOIN crm_leads l ON l.id=v.lead_id WHERE l.company_id=? AND (?::text IS NULL OR l.branch_id=?) AND (?::text IS NULL OR l.department_id=?) AND v.id=? LIMIT 1`,
   WORKSPACE_RECORD_SOURCE: (() => {
-    const validLeads = crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows}) lead WHERE NOT EXISTS(${crmOpportunityLeadSql}lead.id) OR EXISTS(${crmOpportunityExistsSql}opportunity.id=lead.id AND opportunity.company_id=lead.company_id)`);
+    const validLeads = crmSelectBodySql(`lead.* FROM (${leadRows}) lead WHERE NOT EXISTS(${oppLeadHead}lead.id) OR EXISTS(${oppExistsHead}opportunity.id=lead.id AND opportunity.company_id=lead.company_id)`);
     const recordRows = `SELECT lead.id,'lead' kind,lead.id target_id,lead.company_id,lead.branch_id,lead.department_id,NULL::text created_by,NULL::text account_id,NULL::text contact_id FROM (${validLeads}) lead
- UNION ALL ${crmSelectBodySql(`activity.id,'activity',activity.id,activity.company_id,activity.branch_id,activity.department_id,NULL,NULL,NULL FROM (${crmPurchaseActivityRows}) activity JOIN (${validLeads}) lead ON lead.id=(${crmSelectBodySql('lead_id FROM crm_lead_activities WHERE id=activity.id')}) AND lead.company_id=activity.company_id`)}
+ UNION ALL ${crmSelectBodySql(`activity.id,'activity',activity.id,activity.company_id,activity.branch_id,activity.department_id,NULL,NULL,NULL FROM (${activityRows}) activity JOIN (${validLeads}) lead ON lead.id=(${crmSelectBodySql('lead_id FROM crm_lead_activities WHERE id=activity.id')}) AND lead.company_id=activity.company_id`)}
  UNION ALL ${crmSelectBodySql(`opportunity.id,'lead',lead.id,lead.company_id,lead.branch_id,lead.department_id,NULL,NULL,NULL FROM crm_opportunities opportunity JOIN (${validLeads}) lead ON lead.id=opportunity.lead_id`)}
- UNION ALL ${crmSelectBodySql(`account.id,'account',account.id,account.company_id,NULL,NULL,account.created_by,account.id,NULL FROM (${crmPurchaseAccountRows}) account`)}
- UNION ALL ${crmSelectBodySql(`contact.id,'contact',contact.id,contact.company_id,NULL,NULL,contact.created_by,NULL,contact.id FROM (${crmPurchaseContactRows}) contact`)}
- UNION ALL ${crmSelectBodySql(`link.id,'guest-link',link.id,link.company_id,link.branch_id,NULL,link.created_by,NULL,native.contact_id FROM (${crmPurchaseGuestLinkRows}) link JOIN crm_guest_links native ON native.id=link.id`)}`;
+ UNION ALL ${crmSelectBodySql(`account.id,'account',account.id,account.company_id,NULL,NULL,account.created_by,account.id,NULL FROM (${accountRows}) account`)}
+ UNION ALL ${crmSelectBodySql(`contact.id,'contact',contact.id,contact.company_id,NULL,NULL,contact.created_by,NULL,contact.id FROM (${contactRows}) contact`)}
+ UNION ALL ${crmSelectBodySql(`link.id,'guest-link',link.id,link.company_id,link.branch_id,NULL,link.created_by,NULL,native.contact_id FROM (${guestLinkRows}) link JOIN crm_guest_links native ON native.id=link.id`)}`;
     return crmOwnedSourceRowSql('kind,target_id', recordRows, 'actual');
   })(),
 };
@@ -506,7 +523,7 @@ const scopeRead = (alias: string, permission: string, tail = '') =>
 const accessReads = [
   ['METRIC_SCOPE_ALLOWED', 'crm_rd_metric_scope_allowed', 7, scopeRead('crm_metric_scope', 'commerce.read', ` AND EXISTS(${crmSelectBodySql(`1 FROM assignments WHERE id=? AND (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> jsonb_build_array('crm'::text)))`)}`)],
   ['ANALYTICS_CURRENT_COMMERCE_READ', 'crm_rd_analytics_current_commerce_read', 6, scopeRead('report_scope', 'commerce.read')],
-  ['ANALYTICS_CURRENT_RECORDS_MARKETING', 'crm_rd_analytics_current_records_marketing', 8, scopeRead('report_scope', 'records.read', ` AND ${crmAssignmentModuleExists}?::text)))`)],
+  ['ANALYTICS_CURRENT_RECORDS_MARKETING', 'crm_rd_analytics_current_records_marketing', 8, scopeRead('report_scope', 'records.read', ` AND ${moduleExistsText}?::text)))`)],
   ['ANALYTICS_CURRENT_PMS_READ', 'crm_rd_analytics_current_pms_read', 6, scopeRead('report_scope', 'pms.read')],
   ['ANALYTICS_CURRENT_FINANCE_READ', 'crm_rd_analytics_current_finance_read', 6, scopeRead('report_scope', 'finance.read')],
   ['ASSIGNMENT_ALLOWED_COMMERCE_READ', 'crm_rd_assignment_allowed_commerce_read', 6, scopeRead('crm_scope', 'commerce.read')],
@@ -604,7 +621,20 @@ describe('native CRM analytics scope read registry', () => {
       companyId: 'company', branchId: 'branch', departmentId: 'department', assignmentId: 'assignment',
       userId: 'user', role: 'owner', permissions: ['commerce.read'], modules: ['crm'],
     } as never;
+    const prevMode = process.env.ERPX_COMMERCE_PACKAGE_ENFORCEMENT, prevEnv = process.env.ERPX_ENVIRONMENT;
+    process.env.ERPX_COMMERCE_PACKAGE_ENFORCEMENT = 'enforced'; process.env.ERPX_ENVIRONMENT = 'local';
+    const fetchMock = vi.fn(async (_url: unknown, init: RequestInit) => {
+      const kind = (JSON.parse(init.body as string) as { kind: string }).kind;
+      const sql = kind.startsWith('crm_rd_lead_projection_scope') ? analyticsScopeMacro : 'SELECT ';
+      return { status: 200, body: { cancel: async () => undefined }, json: async () => ({ data: { statements: [{ sql, values: [] }] } }) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
     const crm = await crmLeadProjectionScope({} as never, actor, 'l');
+    const plannedBody = JSON.parse((fetchMock.mock.calls[0] as unknown as [URL, RequestInit])[1].body as string) as { kind: string; values: unknown[] };
+    expect(plannedBody.kind).toBe('crm_rd_lead_projection_scope');
+    expect(plannedBody.values).toEqual([]);
+    if (prevMode === undefined) delete process.env.ERPX_COMMERCE_PACKAGE_ENFORCEMENT; else process.env.ERPX_COMMERCE_PACKAGE_ENFORCEMENT = prevMode;
+    if (prevEnv === undefined) delete process.env.ERPX_ENVIRONMENT; else process.env.ERPX_ENVIRONMENT = prevEnv;
     expect(crm.args).toEqual(['assignment', 'user', 'owner']);
     expect(analyticsScopeMacro).toBe(crm.where);
     for (const [suffix, , , , , render] of analyticsReads) {

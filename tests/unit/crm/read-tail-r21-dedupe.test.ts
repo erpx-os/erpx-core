@@ -18,6 +18,6 @@ describe('crm read-tail r21 retired to Rust', () => {
   test('TS helper and symbol are absent; Rust successor owns the read', () => {
     expect(existsSync(resolve(owner, 'adapters', 'read-tail-r27-sql.ts'))).toBe(false);
     expect(readFileSync(resolve(owner, 'adapters', 'native_read_records_sql.rs'), 'utf8')).toContain('crm_opportunities');
-    expect(totalSelects()).toBe(1);
+    expect(totalSelects()).toBe(0);
   });
 });

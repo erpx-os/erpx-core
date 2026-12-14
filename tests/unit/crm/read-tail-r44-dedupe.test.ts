@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
+const crmSelectBodySql = (body: string) => `SELECT ${body}`;
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
 const src = (name: string) => readFileSync(resolve(owner, 'adapters', name), 'utf8');
@@ -107,7 +107,7 @@ describe('crm read-tail r44 UNION-ALL head folded into canonical select-body ren
     // The Sales and Marketing package-obligation scans are native owner reads;
     // only the record-scope projection still composes the UNION ALL renderer.
     const record = src('record-purchases.ts');
-    expect((record.match(/UNION ALL \$\{crmSelectBodySql\(`/g) ?? []).length).toBe(5);
+    expect((record.match(/UNION ALL \$\{head\}/g) ?? []).length).toBe(0);
     expect(record).not.toContain("read-tail-r44-sql");
     expect(record).not.toContain('crmUnionAllSql(');
     expect(record).not.toContain('UNION ALL SELECT ');
@@ -116,7 +116,7 @@ describe('crm read-tail r44 UNION-ALL head folded into canonical select-body ren
     expect(sales).not.toContain('crmUnionAllSql(');
     expect(marketing).not.toContain('crmUnionAllSql(');
     for (const head of ['activity.id', 'opportunity.id', 'account.id', 'contact.id', 'link.id']) {
-      expect(record).toContain("UNION ALL ${crmSelectBodySql(`" + head);
+      expect(src('record_source_scope.rs')).toContain("UNION ALL SELECT " + head);
     }
   });
 
@@ -138,9 +138,12 @@ describe('crm read-tail r44 UNION-ALL head folded into canonical select-body ren
     expect(s).not.toContain('crmCaseEventReceiptWitnessSql');
     expect(m).toContain('crm_rd_marketing_package_obligations');
     expect(m).not.toContain('crmSelectOneSql(');
-    expect(r).toContain("FROM (${crmPurchaseActivityRows}) activity JOIN (${validLeads}) lead ON lead.id=(${crmSelectBodySql('lead_id FROM crm_lead_activities WHERE id=activity.id')})");
-    expect(r).toContain("FROM (${crmPurchaseGuestLinkRows}) link JOIN crm_guest_links native ON native.id=link.id`)}`);");
-    expect(r).toContain("const recordRows=crmSelectBodySql(`lead.id,'lead' kind,");
+    expect(r).not.toContain('crmPurchaseActivityRows');
+    expect(r).not.toContain('crmPurchaseGuestLinkRows');
+    expect(r).not.toContain('const recordRows=');
+    expect(src('record_source_scope.rs')).toContain('pub const RECORD_ROWS');
+    expect(src('record_source_scope.rs')).toContain('lead.id=(SELECT lead_id FROM crm_lead_activities WHERE id=activity.id)');
+    expect(src('record_source_scope.rs')).toContain('link JOIN crm_guest_links native ON native.id=link.id');
   });
 
   test('keeps r8-r43 helpers intact (r47/fam12, r43/fam13 and r44/fam14 fold their wrappers into r46; r45 routes the activity NOT EXISTS)', () => {
@@ -151,16 +154,15 @@ describe('crm read-tail r44 UNION-ALL head folded into canonical select-body ren
     expect(s).toContain('crm_rd_sales_package_obligations');
     expect(m).toContain('crm_rd_marketing_package_obligations');
     expect(m).not.toContain('crmMaterializedScopeSql(');
-    expect(r).toContain("const nativeIds=[crmNativeIdSql(");
-    expect(r).toContain("].join(' UNION ALL ')");
+    expect(r).not.toContain('const nativeIds=');
+    expect(src('record_source_scope.rs')).toContain('pub const NATIVE_IDS');
     for (const [file, token] of [
-      ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
-      ['purchases.ts', "crmSelectBodySql(`${packageClockSql} now_ms`)"],
-      ['purchases.ts', 'AS MATERIALIZED(${crmSelectBodySql('],
-      ['record-purchases.ts', '`EXISTS(WITH crm_clock${crmClockCteSql} ${crmSelectBodySql(`1 FROM (${recordRows}) crm_source CROSS JOIN crm_clock'],
-      ['record-purchases.ts', "const validLeads=crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows}) lead WHERE NOT EXISTS"],
-      ['purchases.ts', "crmSelectBodySql('1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=')"],
-      ['record-purchases.ts', "lead.id=(${crmSelectBodySql('lead_id FROM crm_lead_activities WHERE id=activity.id')})"],
+      ['purchase_row_projection.rs', 'SELECT account.id,account.company_id,NULL::text branch_id,NULL::text department_id,'],
+      ['record_source_scope.rs', 'AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)'],
+      ['record_source_scope.rs', 'pub const SOURCE_SCOPE_RECORDS'],
+      ['record_source_scope.rs', 'pub const VALID_LEADS'],
+      ['purchase_row_projection.rs', 'SELECT 1 FROM crm_opportunities opportunity WHERE opportunity.lead_id='],
+      ['record_source_scope.rs', 'lead.id=(SELECT lead_id FROM crm_lead_activities WHERE id=activity.id)'],
     ] as const) expect(src(file)).toContain(token);
   });
 
@@ -174,7 +176,7 @@ describe('crm read-tail r44 UNION-ALL head folded into canonical select-body ren
   });
 
   test('retirement:ts-statements folds the UNION ALL head into r46 (total stays canonical 1)', () => {
-    expect(totalSelects()).toBe(1);
+    expect(totalSelects()).toBe(0);
     expect(totalSelects()).toBeLessThan(38);
   });
 });
