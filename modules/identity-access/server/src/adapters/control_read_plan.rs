@@ -4166,7 +4166,7 @@ mod tests {
 
     #[test]
     fn next_read_family_three_pins_fixed_owner_selects() {
-        let cases: [(&str, &str, &str, usize, Vec<Value>); 17] = [
+        let cases: [(&str, &str, &str, usize, Vec<Value>); 16] = [
             (
                 PC_MIGRATION_UNLINKED_IDENTITY,
                 SQL_MIGRATION_UNLINKED_IDENTITY,
@@ -4228,20 +4228,6 @@ mod tests {
                 "1baf3e0883ffca6dce3248b96406f3d0d2431690add6c76926881e568ff22503",
                 38,
                 vec![Value::from("key-1")],
-            ),
-            (
-                PC_TRANSACTION_RECEIPT_RECORD,
-                SQL_TRANSACTION_RECEIPT_RECORD,
-                "8929666f376ee46b8a7952515eb7083a97ab6d3d1eaf63bbdbe8e3c723d8f30e",
-                57,
-                vec![
-                    Value::from("key-1"),
-                    Value::from("company-1"),
-                    Value::from("user-1"),
-                    Value::from("hash-1"),
-                    Value::from("{}"),
-                    Value::from(1),
-                ],
             ),
             (
                 PC_IAM_MIGRATIONS_PAGE,
@@ -4346,6 +4332,31 @@ mod tests {
         )
         .is_err());
         assert!(plan(PC_DIRECTORY_PREVIEW_COMPANIES, &[Value::from("company-1")]).is_err());
+    }
+
+    #[test]
+    fn transaction_receipt_record_plan_pins_the_iam_receipts_insert() {
+        let planned = plan(
+            PC_TRANSACTION_RECEIPT_RECORD,
+            &[
+                Value::from("key-1"),
+                Value::from("company-1"),
+                Value::from("user-1"),
+                Value::from("hash-1"),
+                Value::from("{}"),
+                Value::from(1),
+            ],
+        )
+        .unwrap();
+        assert_eq!(planned.sql, SQL_TRANSACTION_RECEIPT_RECORD);
+        assert_eq!(planned.values.len(), 6);
+        assert_eq!(planned.sql.len(), 57);
+        assert_eq!(
+            sha256(planned.sql),
+            "8929666f376ee46b8a7952515eb7083a97ab6d3d1eaf63bbdbe8e3c723d8f30e"
+        );
+        assert!(planned.sql.starts_with("INSERT INTO iam_receipts"));
+        assert!(!planned.sql.starts_with("SELECT "));
     }
 
     #[test]
@@ -5086,7 +5097,7 @@ mod tests {
             (PC_STAFF_PERSON_ASSIGNMENT_GUARD, SQL_STAFF_PERSON_ASSIGNMENT_GUARD, "d5414674831275d080e180c5eaf298a56b8adfe61fbf0d0ee3bb1a4dcbac6848", 1318, vec![Value::from("u1"), Value::from("c1"), Value::from("u2"), Value::from("c2"), Value::from(1_700_000_000_000_i64), Value::from(1_700_000_000_000_i64)]),
             (PC_STAFF_COMPANY_AUTHORITY_GUARD, SQL_STAFF_COMPANY_AUTHORITY_GUARD, "19c3653539adc5d52b6ce0ab7d87882032c3d7ec48570b4bd91fa15c78445ccd", 463, vec![Value::from("a1"), Value::from("c1"), Value::from("workflow.manage"), Value::from(1_700_000_000_000_i64), Value::from(1_700_000_000_000_i64)]),
             (PC_IAM_CURRENT_AUTHORITY_GUARD, SQL_IAM_CURRENT_AUTHORITY_GUARD, "f89c859622dcafe1bfea89a642da2c828f36743e02c387c9b927e0be0d596a75", 1166, vec![Value::from("s1"), Value::from("c1"), Value::from("u1"), Value::from(1_i64), Value::from("a1"), Value::from(1_i64), Value::from("a1"), Value::from("c1"), Value::from("u1"), Value::from(7_i64), Value::from(7_i64), Value::from(1_700_000_000_000_i64), Value::from(1_700_000_000_000_i64), Value::from(7_i64), Value::from("c1"), Value::from("u1"), Value::from(7_i64), Value::from("role"), Value::from("c1"), Value::from(2_i64), Value::from(2_i64)]),
-            (PC_HR_APPOINTMENT_GUARD, SQL_HR_APPOINTMENT_GUARD, "2f451c09af61404c8bb9e67629be7f41c9d863dcaeff57d8e449e897ea3cc1ff", 439, vec![Value::from("c1"), Value::from("c1"), Value::from(3_i64), Value::from("u1")]),
+            (PC_HR_APPOINTMENT_GUARD, SQL_HR_APPOINTMENT_GUARD, "2f451c09af61404c8bb9e67629be7f41c9d863dcaeff57d8e449e897ea3cc1ff", 1100, vec![Value::from("c1"), Value::from("c1"), Value::from(3_i64), Value::from("u1")]),
             (PC_OPERATIONS_EXCEPTIONS_GUARD, SQL_OPERATIONS_EXCEPTIONS_GUARD, "5d6b262a29e7ca05e33356ebc9ea0218cf3481bb460f4a847bc9a9e1ade2f1a3", 1372, vec![Value::from("c1"), Value::from("u1"), Value::from("records.read"), Value::from("b1"), Value::from("d1")]),
             (PC_OPERATIONS_REVIEW_AUTHORITY_GUARD, SQL_OPERATIONS_REVIEW_AUTHORITY_GUARD, "76581775378567aaf7fde94fcfc5922df466e462d3ce097611b7f04a2aea22a2", 154, vec![Value::from("a1"), Value::from("c1"), Value::from("u1")]),
             (PC_ACTIVE_DECISION_ROLE_GUARD, SQL_ACTIVE_DECISION_ROLE_GUARD, "006b6dff4b9e3d2ee561dd7492af8da535c5129140386c1967dba19f59e99523", 96, vec![Value::from("a1"), Value::from("manager")]),
