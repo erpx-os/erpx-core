@@ -47,8 +47,6 @@ pub(crate) mod legal_item_attachment_read;
 pub(crate) mod legal_http_operations;
 pub(crate) mod legal_operations_sources;
 pub(crate) mod legal_portal_purchases_sources;
-pub(crate) mod legal_portal_quick_access;
-pub(crate) mod legal_portal_quick_access_http;
 pub(crate) mod legal_purchases_sources;
 pub(crate) mod legal_read_tail_r16;
 pub(crate) mod legal_read_tail_r25;

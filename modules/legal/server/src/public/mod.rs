@@ -115,8 +115,6 @@ pub mod legal_lock_plan;
 pub mod legal_operations_sources;
 pub mod legal_portal_purchases_sources;
 pub mod legal_purchases_sources;
-pub mod legal_portal_quick_access;
-pub mod legal_portal_quick_access_http;
 pub mod legal_read_plan;
 pub mod native_read_http;
 pub mod operations;
