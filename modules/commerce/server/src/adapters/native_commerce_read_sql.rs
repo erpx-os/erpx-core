@@ -935,6 +935,9 @@ pub const SOURCE_FRAGMENTS: &[NativeCommerceReadStatement] = &[
     READ_SOURCE_SCOPE_INBOX_READ_DENIED,
     READ_SOURCE_SCOPE_RECORDS,
     READ_SOURCE_SCOPE_RECORDS_READ_DENIED,
+    READ_MANUFACTURING_POSTING_RECEIPT_ROWS,
+    READ_SERVICE_PARTS_POSTING_SOURCE_ROWS,
+    READ_SALES_GOODS_POSTING_SOURCES,
 ];
 
 /// Resolve an owner source fragment by kind. Unregistered kinds fail closed.
@@ -2566,6 +2569,36 @@ const READ_SOURCE_SCOPE_RECORDS: NativeCommerceReadStatement = NativeCommerceRea
 pub const RD_SOURCE_SCOPE_RECORDS_READ_DENIED: &str = "commerce_rd_source_scope_records_read_denied";
 const SQL_SOURCE_SCOPE_RECORDS_READ_DENIED: &str = r#"NOT ((module_id IN ('sales','procurement') AND EXISTS(SELECT 1 FROM commerce_orders o WHERE o.id=workspace_records.id)))"#;
 const READ_SOURCE_SCOPE_RECORDS_READ_DENIED: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_SOURCE_SCOPE_RECORDS_READ_DENIED, sql: SQL_SOURCE_SCOPE_RECORDS_READ_DENIED, bind_count: 0 };
+
+/// Posting-proof fragments (retire.commerce.next-read-family-25):
+/// byte-exact successors of the retired TypeScript literals in
+/// `manufacturing-existing-posting-proof.ts`,
+/// `service-parts-posting-proof.ts` and the head composed in
+/// `sales-goods-posting-sources.ts` over the
+/// `commerce_rd_dedupe_sales_fulfillment_from` tail. No binds.
+pub const RD_MANUFACTURING_POSTING_RECEIPT_ROWS: &str = "commerce_rd_manufacturing_posting_receipt_rows";
+const SQL_MANUFACTURING_POSTING_RECEIPT_ROWS: &str = r#"SELECT r.* FROM command_receipts r WHERE
+ (r.operation='commerce.manufacturing-posting-setup.initialize' AND r.result_json::jsonb->>'id'=r.record_id AND r.result_json::jsonb->>'status'='configured' AND r.result_json::jsonb->>'version'='1' AND r.authority_json::jsonb->>'companyId'=r.record_id)
+ OR (r.operation='commerce.manufacturing-posting-setup.confirm-existing' AND jsonb_exists(r.result_json::jsonb,'_manufacturingExistingPostingSetup')
+ AND r.authority_json::jsonb->>'companyId'=r.record_id AND r.result_json::jsonb->>'id'=r.record_id AND r.result_json::jsonb->>'status'='confirmed-existing' AND r.result_json::jsonb->>'version'='1'
+ AND r.result_json::jsonb->'_manufacturingExistingPostingSetup'->>'kind'='manufacturing-existing-posting-setup'
+ AND r.result_json::jsonb->'_manufacturingExistingPostingSetup'->>'companyId'=r.record_id
+ AND r.result_json::jsonb->'_manufacturingExistingPostingSetup'->>'confirmationCommandId'=r.command_id
+ AND r.result_json::jsonb->'_manufacturingExistingPostingSetup'->'mapping'->>'company_id'=r.record_id)"#;
+const READ_MANUFACTURING_POSTING_RECEIPT_ROWS: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_MANUFACTURING_POSTING_RECEIPT_ROWS, sql: SQL_MANUFACTURING_POSTING_RECEIPT_ROWS, bind_count: 0 };
+
+pub const RD_SERVICE_PARTS_POSTING_SOURCE_ROWS: &str = "commerce_rd_service_parts_posting_source_rows";
+const SQL_SERVICE_PARTS_POSTING_SOURCE_ROWS: &str = r#"SELECT receipt.command_id,receipt.record_id company_id,receipt.request_hash,receipt.result_json::jsonb->'_servicePartsPostingSetup' source_proof,receipt.result_json::jsonb->'_servicePartsPostingSetup'->'mapping' mapping
+ FROM command_receipts receipt WHERE to_regclass('commerce_service_parts_posting_sources') IS NOT NULL
+ AND receipt.operation IN ('commerce.service-parts-posting-setup.initialize','commerce.service-parts-posting-setup.confirm-existing')
+ AND receipt.authority_json::jsonb->>'companyId'=receipt.record_id AND receipt.result_json::jsonb->>'id'=receipt.record_id AND receipt.result_json::jsonb->>'version'='1'
+ AND receipt.result_json::jsonb->>'status'=CASE receipt.operation WHEN 'commerce.service-parts-posting-setup.initialize' THEN 'configured' ELSE 'confirmed-existing' END
+ AND receipt.result_json::jsonb->'_servicePartsPostingSetup'->>'kind'='service-parts-posting-setup' AND receipt.result_json::jsonb->'_servicePartsPostingSetup'->>'companyId'=receipt.record_id AND receipt.result_json::jsonb->'_servicePartsPostingSetup'->>'commandId'=receipt.command_id AND receipt.result_json::jsonb->'_servicePartsPostingSetup'->'mapping'->>'company_id'=receipt.record_id"#;
+const READ_SERVICE_PARTS_POSTING_SOURCE_ROWS: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_SERVICE_PARTS_POSTING_SOURCE_ROWS, sql: SQL_SERVICE_PARTS_POSTING_SOURCE_ROWS, bind_count: 0 };
+
+pub const RD_SALES_GOODS_POSTING_SOURCES: &str = "commerce_rd_sales_goods_posting_sources";
+const SQL_SALES_GOODS_POSTING_SOURCES: &str = r#"SELECT f.id,f.invoice_id,o.company_id FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE o.kind='sales'"#;
+const READ_SALES_GOODS_POSTING_SOURCES: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_SALES_GOODS_POSTING_SOURCES, sql: SQL_SALES_GOODS_POSTING_SOURCES, bind_count: 0 };
 
 /// Caller binds 4 positional values.
 pub const RD_LANDED_COST_RECEIPT: &str = "commerce_rd_landed_cost_receipt";
@@ -5644,7 +5677,7 @@ mod tests {
             assert_eq!(routed.sql, statement.sql);
             assert_eq!(routed.bind_count, 0);
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 64);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 67);
         assert!(source_fragment("commerce_rd_unknown").is_none());
     }
 
@@ -5789,7 +5822,7 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 64);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 67);
         assert!(SQL_ECOMMERCE_SETTLEMENT_ORDERS.contains("native.id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)"));
         assert!(SQL_ECOMMERCE_SETTLEMENT_RETURN_LOTS.contains("SELECT id FROM (SELECT line.* FROM commerce_return_lines line JOIN commerce_returns returned ON returned.id=line.return_id LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') line WHERE line.return_id IN (SELECT id FROM (SELECT native.* FROM"));
     }
@@ -5822,7 +5855,7 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 64);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 67);
     }
 
     /// Landed-cost receipt-source fragment keeps the retired TypeScript
@@ -5845,7 +5878,7 @@ mod tests {
         let routed = read_statement(RD_LANDED_COST_RECEIPT_SOURCES).expect("fragment route");
         assert_eq!(routed.sql, SQL_LANDED_COST_RECEIPT_SOURCES);
         assert_eq!(routed.bind_count, 0);
-        assert_eq!(SOURCE_FRAGMENTS.len(), 64);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 67);
         let receipt = read_statement(RD_LANDED_COST_RECEIPT).expect("receipt read");
         assert_eq!(receipt.sql, SQL_LANDED_COST_RECEIPT);
         assert_eq!(receipt.bind_count, 4);
@@ -5895,7 +5928,7 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 64);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 67);
         assert!(source_fragment(RD_SOURCE_SCOPE_STAFF).is_some());
         assert!(SQL_SOURCE_SCOPE_STAFF.contains("o.id=staff_notifications.record_id AND o.company_id=staff_notifications.company_id"));
         assert!(SQL_SOURCE_SCOPE_INBOX.contains("o.id=e.source_id AND o.company_id=e.company_id"));
@@ -5905,6 +5938,35 @@ mod tests {
         assert_eq!(SQL_SOURCE_SCOPE_RECORDS_READ_DENIED, "NOT ((module_id IN ('sales','procurement') AND EXISTS(SELECT 1 FROM commerce_orders o WHERE o.id=workspace_records.id)))");
     }
 
+
+    /// Posting-proof fragments keep the retired TypeScript literals
+    /// byte-for-byte (retire.commerce.next-read-family-25): sha256 pins are
+    /// the pre-cutover renders with marker literals substituted; the
+    /// sales-goods pin is the retired composed head over the dedupe tail.
+    /// Zero binds on every arm.
+    #[test]
+    fn posting_proof_fragments_keep_their_exact_literals() {
+        let cases: [(&str, &str, usize, &str); 3] = [
+            (RD_MANUFACTURING_POSTING_RECEIPT_ROWS, SQL_MANUFACTURING_POSTING_RECEIPT_ROWS, 1047, "6da4ebca174056bd8de04bc1afc2edccdc3fea8f36fde7d31e120dbbc6e4f237"),
+            (RD_SERVICE_PARTS_POSTING_SOURCE_ROWS, SQL_SERVICE_PARTS_POSTING_SOURCE_ROWS, 1184, "f1eafb4162ec820cd6b83dcd8c395c14c2189e136bf07c16baae35424e0b8568"),
+            (RD_SALES_GOODS_POSTING_SOURCES, SQL_SALES_GOODS_POSTING_SOURCES, 129, "8258a0271d13a641e452149fd3f596c5847f353e6716f2509471b55e76956f4e"),
+        ];
+        for (kind, sql, len, sha) in cases {
+            let fragment = source_fragment(kind).unwrap_or_else(|| panic!("{kind} fragment"));
+            assert_eq!(fragment.sql, sql, "{kind}");
+            assert_eq!(fragment.bind_count, 0, "{kind}");
+            assert_eq!(fragment.sql.len(), len, "{kind}");
+            assert_eq!(fragment.sql.matches('?').count(), 0, "{kind}");
+            assert!(!fragment.sql.contains(';'), "{kind}");
+            assert_eq!(format!("{:x}", Sha256::digest(fragment.sql.as_bytes())), sha, "{kind}");
+            let routed = read_statement(kind).expect("fragment route");
+            assert_eq!(routed.sql, sql, "{kind}");
+            assert_eq!(routed.bind_count, 0, "{kind}");
+        }
+        assert_eq!(SOURCE_FRAGMENTS.len(), 67);
+        assert!(SQL_SALES_GOODS_POSTING_SOURCES.starts_with("SELECT f.id,f.invoice_id,o.company_id "));
+        assert!(SQL_SALES_GOODS_POSTING_SOURCES.ends_with(SQL_DEDUPE_SALES_FULFILLMENT_FROM));
+    }
 
     /// Dedupe closed projections, sales tail and guarded production render
     /// keep the retired TypeScript texts byte-for-byte
@@ -5937,7 +5999,7 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 64);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 67);
         assert_ne!(SQL_DEDUPE_PRODUCTS, SQL_PROJECTION_PRODUCTS);
         assert_ne!(SQL_DEDUPE_ORDER_LINES, SQL_PROJECTION_ORDER_LINES);
         let guarded = read_statement(RD_DEDUPE_RETURNS_PENDING_REFUND_COUNT).expect("guarded read");

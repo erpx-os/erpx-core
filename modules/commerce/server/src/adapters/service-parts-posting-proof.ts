@@ -1,10 +1,14 @@
 import 'server-only';
-const servicePartsPostingMarker='_servicePartsPostingSetup';
+import {nativeCommerceReadPlan} from "./native-commerce-read";
 /** Existing receipt tables only: pre1062 ordinary readers cannot query an absent
- * native relation. Once installed, reciprocal constraints protect this lineage. */
-export const servicePartsPostingSourceRows=`SELECT receipt.command_id,receipt.record_id company_id,receipt.request_hash,receipt.result_json::jsonb->'${servicePartsPostingMarker}' source_proof,receipt.result_json::jsonb->'${servicePartsPostingMarker}'->'mapping' mapping
- FROM command_receipts receipt WHERE to_regclass('commerce_service_parts_posting_sources') IS NOT NULL
- AND receipt.operation IN ('commerce.service-parts-posting-setup.initialize','commerce.service-parts-posting-setup.confirm-existing')
- AND receipt.authority_json::jsonb->>'companyId'=receipt.record_id AND receipt.result_json::jsonb->>'id'=receipt.record_id AND receipt.result_json::jsonb->>'version'='1'
- AND receipt.result_json::jsonb->>'status'=CASE receipt.operation WHEN 'commerce.service-parts-posting-setup.initialize' THEN 'configured' ELSE 'confirmed-existing' END
- AND receipt.result_json::jsonb->'${servicePartsPostingMarker}'->>'kind'='service-parts-posting-setup' AND receipt.result_json::jsonb->'${servicePartsPostingMarker}'->>'companyId'=receipt.record_id AND receipt.result_json::jsonb->'${servicePartsPostingMarker}'->>'commandId'=receipt.command_id AND receipt.result_json::jsonb->'${servicePartsPostingMarker}'->'mapping'->>'company_id'=receipt.record_id`;
+ * native relation. Once installed, reciprocal constraints protect this lineage.
+ * Family-25: the source-rows text is the Rust-owned fragment
+ * `commerce_rd_service_parts_posting_source_rows` (`native_commerce_read_sql.rs`),
+ * byte-identical to the retired literal. Planned once through the owner
+ * command-plan route and cached; a rejected plan evicts so the next call
+ * retries. */
+let cache:Promise<string>|undefined;
+export function servicePartsPostingSourceRows():Promise<string>{
+if(!cache){cache=nativeCommerceReadPlan("commerce_rd_service_parts_posting_source_rows",[]).then(plan=>plan.sql);cache.catch(()=>{cache=undefined;});}
+return cache;
+}

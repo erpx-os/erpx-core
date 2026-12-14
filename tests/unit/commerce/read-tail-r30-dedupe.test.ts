@@ -49,11 +49,14 @@ describe('Commerce r30 sales-fulfillment tail dedupe (family-12)', () => {
     const finance = read('finance-sales-sources.ts');
     const goods = read('sales-goods-posting-sources.ts');
     // Family-21: commerceFinanceSalesSources.invoiceScope retired from
-    // TypeScript (Finance Rust embeds the same bytes); only the hub and
-    // the sales-goods posting source still compose the tail.
+    // TypeScript (Finance Rust embeds the same bytes).
+    // Family-25: the sales-goods posting source plans the composed
+    // Rust-owned fragment; the tail text stays Rust-only and the composed
+    // render is byte-identical to the retired TS composition.
     expect(finance).not.toContain('COMMERCE_SALES_FULFILLMENT_FROM_SQL');
     expect(finance).not.toContain('commerceFinanceSalesSources');
-    expect(goods).toContain('commerce_rd_dedupe_sales_fulfillment_from');
+    expect(goods).toContain('commerce_rd_sales_goods_posting_sources');
+    expect(rust).toContain("SELECT f.id,f.invoice_id,o.company_id FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE o.kind='sales'");
     expect(goods).not.toContain('COMMERCE_SALES_FULFILLMENT_FROM_SQL');
     expect(finance).not.toContain(TAIL);
     expect(goods).not.toContain(TAIL);
@@ -66,6 +69,6 @@ describe('Commerce r30 sales-fulfillment tail dedupe (family-12)', () => {
     expect(read('finance-sales-sources.ts')).not.toContain('commerceFinanceSalesSources');
     expect(read('finance-sales-sources.ts')).toContain('export async function commerceInvoiceSalesLines');
     expect(read('sales-goods-posting-sources.ts')).toContain('export function salesGoodsPostingFulfillmentSources');
-    expect(count(src, /SELECT /g)).toBe(14);
+    expect(count(src, /SELECT /g)).toBe(11);
   });
 });

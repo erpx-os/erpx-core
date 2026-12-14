@@ -169,7 +169,7 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
       }
     }
     expect(rust).toContain('fn finance_record_source_fragments_keep_their_exact_literals()');
-    expect(rust).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 64);');
+    expect(rust).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 67);');
     expect(finance).toContain('export function commerceFinanceSourceReadLocks');
     expect((finance.match(/SELECT /g) ?? []).length).toBe(0);
     expect((read('finance-sales-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
@@ -214,6 +214,6 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
     // tokens) retired to the native fragment kind.
     // retire.commerce.next-read-family-24: source-scope + entrypoint
     // templates (6 SELECT tokens) retired to native fragments/reads.
-    expect(count(src, /SELECT /g)).toBe(14);
+    expect(count(src, /SELECT /g)).toBe(11);
   });
 });
