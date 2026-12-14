@@ -306,6 +306,10 @@ name = "position_gpo_http"
 path = "../../../tests/unit/identity_access/rust-position-gpo-http.test.rs"
 
 [[test]]
+name = "technology_http"
+path = "../../../tests/unit/identity_access/rust-technology-http.test.rs"
+
+[[test]]
 name = "position_gpo_directory"
 path = "../../../tests/unit/identity_access/rust-position-gpo-directory.test.rs"
 required-features = ["position-gpo-connector"]

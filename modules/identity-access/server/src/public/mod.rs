@@ -146,6 +146,28 @@ pub mod position_gpo_http {
     pub use crate::adapters::position_gpo_http::*;
 }
 
+/// Native Technology provisioning HTTP ingress, re-exported from the owner adapter.
+pub mod technology_http {
+    pub use crate::adapters::technology_http::*;
+}
+
+/// Portable Technology overview assembly, re-exported from the owner domain.
+pub mod technology_overview {
+    pub use crate::domain::technology_overview::*;
+}
+
+/// Portable Directory field-sync validation and planning, re-exported from
+/// the owner domain.
+pub mod directory_field_mapping {
+    pub use crate::domain::directory_field_mapping::*;
+}
+
+/// Directory operation dispatch inputs for the Technology catch-all,
+/// re-exported from the owner domain.
+pub mod directory_operation_input {
+    pub use crate::domain::directory_operation_input::*;
+}
+
 pub mod private_file_denial;
 pub mod private_file_denial_http;
 

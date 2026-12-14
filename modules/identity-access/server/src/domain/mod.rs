@@ -50,6 +50,10 @@ pub(crate) mod iam_roles;pub(crate) mod iam_console;
 
 pub(crate) mod position_gpo;
 pub(crate) mod private_file_denial;
+pub(crate) mod directory_field_mapping;
+pub(crate) mod directory_operation_input;
+pub(crate) mod technology_overview;
+pub(crate) mod technology_provisioning;
 
 pub(crate) mod people_access;
 pub(crate) mod people_grants;
