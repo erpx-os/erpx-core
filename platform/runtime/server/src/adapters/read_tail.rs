@@ -1,7 +1,8 @@
 //! Native-owned SQL contract for the runtime read-tail builders and report
 //! guards.
 //!
-//! The seven closed projection shapes, the two report guards, the three
+//! The six closed projection shapes, the two report guards, the fourteen
+//! report suffix segments, the three
 //! Projects milestone-cohort fragments, the three Executive connection
 //! token-resolution reads and the three runtime-jobs holding-binding reads
 //! previously lived as inline TypeScript literals.
@@ -11,7 +12,8 @@
 //! suffix or closed aliases; no relation or predicate is accepted from an
 //! untrusted caller. Lock and write statements stay out of this contract.
 
-/// Native-owned contract for the seven read-tail builders and two guards.
+/// Native-owned contract for the six read-tail builders, two guards and
+/// fourteen report suffix segments.
 pub const READ_TAIL_SOURCES_JSON: &str = include_str!("read-tail-sources.json");
 
 #[derive(serde::Deserialize)]
@@ -22,8 +24,6 @@ struct Sources {
     executive_generation_jobs: String,
     #[serde(rename = "runtimeHealth")]
     runtime_health: String,
-    #[serde(rename = "executiveExternalTokens")]
-    executive_external_tokens: String,
     #[serde(rename = "executiveReportShares")]
     executive_report_shares: String,
     #[serde(rename = "executiveReportRevisions")]
@@ -34,6 +34,34 @@ struct Sources {
     report_lock: String,
     #[serde(rename = "reportVersionGuard")]
     report_version_guard: String,
+    #[serde(rename = "reportByIdCompany")]
+    report_by_id_company: String,
+    #[serde(rename = "reportShareByRecipient")]
+    report_share_by_recipient: String,
+    #[serde(rename = "reportSharesByReport")]
+    report_shares_by_report: String,
+    #[serde(rename = "reportRevisionsRecent")]
+    report_revisions_recent: String,
+    #[serde(rename = "reportLibraryJoin")]
+    report_library_join: String,
+    #[serde(rename = "reportByIdVersion")]
+    report_by_id_version: String,
+    #[serde(rename = "reportShareByIdVersion")]
+    report_share_by_id_version: String,
+    #[serde(rename = "reportRevisionByVersion")]
+    report_revision_by_version: String,
+    #[serde(rename = "reportSharesById")]
+    report_shares_by_id: String,
+    #[serde(rename = "reportSharesSet")]
+    report_shares_set: String,
+    #[serde(rename = "reportShareForUser")]
+    report_share_for_user: String,
+    #[serde(rename = "reportShareForReportAlias")]
+    report_share_for_report_alias: String,
+    #[serde(rename = "mcpDashboardHead")]
+    mcp_dashboard_head: String,
+    #[serde(rename = "mcpDashboardTail")]
+    mcp_dashboard_tail: String,
     #[serde(rename = "projectDependencyRowsHead")]
     project_dependency_rows_head: String,
     #[serde(rename = "projectOwnerOrMember")]
@@ -78,11 +106,6 @@ pub fn runtime_health() -> &'static str {
     &sources().runtime_health
 }
 
-/// Closed `executive_external_tokens` projection template.
-pub fn executive_external_tokens() -> &'static str {
-    &sources().executive_external_tokens
-}
-
 /// Closed `executive_report_shares` projection template.
 pub fn executive_report_shares() -> &'static str {
     &sources().executive_report_shares
@@ -106,6 +129,76 @@ pub fn report_lock() -> &'static str {
 /// Report ownership/version guard.
 pub fn report_version_guard() -> &'static str {
     &sources().report_version_guard
+}
+
+/// Closed report access suffix segment (two binds).
+pub fn report_by_id_company() -> &'static str {
+    &sources().report_by_id_company
+}
+
+/// Closed share access suffix segment (four binds).
+pub fn report_share_by_recipient() -> &'static str {
+    &sources().report_share_by_recipient
+}
+
+/// Closed share list suffix segment (one bind).
+pub fn report_shares_by_report() -> &'static str {
+    &sources().report_shares_by_report
+}
+
+/// Closed revision list suffix segment (no binds).
+pub fn report_revisions_recent() -> &'static str {
+    &sources().report_revisions_recent
+}
+
+/// Closed library list suffix segment (five binds).
+pub fn report_library_join() -> &'static str {
+    &sources().report_library_join
+}
+
+/// Closed report version-check suffix segment (two binds).
+pub fn report_by_id_version() -> &'static str {
+    &sources().report_by_id_version
+}
+
+/// Closed share version-check suffix segment (three binds).
+pub fn report_share_by_id_version() -> &'static str {
+    &sources().report_share_by_id_version
+}
+
+/// Closed revision lookup suffix segment (one bind).
+pub fn report_revision_by_version() -> &'static str {
+    &sources().report_revision_by_version
+}
+
+/// Closed active share ids suffix segment (one bind).
+pub fn report_shares_by_id() -> &'static str {
+    &sources().report_shares_by_id
+}
+
+/// Closed active share set suffix segment (one bind).
+pub fn report_shares_set() -> &'static str {
+    &sources().report_shares_set
+}
+
+/// Closed shared-report probe suffix segment (three binds).
+pub fn report_share_for_user() -> &'static str {
+    &sources().report_share_for_user
+}
+
+/// Closed aliased share probe suffix segment (two binds).
+pub fn report_share_for_report_alias() -> &'static str {
+    &sources().report_share_for_report_alias
+}
+
+/// Closed dashboard list suffix head segment (three binds).
+pub fn mcp_dashboard_head() -> &'static str {
+    &sources().mcp_dashboard_head
+}
+
+/// Closed dashboard list suffix tail segment (one bind).
+pub fn mcp_dashboard_tail() -> &'static str {
+    &sources().mcp_dashboard_tail
 }
 
 /// Closed Projects milestone-dependency rows head.
@@ -186,12 +279,6 @@ mod tests {
                 "FROM runtime_health{suffix}",
             ),
             (
-                executive_external_tokens(),
-                "c727e6dbf89015e7e1620c10a2995804757c7d0f4eb0e4049390810fb0369d4c",
-                55,
-                "FROM executive_external_tokens{suffix}",
-            ),
-            (
                 executive_report_shares(),
                 "9f35b62c461ad16a8d831e8206fa10bb13c45904c8af698794810f9044ace1be",
                 53,
@@ -242,6 +329,41 @@ mod tests {
         assert_eq!(guard.len(), 79);
         assert_eq!(guard.matches('?').count(), 3);
         assert!(guard.starts_with("EXISTS(SELECT 1 "), "{guard}");
+    }
+
+    #[test]
+    fn report_suffix_segments_are_byte_exact_and_bind_closed() {
+        for (segment, hash, len, binds) in [
+            (report_by_id_company(), "8f5bd53eccebb204793e2b7c506f04253b5825b7697f2a1d2fa05c01ebe5acca", 28, 2),
+            (report_share_by_recipient(), "3685875ef7ba677d8bb96dee27359fe339300b25f028c565207416fbe9cdecfe", 118, 4),
+            (report_shares_by_report(), "305d120eafe063417cc883a5d293c8d9870b15357f6b94ffb3d8a724d039d8ad", 61, 1),
+            (report_revisions_recent(), "47634c2f00f2ce031a326eb66cd58bd118121fdeb35fca42799d7cd5d964216c", 31, 0),
+            (report_library_join(), "b103d7ae4208693733055251ce665a922771966fa1cdc0d7652a28239bfdbeba", 256, 5),
+            (report_by_id_version(), "048688e8f92fb839ab1b0377cc64f0819e516d98f7182905dcfddb6e33756fef", 25, 2),
+            (report_share_by_id_version(), "ade03a31a3b7fc4e9ed463b9c3540bb2273eef95be58e438dd830d4f84a18527", 89, 3),
+            (report_revision_by_version(), "ac375a6b29539e61d82d0267df2d4cccaab964ead479d4fd89c91e181e9908b6", 14, 1),
+            (report_shares_by_id(), "85de867180ff2035a569df5b3d79abb9109a6e6c74be9544c88889bd2bf04c80", 53, 1),
+            (report_shares_set(), "a7d8d9a56e50d915879d4fe4af73cefd5efdffe2c82cf9a836d669bed1d04c98", 41, 1),
+            (report_share_for_user(), "50e6c9bce0864262420f95c6c9a56674df7fb662240877b6c4531197db3eaa47", 110, 3),
+            (report_share_for_report_alias(), "c8a8d18680e69b3b438584d2a93bf5f2754311b80a55c609b4ff28abe5d3e1e8", 146, 2),
+            (mcp_dashboard_head(), "0bb5cf524f4bdd45012e3b042d531741c11a38c45b429246936e553276b6f87a", 62, 3),
+            (mcp_dashboard_tail(), "a682d2bbf29e0c1b856810767366b982a0ad942472078f862c2924a1649a00c1", 29, 1),
+        ] {
+            assert_eq!(sha(segment), hash, "{segment}");
+            assert_eq!(segment.len(), len, "{segment}");
+            assert_eq!(segment.matches('?').count(), binds, "{segment}");
+            let upper = segment.to_ascii_uppercase();
+            assert!(!upper.contains("INSERT INTO"), "{segment}");
+            assert!(!upper.contains("DELETE FROM"), "{segment}");
+            assert!(!upper.contains("UPDATE "), "{segment}");
+        }
+        assert_eq!(report_by_id_company(), " WHERE id=? AND company_id=?");
+        assert_eq!(report_revision_by_version(), " AND version=?");
+        assert_eq!(
+            mcp_dashboard_head(),
+            " r WHERE r.company_id=? AND r.id>?\n      AND (r.owner_id=? OR "
+        );
+        assert_eq!(mcp_dashboard_tail(), ")\n      ORDER BY r.id LIMIT ?");
     }
 
     #[test]
@@ -399,12 +521,25 @@ mod tests {
             "holding_bindings",
             "executive_generation_jobs",
             "runtime_health",
-            "executive_external_tokens",
             "executive_report_shares",
             "executive_report_revisions",
             "executive_reports",
             "report_lock",
             "report_version_guard",
+            "report_by_id_company",
+            "report_share_by_recipient",
+            "report_shares_by_report",
+            "report_revisions_recent",
+            "report_library_join",
+            "report_by_id_version",
+            "report_share_by_id_version",
+            "report_revision_by_version",
+            "report_shares_by_id",
+            "report_shares_set",
+            "report_share_for_user",
+            "report_share_for_report_alias",
+            "mcp_dashboard_head",
+            "mcp_dashboard_tail",
             "project_dependency_rows_head",
             "project_owner_or_member",
             "project_owner_or_member_column",
