@@ -204,16 +204,19 @@ describe('talent lane 892 exec evidence/metric native cutover', () => {
     expect(projections).toContain('METRIC_UNSUPPORTED');
     expect(projections).toContain('METRIC_SOURCE_UNAVAILABLE');
     expect(gate).toContain('talentMetricHistoryAccessFromNative');
-    // The detail page executes its two planned reads directly on the
-    // caller unit (retire.talent.detail-page-planned-reads).
+    // The detail page is transport only (retire.talent.detail-page-composition):
+    // owners, the receipt check, canWrite and purchases come from the native
+    // 12-field payload; no planned reads or direct execution remain here.
     const detail = await readFile(
       new URL('../../../modules/talent/server/src/public/native-talent-detail-page.ts', import.meta.url),
       'utf8',
     );
     expect(detail).not.toContain('nativeTalentReadAll');
     expect(detail).not.toContain('nativeTalentReadFirst');
-    expect(detail.match(/executeNativeAll(?:<[^>]*>)?\(database,\s*await nativeTalentPlan\(\s*'talent_rd_recruiter_references'/g) ?? []).toHaveLength(1);
-    expect(detail.match(/executeNativeFirst\(database,\s*await nativeTalentPlan\('talent_rd_consume_hire_handoff_receipt'/g) ?? []).toHaveLength(1);
+    expect(detail.match(/nativeTalentPlan/g) ?? []).toHaveLength(0);
+    expect(detail.match(/executeNativeAll/g) ?? []).toHaveLength(0);
+    expect(detail.match(/executeNativeFirst/g) ?? []).toHaveLength(0);
+    expect(detail.match(/talentPurchaseControls/g) ?? []).toHaveLength(0);
     expect(transport).toContain('/talent/executive-evidence/');
     expect(transport).toContain('/talent/executive-metrics/');
   });

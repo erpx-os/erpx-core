@@ -220,6 +220,50 @@ impl TalentPurchaseRead for TalentPurchaseAdapter<'_> {
     }
 }
 
+/// Detail-payload purchase resolver (lead binding for
+/// `retire.talent.detail-page-composition`): enforcement mode resolves
+/// composition-side via `privacy_package_mode()`; disabled yields wire
+/// null without touching the port. Authority parity: the native detail
+/// reader resolves IAM header facts before calling this port, so the TS
+/// `requireTalentCurrentAuthority` re-witness side effects are dropped
+/// as a stated parity exception (sheet decision 2, recommended default).
+pub struct TalentDetailPurchaseResolver {
+    catalogue: CommercialCatalogue,
+}
+
+impl TalentDetailPurchaseResolver {
+    pub fn new() -> Result<Self, BusinessError> {
+        Ok(Self {
+            catalogue: current_package_catalogue()?,
+        })
+    }
+}
+
+impl erpx_talent_server::public::native_talent_detail::TalentDetailPurchases
+    for TalentDetailPurchaseResolver
+{
+    fn purchases<'a>(
+        &'a self,
+        company_id: &'a str,
+        now_ms: i64,
+        connection: &'a mut PgConnection,
+    ) -> erpx_talent_server::public::native_talent_detail::TalentDetailReadFuture<
+        'a,
+        Option<Vec<TalentPurchaseControl>>,
+    > {
+        Box::pin(async move {
+            let mode = package_to_talent_mode(privacy_package_mode()?);
+            if mode == TalentEnforcementMode::Disabled {
+                return Ok(None);
+            }
+            let controls = TalentPurchaseAdapter::new(connection, &self.catalogue)
+                .accesses(company_id, &TalentCapability::ALL, mode, now_ms)
+                .await?;
+            Ok(Some(controls))
+        })
+    }
+}
+
 /// Shares one `&mut PgConnection` between the candidate repository and
 /// the purchase reader for the privacy read, whose owner phases
 /// interleave both ports over the same serializable unit.

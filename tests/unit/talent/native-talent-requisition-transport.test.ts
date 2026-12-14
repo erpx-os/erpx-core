@@ -1158,7 +1158,7 @@ describe('native-only Talent application detail GET cutover', () => {
     const pg = await readFile(sqlUrl, 'utf8');
     expect(http).toContain('/api/v1/holdings/{holding_slug}/talent/applications/{application_id}/detail');
     expect(http).toContain('get(read_detail)');
-    for (const statement of ['DETAIL_APPLICATION_SQL', 'DETAIL_HISTORY_SQL', 'DETAIL_PROPOSAL_SQL', 'DETAIL_OFFER_SQL', 'DETAIL_HANDOFF_SQL']) expect(pg).toContain(statement);
+    for (const statement of ['DETAIL_APPLICATION_SQL', 'DETAIL_HISTORY_SQL', 'DETAIL_PROPOSAL_SQL', 'DETAIL_OFFER_SQL', 'DETAIL_HANDOFF_SQL', 'DETAIL_OWNERS_SQL', 'DETAIL_OFFER_RECEIPT_SQL']) expect(pg).toContain(statement);
     expect(pg).toMatch(/sqlx::query_scalar/);
     expect(pg).not.toContain('fetch_all');
   });

@@ -1,15 +1,15 @@
 import 'server-only';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
-import { executeNativeAll, executeNativeFirst } from '@erpx/platform-runtime-server/public/native-plan';
-import { holdingResources } from '@erpx/platform-runtime-server/public/runtime';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import { requirePermission } from '@erpx/identity-access-server/public/iam-permissions';
 import { hasPermission } from '@erpx/platform-contracts/permissions';
 import { hasModuleAccess } from '@erpx/platform-catalogue/module-access';
-import { nativeTalentPlan } from '../adapters/native-talent-read';
-import { talentPurchaseControls } from './purchases';
 type TalentRow = Record<string, string | number | null>;
+type TalentPurchases = Record<
+  string,
+  { newWork: boolean; settleExisting: boolean; history: boolean; revision: string }
+>;
 
 type TalentDetailView = {
   application: TalentRow;
@@ -23,7 +23,7 @@ type TalentDetailView = {
   offerDocumentsEditable: boolean;
   owners: TalentRow[];
   canWrite: boolean;
-  purchases: Awaited<ReturnType<typeof talentPurchaseControls>>;
+  purchases: TalentPurchases | undefined;
 };
 
 type Holding = Readonly<{ origin: string; holdingSlug: string; holdingId: string }>;
@@ -42,6 +42,18 @@ const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const row = (value: unknown): value is TalentRow =>
   record(value) && Object.values(value).every((item) => item === null || ['string', 'number', 'boolean'].includes(typeof item));
+const purchaseRecord = (value: unknown): boolean =>
+  value === null ||
+  (record(value) &&
+    Object.keys(value).length === 4 &&
+    Object.values(value).every(
+      (control) =>
+        record(control) &&
+        typeof control.newWork === 'boolean' &&
+        typeof control.settleExisting === 'boolean' &&
+        typeof control.history === 'boolean' &&
+        typeof control.revision === 'string',
+    ));
 
 function configuration(actor: WorkContext): { config: Configuration; host: string } {
   const raw = process.env.ERPX_NATIVE_TALENT_CONFIG;
@@ -105,10 +117,11 @@ function access(actor: WorkContext) {
 }
 
 /**
- * Native application-detail page read. The mounted axum owner returns the
- * application/history/proposal/offer/handoff snapshot; owners, purchases,
- * canWrite and offer-document editability are composed here from their own
- * owners. No TypeScript SQL reader remains for the detail payload.
+ * Native application-detail page read (transport only). The mounted axum
+ * owner returns the complete 12-field payload; this file only carries the
+ * caller's resolved permission facts as headers, validates the payload
+ * fail-closed, and maps wire-null purchases back to undefined. No
+ * TypeScript SQL reader or composition remains for the detail payload.
  */
 export async function nativeTalentDetailPage(actor: WorkContext, id: string): Promise<TalentDetailView> {
   access(actor);
@@ -119,6 +132,7 @@ export async function nativeTalentDetailPage(actor: WorkContext, id: string): Pr
     'x-erpx-context-company': actor.companyId,
     'x-erpx-context-actor': actor.userId,
     'x-erpx-talent-documents': hasPermission(actor, 'talent.documents.manage') ? '1' : '0',
+    'x-erpx-talent-write': hasPermission(actor, 'records.write') ? '1' : '0',
   };
   if (actor.branchId) headers['x-erpx-context-branch'] = actor.branchId;
   if (actor.departmentId) headers['x-erpx-context-department'] = actor.departmentId;
@@ -146,41 +160,32 @@ export async function nativeTalentDetailPage(actor: WorkContext, id: string): Pr
     );
   const data = body?.data;
   if (
-    !record(data) || Object.keys(data).length !== 8 ||
+    !record(data) || Object.keys(data).length !== 12 ||
     !row(data.application) || data.application.id !== id ||
     !Array.isArray(data.history) || !data.history.every(row) ||
     !(data.proposal === null || row(data.proposal)) ||
     !(data.offer === null || row(data.offer)) ||
     !(data.handoff === null || row(data.handoff)) ||
     data.actorId !== actor.userId || data.canReview !== true ||
-    typeof data.canManageDocuments !== 'boolean'
+    typeof data.canManageDocuments !== 'boolean' ||
+    typeof data.offerDocumentsEditable !== 'boolean' ||
+    !Array.isArray(data.owners) || !data.owners.every(row) ||
+    typeof data.canWrite !== 'boolean' ||
+    !purchaseRecord(data.purchases)
   )
     throw unavailable();
-  const proposal = data.proposal as TalentRow | null;
-  const offer = data.offer as TalentRow | null;
-  const handoff = data.handoff as TalentRow | null;
-  const database = (await holdingResources(actor.holdingId)).write;
-  const owners = (await executeNativeAll<TalentRow>(database, await nativeTalentPlan(
-    'talent_rd_recruiter_references',
-    [actor.companyId, Date.now(), Date.now()],
-  ))).results;
-  const purchases = await talentPurchaseControls(actor, database);
-  const offerDocumentsEditable =
-    !offer || offer.status !== 'accepted' || !handoff
-      ? true
-      : (await executeNativeFirst(database, await nativeTalentPlan('talent_rd_consume_hire_handoff_receipt', [String(handoff.id), actor.companyId]))) !== null;
   return {
     application: data.application as TalentRow,
     history: data.history as TalentRow[],
-    proposal,
-    offer,
-    handoff,
+    proposal: data.proposal as TalentRow | null,
+    offer: data.offer as TalentRow | null,
+    handoff: data.handoff as TalentRow | null,
     actorId: actor.userId,
     canReview: true,
     canManageDocuments: data.canManageDocuments,
-    offerDocumentsEditable,
-    owners,
-    canWrite: hasPermission(actor, 'records.write'),
-    purchases,
+    offerDocumentsEditable: data.offerDocumentsEditable,
+    owners: data.owners as TalentRow[],
+    canWrite: data.canWrite,
+    purchases: data.purchases === null ? undefined : (data.purchases as TalentPurchases),
   };
 }

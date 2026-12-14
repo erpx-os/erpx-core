@@ -7,11 +7,12 @@
 //! TypeScript `nativeTalentDetail` plan reads, with Postgres bind markers
 //! (`$1`..`$4`) in place of the TypeScript `?` placeholders.
 //!
-//! The four owner-local row families (application, history, proposal, offer,
-//! hire handoff) are the complete payload produced by this owner read.
-//! Cross-owner presentation fields (owners, purchases,
-//! offer-document editability, canWrite) stay with their own owners and are
-//! added by composition, never by a TypeScript fallback in this owner.
+//! The payload is the complete 12-field detail view: the five owner-local
+//! row families (application, history, proposal, offer, hire handoff) plus
+//! owners, offer-document editability and canWrite read or snapshotted
+//! inside the same owner unit. Purchases enter only through the injected
+//! resolver port (wire null while no resolver is bound); no TypeScript
+//! fallback appears in this owner.
 
 use erpx_platform_shared_server::public::BusinessError;
 use serde::Serialize;
@@ -133,6 +134,26 @@ pub const DETAIL_HANDOFF_SQL: &str = concat!(
     "WHERE h.offer_id=$1),'null'::jsonb)::text AS row_json"
 );
 
+/// Native successor of the `talent_rd_recruiter_references` owners read
+/// (`native_talent_read_sql.rs`, binds `[company_id, now_ms, now_ms]`),
+/// converted from `?` markers to Postgres binds `$1..$3` and wrapped in the
+/// scalar json pattern: one `{id, name}` object per active recruiter,
+/// ordered by name.
+pub const DETAIL_OWNERS_SQL: &str = concat!(
+    "SELECT COALESCE(jsonb_agg(jsonb_build_object('id',r.id,'name',r.name) ORDER BY r.name),'[]'::jsonb)::text AS rows_json ",
+    "FROM (SELECT DISTINCT x.user_id id,COALESCE(p.legal_name,x.user_id) name ",
+    "FROM (SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\"parent_id\",\"source\",\"source_id\" FROM assignments) x ",
+    "LEFT JOIN (SELECT \"id\",\"user_id\",\"company_id\",\"legal_name\",\"preferred_name\",\"email\",\"phone\",\"country_code\",\"status\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"merged_into_id\",\"work_email\",\"work_phone\" FROM hr_people) p ",
+    "ON p.company_id=x.company_id AND p.user_id=x.user_id AND p.merged_into_id IS NULL ",
+    "WHERE x.company_id=$1 AND iam_assignment_active(x.id,$2) AND iam_principal_active(x.user_id,x.company_id,$3) ORDER BY 2) r"
+);
+
+/// Native successor of the `talent_rd_consume_hire_handoff_receipt` read
+/// (`native_talent_read_sql.rs`, binds `[handoff_id, company_id]`),
+/// converted to Postgres binds; existence only.
+pub const DETAIL_OFFER_RECEIPT_SQL: &str =
+    "SELECT EXISTS(SELECT 1 FROM talent_hire_consumption_receipts WHERE handoff_id=$1 AND company_id=$2) AS receipt_exists";
+
 /// Complete owner-local payload returned by the retired TypeScript
 /// `talentDetail` application operation. Field names are intentionally
 /// camelCase to match the wire payload exactly; row maps keep the raw
@@ -148,6 +169,12 @@ pub struct TalentDetail {
     pub actor_id: String,
     pub can_review: bool,
     pub can_manage_documents: bool,
+    pub offer_documents_editable: bool,
+    pub owners: Vec<Value>,
+    pub can_write: bool,
+    /// Capability-keyed purchase controls in `TalentCapability::ALL` order;
+    /// wire null in disabled mode or while no purchase resolver is bound.
+    pub purchases: Option<Value>,
 }
 
 #[cfg(test)]
@@ -172,12 +199,20 @@ mod tests {
             DETAIL_PROPOSAL_SQL,
             DETAIL_OFFER_SQL,
             DETAIL_HANDOFF_SQL,
+            DETAIL_OWNERS_SQL,
+            DETAIL_OFFER_RECEIPT_SQL,
         ] {
             assert!(sql.starts_with("SELECT "), "detail read must be SELECT-only: {sql}");
             for forbidden in ["INSERT", "UPDATE ", "DELETE", "RETURNING", ";"] {
                 assert!(!sql.contains(forbidden), "detail read must not mutate: {forbidden}");
             }
-            assert!(sql.contains("talent_"), "detail read must stay on owner tables: {sql}");
+            // Owners reads the IAM assignment witness and HR people
+            // reference (the registered recruiter-references projection);
+            // every other detail read stays on talent tables.
+            assert!(
+                sql.contains("talent_") || sql == DETAIL_OWNERS_SQL,
+                "detail read must stay on owner tables: {sql}"
+            );
             assert!(!sql.contains('?'), "bind markers must be Postgres positional: {sql}");
         }
         assert_eq!(DETAIL_APPLICATION_SQL.matches("$1").count(), 1);
@@ -187,5 +222,11 @@ mod tests {
         assert!(DETAIL_APPLICATION_SQL.contains("'owner_eligible'"));
         assert!(DETAIL_APPLICATION_SQL.contains("iam_assignment_active"));
         assert!(DETAIL_HISTORY_SQL.contains("jsonb_agg"));
+        assert_eq!(DETAIL_OWNERS_SQL.matches("$1").count(), 1);
+        assert_eq!(DETAIL_OWNERS_SQL.matches("$2").count(), 1);
+        assert_eq!(DETAIL_OWNERS_SQL.matches("$3").count(), 1);
+        assert!(DETAIL_OWNERS_SQL.contains("iam_assignment_active"));
+        assert_eq!(DETAIL_OFFER_RECEIPT_SQL.matches("$1").count(), 1);
+        assert_eq!(DETAIL_OFFER_RECEIPT_SQL.matches("$2").count(), 1);
     }
 }

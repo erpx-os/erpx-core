@@ -6,7 +6,7 @@
 //! other mounted Talent owner routes.
 
 use crate::application::native_talent_detail::{
-    TalentDetailHandler, TalentDetailQuery, TalentDetailRead,
+    TalentDetailHandler, TalentDetailPurchases, TalentDetailQuery, TalentDetailRead,
 };
 use crate::adapters::native_talent_detail::postgres::PgTalentDetailRead;
 use crate::domain::native_talent_detail::{MAX_IDENTIFIER, invalid};
@@ -24,6 +24,7 @@ const CONTEXT_ACTOR: HeaderName = HeaderName::from_static("x-erpx-context-actor"
 const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-context-branch");
 const CONTEXT_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-context-department");
 const TALENT_DOCUMENTS: HeaderName = HeaderName::from_static("x-erpx-talent-documents");
+const TALENT_WRITE: HeaderName = HeaderName::from_static("x-erpx-talent-write");
 
 /// Exact registered Holding target for this owner route.
 pub struct TalentDetailTarget {
@@ -129,18 +130,22 @@ pub fn router(pool: DatabasePool, targets: Vec<TalentDetailTarget>) -> Result<Ro
     router_for_holdings(targets.into_iter().map(|target| (target, pool.clone())).collect())
 }
 
-/// Build with one owner reader per target/pool, keyed by `(host, holding_slug)`.
-pub fn router_for_holdings(
+fn holdings_router(
     targets: Vec<(TalentDetailTarget, DatabasePool)>,
+    purchases: Option<Arc<dyn TalentDetailPurchases>>,
 ) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, pool) in targets {
+        let reader: Arc<dyn TalentDetailRead> = match &purchases {
+            Some(resolver) => Arc::new(PgTalentDetailRead::with_purchases(pool, resolver.clone())),
+            None => Arc::new(PgTalentDetailRead::new(pool)),
+        };
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
             || configured
                 .insert(
                     (target.host.clone(), target.holding_slug.clone()),
-                    handlers(Arc::new(PgTalentDetailRead::new(pool))),
+                    handlers(reader),
                 )
                 .is_some()
         {
@@ -148,6 +153,26 @@ pub fn router_for_holdings(
         }
     }
     assemble(configured)
+}
+
+/// Build with one owner reader per target/pool, keyed by `(host, holding_slug)`.
+/// Resolver-free: purchases stay wire null (LEAD BINDING STUB — composition
+/// binds the purchase resolver through
+/// [`router_for_holdings_with_purchases`] at the detail mount).
+pub fn router_for_holdings(
+    targets: Vec<(TalentDetailTarget, DatabasePool)>,
+) -> Result<Router, BusinessError> {
+    holdings_router(targets, None)
+}
+
+/// Build with a composition-bound purchase resolver shared by all targets;
+/// the resolver runs on each reader's Pg unit connection and returns wire
+/// null in disabled enforcement mode.
+pub fn router_for_holdings_with_purchases(
+    targets: Vec<(TalentDetailTarget, DatabasePool)>,
+    purchases: Arc<dyn TalentDetailPurchases>,
+) -> Result<Router, BusinessError> {
+    holdings_router(targets, Some(purchases))
 }
 
 /// Reader-injected variant used by unit tests and by a composition that already
@@ -213,6 +238,7 @@ async fn read_detail(
         let branch = unique_header(&headers, CONTEXT_BRANCH)?;
         let department = unique_header(&headers, CONTEXT_DEPARTMENT)?;
         let can_manage_documents = documents(unique_header(&headers, TALENT_DOCUMENTS)?)?;
+        let can_write = documents(unique_header(&headers, TALENT_WRITE)?)?;
         if company.is_empty()
             || company.len() > MAX_IDENTIFIER
             || actor.is_empty()
@@ -227,6 +253,7 @@ async fn read_detail(
             department,
             actor,
             can_manage_documents,
+            can_write,
         )?;
         let detail = handlers
             .detail
@@ -258,7 +285,9 @@ mod tests {
     use serde_json::json;
 
     #[derive(Clone)]
-    struct Probe;
+    struct Probe {
+        purchases: Option<serde_json::Value>,
+    }
 
     impl TalentDetailRead for Probe {
         fn detail<'a>(
@@ -268,6 +297,8 @@ mod tests {
             let id = query.id.clone();
             let actor = query.actor_id.clone();
             let manage = query.can_manage_documents;
+            let write = query.can_write;
+            let purchases = self.purchases.clone();
             let missing = id == "app-missing";
             Box::pin(async move {
                 if missing {
@@ -287,6 +318,10 @@ mod tests {
                     actor_id: actor,
                     can_review: true,
                     can_manage_documents: manage,
+                    offer_documents_editable: true,
+                    owners: vec![json!({"id": "user-2", "name": "Recruiter"})],
+                    can_write: write,
+                    purchases,
                 }))
             })
         }
@@ -316,8 +351,24 @@ mod tests {
         (status, serde_json::from_str(body).unwrap_or(serde_json::Value::Null))
     }
 
+    fn purchases_probe() -> Probe {
+        let control = json!({"newWork": true, "settleExisting": false, "history": true, "revision": "rev-1"});
+        Probe {
+            purchases: Some(json!({
+                "recruit.positions": control.clone(),
+                "recruit.candidates": control.clone(),
+                "recruit.applications": control.clone(),
+                "recruit.offers": control,
+            })),
+        }
+    }
+
     async fn serve_probe() -> (u16, tokio::task::JoinHandle<()>) {
-        let router = router_with_reader(Arc::new(Probe), vec![target()]).unwrap();
+        serve_reader(Probe { purchases: None }).await
+    }
+
+    async fn serve_reader(reader: Probe) -> (u16, tokio::task::JoinHandle<()>) {
+        let router = router_with_reader(Arc::new(reader), vec![target()]).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { let _ = serve(listener, router).await; });
@@ -331,7 +382,8 @@ mod tests {
              x-erpx-context-company: company-1\r\n\
              x-erpx-context-actor: user-1\r\n\
              x-erpx-context-branch: branch-1\r\n\
-             x-erpx-talent-documents: 1\r\n{extra}\r\n"
+             x-erpx-talent-documents: 1\r\n\
+             x-erpx-talent-write: 1\r\n{extra}\r\n"
         )
     }
 
@@ -356,6 +408,27 @@ mod tests {
         assert_eq!(data["actorId"], "user-1");
         assert_eq!(data["canReview"], true);
         assert_eq!(data["canManageDocuments"], true);
+        assert_eq!(data["offerDocumentsEditable"], true);
+        assert_eq!(data["owners"][0]["name"], "Recruiter");
+        assert_eq!(data["canWrite"], true);
+        assert!(data["purchases"].is_null());
+        assert_eq!(data.as_object().unwrap().len(), 12);
+    }
+
+    #[tokio::test]
+    async fn detail_payload_carries_bound_purchases_and_write_fact() {
+        let (port, server) = serve_reader(purchases_probe()).await;
+        let (status, body) = http(
+            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            request("acme.example.test", "app-1", ""),
+        )
+        .await;
+        server.abort();
+        assert_eq!(status, 200);
+        let data = &body["data"];
+        assert_eq!(data["purchases"]["recruit.positions"]["newWork"], true);
+        assert_eq!(data["purchases"]["recruit.offers"]["revision"], "rev-1");
+        assert_eq!(data.as_object().unwrap().len(), 12);
     }
 
     #[tokio::test]
@@ -386,7 +459,7 @@ mod tests {
 
     #[test]
     fn configuration_requires_exact_distinct_holdings() {
-        let probe = Arc::new(Probe);
+        let probe = Arc::new(Probe { purchases: None });
         assert!(router_with_reader(probe.clone(), vec![target()]).is_ok());
         assert!(router_with_reader(probe.clone(), vec![target(), target()]).is_err());
         assert!(router_with_reader(probe, vec![]).is_err());

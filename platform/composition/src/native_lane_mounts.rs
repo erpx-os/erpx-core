@@ -1779,8 +1779,12 @@ pub fn mount(
     );
 
     // Talent: application detail read.
+    let talent_purchases = std::sync::Arc::new(
+        crate::talent_lifecycle::TalentDetailPurchaseResolver::new()
+            .map_err(|_| "PRIVATE_API_TALENT_DETAIL_INVALID")?,
+    );
     router = router.merge(
-        erpx_talent_server::public::native_talent_detail::router_for_holdings(
+        erpx_talent_server::public::native_talent_detail::router_for_holdings_with_purchases(
             config
                 .holdings
                 .iter()
@@ -1795,6 +1799,7 @@ pub fn mount(
                     )
                 })
                 .collect(),
+            talent_purchases,
         )
         .map_err(|_| "PRIVATE_API_TALENT_DETAIL_INVALID")?,
     );

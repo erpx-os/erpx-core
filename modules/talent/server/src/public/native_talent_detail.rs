@@ -5,13 +5,15 @@
 //! pool; nothing here prepares SQL in TypeScript or falls back to a TS reader.
 
 pub use crate::adapters::native_talent_detail::{
-    PgTalentDetailRead, TalentDetailTarget, router, router_for_holdings, router_with_reader,
+    PgTalentDetailRead, TalentDetailTarget, router, router_for_holdings,
+    router_for_holdings_with_purchases, router_with_reader,
 };
 pub use crate::application::native_talent_detail::{
-    TalentDetailHandler, TalentDetailQuery, TalentDetailRead, TalentDetailReadFuture,
+    TalentDetailHandler, TalentDetailPurchases, TalentDetailQuery, TalentDetailRead,
+    TalentDetailReadFuture,
 };
 pub use crate::domain::native_talent_detail::{
-    DETAIL_APPLICATION_SQL, DETAIL_HANDOFF_SQL, DETAIL_HISTORY_SQL, DETAIL_OFFER_SQL,
-    DETAIL_PROPOSAL_SQL, MAX_IDENTIFIER, TalentDetail, application_not_found, invalid,
-    validate_id, validate_optional_scope,
+    DETAIL_APPLICATION_SQL, DETAIL_HANDOFF_SQL, DETAIL_HISTORY_SQL, DETAIL_OFFER_RECEIPT_SQL,
+    DETAIL_OFFER_SQL, DETAIL_OWNERS_SQL, DETAIL_PROPOSAL_SQL, MAX_IDENTIFIER, TalentDetail,
+    application_not_found, invalid, validate_id, validate_optional_scope,
 };
