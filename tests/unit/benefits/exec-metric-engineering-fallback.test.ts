@@ -4,10 +4,7 @@ import { createServer, type Server } from 'node:http';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 
-import {
-  nativeBenefitReadPlan,
-  validateEngScheduled,
-} from '../../../modules/benefits/server/src/adapters/native-benefit-read';
+import { nativeBenefitReadPlan } from '../../../modules/benefits/server/src/adapters/native-benefit-read';
 
 const adapters = resolve(__dirname, '../../../modules/benefits/server/src/adapters');
 const src = (name: string) => readFileSync(resolve(adapters, name), 'utf8');
@@ -69,13 +66,6 @@ const activeElectionsSourceEnforcedKinds = [
   'benefits_rd_exec_metric_active_elections_source_enforced_noperm_auth_hr_norev',
 ] as const;
 
-const engWrapper = (expr: string) => {
-  const fp = 'ab'.repeat(32), mf = 'cd'.repeat(32), run = '0123456789ab';
-  const identity = `current_database() IN ('erpx_browser_${run}_h001_db','erpx_browser_${run}_h002_db','erpx_browser_${run}_h003_db')`;
-  return `(SELECT (FALSE OR (${identity} AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=${expr} AND engineering.run_id='${run}' AND engineering.source_fingerprint='${fp}' AND engineering.software_version='release-${fp}' AND engineering.release_manifest_sha256='${mf}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT ${expr}::text company_id) engineering_subject)`;
-};
-const WRAPPER_WORKFORCE = engWrapper('workforce_actor_scope.company_id');
-
 describe('retire.benefits.exec-metric-engineering-fallback closure', () => {
   test('projection has no TS SQL fallback and fails closed via ENG templates', () => {
     const text = src('executive-metric-projections.ts');
@@ -84,7 +74,7 @@ describe('retire.benefits.exec-metric-engineering-fallback closure', () => {
     expect(text).not.toContain('retained TypeScript builder');
     expect(text).toContain('execEngKind');
     expect(text).toContain('activeSourceEngKind');
-    expect(text).toContain('validateEngScheduled');
+    expect(text).not.toContain('validateEngScheduled');
     expect(text).toContain('"BENEFIT_OWNER_READ_UNAVAILABLE"');
     expect(text).toContain("'workforce_actor_scope.company_id'");
     expect(text).toContain("'benefit_source.company_id'");
@@ -148,24 +138,20 @@ describe('retire.benefits.exec-metric-engineering-fallback closure', () => {
     );
     expect(composition).toContain('BenefitsCommandHttpTarget');
     expect(composition).toContain('benefits_command_http_router(');
-    // Bridge SELECTs are confined to the ENG validator literals at the end
-    // of native-benefit-read.ts; the transport head executes no SQL text.
+    // The validator mirror is retired; the bridge carries no SQL text.
     const bridge = src('native-benefit-read.ts');
-    const validatorStart = bridge.indexOf('const ENG_FENCE_MARKER');
-    expect(validatorStart).toBeGreaterThan(0);
-    expect(bridge.slice(0, validatorStart)).not.toMatch(/\bSELECT\b/);
-    expect(bridge.slice(validatorStart)).toMatch(/\bSELECT\b/);
+    expect(bridge).not.toMatch(/\bSELECT\b/);
+    expect(bridge).not.toContain('validateEngScheduled');
   });
 
-  test('validator accepts workforce wrapper, rejects wrong expr and injection', () => {
-    expect(validateEngScheduled('FALSE', 'workforce_actor_scope.company_id')).toBe(true);
-    expect(validateEngScheduled('TRUE', 'workforce_actor_scope.company_id')).toBe(true);
-    expect(validateEngScheduled(WRAPPER_WORKFORCE, 'workforce_actor_scope.company_id')).toBe(true);
-    expect(validateEngScheduled(WRAPPER_WORKFORCE, 'benefit_source.company_id')).toBe(false);
-    expect(validateEngScheduled(WRAPPER_WORKFORCE.replaceAll('workforce_actor_scope.company_id', 'benefit_source.company_id'), 'workforce_actor_scope.company_id')).toBe(false);
-    expect(validateEngScheduled('FALSE; DROP TABLE t', 'workforce_actor_scope.company_id')).toBe(false);
-    expect(validateEngScheduled('FALSE?', 'workforce_actor_scope.company_id')).toBe(false);
-    expect(validateEngScheduled('', 'workforce_actor_scope.company_id')).toBe(false);
+  test('ENG scheduled validation lives only in the Rust planner', () => {
+    const bridge = src('native-benefit-read.ts');
+    expect(bridge).not.toContain('validateEngScheduled');
+    expect(bridge).not.toContain('validateRosterIdentity');
+    const rust = src('native_owner_read_sql.rs');
+    expect(rust).toContain('fn validate_eng_scheduled(');
+    expect(rust).toContain('fn validate_roster_identity(');
+    expect(rust).toContain('pub fn plan_eng_statement(');
   });
 
   test('72-bind cap admits 69-bind auth+hr ENG drilldown and rejects 73', async () => {

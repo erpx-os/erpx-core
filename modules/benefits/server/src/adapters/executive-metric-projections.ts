@@ -11,7 +11,7 @@ import { type Breakdown, type Filters, type MetricId } from "@erpx/platform-shar
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 import { specs } from '@erpx/platform-runtime-server/public/executive/metric-projection-contract';
-import { nativeBenefitReadPlan, validateEngScheduled } from "@erpx/benefits-server/adapters/native-benefit-read";
+import { nativeBenefitReadPlan } from "@erpx/benefits-server/adapters/native-benefit-read";
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import type { MetricSnapshot, RawMetricRow } from '@erpx/platform-runtime-server/public/executive/metric-projection-contract';
 /** Executive metric main-read kinds (9 census statements per metric in
@@ -24,7 +24,7 @@ import type { MetricSnapshot, RawMetricRow } from '@erpx/platform-runtime-server
  * current-assignment bind count (22/26/28/32 scope args) and scheduled
  * predicate form all match a census shape. Every other shape
  * dispatches to the parameterized ENG template kinds (scheduled string
- * revalidated here and spliced by the Rust planner; main-read company
+ * validated and spliced by the Rust planner; main-read company
  * expression `workforce_actor_scope.company_id`, source-drilldown slots
  * additionally `benefit_source.company_id`), or fails closed with 503
  * when no ENG kind matches or validation fails. No TypeScript SQL
@@ -207,7 +207,7 @@ export async function readExecutiveMetricProjection(sourceDb: SqlDatabase, a: Wo
         plannedValues = [...planned.values];
     } else {
         const scheduled = scheduledFeaturePredicate('workforce_actor_scope.company_id','benefits'), engKind = execEngKind(scope, id);
-        if (!engKind || !validateEngScheduled(scheduled, 'workforce_actor_scope.company_id')) throw new ApiError(503,"BENEFIT_OWNER_READ_UNAVAILABLE","The native Benefits read service is unavailable.");
+        if (!engKind) throw new ApiError(503,"BENEFIT_OWNER_READ_UNAVAILABLE","The native Benefits read service is unavailable.");
         const planned = await nativeBenefitReadPlan(engKind, [...values, scheduled]);
         raw = (await executeNativeAll<RawMetricRow>(sourceDb, planned)).results;
         plannedKind = engKind;
@@ -225,7 +225,7 @@ export async function readExecutiveMetricProjection(sourceDb: SqlDatabase, a: Wo
             }
             const engSourceKind=activeSourceEngKind(scope, plannedValues.length, privateScope);
             const schedMain=scheduledFeaturePredicate('workforce_actor_scope.company_id','benefits'),schedPriv=scheduledFeaturePredicate('benefit_source.company_id','benefits');
-            if(!engSourceKind||!validateEngScheduled(schedMain,'workforce_actor_scope.company_id')||!validateEngScheduled(schedPriv,'benefit_source.company_id'))throw new ApiError(503,"BENEFIT_OWNER_READ_UNAVAILABLE","The native Benefits read service is unavailable.");
+            if(!engSourceKind)throw new ApiError(503,"BENEFIT_OWNER_READ_UNAVAILABLE","The native Benefits read service is unavailable.");
             const engPlanned=await nativeBenefitReadPlan(engSourceKind, [...plannedValues, ...privateScope.args, schedMain, schedPriv]);
             return nativeMetricSources(a, { metric: id, owner: "benefits", kind: engSourceKind, values: [...engPlanned.values], selection: group, raw: raw, description: description, reported: reported });
         }

@@ -33,8 +33,7 @@
 //! re-validates the closed `"TRUE"` / `"FALSE"` / engineering-wrapper
 //! shapes for `benefit_source.company_id` and fails closed on any
 //! other text. Benefits is not a release module, so built/production
-//! rollout scheduled forms fail closed here exactly as they do
-//! through the TS `validateEngScheduled` mirror.
+//! rollout scheduled forms fail closed here.
 //!
 //! Permission deviation (mirrors `legal_source_read_scope`): TS
 //! `hasPermission` also consulted the permission catalog, the

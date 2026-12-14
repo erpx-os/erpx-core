@@ -5575,10 +5575,17 @@ mod tests {
         let bad_run = wrapper_db.replacen("run_id='0123456789ab'", "run_id='0123'", 1);
         let bad_version = wrapper_db.replacen("software_version='release-", "software_version='bogus-", 1);
         let wrong_company = wrapper_db.replace("benefit_source.company_id", "workforce_actor_scope.company_id");
+        let bad_semi = format!("{wrapper_db};");
+        let bad_q = wrapper_db.replace("engineering.enabled", "engineering.enabled?");
+        let bad_fence = format!("{wrapper_db}/*erpx-native-engineering-fence*/");
         for scheduled in [
+            "",
             bad_run.as_str(),
             bad_version.as_str(),
             wrong_company.as_str(),
+            bad_semi.as_str(),
+            bad_q.as_str(),
+            bad_fence.as_str(),
             "FALSE; DROP TABLE t",
             "FALSE?",
             wrapper_roster.replacen("/*erpx-native-engineering-fence*/", "/*erpx-native-engineering-fence*/ /*erpx-native-engineering-fence*/", 1).as_str(),

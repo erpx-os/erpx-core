@@ -73,7 +73,7 @@ describe('Benefits read-tail r24 scope-head extraction', () => {
 });
 
 describe('Benefits read-tail r24 retirement check', () => {
-  test('retirement:ts-statements is 5, strictly below the r24 BEFORE=37 baseline', () => {
+  test('retirement:ts-statements is 0, strictly below the r24 BEFORE=37 baseline', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -83,7 +83,7 @@ describe('Benefits read-tail r24 retirement check', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(5);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(37);
   });
 });

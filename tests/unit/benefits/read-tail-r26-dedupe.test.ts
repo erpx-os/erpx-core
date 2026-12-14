@@ -86,8 +86,8 @@ describe('benefits read-tail r26 source-probe head dedupe', () => {
     }
   });
 
-  test('retirement:ts-statements is 5, strictly below the r26 BEFORE=34 baseline', () => {
-    expect(kpi()).toBe(5);
+  test('retirement:ts-statements is 0, strictly below the r26 BEFORE=34 baseline', () => {
+    expect(kpi()).toBe(0);
     expect(kpi()).toBeLessThan(34);
   });
 });

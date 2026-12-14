@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 vi.mock('server-only', () => ({}));
-import { nativeBenefitLock, validateEngScheduled } from '../../../modules/benefits/server/src/adapters/native-benefit-read';
+import { nativeBenefitLock } from '../../../modules/benefits/server/src/adapters/native-benefit-read';
 
 const srcRoot = resolve(__dirname, '../../../modules/benefits/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
@@ -85,8 +85,8 @@ describe('benefits read-tail r30 select-one head dedupe', () => {
     expect(record.match(/benefitAssignmentSelectSql/g) ?? []).toHaveLength(0); // r33: fragment retired to native kinds
   });
 
-  test('retirement:ts-statements is 5, strictly below the r29/r30 BEFORE=26 baseline', () => {
-    expect(kpi()).toBe(5);
+  test('retirement:ts-statements is 0, strictly below the r29/r30 BEFORE=26 baseline', () => {
+    expect(kpi()).toBe(0);
     expect(kpi()).toBeLessThan(26);
   });
 });
@@ -164,46 +164,27 @@ describe('benefits read-tail r31 native lock registry', () => {
 
 // r32 folds (appended to this catalogued suite; lead may split into a
 // dedicated r32 suite when registering the catalogue): the ENG validator
-// heads and the workspace-record dispatch duplicate.
-// Independent byte oracle: the wrapper is rebuilt here from literals, not
-// from the implementation heads, so acceptance proves the fold preserved
-// the exact reconstruction.
-const engWrapper = (expr: string) => {
-  const fp = 'ab'.repeat(32), mf = 'cd'.repeat(32), run = '0123456789ab';
-  const identity = `current_database() IN ('erpx_browser_${run}_h001_db','erpx_browser_${run}_h002_db','erpx_browser_${run}_h003_db')`;
-  return `(SELECT (FALSE OR (${identity} AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=${expr} AND engineering.run_id='${run}' AND engineering.source_fingerprint='${fp}' AND engineering.software_version='release-${fp}' AND engineering.release_manifest_sha256='${mf}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT ${expr}::text company_id) engineering_subject)`;
-};
+// heads and the workspace-record dispatch duplicate. Fam2 retires the
+// validator mirror; its verdicts live in the Rust planner tests.
 
 describe('benefits read-tail r32 eng validator head dedupe', () => {
-  test('each shared head is defined once and both call sites delegate to it', () => {
+  test('the ENG validator mirror is retired from the bridge', () => {
     const bridge = src('native-benefit-read.ts');
-    expect(bridge.match(/const ENG_FALSE_HEAD = /g) ?? []).toHaveLength(1);
-    expect(bridge.match(/const ENG_EXISTS_HEAD = /g) ?? []).toHaveLength(1);
-    expect(bridge).toContain("const ENG_FALSE_HEAD = '(SELECT (FALSE OR (';");
-    expect(bridge).toContain("const ENG_EXISTS_HEAD = 'EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE ';");
-    expect(bridge).toContain('if (!scheduled.startsWith(ENG_FALSE_HEAD)) return false;');
-    expect(bridge).toContain('const engMarker = ` AND ${ENG_EXISTS_HEAD}`;');
-    expect(bridge).toContain('${ENG_FALSE_HEAD}${identity} AND ${ENG_EXISTS_HEAD}engineering.company_id=${companyExpr}');
-    expect(bridge).not.toContain("startsWith('(SELECT");
-    expect(bridge).not.toContain("' AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE '");
-    expect(bridge.match(/SELECT /g) ?? []).toHaveLength(5);
+    expect(bridge.match(/const ENG_FALSE_HEAD = /g) ?? []).toHaveLength(0);
+    expect(bridge.match(/const ENG_EXISTS_HEAD = /g) ?? []).toHaveLength(0);
+    expect(bridge).not.toContain('validateEngScheduled');
+    expect(bridge).not.toContain('validateRosterIdentity');
+    expect(bridge).not.toContain('ENG_FENCE_MARKER');
+    expect(bridge.match(/SELECT /g) ?? []).toHaveLength(0);
   });
 
-  test('validator verdicts are unchanged on the wrapper corpus', () => {
-    const workforce = engWrapper('workforce_actor_scope.company_id');
-    const benefitSource = engWrapper('benefit_source.company_id');
-    expect(validateEngScheduled('FALSE', 'workforce_actor_scope.company_id')).toBe(true);
-    expect(validateEngScheduled('TRUE', 'workforce_actor_scope.company_id')).toBe(true);
-    expect(validateEngScheduled(workforce, 'workforce_actor_scope.company_id')).toBe(true);
-    expect(validateEngScheduled(benefitSource, 'benefit_source.company_id')).toBe(true);
-    expect(validateEngScheduled(workforce, 'benefit_source.company_id')).toBe(false);
-    expect(validateEngScheduled(benefitSource, 'workforce_actor_scope.company_id')).toBe(false);
-    expect(validateEngScheduled(workforce.replace("software_version='release-", "software_version='release-00"), 'workforce_actor_scope.company_id')).toBe(false);
-    expect(validateEngScheduled(`${workforce};`, 'workforce_actor_scope.company_id')).toBe(false);
-    expect(validateEngScheduled(workforce.replace('engineering.enabled', 'engineering.enabled?'), 'workforce_actor_scope.company_id')).toBe(false);
-    expect(validateEngScheduled(`${workforce}/*erpx-native-engineering-fence*/`, 'workforce_actor_scope.company_id')).toBe(false);
-    expect(validateEngScheduled('', 'workforce_actor_scope.company_id')).toBe(false);
-    expect(validateEngScheduled('FALSE; DROP TABLE t', 'benefit_source.company_id')).toBe(false);
+  test('the wrapper corpus verdicts live in the Rust planner tests', () => {
+    const rust = src('native_owner_read_sql.rs');
+    expect(rust).toContain('fn validate_eng_scheduled(');
+    expect(rust).toContain('fn validate_roster_identity(');
+    expect(rust).toContain('pub fn plan_eng_statement(');
+    expect(rust).toContain('eng_workspace_record_templates_assemble_and_reject');
+    expect(rust).toContain('eng_exec_metric_templates_assemble_and_reject_wrong_expr');
   });
 });
 
@@ -273,8 +254,8 @@ describe('benefits read-tail r32 workspace-record dispatch dedupe', () => {
     expect(record).not.toContain('nativeBenefitEngReadFirst<{allowed:boolean}>(`benefits_rd_workspace_record_eng_${scopeSuffix(facts)}`,[...facts.args,id,actor.companyId],scheduled,database)');
   });
 
-  test('retirement:ts-statements is 5, strictly below the r32 BEFORE=12 baseline', () => {
-    expect(kpi()).toBe(5);
+  test('retirement:ts-statements is 0, strictly below the r32 BEFORE=12 baseline', () => {
+    expect(kpi()).toBe(0);
     expect(kpi()).toBeLessThan(12);
   });
 });
