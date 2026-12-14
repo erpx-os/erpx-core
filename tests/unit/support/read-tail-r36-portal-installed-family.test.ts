@@ -38,10 +38,10 @@ describe('Support read-tail r36 ticket-portal installed native kind', () => {
         expect(retiredSelect).toContain("support_ticket_portal_acknowledgements') IS NOT NULL installed");
     });
 
-    test('the bridge exposes the kind with its fixed 0-bind arity', () => {
+    test('the bridge carries no TS arity mirror for the kind', () => {
         expect(bridge).not.toContain('SUPPORT_RD_TICKET_PORTAL_INSTALLED');
-        expect(bridge).toContain(`'${kind}': 0,`);
-        expect(bridge.match(/support_rd_ticket_portal_installed/g) ?? []).toHaveLength(1);
+        expect(bridge).not.toContain(`'${kind}': 0,`);
+        expect(bridge.match(/support_rd_ticket_portal_installed/g) ?? []).toHaveLength(0);
     });
 
     test('the Rust registry owns the exact both-table literal verbatim at 37->38 kinds', () => {
@@ -64,7 +64,7 @@ describe('Support read-tail r36 ticket-portal installed native kind', () => {
         expect(registry).toContain(`"${singleTableSelect}"`);
         expect(registry).toContain('    READ_PORTAL_BINDINGS_INSTALLED,\n');
         expect(bridge).not.toContain('SUPPORT_RD_PORTAL_BINDINGS_INSTALLED');
-        expect(bridge).toContain("'support_rd_portal_bindings_installed': 0,");
+        expect(bridge).not.toContain("'support_rd_portal_bindings_installed': 0,");
         expect(src('adapters/native_support_lock_sql.rs')).toContain('LOCK TABLE support_tickets,support_ticket_events');
         expect(src('adapters/ticket-portal-unit.ts')).toContain('support_lock_ticket_portal_company');
         expect(src('adapters/native_support_lock_sql.rs')).toContain('LOCK TABLE command_receipts,command_assertions,audit_events,outbox_events IN SHARE ROW EXCLUSIVE MODE');
@@ -74,7 +74,7 @@ describe('Support read-tail r36 ticket-portal installed native kind', () => {
             'support_rd_ticket_portal_response',
             'support_rd_ticket_portal_acknowledged_at',
             'support_rd_customer_contact_notes',
-        ]) expect(bridge).toContain(kept);
+        ]) expect(bridge).not.toContain(kept);
         for (const kept of [
             'READ_TICKET_PORTAL_TICKET_IMAGE',
             'READ_TICKET_PORTAL_RESPONSE',

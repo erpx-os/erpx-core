@@ -39,11 +39,11 @@ describe('Support read-tail r21 workspace list family', () => {
         expect(registry).toContain('RD_SALES_TICKET_WORKSPACE,\n                SQL_SALES_TICKET_WORKSPACE,\n                5usize,');
     });
 
-    test('the bridge carries fixed arity and the callers keep the exact bind order', () => {
+    test('the bridge carries no arity mirror and the callers keep the exact bind order', () => {
         expect(bridge).not.toContain('SUPPORT_RD_INCIDENT_WORKSPACE');
         expect(bridge).not.toContain('SUPPORT_RD_SALES_TICKET_WORKSPACE');
-        expect(bridge).toContain("'support_rd_incident_workspace': 8");
-        expect(bridge).toContain("'support_rd_sales_ticket_workspace': 5");
+        expect(bridge).not.toContain("'support_rd_incident_workspace': 8");
+        expect(bridge).not.toContain("'support_rd_sales_ticket_workspace': 5");
         expect(incidents).not.toContain('incidentWorkspace');
         expect(incidents).not.toContain('support_rd_incident_workspace');
         expect(src('adapters/support_ticket_read.rs')).toContain('pub async fn read_incident_workspace(');

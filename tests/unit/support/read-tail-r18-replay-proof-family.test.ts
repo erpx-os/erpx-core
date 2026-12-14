@@ -39,11 +39,11 @@ describe('Support read-tail r18 replay-proof family', () => {
         }
     });
 
-    test('one native owner kind per proof and the bridge carries fixed arity', () => {
+    test('one native owner kind per proof and the bridge carries no arity mirror', () => {
         expect(bridge).not.toContain('SUPPORT_RD_TICKET_PORTAL_DECISION_REPLAY');
         expect(bridge).not.toContain('SUPPORT_RD_TICKET_PORTAL_RESPONSE_REPLAY');
-        expect(bridge).toContain("'support_rd_ticket_portal_decision_replay': 6");
-        expect(bridge).toContain("'support_rd_ticket_portal_response_replay': 5");
+        expect(bridge).not.toContain("'support_rd_ticket_portal_decision_replay': 6");
+        expect(bridge).not.toContain("'support_rd_ticket_portal_response_replay': 5");
     });
 
     test('the TypeScript renderer is deleted and both proofs route natively', () => {

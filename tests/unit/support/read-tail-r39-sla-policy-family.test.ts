@@ -72,10 +72,10 @@ describe('Support SLA policy workspace/work native read family (r39)', () => {
         expect(beforeWorkspace).toContain('ORDER BY p.created_at DESC,p.id');
     });
 
-    test('the retained workspace kind keeps fixed arity; work uses the mounted native route', () => {
-        expect(bridge).toContain("SUPPORT_RD_SLA_POLICY_WORKSPACE = 'support_rd_sla_policy_workspace'");
+    test('the retained workspace kind carries no TS arity mirror; work uses the mounted native route', () => {
+        expect(bridge).not.toContain("SUPPORT_RD_SLA_POLICY_WORKSPACE = 'support_rd_sla_policy_workspace'");
         expect(bridge).not.toContain("SUPPORT_RD_SLA_POLICY_WORK = 'support_rd_sla_policy_work'");
-        expect(bridge).toContain('[SUPPORT_RD_SLA_POLICY_WORKSPACE]: 2');
+        expect(bridge).not.toContain('[SUPPORT_RD_SLA_POLICY_WORKSPACE]: 2');
         expect(bridge).not.toContain('[SUPPORT_RD_SLA_POLICY_WORK]: 2');
         expect(registry).toContain('    READ_SLA_POLICY_WORKSPACE,\n');
         expect(registry).toContain('    READ_SLA_POLICY_WORK,\n');

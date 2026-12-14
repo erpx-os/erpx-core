@@ -39,10 +39,10 @@ describe('Support read-tail r35 customer-contact-notes native kind', () => {
         expect(retiredSelect).toContain("order_id=? AND company_id=? AND status='active' ORDER BY occurred_at DESC");
     });
 
-    test('the bridge exposes the kind with its fixed 2-bind arity', () => {
+    test('the bridge carries no TS arity mirror for the kind', () => {
         expect(bridge).not.toContain('SUPPORT_RD_CUSTOMER_CONTACT_NOTES');
-        expect(bridge).toContain("'support_rd_customer_contact_notes': 2,");
-        expect(bridge.match(/support_rd_customer_contact_notes/g) ?? []).toHaveLength(1);
+        expect(bridge).not.toContain("'support_rd_customer_contact_notes': 2,");
+        expect(bridge.match(/support_rd_customer_contact_notes/g) ?? []).toHaveLength(0);
     });
 
     test('the Rust registry owns the retired literal verbatim at 36->37 kinds', () => {
@@ -67,7 +67,7 @@ describe('Support read-tail r35 customer-contact-notes native kind', () => {
             'support_rd_sla_alerts',
             'support_rd_ticket_portal_ticket_image',
             'support_rd_sla_policy_approved',
-        ]) expect(bridge).toContain(kept);
+        ]) expect(bridge).not.toContain(kept);
         for (const kept of [
             'READ_TICKET_RECIPIENTS',
             'READ_SLA_ALERTS',

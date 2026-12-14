@@ -35,10 +35,10 @@ describe('Support read-tail r34 ticket-portal ticket-image native kind', () => {
         expect(portalSources.match(/supportTicketPortalTicketImage\(/g) ?? []).toHaveLength(1);
     });
 
-    test('the bridge exposes the kind with its fixed 1-bind arity', () => {
+    test('the bridge carries no TS arity mirror for the kind', () => {
         expect(bridge).not.toContain('SUPPORT_RD_TICKET_PORTAL_TICKET_IMAGE');
-        expect(bridge).toContain(`'${kind}': 1,`);
-        expect(bridge.match(/support_rd_ticket_portal_ticket_image/g) ?? []).toHaveLength(1);
+        expect(bridge).not.toContain(`'${kind}': 1,`);
+        expect(bridge.match(/support_rd_ticket_portal_ticket_image/g) ?? []).toHaveLength(0);
     });
 
     test('the Rust registry owns the retired literal verbatim at 36->37 kinds', () => {
@@ -61,7 +61,7 @@ describe('Support read-tail r34 ticket-portal ticket-image native kind', () => {
             'support_rd_ticket_portal_acknowledged_at',
             'support_rd_sla_alerts',
             'support_rd_ticket_recipients',
-        ]) expect(bridge).toContain(kept);
+        ]) expect(bridge).not.toContain(kept);
         for (const kept of [
             'READ_TICKET_PORTAL_RESPONSE',
             'READ_TICKET_PORTAL_ACKNOWLEDGED_AT',

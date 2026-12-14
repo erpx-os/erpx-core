@@ -66,7 +66,7 @@ describe('Support read-tail r42 incident work native kind', () => {
 
     test('the kind has the exact fixed arity and bind order', () => {
         expect(bridge).not.toContain('SUPPORT_RD_INCIDENT_WORK');
-        expect(bridge).toContain("'support_rd_incident_work': 9");
+        expect(bridge).not.toContain("'support_rd_incident_work': 9");
         expect(registry).toContain('pub const RD_INCIDENT_WORK: &str = "support_rd_incident_work";');
         expect(registry).toContain('    READ_INCIDENT_WORK,\n');
         expect(registry).toContain('(RD_INCIDENT_WORK, SQL_INCIDENT_WORK, 9usize)');

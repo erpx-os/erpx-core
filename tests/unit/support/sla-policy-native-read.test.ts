@@ -18,8 +18,8 @@ describe('Support SLA policy mounted native read transport', () => {
     expect(bridge).not.toContain("SUPPORT_RD_SLA_POLICY_POINT = 'support_rd_sla_policy_point'");
     expect(bridge).not.toContain("SUPPORT_RD_SLA_POLICY_WORK = 'support_rd_sla_policy_work'");
     expect(bridge).not.toContain('SUPPORT_RD_SLA_POLICY_APPROVED');
-    expect(bridge).toContain("'support_rd_sla_policy_approved': 1");
-    expect(bridge).toContain("SUPPORT_RD_SLA_POLICY_WORKSPACE = 'support_rd_sla_policy_workspace'");
+    expect(bridge).not.toContain("'support_rd_sla_policy_approved': 1");
+    expect(bridge).not.toContain("SUPPORT_RD_SLA_POLICY_WORKSPACE = 'support_rd_sla_policy_workspace'");
     expect(bridge).not.toContain('SUPPORT_RD_TICKET_BY_ID');
     expect(existsSync(resolve(root, 'application/support-sla.ts'))).toBe(false);
     expect(publicEntry).toContain('export { getSupportPolicy, supportPolicyWork } from "@erpx/support-server/adapters/support-sla";');

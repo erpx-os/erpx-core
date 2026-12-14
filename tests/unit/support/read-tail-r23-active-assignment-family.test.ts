@@ -77,8 +77,8 @@ describe('Support read-tail r23 active-assignment family', () => {
         expect(registry).toContain('(RD_COMPANY_MEMBER, SQL_COMPANY_MEMBER, 2usize)');
         expect(bridge).not.toContain('SUPPORT_RD_SERVICE_MEMBER');
         expect(bridge).not.toContain('SUPPORT_RD_COMPANY_MEMBER');
-        expect(bridge).toContain("'support_rd_service_member': 4");
-        expect(bridge).toContain("'support_rd_company_member': 2");
+        expect(bridge).not.toContain("'support_rd_service_member': 4");
+        expect(bridge).not.toContain("'support_rd_company_member': 2");
         expect(src('public/service-access.ts')).not.toContain('serviceMemberSql');
     });
 

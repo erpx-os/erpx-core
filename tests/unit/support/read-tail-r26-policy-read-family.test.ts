@@ -34,7 +34,7 @@ describe('Support SLA policy native read port (r28)', () => {
         expect(bridge).not.toContain("SUPPORT_RD_SLA_POLICY_POINT = 'support_rd_sla_policy_point'");
         expect(bridge).not.toContain('SUPPORT_RD_SLA_POLICY_APPROVED');
         expect(bridge).not.toContain('[SUPPORT_RD_SLA_POLICY_POINT]: 2');
-        expect(bridge).toContain("'support_rd_sla_policy_approved': 1");
+        expect(bridge).not.toContain("'support_rd_sla_policy_approved': 1");
         expect(sla).toContain('/support/sla/policies');
     });
 

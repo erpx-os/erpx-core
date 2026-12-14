@@ -59,7 +59,7 @@ describe('Support read-tail r41 ticket work native kind', () => {
 
     test('the kind has the exact fixed arity and bind order', () => {
         expect(bridge).not.toContain('SUPPORT_RD_TICKET_WORK');
-        expect(bridge).toContain("'support_rd_ticket_work': 8");
+        expect(bridge).not.toContain("'support_rd_ticket_work': 8");
         expect(registry).toContain('pub const RD_TICKET_WORK: &str = "support_rd_ticket_work";');
         expect(registry).toContain('    READ_TICKET_WORK,\n');
         expect(registry).toContain('(RD_TICKET_WORK, SQL_TICKET_WORK, 8usize)');

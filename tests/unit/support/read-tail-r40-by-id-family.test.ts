@@ -69,8 +69,8 @@ describe('Support read-tail r40 by-id native family', () => {
     test('both kinds have fixed arity and the exact bind order', () => {
         expect(bridge).not.toContain('SUPPORT_RD_TICKET_BY_ID');
         expect(bridge).not.toContain('SUPPORT_RD_INCIDENT_BY_ID');
-        expect(bridge).toContain("'support_rd_ticket_by_id': 9");
-        expect(bridge).toContain("'support_rd_incident_by_id': 10");
+        expect(bridge).not.toContain("'support_rd_ticket_by_id': 9");
+        expect(bridge).not.toContain("'support_rd_incident_by_id': 10");
         expect(bridge).toContain('export async function nativeSupportReadFirst<T>');
         expect(registry).toContain('pub const RD_TICKET_BY_ID: &str = "support_rd_ticket_by_id";');
         expect(registry).toContain('pub const RD_INCIDENT_BY_ID: &str = "support_rd_incident_by_id";');

@@ -57,8 +57,11 @@ describe('support read-tail r47 valid-binding head retirement', () => {
     expect(bridge).not.toContain('support_rd_ticket_portal_valid_bindings');
     expect(bridge).not.toContain('support_rd_ticket_portal_customer_purchase');
     expect(bridge).not.toContain('nativeSupportReadFragment');
-    expect(bridge).toContain('support_lock_ticket_portal_unit');
-    expect(bridge).toContain('support_lock_ticket_portal_company');
+    expect(bridge).not.toContain('support_lock_ticket_portal_unit');
+    expect(bridge).not.toContain('support_lock_ticket_portal_company');
+    const locks = src('native_support_lock_sql.rs');
+    expect(locks).toContain('pub const LOCK_TICKET_PORTAL_UNIT: &str = "support_lock_ticket_portal_unit";');
+    expect(locks).toContain('pub const LOCK_TICKET_PORTAL_COMPANY: &str = "support_lock_ticket_portal_company";');
     expect(bridge).not.toContain('SUPPORT_RD_TICKET_WORK');
     expect(bridge).not.toContain('SUPPORT_RD_INCIDENT_WORK');
     const ticket = src('support-ticket-read.ts');
@@ -93,12 +96,15 @@ describe('support next-read-family-3 source-id-set contract', () => {
     expect(registry).toContain('jsonb_array_elements_text(?::jsonb)');
     expect(registry).toContain('pub const RD_TICKET_SOURCE_POS_IDS_ENFORCED: &str = "support_rd_ticket_source_pos_ids_enforced";');
     expect(registry).toContain('pub const RD_TICKET_SOURCE_PMS_IDS_ENFORCED: &str = "support_rd_ticket_source_pms_ids_enforced";');
+    expect(registry).toContain('pub const RD_EXEC_TICKET_EVIDENCE_SEARCH_OVERDUE: &str = "support_rd_exec_ticket_evidence_search_overdue";');
+    expect(registry).toContain('pub const RD_EXEC_TICKET_EVIDENCE_READ_OPEN: &str = "support_rd_exec_ticket_evidence_read_open";');
+    expect(registry).toContain('pub const RD_EXEC_TICKET_EVIDENCE_READ_OVERDUE: &str = "support_rd_exec_ticket_evidence_read_overdue";');
     const bridge = src('native-support-read.ts');
-    expect(bridge).toContain("'support_rd_exec_ticket_metric': 16,");
-    expect(bridge).toContain("'support_rd_exec_ticket_evidence_search_open': 18,");
-    expect(bridge).toContain("'support_rd_exec_ticket_evidence_search_overdue': 18,");
-    expect(bridge).toContain("'support_rd_exec_ticket_evidence_read_open': 12,");
-    expect(bridge).toContain("'support_rd_exec_ticket_evidence_read_overdue': 12,");
+    expect(bridge).not.toContain("'support_rd_exec_ticket_metric': 16,");
+    expect(bridge).not.toContain("'support_rd_exec_ticket_evidence_search_open': 18,");
+    expect(bridge).not.toContain("'support_rd_exec_ticket_evidence_search_overdue': 18,");
+    expect(bridge).not.toContain("'support_rd_exec_ticket_evidence_read_open': 12,");
+    expect(bridge).not.toContain("'support_rd_exec_ticket_evidence_read_overdue': 12,");
     const policy = src('ticket-source-read-policy.ts');
     expect(policy).toContain("'support_rd_ticket_source_pos_ids_enforced'");
     expect(policy).toContain("'support_rd_ticket_source_pms_ids_enforced'");
@@ -128,9 +134,9 @@ describe('support next-read-family-3 source-id-set contract', () => {
  * 4/4/5-bind native customer-binding kinds; the POS/PMS source-id TS ports
  * are consumed only as bindings + structured denied flags and every id set
  * is read through a fixed-arity native kind; and the Identity service
- * probes plus the Workflow assertion guards are native kinds whose TS
- * bridge mirrors now cover all five registered guards (the service-team
- * authority guard bind entry landed with this family). Support TS SELECT
+ * probes plus the Workflow assertion guards are native kinds registered
+ * at fixed arity in Rust; the TS bridge carries no arity mirror for any
+ * of them. Support TS SELECT
  * tokens are at zero after R8W471 (see above). */
 describe('support next-read-family-4 portal/PMS/Workflow/Identity contracts', () => {
   test('the portal customer purchase scope is the zero-bind native fragment inside the customer-binding kinds', () => {
@@ -141,9 +147,9 @@ describe('support next-read-family-4 portal/PMS/Workflow/Identity contracts', ()
     expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_BINDING_PROD: &str =');
     expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_BINDING_ENG: &str =');
     const bridge = src('native-support-read.ts');
-    expect(bridge).toContain("'support_rd_ticket_portal_customer_binding': 4,");
-    expect(bridge).toContain("'support_rd_ticket_portal_customer_binding_prod': 4,");
-    expect(bridge).toContain("'support_rd_ticket_portal_customer_binding_eng': 5,");
+    expect(bridge).not.toContain("'support_rd_ticket_portal_customer_binding': 4,");
+    expect(bridge).not.toContain("'support_rd_ticket_portal_customer_binding_prod': 4,");
+    expect(bridge).not.toContain("'support_rd_ticket_portal_customer_binding_eng': 5,");
     expect(bridge).not.toContain("'support_rd_ticket_portal_customer_purchase':");
     const customer = src('ticket-portal-customer.ts');
     expect(customer).toContain("scheduledFeaturePredicate('binding.company_id','support')");
@@ -159,10 +165,10 @@ describe('support next-read-family-4 portal/PMS/Workflow/Identity contracts', ()
     expect(registry).toContain('pub const RD_TICKET_SOURCE_PMS_IDS: &str = "support_rd_ticket_source_pms_ids";');
     expect(registry).toContain('pub const RD_TICKET_SOURCE_PMS_IDS_ENFORCED: &str = "support_rd_ticket_source_pms_ids_enforced";');
     const bridge = src('native-support-read.ts');
-    expect(bridge).toContain("'support_rd_ticket_source_pos_ids': 8,");
-    expect(bridge).toContain("'support_rd_ticket_source_pos_ids_enforced': 8,");
-    expect(bridge).toContain("'support_rd_ticket_source_pms_ids': 13,");
-    expect(bridge).toContain("'support_rd_ticket_source_pms_ids_enforced': 13,");
+    expect(bridge).not.toContain("'support_rd_ticket_source_pos_ids': 8,");
+    expect(bridge).not.toContain("'support_rd_ticket_source_pos_ids_enforced': 8,");
+    expect(bridge).not.toContain("'support_rd_ticket_source_pms_ids': 13,");
+    expect(bridge).not.toContain("'support_rd_ticket_source_pms_ids_enforced': 13,");
     const policy = src('ticket-source-read-policy.ts');
     expect(policy).toContain("'support_rd_ticket_source_pos_ids'");
     expect(policy).toContain("'support_rd_ticket_source_pos_ids_enforced'");
@@ -182,22 +188,28 @@ describe('support next-read-family-4 portal/PMS/Workflow/Identity contracts', ()
     expect(policy).not.toContain('.query(');
   });
 
-  test('Identity probes and all five Workflow guards are mirrored at fixed arity', () => {
+  test('Identity probes and all five Workflow guards are native at fixed arity', () => {
     const registry = src('native_support_read_sql.rs');
     expect(registry).toContain('pub const GD_SERVICE_TEAM_AUTHORITY: &str = "support_gd_service_team_authority";');
     expect(registry).toContain('const GUARDS: &[NativeSupportGuard] = &[');
+    for (const guard of [
+      'GUARD_EVIDENCE_MANAGER',
+      'GUARD_EVIDENCE_OWNER',
+      'GUARD_TICKET_VERSION_ACCESS',
+      'GUARD_ATTACHMENT_INCIDENT_VERSION',
+    ]) expect(registry).toContain(`    ${guard},\n`);
     const bridge = src('native-support-read.ts');
-    expect(bridge).toContain("'support_gd_service_team_authority': 5,");
-    expect(bridge).toContain("'support_gd_evidence_manager': 8,");
-    expect(bridge).toContain("'support_gd_evidence_owner': 8,");
-    expect(bridge).toContain("'support_gd_ticket_version_access': 6,");
-    expect(bridge).toContain("'support_gd_attachment_incident_version': 3,");
-    expect(bridge).toContain("'support_rd_service_team_snapshot': 4,");
-    expect(bridge).toContain("'support_rd_service_member': 4,");
-    expect(bridge).toContain("'support_rd_company_member': 2,");
-    expect(bridge).toContain("'support_rd_service_scope_company': 2,");
-    expect(bridge).toContain("'support_rd_service_scope_branch': 2,");
-    expect(bridge).toContain("'support_rd_service_scope_department': 3,");
+    expect(bridge).not.toContain("'support_gd_service_team_authority': 5,");
+    expect(bridge).not.toContain("'support_gd_evidence_manager': 8,");
+    expect(bridge).not.toContain("'support_gd_evidence_owner': 8,");
+    expect(bridge).not.toContain("'support_gd_ticket_version_access': 6,");
+    expect(bridge).not.toContain("'support_gd_attachment_incident_version': 3,");
+    expect(bridge).not.toContain("'support_rd_service_team_snapshot': 4,");
+    expect(bridge).not.toContain("'support_rd_service_member': 4,");
+    expect(bridge).not.toContain("'support_rd_company_member': 2,");
+    expect(bridge).not.toContain("'support_rd_service_scope_company': 2,");
+    expect(bridge).not.toContain("'support_rd_service_scope_branch': 2,");
+    expect(bridge).not.toContain("'support_rd_service_scope_department': 3,");
     const access = src('service-access.ts');
     expect(access).toContain("nativeSupportReadAll('support_rd_service_member', [scope.company_id, userId, scope.branch_id, scope.department_id], db)");
     expect(access).toContain("nativeSupportReadAll('support_rd_company_member', [companyId, userId], db)");
@@ -253,12 +265,13 @@ describe('support next-read-family-5 projection retirement', () => {
     expect(pkg).not.toContain('"./public/hospitality-owner-projection-sources"');
   });
 
-  test('every literal bridge kind used in Support sources is mirrored in the TS bridge', () => {
+  test('every literal kind used in Support sources is registered in Rust and absent from the TS bridge', () => {
     const bridge = src('native-support-read.ts');
     const mirrored = new Set(
       [...bridge.matchAll(/'(support_(?:rd|gd|lock)_[a-z0-9_]+)'/g)].map((m) => m[1]),
     );
-    expect(mirrored.size).toBeGreaterThanOrEqual(70);
+    expect(mirrored.size).toBe(0);
+    const registry = `${src('native_support_read_sql.rs')}\n${src('native_support_lock_sql.rs')}`;
     const used = new Set<string>();
     for (const rel of readdirSync(srcRoot, { recursive: true })) {
       if (!String(rel).endsWith('.ts')) continue;
@@ -268,6 +281,9 @@ describe('support next-read-family-5 projection retirement', () => {
       for (const m of text.matchAll(/nativeSupport\w+\(\s*'([^']+)'/g)) used.add(m[1]);
     }
     expect(used.size).toBeGreaterThan(0);
-    for (const kind of used) expect(mirrored.has(kind), kind).toBe(true);
+    for (const kind of used) {
+      expect(registry, kind).toContain(kind);
+      expect(bridge, kind).not.toContain(kind);
+    }
   });
 });

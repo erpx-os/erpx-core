@@ -36,7 +36,7 @@ describe('Support read-tail r22 ticket guard family', () => {
         expect(registry).toContain('const GUARD_TICKET_VERSION_ACCESS: NativeSupportGuard = NativeSupportGuard {');
         expect(registry).toContain('bind_count: 6,');
         expect(bridge).not.toContain('SUPPORT_GD_TICKET_VERSION_ACCESS');
-        expect(bridge).toContain("'support_gd_ticket_version_access': 6");
+        expect(bridge).not.toContain("'support_gd_ticket_version_access': 6");
     });
 
     test('the caller hands the planned guard to the unchanged assertion writer', () => {
