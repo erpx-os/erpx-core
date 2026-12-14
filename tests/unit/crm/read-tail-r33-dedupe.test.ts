@@ -69,7 +69,7 @@ describe('crm read-tail r33 clocked-source EXISTS head folded into canonical sel
 
     const rp = src('record-purchases.ts');
     expect(rp).toContain('`crm_rd_source_scope_${surface}');
-    expect(rp).toContain('crm_rd_lead_projection_scope');
+    expect(rp).not.toContain('crm_rd_lead_projection_scope');
     expect(rp).not.toContain('crmClockCteSql');
     expect(rp).not.toContain('crmClockedSourceScopeSql(');
     expect(src('record_source_scope.rs')).toContain('pub const SOURCE_SCOPE_RECORDS');

@@ -165,8 +165,8 @@ describe('Collaboration read-tail r49 protected SQL isolation', () => {
     // native work_task_social_file_revisions_agg kind.
     expect(shared).not.toContain('socialPostRevisionsFileAgg');
     expect(shared).not.toContain('socialPostRevisionsAggBy');
-    expect(sha(fixed('adapters/inbox.ts'))).toBe('9e60a42502d6dc6e8e99a5ec416213ecf05749982a69d9467e2f952c458a11b6');
-    expect(sha(fixed('adapters/staff-notifications.ts'))).toBe('71d2bc05cdd9da413d4dd7f87020c7a51f878e7b0c999a8835a981a83defefe8');
+    expect(sha(fixed('adapters/inbox.ts'))).toBe('f044d3bb9ab0badf8b8fa5e3eb2734c036618ff2a1a22d82047c789ba96bbb28');
+    expect(sha(fixed('adapters/staff-notifications.ts'))).toBe('e7cf399b13fdd2600ed7569e45c36547cd4bc86d3f13b985a81a9c7e0fe8f79e');
     // The Messaging purchase image moved to the native owner registry kinds
     // (messaging_purchase_image_team/_company/_room), pinned byte-for-byte in
     // native-read-family-3.test.ts; this adapter now plans that read in Rust.

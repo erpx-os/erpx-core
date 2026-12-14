@@ -6,23 +6,23 @@ import type {WorkItem} from '@erpx/work-projection-ui/lib/work-item';
 import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-command-boundary';
 import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import {nativeCrmReadAll,nativeCrmReadPlan} from './native-crm-read';
-/** Family-18: the enforced source-scope and lead-projection texts are
- * owner-planned fragment kinds (`crm_rd_source_scope_*` /
- * `crm_rd_lead_projection_scope*` in native_read_sql.rs), byte-identical to
- * the retired TypeScript builders. This module selects the closed variant
- * for the surface/permission flags and binds the same positional args. */
+/** Family-19: the enforced source-scope text is an owner-planned fragment
+ * kind (`crm_rd_source_scope_*` in native_read_sql.rs), byte-identical to
+ * the retired TypeScript builders. The mode gate and shadow telemetry read
+ * live in the collaboration caller; this port only selects the closed
+ * variant for the surface/permission flags and binds the same positional
+ * args. The lead-projection scope is args-only: native analytics kinds
+ * encode its text in Rust and select by args length. */
 const scopeArgs=(actor:WorkContext)=>[actor.branchId,actor.branchId,actor.departmentId,actor.departmentId,actor.branchId,actor.userId,actor.branchId,actor.departmentId,actor.departmentId,actor.departmentId,actor.branchId,actor.assignmentId,actor.userId,actor.role,actor.branchId,actor.branchId,actor.assignmentId,actor.userId,actor.role];
-export async function crmSourceReadScope(database:SqlDatabase,actor:WorkContext,surface:'records'|'staff'|'inbox'){
- const mode=await commercePackageEnforcementMode();if(mode!=='enforced'){if(mode==='shadow')await readPurchasedAccesses(database,mode,actor.companyId,['sales.crm']);return {where:'TRUE',args:[] as unknown[]};}
+export async function crmSourceScopeFragment(actor:WorkContext,surface:'staff'|'inbox'){
  const planned=await nativeCrmReadPlan(`crm_rd_source_scope_${surface}${hasPermission(actor,'commerce.read')?'':'_read_denied'}${hasPermission(actor,'pms.read')?'':'_pms_denied'}`,[]);
  return {where:planned.sql,args:scopeArgs(actor)};
 }
-/** Calendar and Sales customer readers retain their original scopes and apply
- * current CRM source/authority/purchase before grouping or limiting rows. */
-export async function crmLeadProjectionScope(database:SqlDatabase,actor:WorkContext,_alias:'l'){
- const mode=await commercePackageEnforcementMode();if(mode!=='enforced'){if(mode==='shadow')await readPurchasedAccesses(database,mode,actor.companyId,['sales.crm']);return {where:'TRUE',args:[] as unknown[]};}
- const planned=await nativeCrmReadPlan(`crm_rd_lead_projection_scope${hasPermission(actor,'commerce.read')?'':'_read_denied'}`,[]);
- return {where:planned.sql,args:[actor.assignmentId,actor.userId,actor.role]};
+/** Args-only lead-projection scope: native analytics kinds encode the
+ * projection text in Rust and select the scoped variant by args length. */
+export async function crmLeadProjectionScope(database:SqlDatabase,actor:WorkContext){
+ const mode=await commercePackageEnforcementMode();if(mode!=='enforced'){if(mode==='shadow')await readPurchasedAccesses(database,mode,actor.companyId,['sales.crm']);return {args:[] as unknown[]};}
+ return {args:[actor.assignmentId,actor.userId,actor.role]};
 }
 export async function filterCRMPurchasedWork(database:SqlDatabase,actor:WorkContext,items:WorkItem[]){
  const selected=items.filter(item=>item.type==='crm_lead'||item.type==='crm_activity');if(!selected.length||await commercePackageEnforcementMode()!=='enforced')return items;
