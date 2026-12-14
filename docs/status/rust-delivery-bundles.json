@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43039,
+    "revision": 43045,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:09:44.595Z",
-      "expiresAt": "2026-12-14T09:39:44.595Z",
+      "heartbeatAt": "2026-12-14T09:10:24.666Z",
+      "expiresAt": "2026-12-14T09:40:24.666Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -61975,8 +61975,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:54.323Z",
-          "heartbeatAt": "2026-12-14T09:09:54.323Z",
-          "expiresAt": "2026-12-14T09:39:54.323Z",
+          "heartbeatAt": "2026-12-14T09:10:24.666Z",
+          "expiresAt": "2026-12-14T09:40:24.666Z",
           "generation": 357
         },
         "baseSha": "7356a8ecf6743fce13b9efaf40db29166c2fd4e3",
@@ -62029,8 +62029,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:04:06.368Z",
-          "heartbeatAt": "2026-12-14T09:09:44.595Z",
-          "expiresAt": "2026-12-14T09:39:44.595Z",
+          "heartbeatAt": "2026-12-14T09:10:24.666Z",
+          "expiresAt": "2026-12-14T09:40:24.666Z",
           "generation": 357
         },
         "baseSha": null,
@@ -62709,13 +62709,20 @@
         "dependsOn": [],
         "requiredPorts": [],
         "allowedPaths": [
-          "modules/identity-access/server/src/**",
-          "platform/composition/src/**",
+          "packages/server-identity_access/src/adapters/mod.rs",
+          "packages/server-identity_access/src/adapters/people_account_link.rs",
+          "packages/server-identity_access/src/public/mod.rs",
+          "packages/server-organization/src/adapters/mod.rs",
+          "packages/server-organization/src/adapters/people_staff_placement.rs",
+          "packages/server-organization/src/public/mod.rs",
+          "src/composition/src/lib.rs",
+          "src/composition/src/people_workforce_ports.rs",
           "tests/unit/identity_access/**",
           "tests/integration/identity_access/**"
         ],
         "resources": [
-          "lane:ports-identity-account-link-control-pool"
+          "lane:ports-identity-account-link-control-pool",
+          "lane:acctpool-narrow"
         ],
         "status": "blocked",
         "claim": null,
@@ -350399,8 +350406,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:55:01.816Z",
-          "heartbeatAt": "2026-12-14T09:09:44.595Z",
-          "expiresAt": "2026-12-14T09:39:44.595Z",
+          "heartbeatAt": "2026-12-14T09:10:24.666Z",
+          "expiresAt": "2026-12-14T09:40:24.666Z",
           "generation": 357
         },
         "baseSha": null,
@@ -424456,8 +424463,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:58.833Z",
-          "heartbeatAt": "2026-12-14T09:09:58.833Z",
-          "expiresAt": "2026-12-14T09:39:58.833Z",
+          "heartbeatAt": "2026-12-14T09:10:24.666Z",
+          "expiresAt": "2026-12-14T09:40:24.666Z",
           "generation": 357
         },
         "baseSha": null,
@@ -437710,8 +437717,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:01:24.064Z",
-          "heartbeatAt": "2026-12-14T09:09:44.595Z",
-          "expiresAt": "2026-12-14T09:39:44.595Z",
+          "heartbeatAt": "2026-12-14T09:10:24.666Z",
+          "expiresAt": "2026-12-14T09:40:24.666Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440670,8 +440677,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:49.007Z",
-          "heartbeatAt": "2026-12-14T09:09:49.007Z",
-          "expiresAt": "2026-12-14T09:39:49.007Z",
+          "heartbeatAt": "2026-12-14T09:10:24.666Z",
+          "expiresAt": "2026-12-14T09:40:24.666Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441121,23 +441128,23 @@
         "resources": [
           "lane:zverify-ports-identity-account-link-control-pool"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:06:21.125Z",
-          "heartbeatAt": "2026-12-14T09:09:44.595Z",
-          "expiresAt": "2026-12-14T09:39:44.595Z",
-          "generation": 357
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Zero-edit verification verdict for ports.identity-account-link-control-pool: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Port implemented at 6dbc2dd4 (cargo checks + unit tests pass) and composed into People workforce. Remaining for roster-exit retirement: native workforce directory-save HTTP router/client and workplace rou",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "Duplicate: original ports.identity-account-link-control-pool migrated by lead r9 on this verdict (6dbc2dd4 landed).",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:10:32.401Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "Duplicate: original ports.identity-account-link-control-pool migrated by lead r9 on this verdict (6dbc2dd4 landed)."
+        },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false,
         "deliverables": "Zero-edit verification verdict for ports.identity-account-link-control-pool: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Port implemented at 6dbc2dd4 (cargo checks + unit tests pass) and composed into People workforce. Remaining for roster-exit retirement: native workforce directory-save HTTP router/client and workplace rou"
@@ -441204,8 +441211,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:49.881Z",
-          "heartbeatAt": "2026-12-14T09:09:49.881Z",
-          "expiresAt": "2026-12-14T09:39:49.881Z",
+          "heartbeatAt": "2026-12-14T09:10:24.666Z",
+          "expiresAt": "2026-12-14T09:40:24.666Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441582,25 +441589,25 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:08:04.260Z",
-          "heartbeatAt": "2026-12-14T09:09:44.595Z",
-          "expiresAt": "2026-12-14T09:39:44.595Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "handoff",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:10:31.706Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "ZV blocked outside stamp: commerce fam13 attachment-read-sources slice not landed (original blocked/handoff, implementedCommit null; stamp counts stale 368 vs 217 files). Unblock: lead re-stamps original with concrete attachment-read-sources slice at HEAD counts + expands paths modules/commerce/server/src/** or fresh implementation task. Parked."
+        },
         "scopeRefinementRequired": false,
         "id": "zverify.retire-commerce-next-read-family-13",
         "owner": "commerce",
@@ -441611,18 +441618,25 @@
         "resources": [
           "lane:zverify-retire-commerce-next-read-family-13"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.commerce.next-read-family-13: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Attachment product source 368->367; next executive main evidence",
+        "nextAction": "ZV blocked outside stamp: commerce fam13 attachment-read-sources slice not landed (original blocked/handoff, implementedCommit null; stamp counts stale 368 vs 217 files). Unblock: lead re-stamps original with concrete attachment-read-sources slice at HEAD counts + expands paths modules/commerce/server/src/** or fresh implementation task. Parked.",
         "deliverables": "Zero-edit verification verdict for retire.commerce.next-read-family-13: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Attachment product source 368->367; next executive main evidence",
         "scope": "Zero-edit verification verdict for retire.commerce.next-read-family-13: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Attachment product source 368->367; next executive main evidence"
       },
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:10:33.859Z",
+          "heartbeatAt": "2026-12-14T09:10:33.859Z",
+          "expiresAt": "2026-12-14T09:40:33.860Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -442096,11 +442110,18 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:10:35.461Z",
+          "heartbeatAt": "2026-12-14T09:10:35.461Z",
+          "expiresAt": "2026-12-14T09:40:35.461Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -442830,8 +442851,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:52.817Z",
-          "heartbeatAt": "2026-12-14T09:09:52.817Z",
-          "expiresAt": "2026-12-14T09:39:52.818Z",
+          "heartbeatAt": "2026-12-14T09:10:24.666Z",
+          "expiresAt": "2026-12-14T09:40:24.666Z",
           "generation": 357
         },
         "baseSha": null,
@@ -443201,18 +443222,18 @@
       "totalPackets": 3657,
       "migratedPackets": 3498,
       "statusCounts": {
-        "pending": 38,
+        "pending": 36,
         "in_progress": 10,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3498,
-        "blocked": 111,
+        "blocked": 113,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:09:58.842Z",
+    "updatedAt": "2026-12-14T09:10:35.470Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
