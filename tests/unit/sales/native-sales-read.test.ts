@@ -3,10 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 
-import {
-  nativeSalesReadAll,
-  nativeSalesReadFirst,
-} from '../../../modules/sales/server/src/adapters/native-sales-read';
+import { nativeSalesReadAll } from '../../../modules/sales/server/src/adapters/native-sales-read';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 
 const host = 'acme.example.com';
@@ -122,7 +119,7 @@ describe('native Sales command-plan read transport', () => {
     expect(calls).toEqual([{ sql, values: [company], first: false }]);
   });
 
-  it('supports the price-list items read and single-row parity on the caller unit', async () => {
+  it('supports the price-list items read on the caller unit', async () => {
     const sql = "SELECT i.* FROM sales_price_list_items i JOIN sales_price_lists l ON l.id=i.price_list_id WHERE l.company_id=? AND l.status='active' ORDER BY i.price_list_id,i.ordinal";
     const base = await listen(() => ({
       status: 200,
@@ -131,8 +128,8 @@ describe('native Sales command-plan read transport', () => {
     process.env.ERPX_NATIVE_SALES_DOCUMENTS_CONFIG = config(base);
     const calls: Call[] = [];
     await expect(
-      nativeSalesReadFirst('sales_rd_price_list_items_active', [company], database(calls)),
-    ).resolves.toEqual({ one: 1 });
+      nativeSalesReadAll('sales_rd_price_list_items_active', [company], database(calls)),
+    ).resolves.toMatchObject({ results: [{ one: 1 }] });
     // The owner-planned statement is prepared on the caller unit and run by batch.
     expect(calls).toEqual([{ sql, values: [company], first: false }]);
   });
@@ -147,8 +144,8 @@ describe('native Sales command-plan read transport', () => {
     process.env.ERPX_NATIVE_SALES_DOCUMENTS_CONFIG = config(base);
     const calls: Call[] = [];
     await expect(
-      nativeSalesReadFirst('sales_rd_notification_attempt', ['notice', company, 2], database(calls)),
-    ).resolves.toEqual({ one: 1 });
+      nativeSalesReadAll('sales_rd_notification_attempt', ['notice', company, 2], database(calls)),
+    ).resolves.toMatchObject({ results: [{ one: 1 }] });
     expect(JSON.parse(request!.body)).toMatchObject({
       kind: 'sales_rd_notification_attempt',
       values: ['notice', company, 2],
@@ -166,12 +163,12 @@ describe('native Sales command-plan read transport', () => {
     process.env.ERPX_NATIVE_SALES_DOCUMENTS_CONFIG = config(base);
     const calls: Call[] = [];
     await expect(
-      nativeSalesReadFirst<{ installed: boolean }>(
+      nativeSalesReadAll<{ installed: boolean }>(
         'sales_rd_notification_reconciliation_installed',
         [],
         database(calls, { installed: true }),
       ),
-    ).resolves.toEqual({ installed: true });
+    ).resolves.toMatchObject({ results: [{ installed: true }] });
     expect(JSON.parse(request!.body)).toMatchObject({
       kind: 'sales_rd_notification_reconciliation_installed',
       values: [],

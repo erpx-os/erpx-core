@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 
@@ -157,5 +157,43 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
     expect(executive).not.toContain('SALES_RD_FOLLOWUP_EVIDENCE_PREFIX');
     expect(workflowNotification).toContain("nativeSalesReadRows<{id:string}>('sales_rd_notification_by_fulfillment',[fulfillmentId])");
     expect(workflowNotification).not.toContain('SALES_RD_NOTIFICATION_BY_FULFILLMENT');
+  });
+
+  test('fam13 census: sales TS files/lines pinned, word SELECT split 0; guard-split-1, lock-split-0', () => {
+    expect(transport).not.toContain('nativeSalesReadFirst');
+    let files = 0;
+    let lines = 0;
+    let selects = 0;
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = resolve(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (entry.name.endsWith('.ts')) {
+          const text = readFileSync(path, 'utf8');
+          files += 1;
+          lines += text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
+          selects += text.split(/\bSELECT\b/).length - 1;
+        }
+      }
+    };
+    walk(srcRoot);
+    expect(files).toBe(51);
+    expect(lines).toBe(1565);
+    expect(selects).toBe(0);
+    // guard-split-1: one retained sync guard contract, five binds.
+    const guardText = read('sales-guard-plans.json');
+    expect(guardText).toHaveLength(180);
+    const guards = JSON.parse(guardText) as Record<string, string>;
+    expect(Object.keys(guards)).toEqual(['sales_guard_price_list_active']);
+    expect(guards.sales_guard_price_list_active!.split('?').length - 1).toBe(5);
+    // lock-split-0: two retained sync lock contracts, zero binds each.
+    const lockText = read('sales-lock-plans.json');
+    expect(lockText).toHaveLength(528);
+    const locks = JSON.parse(lockText) as Record<string, string>;
+    expect(Object.keys(locks).sort()).toEqual(['sales_lock_package_obligations', 'sales_lock_price_list_sources']);
+    for (const sql of Object.values(locks)) {
+      expect(sql.split('LOCK TABLE').length - 1).toBe(1);
+      expect(sql.split('?').length - 1).toBe(0);
+    }
   });
 });

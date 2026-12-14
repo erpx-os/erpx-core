@@ -164,16 +164,6 @@ export async function nativeSalesReadAll<T>(
   return results[0] ?? { results: [], success: true, meta: { changes: 0, duration: 0 } };
 }
 
-/** Run a single-row owner read and return its first row (or null). */
-export async function nativeSalesReadFirst<T>(
-  kind: string,
-  values: readonly unknown[],
-  db: SqlDatabase,
-): Promise<T | null> {
-  const result = await nativeSalesReadAll<T>(kind, values, db);
-  return result.results[0] ?? null;
-}
-
 /** Execute one allow-listed owner read in Rust and return its rows. For
  * callers that open their own autocommit handle and need no caller-unit
  * visibility; the Rust owner executes the registered statement on its pool. */
