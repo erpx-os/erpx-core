@@ -52,8 +52,17 @@ pub struct WarehouseInput {
     pub expected_version: Option<i64>,
 }
 
-fn text(raw: &Value, field: &str, min: usize, max: usize, err: &BusinessError) -> Result<String, BusinessError> {
-    let v = raw.get(field).and_then(Value::as_str).ok_or_else(|| err.clone())?;
+fn text(
+    raw: &Value,
+    field: &str,
+    min: usize,
+    max: usize,
+    err: &BusinessError,
+) -> Result<String, BusinessError> {
+    let v = raw
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| err.clone())?;
     let t = v.trim();
     if t.len() < min || t.len() > max || t.chars().any(char::is_control) {
         return Err(err.clone());
@@ -81,7 +90,10 @@ pub fn decimal_to_minor(raw: &str, err: &BusinessError) -> Result<i64, BusinessE
     } else {
         format!("{frac:0<2}").parse().map_err(|_| err.clone())?
     };
-    whole.checked_mul(100).and_then(|v| v.checked_add(frac)).ok_or_else(|| err.clone())
+    whole
+        .checked_mul(100)
+        .and_then(|v| v.checked_add(frac))
+        .ok_or_else(|| err.clone())
 }
 
 fn expected_version(raw: &Value, err: &BusinessError) -> Result<Option<i64>, BusinessError> {
@@ -96,7 +108,13 @@ fn expected_version(raw: &Value, err: &BusinessError) -> Result<Option<i64>, Bus
     }
 }
 
-fn enum_field(raw: &Value, field: &str, allowed: &[&str], default: &str, err: &BusinessError) -> Result<String, BusinessError> {
+fn enum_field(
+    raw: &Value,
+    field: &str,
+    allowed: &[&str],
+    default: &str,
+    err: &BusinessError,
+) -> Result<String, BusinessError> {
     match raw.get(field) {
         None => Ok(default.to_owned()),
         Some(Value::String(s)) if allowed.contains(&s.as_str()) => Ok(s.clone()),
@@ -108,13 +126,27 @@ pub fn parse_product(raw: &Value) -> Result<ProductInput, BusinessError> {
     let err = product_invalid();
     let obj = raw.as_object().ok_or_else(|| err.clone())?;
     const ALLOWED: &[&str] = &[
-        "itemType", "sku", "name", "unit", "trackingMode", "price", "taxBps", "status", "expectedVersion",
+        "itemType",
+        "sku",
+        "name",
+        "unit",
+        "trackingMode",
+        "price",
+        "taxBps",
+        "status",
+        "expectedVersion",
     ];
     if obj.keys().any(|k| !ALLOWED.contains(&k.as_str())) {
         return Err(err);
     }
     let item_type = enum_field(raw, "itemType", &["stock", "service"], "stock", &err)?;
-    let tracking_mode = enum_field(raw, "trackingMode", &["none", "lot", "serial"], "none", &err)?;
+    let tracking_mode = enum_field(
+        raw,
+        "trackingMode",
+        &["none", "lot", "serial"],
+        "none",
+        &err,
+    )?;
     if item_type == "service" && tracking_mode != "none" {
         return Err(err); // TS refine: services cannot use lot/serial tracking
     }
@@ -124,7 +156,10 @@ pub fn parse_product(raw: &Value) -> Result<ProductInput, BusinessError> {
     };
     let tax_bps = match raw.get("taxBps") {
         None => 0,
-        Some(Value::Number(n)) => n.as_i64().filter(|v| (0..=10000).contains(v)).ok_or(err.clone())?,
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .filter(|v| (0..=10000).contains(v))
+            .ok_or(err.clone())?,
         _ => return Err(err),
     };
     Ok(ProductInput {
@@ -133,7 +168,12 @@ pub fn parse_product(raw: &Value) -> Result<ProductInput, BusinessError> {
         name: text(raw, "name", 2, 160, &err)?,
         unit,
         tracking_mode,
-        price_minor: decimal_to_minor(raw.get("price").and_then(Value::as_str).ok_or(err.clone())?, &err)?,
+        price_minor: decimal_to_minor(
+            raw.get("price")
+                .and_then(Value::as_str)
+                .ok_or(err.clone())?,
+            &err,
+        )?,
         tax_bps,
         status: enum_field(raw, "status", &["active", "archived"], "active", &err)?,
         expected_version: expected_version(raw, &err)?,
@@ -157,20 +197,30 @@ pub fn parse_party(raw: &Value) -> Result<PartyInput, BusinessError> {
     let err = party_invalid();
     let obj = raw.as_object().ok_or_else(|| err.clone())?;
     const ALLOWED: &[&str] = &[
-        "kind", "code", "name", "paymentTermsDays", "creditLimit", "status", "notificationEmail",
-        "notificationConsent", "expectedVersion",
+        "kind",
+        "code",
+        "name",
+        "paymentTermsDays",
+        "creditLimit",
+        "status",
+        "notificationEmail",
+        "notificationConsent",
+        "expectedVersion",
     ];
     if obj.keys().any(|k| !ALLOWED.contains(&k.as_str())) {
         return Err(err);
     }
-    let kind = enum_field(raw, "kind", &["customer", "supplier"], "", &err)
-        .map_err(|_| err.clone())?;
+    let kind =
+        enum_field(raw, "kind", &["customer", "supplier"], "", &err).map_err(|_| err.clone())?;
     if kind.is_empty() {
         return Err(err);
     }
     let payment_terms_days = match raw.get("paymentTermsDays") {
         None => 30,
-        Some(Value::Number(n)) => n.as_i64().filter(|v| (0..=365).contains(v)).ok_or(err.clone())?,
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .filter(|v| (0..=365).contains(v))
+            .ok_or(err.clone())?,
         _ => return Err(err.clone()),
     };
     let credit_raw = match raw.get("creditLimit") {
@@ -243,7 +293,14 @@ mod tests {
     #[test]
     fn product_defaults_and_service_refine() {
         let v = parse_product(&json!({"sku":" AB-1 ","name":"Widget","price":"9.9"})).unwrap();
-        assert_eq!((v.item_type.as_str(), v.unit.as_str(), v.tracking_mode.as_str()), ("stock", "each", "none"));
+        assert_eq!(
+            (
+                v.item_type.as_str(),
+                v.unit.as_str(),
+                v.tracking_mode.as_str()
+            ),
+            ("stock", "each", "none")
+        );
         assert_eq!(v.price_minor, 990);
         assert!(parse_product(&json!({"itemType":"service","trackingMode":"lot","sku":"S1","name":"Svc","price":"1"})).is_err());
         assert!(parse_product(&json!({"sku":"S1","name":"Svc","price":"1.005"})).is_err());
@@ -251,35 +308,68 @@ mod tests {
         // the TS `.default()` values (absent-only).
         assert!(parse_product(&json!({"sku":"S1","name":"Svc","price":"12."})).is_err());
         assert!(parse_product(&json!({"sku":"S1","name":"Svc","price":"1","unit":null})).is_err());
-        assert!(parse_product(&json!({"sku":"S1","name":"Svc","price":"1","status":null})).is_err());
-        assert!(parse_product(&json!({"sku":"S1","name":"Svc","price":"1","taxBps":null})).is_err());
+        assert!(
+            parse_product(&json!({"sku":"S1","name":"Svc","price":"1","status":null})).is_err()
+        );
+        assert!(
+            parse_product(&json!({"sku":"S1","name":"Svc","price":"1","taxBps":null})).is_err()
+        );
     }
 
     #[test]
     fn party_defaults_and_email_gate() {
         let v = parse_party(&json!({"kind":"customer","code":"C1","name":"Acme"})).unwrap();
-        assert_eq!((v.payment_terms_days, v.credit_limit_minor, v.notification_consent.as_str()), (30, 0, "unknown"));
+        assert_eq!(
+            (
+                v.payment_terms_days,
+                v.credit_limit_minor,
+                v.notification_consent.as_str()
+            ),
+            (30, 0, "unknown")
+        );
         let v = parse_party(&json!({"kind":"customer","code":"C1","name":"Acme","notificationEmail":"a@b.co","creditLimit":"100.00"})).unwrap();
         assert_eq!(v.credit_limit_minor, 10000);
-        assert!(parse_party(&json!({"kind":"customer","code":"C1","name":"Acme","notificationEmail":"nope"})).is_err());
+        assert!(
+            parse_party(
+                &json!({"kind":"customer","code":"C1","name":"Acme","notificationEmail":"nope"})
+            )
+            .is_err()
+        );
         assert!(parse_party(&json!({"kind":"employee","code":"C1","name":"Acme"})).is_err());
     }
 
     #[test]
     fn warehouse_defaults_and_strict_keys() {
-        let v = parse_warehouse(&json!({"code":" WH1 ","name":"Main","branchId":"branch-1"})).unwrap();
-        assert_eq!((v.code.as_str(), v.name.as_str(), v.branch_id.as_str(), v.status.as_str()), ("WH1", "Main", "branch-1", "active"));
+        let v =
+            parse_warehouse(&json!({"code":" WH1 ","name":"Main","branchId":"branch-1"})).unwrap();
+        assert_eq!(
+            (
+                v.code.as_str(),
+                v.name.as_str(),
+                v.branch_id.as_str(),
+                v.status.as_str()
+            ),
+            ("WH1", "Main", "branch-1", "active")
+        );
         assert_eq!(v.expected_version, None);
         let v = parse_warehouse(&json!({"code":"WH1","name":"Main","branchId":"branch-1","status":"archived","expectedVersion":3})).unwrap();
-        assert_eq!((v.status.as_str(), v.expected_version), ("archived", Some(3)));
+        assert_eq!(
+            (v.status.as_str(), v.expected_version),
+            ("archived", Some(3))
+        );
         // TS branchId has no trim: surrounding spaces stay verbatim.
         let v = parse_warehouse(&json!({"code":"WH1","name":"Main","branchId":" b "})).unwrap();
         assert_eq!(v.branch_id, " b ");
         assert!(parse_warehouse(&json!({"code":"WH1","name":"Main","branchId":""})).is_err());
         assert!(parse_warehouse(&json!({"code":"WH1","name":"Main"})).is_err());
         assert!(parse_warehouse(&json!({"code":"W","name":"Main","branchId":"b"})).is_err());
-        assert!(parse_warehouse(&json!({"code":"WH1","name":"Main","branchId":"b","status":"blocked"})).is_err());
-        assert!(parse_warehouse(&json!({"code":"WH1","name":"Main","branchId":"b","extra":1})).is_err());
+        assert!(
+            parse_warehouse(&json!({"code":"WH1","name":"Main","branchId":"b","status":"blocked"}))
+                .is_err()
+        );
+        assert!(
+            parse_warehouse(&json!({"code":"WH1","name":"Main","branchId":"b","extra":1})).is_err()
+        );
         assert_eq!(warehouse_invalid().code, "COMMERCE_WAREHOUSE_INVALID");
     }
 }

@@ -32,8 +32,14 @@ pub struct CommerceInvoicingHttpRequest<'a> {
 }
 
 pub trait CommerceInvoicingHttpBackend: Send + Sync {
-    fn invoice_fulfillment<'a>(&'a self, request: CommerceInvoicingHttpRequest<'a>) -> CommerceInvoicingHttpFuture<'a, Value>;
-    fn settle_invoice<'a>(&'a self, request: CommerceInvoicingHttpRequest<'a>) -> CommerceInvoicingHttpFuture<'a, Value>;
+    fn invoice_fulfillment<'a>(
+        &'a self,
+        request: CommerceInvoicingHttpRequest<'a>,
+    ) -> CommerceInvoicingHttpFuture<'a, Value>;
+    fn settle_invoice<'a>(
+        &'a self,
+        request: CommerceInvoicingHttpRequest<'a>,
+    ) -> CommerceInvoicingHttpFuture<'a, Value>;
 }
 
 pub struct CommerceInvoicingHttpTarget {
@@ -76,7 +82,9 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
     if values.next().is_some() {
         return Err(malformed());
     }
-    first.map(|v| v.to_str().map_err(|_| malformed())).transpose()
+    first
+        .map(|v| v.to_str().map_err(|_| malformed()))
+        .transpose()
 }
 
 fn valid_origin(origin: &str) -> bool {
@@ -86,7 +94,9 @@ fn valid_origin(origin: &str) -> bool {
             None => (rest, None),
         };
         !host.is_empty()
-            && !host.bytes().any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
+            && !host
+                .bytes()
+                .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|p| {
                 (1..=5).contains(&p.len())
                     && p.bytes().all(|b| b.is_ascii_digit())
@@ -98,7 +108,9 @@ fn valid_origin(origin: &str) -> bool {
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 128
-        && slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -127,7 +139,9 @@ fn bounded(body: Value) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
     response
 }
@@ -151,12 +165,26 @@ pub fn commerce_invoicing_http_router(
         return Err(configuration_invalid());
     }
     Ok(Router::new()
-        .route("/api/v1/holdings/{holding_slug}/commerce/fulfillments/{id}/invoice", post(invoice))
-        .route("/api/v1/holdings/{holding_slug}/commerce/invoices/{id}/settle", post(settle))
-        .with_state(Arc::new(State2 { targets: configured })))
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/fulfillments/{id}/invoice",
+            post(invoice),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/invoices/{id}/settle",
+            post(settle),
+        )
+        .with_state(Arc::new(State2 {
+            targets: configured,
+        })))
 }
 
-async fn run(state: Arc<State2>, slug: String, id: String, request: Request, is_invoice: bool) -> Response {
+async fn run(
+    state: Arc<State2>,
+    slug: String,
+    id: String,
+    request: Request,
+    is_invoice: bool,
+) -> Response {
     let result = async move {
         if request.uri().query().is_some() {
             return Err(malformed());
@@ -166,7 +194,10 @@ async fn run(state: Arc<State2>, slug: String, id: String, request: Request, is_
             .filter(|v| !v.is_empty())
             .ok_or_else(missing)?
             .to_owned();
-        let target = state.targets.get(&(host, slug.clone())).ok_or_else(missing)?;
+        let target = state
+            .targets
+            .get(&(host, slug.clone()))
+            .ok_or_else(missing)?;
         let origin = unique_header(&headers, ORIGIN_HEADER)?;
         if origin.is_some_and(|value| value != target.origin) {
             return Err(forbidden());
@@ -231,18 +262,23 @@ mod tests {
 
     struct Noop;
     impl CommerceInvoicingHttpBackend for Noop {
-        fn invoice_fulfillment<'a>(&'a self, _: CommerceInvoicingHttpRequest<'a>) -> CommerceInvoicingHttpFuture<'a, Value> {
+        fn invoice_fulfillment<'a>(
+            &'a self,
+            _: CommerceInvoicingHttpRequest<'a>,
+        ) -> CommerceInvoicingHttpFuture<'a, Value> {
             Box::pin(async { Err(missing()) })
         }
-        fn settle_invoice<'a>(&'a self, _: CommerceInvoicingHttpRequest<'a>) -> CommerceInvoicingHttpFuture<'a, Value> {
+        fn settle_invoice<'a>(
+            &'a self,
+            _: CommerceInvoicingHttpRequest<'a>,
+        ) -> CommerceInvoicingHttpFuture<'a, Value> {
             Box::pin(async { Err(missing()) })
         }
     }
 
     use std::sync::Mutex;
 
-    const INVOICE_ROUTE: &str =
-        "/api/v1/holdings/acme/commerce/fulfillments/fulfillment-1/invoice";
+    const INVOICE_ROUTE: &str = "/api/v1/holdings/acme/commerce/fulfillments/fulfillment-1/invoice";
     const SETTLE_ROUTE: &str = "/api/v1/holdings/acme/commerce/invoices/invoice-1/settle";
     const INVOICE_BODY: &str =
         r#"{"expectedVersion":2,"date":"2026-12-01","dueDate":"2026-12-31"}"#;
@@ -310,8 +346,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let _ =
-                erpx_platform_runtime_server::public::http_support::serve(listener, router)
-                    .await;
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         addr
     }
@@ -330,16 +365,14 @@ mod tests {
             .and_then(|value| value.parse().ok())
             .unwrap();
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-        (status, serde_json::from_str(body).unwrap_or(Value::Null), text)
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(Value::Null),
+            text,
+        )
     }
 
-    fn post(
-        path: &str,
-        host: &str,
-        origin: Option<&str>,
-        key: Option<&str>,
-        body: &str,
-    ) -> String {
+    fn post(path: &str, host: &str, origin: Option<&str>, key: Option<&str>, body: &str) -> String {
         let origin = origin.map_or_else(String::new, |v| format!("Origin: {v}\r\n"));
         let key = key.map_or_else(String::new, |v| format!("Idempotency-Key: {v}\r\n"));
         format!(
@@ -394,9 +427,18 @@ mod tests {
             body,
             serde_json::json!({"data":{"id":"order-1","invoiceId":"invoice-inv-key-0001"}})
         );
-        assert!(headers.contains("cache-control: private, no-store"), "{headers}");
-        assert!(headers.contains("referrer-policy: no-referrer"), "{headers}");
-        assert!(headers.contains("x-content-type-options: nosniff"), "{headers}");
+        assert!(
+            headers.contains("cache-control: private, no-store"),
+            "{headers}"
+        );
+        assert!(
+            headers.contains("referrer-policy: no-referrer"),
+            "{headers}"
+        );
+        assert!(
+            headers.contains("x-content-type-options: nosniff"),
+            "{headers}"
+        );
 
         let (status, body, _) = http(
             addr,

@@ -31,9 +31,18 @@ pub struct CommerceMastersHttpRequest<'a> {
 }
 
 pub trait CommerceMastersHttpBackend: Send + Sync {
-    fn save_product<'a>(&'a self, request: CommerceMastersHttpRequest<'a>) -> CommerceMastersHttpFuture<'a, Value>;
-    fn save_party<'a>(&'a self, request: CommerceMastersHttpRequest<'a>) -> CommerceMastersHttpFuture<'a, Value>;
-    fn save_warehouse<'a>(&'a self, request: CommerceMastersHttpRequest<'a>) -> CommerceMastersHttpFuture<'a, Value>;
+    fn save_product<'a>(
+        &'a self,
+        request: CommerceMastersHttpRequest<'a>,
+    ) -> CommerceMastersHttpFuture<'a, Value>;
+    fn save_party<'a>(
+        &'a self,
+        request: CommerceMastersHttpRequest<'a>,
+    ) -> CommerceMastersHttpFuture<'a, Value>;
+    fn save_warehouse<'a>(
+        &'a self,
+        request: CommerceMastersHttpRequest<'a>,
+    ) -> CommerceMastersHttpFuture<'a, Value>;
 }
 
 #[derive(Clone, Copy)]
@@ -83,7 +92,9 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
     if values.next().is_some() {
         return Err(malformed());
     }
-    first.map(|v| v.to_str().map_err(|_| malformed())).transpose()
+    first
+        .map(|v| v.to_str().map_err(|_| malformed()))
+        .transpose()
 }
 
 fn valid_origin(origin: &str) -> bool {
@@ -93,7 +104,9 @@ fn valid_origin(origin: &str) -> bool {
             None => (rest, None),
         };
         !host.is_empty()
-            && !host.bytes().any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
+            && !host
+                .bytes()
+                .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|p| {
                 (1..=5).contains(&p.len())
                     && p.bytes().all(|b| b.is_ascii_digit())
@@ -105,7 +118,9 @@ fn valid_origin(origin: &str) -> bool {
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 128
-        && slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -134,7 +149,9 @@ fn bounded(body: Value) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
     response
 }
@@ -158,13 +175,33 @@ pub fn commerce_masters_http_router(
         return Err(configuration_invalid());
     }
     Ok(Router::new()
-        .route("/api/v1/holdings/{holding_slug}/commerce/products", post(create_product))
-        .route("/api/v1/holdings/{holding_slug}/commerce/products/{id}", post(update_product))
-        .route("/api/v1/holdings/{holding_slug}/commerce/parties", post(create_party))
-        .route("/api/v1/holdings/{holding_slug}/commerce/parties/{id}", post(update_party))
-        .route("/api/v1/holdings/{holding_slug}/commerce/warehouses", post(create_warehouse))
-        .route("/api/v1/holdings/{holding_slug}/commerce/warehouses/{id}", post(update_warehouse))
-        .with_state(Arc::new(State2 { targets: configured })))
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/products",
+            post(create_product),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/products/{id}",
+            post(update_product),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/parties",
+            post(create_party),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/parties/{id}",
+            post(update_party),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/warehouses",
+            post(create_warehouse),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/warehouses/{id}",
+            post(update_warehouse),
+        )
+        .with_state(Arc::new(State2 {
+            targets: configured,
+        })))
 }
 
 async fn run(
@@ -183,7 +220,10 @@ async fn run(
             .filter(|v| !v.is_empty())
             .ok_or_else(missing)?
             .to_owned();
-        let target = state.targets.get(&(host, slug.clone())).ok_or_else(missing)?;
+        let target = state
+            .targets
+            .get(&(host, slug.clone()))
+            .ok_or_else(missing)?;
         // TS route parity (commerce [...path] route): absent Origin is
         // served; a present Origin must be the exact registered origin.
         let origin = unique_header(&headers, ORIGIN_HEADER)?;
@@ -229,7 +269,11 @@ async fn run(
     }
 }
 
-async fn create_product(State(state): State<Arc<State2>>, Path(slug): Path<String>, request: Request) -> Response {
+async fn create_product(
+    State(state): State<Arc<State2>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
     run(state, slug, None, request, MasterKind::Product).await
 }
 async fn update_product(
@@ -239,7 +283,11 @@ async fn update_product(
 ) -> Response {
     run(state, slug, Some(id), request, MasterKind::Product).await
 }
-async fn create_party(State(state): State<Arc<State2>>, Path(slug): Path<String>, request: Request) -> Response {
+async fn create_party(
+    State(state): State<Arc<State2>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
     run(state, slug, None, request, MasterKind::Party).await
 }
 async fn update_party(
@@ -249,7 +297,11 @@ async fn update_party(
 ) -> Response {
     run(state, slug, Some(id), request, MasterKind::Party).await
 }
-async fn create_warehouse(State(state): State<Arc<State2>>, Path(slug): Path<String>, request: Request) -> Response {
+async fn create_warehouse(
+    State(state): State<Arc<State2>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
     run(state, slug, None, request, MasterKind::Warehouse).await
 }
 async fn update_warehouse(
@@ -266,13 +318,22 @@ mod tests {
 
     struct Noop;
     impl CommerceMastersHttpBackend for Noop {
-        fn save_product<'a>(&'a self, _: CommerceMastersHttpRequest<'a>) -> CommerceMastersHttpFuture<'a, Value> {
+        fn save_product<'a>(
+            &'a self,
+            _: CommerceMastersHttpRequest<'a>,
+        ) -> CommerceMastersHttpFuture<'a, Value> {
             Box::pin(async { Err(missing()) })
         }
-        fn save_party<'a>(&'a self, _: CommerceMastersHttpRequest<'a>) -> CommerceMastersHttpFuture<'a, Value> {
+        fn save_party<'a>(
+            &'a self,
+            _: CommerceMastersHttpRequest<'a>,
+        ) -> CommerceMastersHttpFuture<'a, Value> {
             Box::pin(async { Err(missing()) })
         }
-        fn save_warehouse<'a>(&'a self, _: CommerceMastersHttpRequest<'a>) -> CommerceMastersHttpFuture<'a, Value> {
+        fn save_warehouse<'a>(
+            &'a self,
+            _: CommerceMastersHttpRequest<'a>,
+        ) -> CommerceMastersHttpFuture<'a, Value> {
             Box::pin(async { Err(missing()) })
         }
     }
@@ -310,7 +371,11 @@ mod tests {
                 request.id.unwrap_or("-"),
             ));
         }
-        fn result(&self, kind: &str, request: &CommerceMastersHttpRequest<'_>) -> Result<Value, BusinessError> {
+        fn result(
+            &self,
+            kind: &str,
+            request: &CommerceMastersHttpRequest<'_>,
+        ) -> Result<Value, BusinessError> {
             if let Some(error) = &self.fail {
                 return Err(error.clone());
             }
@@ -324,17 +389,26 @@ mod tests {
     }
 
     impl CommerceMastersHttpBackend for Probe {
-        fn save_product<'a>(&'a self, request: CommerceMastersHttpRequest<'a>) -> CommerceMastersHttpFuture<'a, Value> {
+        fn save_product<'a>(
+            &'a self,
+            request: CommerceMastersHttpRequest<'a>,
+        ) -> CommerceMastersHttpFuture<'a, Value> {
             self.call("product", &request);
             let result = self.result("products", &request);
             Box::pin(async move { result })
         }
-        fn save_party<'a>(&'a self, request: CommerceMastersHttpRequest<'a>) -> CommerceMastersHttpFuture<'a, Value> {
+        fn save_party<'a>(
+            &'a self,
+            request: CommerceMastersHttpRequest<'a>,
+        ) -> CommerceMastersHttpFuture<'a, Value> {
             self.call("party", &request);
             let result = self.result("parties", &request);
             Box::pin(async move { result })
         }
-        fn save_warehouse<'a>(&'a self, request: CommerceMastersHttpRequest<'a>) -> CommerceMastersHttpFuture<'a, Value> {
+        fn save_warehouse<'a>(
+            &'a self,
+            request: CommerceMastersHttpRequest<'a>,
+        ) -> CommerceMastersHttpFuture<'a, Value> {
             self.call("warehouse", &request);
             let result = self.result("warehouses", &request);
             Box::pin(async move { result })
@@ -352,7 +426,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         addr
     }
@@ -371,7 +446,11 @@ mod tests {
             .and_then(|value| value.parse().ok())
             .unwrap();
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-        (status, serde_json::from_str(body).unwrap_or(Value::Null), text)
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(Value::Null),
+            text,
+        )
     }
 
     fn post(path: &str, host: &str, origin: Option<&str>, key: Option<&str>, body: &str) -> String {
@@ -406,29 +485,120 @@ mod tests {
     #[tokio::test]
     async fn create_and_update_success_exact_bodies() {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let addr = server(Probe { seen: seen.clone(), fail: None }).await;
+        let addr = server(Probe {
+            seen: seen.clone(),
+            fail: None,
+        })
+        .await;
         // TS route parity: absent Origin is served; present Origin must be exact.
-        let (status, body, headers) = http(addr, post(CREATE_PRODUCT, "acme.example.test", None, Some("prod-key-0001"), PRODUCT_BODY)).await;
+        let (status, body, headers) = http(
+            addr,
+            post(
+                CREATE_PRODUCT,
+                "acme.example.test",
+                None,
+                Some("prod-key-0001"),
+                PRODUCT_BODY,
+            ),
+        )
+        .await;
         assert_eq!(status, 200);
-        assert_eq!(body, serde_json::json!({"data":{"id":"products-prod-key-0001","version":1}}));
-        assert!(headers.contains("cache-control: private, no-store"), "{headers}");
-        assert!(headers.contains("referrer-policy: no-referrer"), "{headers}");
-        assert!(headers.contains("x-content-type-options: nosniff"), "{headers}");
-        let (status, body, _) = http(addr, post(UPDATE_PRODUCT, "acme.example.test", Some("https://acme.example.test"), Some("prod-key-0002"), PRODUCT_UPDATE_BODY)).await;
+        assert_eq!(
+            body,
+            serde_json::json!({"data":{"id":"products-prod-key-0001","version":1}})
+        );
+        assert!(
+            headers.contains("cache-control: private, no-store"),
+            "{headers}"
+        );
+        assert!(
+            headers.contains("referrer-policy: no-referrer"),
+            "{headers}"
+        );
+        assert!(
+            headers.contains("x-content-type-options: nosniff"),
+            "{headers}"
+        );
+        let (status, body, _) = http(
+            addr,
+            post(
+                UPDATE_PRODUCT,
+                "acme.example.test",
+                Some("https://acme.example.test"),
+                Some("prod-key-0002"),
+                PRODUCT_UPDATE_BODY,
+            ),
+        )
+        .await;
         assert_eq!(status, 200);
-        assert_eq!(body, serde_json::json!({"data":{"id":"product-1","version":2}}));
-        let (status, body, _) = http(addr, post(CREATE_PARTY, "acme.example.test", Some("https://acme.example.test"), Some("party-key-0001"), PARTY_BODY)).await;
+        assert_eq!(
+            body,
+            serde_json::json!({"data":{"id":"product-1","version":2}})
+        );
+        let (status, body, _) = http(
+            addr,
+            post(
+                CREATE_PARTY,
+                "acme.example.test",
+                Some("https://acme.example.test"),
+                Some("party-key-0001"),
+                PARTY_BODY,
+            ),
+        )
+        .await;
         assert_eq!(status, 200);
-        assert_eq!(body, serde_json::json!({"data":{"id":"parties-party-key-0001","version":1}}));
-        let (status, body, _) = http(addr, post(UPDATE_PARTY, "acme.example.test", None, Some("party-key-0002"), PARTY_UPDATE_BODY)).await;
+        assert_eq!(
+            body,
+            serde_json::json!({"data":{"id":"parties-party-key-0001","version":1}})
+        );
+        let (status, body, _) = http(
+            addr,
+            post(
+                UPDATE_PARTY,
+                "acme.example.test",
+                None,
+                Some("party-key-0002"),
+                PARTY_UPDATE_BODY,
+            ),
+        )
+        .await;
         assert_eq!(status, 200);
-        assert_eq!(body, serde_json::json!({"data":{"id":"party-1","version":2}}));
-        let (status, body, _) = http(addr, post(CREATE_WAREHOUSE, "acme.example.test", Some("https://acme.example.test"), Some("warehouse-key-0001"), WAREHOUSE_BODY)).await;
+        assert_eq!(
+            body,
+            serde_json::json!({"data":{"id":"party-1","version":2}})
+        );
+        let (status, body, _) = http(
+            addr,
+            post(
+                CREATE_WAREHOUSE,
+                "acme.example.test",
+                Some("https://acme.example.test"),
+                Some("warehouse-key-0001"),
+                WAREHOUSE_BODY,
+            ),
+        )
+        .await;
         assert_eq!(status, 200);
-        assert_eq!(body, serde_json::json!({"data":{"id":"warehouses-warehouse-key-0001","version":1}}));
-        let (status, body, _) = http(addr, post(UPDATE_WAREHOUSE, "acme.example.test", None, Some("warehouse-key-0002"), WAREHOUSE_UPDATE_BODY)).await;
+        assert_eq!(
+            body,
+            serde_json::json!({"data":{"id":"warehouses-warehouse-key-0001","version":1}})
+        );
+        let (status, body, _) = http(
+            addr,
+            post(
+                UPDATE_WAREHOUSE,
+                "acme.example.test",
+                None,
+                Some("warehouse-key-0002"),
+                WAREHOUSE_UPDATE_BODY,
+            ),
+        )
+        .await;
         assert_eq!(status, 200);
-        assert_eq!(body, serde_json::json!({"data":{"id":"warehouse-1","version":2}}));
+        assert_eq!(
+            body,
+            serde_json::json!({"data":{"id":"warehouse-1","version":2}})
+        );
         assert_eq!(
             seen.lock().unwrap().as_slice(),
             [
@@ -445,23 +615,137 @@ mod tests {
     #[tokio::test]
     async fn transport_rejections_exact_bodies() {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let addr = server(Probe { seen: seen.clone(), fail: None }).await;
+        let addr = server(Probe {
+            seen: seen.clone(),
+            fail: None,
+        })
+        .await;
         let malformed = serde_json::json!({
             "error":{"code":"COMMERCE_MASTER_REQUEST_INVALID","message":"Use one bounded master request."}
         });
         let oversized = format!("{{\"sku\":\"{}\"}}", "a".repeat(9000));
         for (request, expected_status, expected_body) in [
-            (post(CREATE_PRODUCT, "evil.example.test", Some("https://acme.example.test"), Some("prod-key-0001"), PRODUCT_BODY), 404, serde_json::json!({"error":{"code":"NOT_FOUND","message":"Not found."}})),
-            (post("/api/v1/holdings/other/commerce/products", "acme.example.test", Some("https://acme.example.test"), Some("prod-key-0001"), PRODUCT_BODY), 404, serde_json::json!({"error":{"code":"NOT_FOUND","message":"Not found."}})),
-            (post(CREATE_PRODUCT, "acme.example.test", Some("https://evil.example.test"), Some("prod-key-0001"), PRODUCT_BODY), 403, serde_json::json!({"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the registered application origin."}})),
-            (post(&format!("{CREATE_PRODUCT}?print=1"), "acme.example.test", Some("https://acme.example.test"), Some("prod-key-0001"), PRODUCT_BODY), 422, malformed.clone()),
-            (post(CREATE_PARTY, "acme.example.test", Some("https://acme.example.test"), None, PARTY_BODY), 422, serde_json::json!({"error":{"code":"COMMAND_KEY_REQUIRED","message":"Use a valid Idempotency-Key for this action."}})),
-            (post(CREATE_PARTY, "acme.example.test", Some("https://acme.example.test"), Some("bad key"), PARTY_BODY), 422, serde_json::json!({"error":{"code":"COMMAND_KEY_REQUIRED","message":"Use a valid Idempotency-Key for this action."}})),
-            (post(CREATE_WAREHOUSE, "acme.example.test", Some("https://acme.example.test"), None, WAREHOUSE_BODY), 422, serde_json::json!({"error":{"code":"COMMAND_KEY_REQUIRED","message":"Use a valid Idempotency-Key for this action."}})),
-            (post(UPDATE_WAREHOUSE, "acme.example.test", Some("https://acme.example.test"), Some("warehouse-key-0002"), "[1,2]"), 422, malformed.clone()),
-            (post(CREATE_PRODUCT, "acme.example.test", Some("https://acme.example.test"), Some("prod-key-0001"), "not-json"), 422, malformed.clone()),
-            (post(UPDATE_PARTY, "acme.example.test", Some("https://acme.example.test"), Some("party-key-0002"), "[1,2]"), 422, malformed.clone()),
-            (post(CREATE_PRODUCT, "acme.example.test", Some("https://acme.example.test"), Some("prod-key-0001"), &oversized), 422, malformed),
+            (
+                post(
+                    CREATE_PRODUCT,
+                    "evil.example.test",
+                    Some("https://acme.example.test"),
+                    Some("prod-key-0001"),
+                    PRODUCT_BODY,
+                ),
+                404,
+                serde_json::json!({"error":{"code":"NOT_FOUND","message":"Not found."}}),
+            ),
+            (
+                post(
+                    "/api/v1/holdings/other/commerce/products",
+                    "acme.example.test",
+                    Some("https://acme.example.test"),
+                    Some("prod-key-0001"),
+                    PRODUCT_BODY,
+                ),
+                404,
+                serde_json::json!({"error":{"code":"NOT_FOUND","message":"Not found."}}),
+            ),
+            (
+                post(
+                    CREATE_PRODUCT,
+                    "acme.example.test",
+                    Some("https://evil.example.test"),
+                    Some("prod-key-0001"),
+                    PRODUCT_BODY,
+                ),
+                403,
+                serde_json::json!({"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the registered application origin."}}),
+            ),
+            (
+                post(
+                    &format!("{CREATE_PRODUCT}?print=1"),
+                    "acme.example.test",
+                    Some("https://acme.example.test"),
+                    Some("prod-key-0001"),
+                    PRODUCT_BODY,
+                ),
+                422,
+                malformed.clone(),
+            ),
+            (
+                post(
+                    CREATE_PARTY,
+                    "acme.example.test",
+                    Some("https://acme.example.test"),
+                    None,
+                    PARTY_BODY,
+                ),
+                422,
+                serde_json::json!({"error":{"code":"COMMAND_KEY_REQUIRED","message":"Use a valid Idempotency-Key for this action."}}),
+            ),
+            (
+                post(
+                    CREATE_PARTY,
+                    "acme.example.test",
+                    Some("https://acme.example.test"),
+                    Some("bad key"),
+                    PARTY_BODY,
+                ),
+                422,
+                serde_json::json!({"error":{"code":"COMMAND_KEY_REQUIRED","message":"Use a valid Idempotency-Key for this action."}}),
+            ),
+            (
+                post(
+                    CREATE_WAREHOUSE,
+                    "acme.example.test",
+                    Some("https://acme.example.test"),
+                    None,
+                    WAREHOUSE_BODY,
+                ),
+                422,
+                serde_json::json!({"error":{"code":"COMMAND_KEY_REQUIRED","message":"Use a valid Idempotency-Key for this action."}}),
+            ),
+            (
+                post(
+                    UPDATE_WAREHOUSE,
+                    "acme.example.test",
+                    Some("https://acme.example.test"),
+                    Some("warehouse-key-0002"),
+                    "[1,2]",
+                ),
+                422,
+                malformed.clone(),
+            ),
+            (
+                post(
+                    CREATE_PRODUCT,
+                    "acme.example.test",
+                    Some("https://acme.example.test"),
+                    Some("prod-key-0001"),
+                    "not-json",
+                ),
+                422,
+                malformed.clone(),
+            ),
+            (
+                post(
+                    UPDATE_PARTY,
+                    "acme.example.test",
+                    Some("https://acme.example.test"),
+                    Some("party-key-0002"),
+                    "[1,2]",
+                ),
+                422,
+                malformed.clone(),
+            ),
+            (
+                post(
+                    CREATE_PRODUCT,
+                    "acme.example.test",
+                    Some("https://acme.example.test"),
+                    Some("prod-key-0001"),
+                    &oversized,
+                ),
+                422,
+                malformed,
+            ),
         ] {
             let (status, body, _) = http(addr, request).await;
             assert_eq!(status, expected_status, "{body}");
@@ -477,21 +761,129 @@ mod tests {
         // Codes/messages sourced from adapters/commerce_masters.rs,
         // domain/commerce_masters.rs and the TS ITEM_TYPE_LOCKED wrapper.
         for (error, route, body, key, expected_status) in [
-            (BusinessError::new(FailureKind::Conflict, "VERSION_CONFLICT", "The master record changed. Refresh and try again."), UPDATE_PRODUCT, PRODUCT_UPDATE_BODY, "prod-key-0002", 409),
-            (BusinessError::new(FailureKind::Conflict, "ITEM_TYPE_LOCKED", "This item has document or stock history. Create a new catalogue item to use a different type."), UPDATE_PRODUCT, PRODUCT_UPDATE_BODY, "prod-key-0002", 409),
-            (BusinessError::invalid("COMMERCE_PRODUCT_INVALID", "Use a valid master record."), CREATE_PRODUCT, PRODUCT_BODY, "prod-key-0001", 422),
-            (BusinessError::invalid("COMMERCE_PARTY_INVALID", "Use a valid master record."), CREATE_PARTY, PARTY_BODY, "party-key-0001", 422),
-            (BusinessError::new(FailureKind::Conflict, "MASTER_SOURCE_CHANGED", "The original master record changed before completion."), CREATE_PARTY, PARTY_BODY, "party-key-0001", 409),
-            (BusinessError::new(FailureKind::Unavailable, "COMMERCE_MASTER_UNAVAILABLE", "The Commerce master catalogue is unavailable."), UPDATE_PARTY, PARTY_UPDATE_BODY, "party-key-0002", 503),
-            (BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."), UPDATE_PRODUCT, PRODUCT_UPDATE_BODY, "prod-key-0002", 404),
-            (BusinessError::invalid("COMMERCE_WAREHOUSE_INVALID", "Use a valid master record."), CREATE_WAREHOUSE, WAREHOUSE_BODY, "warehouse-key-0001", 422),
-            (BusinessError::new(FailureKind::Conflict, "VERSION_CONFLICT", "The master record changed. Refresh and try again."), UPDATE_WAREHOUSE, WAREHOUSE_UPDATE_BODY, "warehouse-key-0002", 409),
-            (BusinessError::new(FailureKind::Conflict, "WAREHOUSE_BRANCH_INVALID", "Choose an active branch in this company."), CREATE_WAREHOUSE, WAREHOUSE_BODY, "warehouse-key-0001", 409),
-            (BusinessError::new(FailureKind::Conflict, "WAREHOUSE_STOCK_NOT_EMPTY", "Empty the warehouse stock before archiving it."), UPDATE_WAREHOUSE, WAREHOUSE_UPDATE_BODY, "warehouse-key-0002", 409),
+            (
+                BusinessError::new(
+                    FailureKind::Conflict,
+                    "VERSION_CONFLICT",
+                    "The master record changed. Refresh and try again.",
+                ),
+                UPDATE_PRODUCT,
+                PRODUCT_UPDATE_BODY,
+                "prod-key-0002",
+                409,
+            ),
+            (
+                BusinessError::new(
+                    FailureKind::Conflict,
+                    "ITEM_TYPE_LOCKED",
+                    "This item has document or stock history. Create a new catalogue item to use a different type.",
+                ),
+                UPDATE_PRODUCT,
+                PRODUCT_UPDATE_BODY,
+                "prod-key-0002",
+                409,
+            ),
+            (
+                BusinessError::invalid("COMMERCE_PRODUCT_INVALID", "Use a valid master record."),
+                CREATE_PRODUCT,
+                PRODUCT_BODY,
+                "prod-key-0001",
+                422,
+            ),
+            (
+                BusinessError::invalid("COMMERCE_PARTY_INVALID", "Use a valid master record."),
+                CREATE_PARTY,
+                PARTY_BODY,
+                "party-key-0001",
+                422,
+            ),
+            (
+                BusinessError::new(
+                    FailureKind::Conflict,
+                    "MASTER_SOURCE_CHANGED",
+                    "The original master record changed before completion.",
+                ),
+                CREATE_PARTY,
+                PARTY_BODY,
+                "party-key-0001",
+                409,
+            ),
+            (
+                BusinessError::new(
+                    FailureKind::Unavailable,
+                    "COMMERCE_MASTER_UNAVAILABLE",
+                    "The Commerce master catalogue is unavailable.",
+                ),
+                UPDATE_PARTY,
+                PARTY_UPDATE_BODY,
+                "party-key-0002",
+                503,
+            ),
+            (
+                BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."),
+                UPDATE_PRODUCT,
+                PRODUCT_UPDATE_BODY,
+                "prod-key-0002",
+                404,
+            ),
+            (
+                BusinessError::invalid("COMMERCE_WAREHOUSE_INVALID", "Use a valid master record."),
+                CREATE_WAREHOUSE,
+                WAREHOUSE_BODY,
+                "warehouse-key-0001",
+                422,
+            ),
+            (
+                BusinessError::new(
+                    FailureKind::Conflict,
+                    "VERSION_CONFLICT",
+                    "The master record changed. Refresh and try again.",
+                ),
+                UPDATE_WAREHOUSE,
+                WAREHOUSE_UPDATE_BODY,
+                "warehouse-key-0002",
+                409,
+            ),
+            (
+                BusinessError::new(
+                    FailureKind::Conflict,
+                    "WAREHOUSE_BRANCH_INVALID",
+                    "Choose an active branch in this company.",
+                ),
+                CREATE_WAREHOUSE,
+                WAREHOUSE_BODY,
+                "warehouse-key-0001",
+                409,
+            ),
+            (
+                BusinessError::new(
+                    FailureKind::Conflict,
+                    "WAREHOUSE_STOCK_NOT_EMPTY",
+                    "Empty the warehouse stock before archiving it.",
+                ),
+                UPDATE_WAREHOUSE,
+                WAREHOUSE_UPDATE_BODY,
+                "warehouse-key-0002",
+                409,
+            ),
         ] {
             let expected = serde_json::json!({"error":{"code":error.code,"message":error.message}});
-            let addr = server(Probe { seen: Arc::new(Mutex::new(Vec::new())), fail: Some(error) }).await;
-            let (status, body, _) = http(addr, post(route, "acme.example.test", Some("https://acme.example.test"), Some(key), body)).await;
+            let addr = server(Probe {
+                seen: Arc::new(Mutex::new(Vec::new())),
+                fail: Some(error),
+            })
+            .await;
+            let (status, body, _) = http(
+                addr,
+                post(
+                    route,
+                    "acme.example.test",
+                    Some("https://acme.example.test"),
+                    Some(key),
+                    body,
+                ),
+            )
+            .await;
             assert_eq!(status, expected_status, "{body}");
             assert_eq!(body, expected);
         }

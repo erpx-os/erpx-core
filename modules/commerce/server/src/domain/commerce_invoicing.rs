@@ -100,7 +100,10 @@ pub fn parse_invoice_from_delivery(raw: &Value) -> Result<InvoiceFromDeliveryInp
         }
         for item in arr {
             let iobj = item.as_object().ok_or_else(|| err.clone())?;
-            if iobj.keys().any(|k| !["id", "expectedVersion"].contains(&k.as_str())) {
+            if iobj
+                .keys()
+                .any(|k| !["id", "expectedVersion"].contains(&k.as_str()))
+            {
                 return Err(err.clone());
             }
             additional.push(AdditionalFulfillmentInput {
@@ -151,7 +154,10 @@ pub fn parse_settlement(raw: &Value) -> Result<SettlementInput, BusinessError> {
         .filter(|s| valid_date(s))
         .ok_or_else(|| err.clone())?
         .to_owned();
-    let reference = raw.get("reference").and_then(Value::as_str).ok_or_else(|| err.clone())?;
+    let reference = raw
+        .get("reference")
+        .and_then(Value::as_str)
+        .ok_or_else(|| err.clone())?;
     let reference = reference.trim();
     if !(2..=100).contains(&reference.len()) {
         return Err(err.clone());
@@ -178,7 +184,12 @@ pub fn parse_settlement(raw: &Value) -> Result<SettlementInput, BusinessError> {
         attachment_set_ids,
         expected_version: positive_int(raw, "expectedVersion", &err)?,
         date,
-        amount_minor: decimal_to_minor(raw.get("amount").and_then(Value::as_str).ok_or_else(|| err.clone())?, &err)?,
+        amount_minor: decimal_to_minor(
+            raw.get("amount")
+                .and_then(Value::as_str)
+                .ok_or_else(|| err.clone())?,
+            &err,
+        )?,
         reference: reference.to_owned(),
     })
 }
@@ -213,8 +224,55 @@ mod tests {
 
     #[test]
     fn rejects_bad_shapes() {
-        assert!(parse_invoice_from_delivery(&json!({"expectedVersion":1,"date":"2026-12-01"})).is_err());
-        assert!(parse_settlement(&json!({"expectedVersion":1,"date":"2026-12-01","amount":"0.001","reference":"PAY-1"})).is_err());
-        assert!(parse_settlement(&json!({"expectedVersion":1,"date":"2026-12-01","amount":"1.00","reference":"x"})).is_err());
+        assert!(
+            parse_invoice_from_delivery(&json!({"expectedVersion":1,"date":"2026-12-01"})).is_err()
+        );
+        assert!(parse_settlement(
+            &json!({"expectedVersion":1,"date":"2026-12-01","amount":"0.001","reference":"PAY-1"})
+        )
+        .is_err());
+        assert!(
+            parse_settlement(
+                &json!({"expectedVersion":1,"date":"2026-12-01","amount":"1.00","reference":"x"})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn settlement_strict_keys_and_calendar_dates() {
+        // Unknown keys are rejected (TS settlementSchema is strict here in Rust).
+        assert!(parse_settlement(&json!({"expectedVersion":1,"date":"2026-12-02","amount":"1.00","reference":"PAY-1","extra":true})).is_err());
+        // Impossible calendar dates rejected via the shared valid_date.
+        assert!(parse_settlement(
+            &json!({"expectedVersion":1,"date":"2026-02-31","amount":"1.00","reference":"PAY-1"})
+        )
+        .is_err());
+        // Empty optional id rejected (TS z.string().min(1)).
+        assert!(parse_settlement(&json!({"expectedVersion":1,"date":"2026-12-02","amount":"1.00","reference":"PAY-1","paymentSlipId":""})).is_err());
+        // More than 10 attachment sets rejected.
+        let many: Vec<&str> = (0..11)
+            .map(|i| match i {
+                0 => "a1",
+                1 => "a2",
+                2 => "a3",
+                3 => "a4",
+                4 => "a5",
+                5 => "a6",
+                6 => "a7",
+                7 => "a8",
+                8 => "a9",
+                9 => "b1",
+                _ => "b2",
+            })
+            .collect();
+        assert!(parse_settlement(&json!({"expectedVersion":1,"date":"2026-12-02","amount":"1.00","reference":"PAY-1","attachmentSetIds":many})).is_err());
+        // Reference is stored trimmed (TS z.string().trim()).
+        let s = parse_settlement(
+            &json!({"expectedVersion":1,"date":"2026-12-02","amount":"0","reference":"  PAY-1  "}),
+        )
+        .unwrap();
+        assert_eq!(s.reference, "PAY-1");
+        assert_eq!(s.amount_minor, 0); // bounds enforced later by settleable()
     }
 }

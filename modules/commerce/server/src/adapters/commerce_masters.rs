@@ -113,12 +113,14 @@ async fn receipt(
 
 fn receipt_matches(r: &Value, request_hash: &str, id: &str, version: i64) -> bool {
     r.get("request_hash").and_then(Value::as_str) == Some(request_hash)
-        && r.get("result_json").and_then(Value::as_str).is_some_and(|s| {
-            serde_json::from_str::<Value>(s).ok().is_some_and(|j| {
-                j.get("id").and_then(Value::as_str) == Some(id)
-                    && j.get("version").and_then(Value::as_i64) == Some(version)
+        && r.get("result_json")
+            .and_then(Value::as_str)
+            .is_some_and(|s| {
+                serde_json::from_str::<Value>(s).ok().is_some_and(|j| {
+                    j.get("id").and_then(Value::as_str) == Some(id)
+                        && j.get("version").and_then(Value::as_i64) == Some(version)
+                })
             })
-        })
 }
 
 async fn write_receipt(
@@ -190,13 +192,18 @@ async fn prepare_product(
 ) -> Result<ProductPrepared, Error> {
     let input: ProductInput = parse_product(raw).map_err(Error::from)?;
     serializable(c).await?;
-    let record = id.map(str::to_owned).unwrap_or_else(|| master_id("products", key));
+    let record = id
+        .map(str::to_owned)
+        .unwrap_or_else(|| master_id("products", key));
     let version = if id.is_some() {
         input.expected_version.unwrap_or(0) + 1
     } else {
         1
     };
-    let operation = format!("commerce.products.{}", if id.is_some() { "update" } else { "create" });
+    let operation = format!(
+        "commerce.products.{}",
+        if id.is_some() { "update" } else { "create" }
+    );
     let request_hash = hash(&product_canonical(&input).to_string());
     let result = json!({"id": record, "version": version});
     let replay = match receipt(c, key, &operation, &record, actor_id, company_id).await? {
@@ -309,7 +316,18 @@ pub async fn save_product_master(
             return Err(changed());
         }
     }
-    write_receipt(c, key, &operation, actor_id, company_id, &record, &request_hash, &result, now).await?;
+    write_receipt(
+        c,
+        key,
+        &operation,
+        actor_id,
+        company_id,
+        &record,
+        &request_hash,
+        &result,
+        now,
+    )
+    .await?;
     Ok(result)
 }
 
@@ -336,13 +354,18 @@ async fn prepare_party(
 ) -> Result<PartyPrepared, Error> {
     let input: PartyInput = parse_party(raw).map_err(Error::from)?;
     serializable(c).await?;
-    let record = id.map(str::to_owned).unwrap_or_else(|| master_id("parties", key));
+    let record = id
+        .map(str::to_owned)
+        .unwrap_or_else(|| master_id("parties", key));
     let version = if id.is_some() {
         input.expected_version.unwrap_or(0) + 1
     } else {
         1
     };
-    let operation = format!("commerce.parties.{}", if id.is_some() { "update" } else { "create" });
+    let operation = format!(
+        "commerce.parties.{}",
+        if id.is_some() { "update" } else { "create" }
+    );
     let request_hash = hash(&party_canonical(&input).to_string());
     let result = json!({"id": record, "version": version});
     let replay = match receipt(c, key, &operation, &record, actor_id, company_id).await? {
@@ -474,7 +497,18 @@ pub async fn save_party_master(
             return Err(changed());
         }
     }
-    write_receipt(c, key, &operation, actor_id, company_id, &record, &request_hash, &result, now).await?;
+    write_receipt(
+        c,
+        key,
+        &operation,
+        actor_id,
+        company_id,
+        &record,
+        &request_hash,
+        &result,
+        now,
+    )
+    .await?;
     Ok(result)
 }
 
@@ -530,13 +564,18 @@ async fn prepare_warehouse(
 ) -> Result<WarehousePrepared, Error> {
     let input: WarehouseInput = parse_warehouse(raw).map_err(Error::from)?;
     serializable(c).await?;
-    let record = id.map(str::to_owned).unwrap_or_else(|| master_id("warehouses", key));
+    let record = id
+        .map(str::to_owned)
+        .unwrap_or_else(|| master_id("warehouses", key));
     let version = if id.is_some() {
         input.expected_version.unwrap_or(0) + 1
     } else {
         1
     };
-    let operation = format!("commerce.warehouses.{}", if id.is_some() { "update" } else { "create" });
+    let operation = format!(
+        "commerce.warehouses.{}",
+        if id.is_some() { "update" } else { "create" }
+    );
     let request_hash = hash(&warehouse_canonical(&input).to_string());
     let result = json!({"id": record, "version": version});
     let replay = match receipt(c, key, &operation, &record, actor_id, company_id).await? {
@@ -683,6 +722,17 @@ pub async fn save_warehouse_master(
             return Err(changed());
         }
     }
-    write_receipt(c, key, &operation, actor_id, company_id, &record, &request_hash, &result, now).await?;
+    write_receipt(
+        c,
+        key,
+        &operation,
+        actor_id,
+        company_id,
+        &record,
+        &request_hash,
+        &result,
+        now,
+    )
+    .await?;
     Ok(result)
 }

@@ -142,7 +142,17 @@ pub async fn invoice_fulfillment(
     serializable(c).await?;
     let invoice_id = format!("invoice-{key}");
     let request_hash = hash(&json!({"fulfillmentId":fulfillment_id,"input":raw}).to_string());
-    if let Some(prev) = receipt(c, key, INVOICE_OPERATION, fulfillment_id, actor_id, company_id, &request_hash).await? {
+    if let Some(prev) = receipt(
+        c,
+        key,
+        INVOICE_OPERATION,
+        fulfillment_id,
+        actor_id,
+        company_id,
+        &request_hash,
+    )
+    .await?
+    {
         return Ok(prev);
     }
     let mut sources: Vec<(String, i64)> = vec![(fulfillment_id.to_owned(), input.expected_version)];
@@ -176,7 +186,7 @@ pub async fn invoice_fulfillment(
                     "DELIVERY_NOT_FOUND",
                     "Delivery or service completion not found.",
                 )
-                .into())
+                .into());
             }
         };
         let version: i64 = row.try_get("version").unwrap_or(0);
@@ -186,8 +196,8 @@ pub async fn invoice_fulfillment(
         // in the same unit before calling this owner. A source already
         // linked to this command's invoice at expected+1 is pre-linked by
         // that handoff, not a version conflict; anything else is.
-        let linked = already.as_deref() == Some(invoice_id.as_str())
-            && version == *expected_version + 1;
+        let linked =
+            already.as_deref() == Some(invoice_id.as_str()) && version == *expected_version + 1;
         pre_linked.push(linked);
         if !linked && (version != *expected_version || already.is_some()) {
             return Err(BusinessError::new(
@@ -227,7 +237,9 @@ pub async fn invoice_fulfillment(
         let s: i64 = amounts.try_get("subtotal").unwrap_or(0);
         // TS parity (`!amounts.subtotal`): a tax-only delivery is empty.
         if s == 0 {
-            return Err(BusinessError::invalid("EMPTY_DELIVERY", "There are no billable lines.").into());
+            return Err(
+                BusinessError::invalid("EMPTY_DELIVERY", "There are no billable lines.").into(),
+            );
         }
     }
     for ((source_id, expected_version), linked) in sources.iter().zip(pre_linked.iter()) {
@@ -258,7 +270,18 @@ pub async fn invoice_fulfillment(
         "id": order_id.unwrap_or_default(),
         "invoiceId": invoice_id,
     });
-    write_receipt(c, key, INVOICE_OPERATION, actor_id, company_id, fulfillment_id, &request_hash, &result, now).await?;
+    write_receipt(
+        c,
+        key,
+        INVOICE_OPERATION,
+        actor_id,
+        company_id,
+        fulfillment_id,
+        &request_hash,
+        &result,
+        now,
+    )
+    .await?;
     Ok(result)
 }
 
@@ -278,7 +301,17 @@ pub async fn settle_invoice(
     let input = parse_settlement(raw).map_err(Error::from)?;
     serializable(c).await?;
     let request_hash = hash(&raw.to_string());
-    if let Some(prev) = receipt(c, key, SETTLE_OPERATION, invoice_id, actor_id, company_id, &request_hash).await? {
+    if let Some(prev) = receipt(
+        c,
+        key,
+        SETTLE_OPERATION,
+        invoice_id,
+        actor_id,
+        company_id,
+        &request_hash,
+    )
+    .await?
+    {
         return Ok(prev);
     }
     let invoice = sqlx::query(
@@ -297,7 +330,7 @@ pub async fn settle_invoice(
                 "INVOICE_NOT_FOUND",
                 "Connected workflow invoice not found.",
             )
-            .into())
+            .into());
         }
     };
     let invoice_date: String = invoice.try_get("invoice_date").unwrap_or_default();
@@ -317,7 +350,11 @@ pub async fn settle_invoice(
         .into());
     }
     let new_outstanding = outstanding - input.amount_minor;
-    let new_status = if new_outstanding == 0 { "paid" } else { "partially_paid" };
+    let new_status = if new_outstanding == 0 {
+        "paid"
+    } else {
+        "partially_paid"
+    };
     let rows = sqlx::query(
         "UPDATE finance_invoices SET outstanding_minor=$1,base_outstanding_minor=GREATEST(0,base_outstanding_minor-$8),status=$2,version=version+1,updated_at=$3 \
          WHERE id=$4 AND company_id=$5 AND version=$6 AND outstanding_minor=$7 AND status IN ('posted','partially_paid')",
@@ -348,12 +385,11 @@ pub async fn settle_invoice(
     let mut result_id = invoice_id.to_owned();
     if source_type.as_deref() == Some("commerce_fulfillment") {
         if let Some(source) = source_id.as_deref() {
-            let order: Option<String> = sqlx::query_scalar(
-                "SELECT order_id FROM commerce_fulfillments WHERE id=$1",
-            )
-            .bind(source)
-            .fetch_optional(&mut *c)
-            .await?;
+            let order: Option<String> =
+                sqlx::query_scalar("SELECT order_id FROM commerce_fulfillments WHERE id=$1")
+                    .bind(source)
+                    .fetch_optional(&mut *c)
+                    .await?;
             if let Some(order_id) = order {
                 result_id = order_id;
             }
@@ -364,6 +400,17 @@ pub async fn settle_invoice(
         "paymentId": payment_id,
         "outstandingMinor": new_outstanding,
     });
-    write_receipt(c, key, SETTLE_OPERATION, actor_id, company_id, invoice_id, &request_hash, &result, now).await?;
+    write_receipt(
+        c,
+        key,
+        SETTLE_OPERATION,
+        actor_id,
+        company_id,
+        invoice_id,
+        &request_hash,
+        &result,
+        now,
+    )
+    .await?;
     Ok(result)
 }
