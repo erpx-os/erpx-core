@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43076,
+    "revision": 43083,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:18:16.776Z",
-      "expiresAt": "2026-12-14T09:48:16.776Z",
+      "heartbeatAt": "2026-12-14T09:19:22.061Z",
+      "expiresAt": "2026-12-14T09:49:22.061Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -61975,8 +61975,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:54.323Z",
-          "heartbeatAt": "2026-12-14T09:18:16.776Z",
-          "expiresAt": "2026-12-14T09:48:16.776Z",
+          "heartbeatAt": "2026-12-14T09:19:22.061Z",
+          "expiresAt": "2026-12-14T09:49:22.061Z",
           "generation": 357
         },
         "baseSha": "7356a8ecf6743fce13b9efaf40db29166c2fd4e3",
@@ -62029,8 +62029,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:04:06.368Z",
-          "heartbeatAt": "2026-12-14T09:18:16.776Z",
-          "expiresAt": "2026-12-14T09:48:16.776Z",
+          "heartbeatAt": "2026-12-14T09:19:22.061Z",
+          "expiresAt": "2026-12-14T09:49:22.061Z",
           "generation": 357
         },
         "baseSha": null,
@@ -300091,17 +300091,45 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+        "lastPushedSha": "850f26b2e1f53979a296183b60e1a62cdad483cd",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: app messaging routes 0 in 16 apps, native messaging_http.rs present, discardMessagingFile 0 in adapter/public/native-page, normalize_discard_reason native. Test apps-messaging-route-gone 5/5 passed; read-tail-r16 suite red only in sibling pin files outside stamp."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: app messaging routes 0 in 16 apps, native messaging_http.rs present, discardMessagingFile 0 in adapter/public/native-page, normalize_discard_reason native. Test apps-messaging-route-gone 5/5 passed; read-tail-r16 suite red only in sibling pin files outside stamp."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: app messaging routes 0 in 16 apps, native messaging_http.rs present, discardMessagingFile 0 in adapter/public/native-page, normalize_discard_reason native. Test apps-messaging-route-gone 5/5 passed; read-tail-r16 suite red only in sibling pin files outside stamp."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-collaboration",
@@ -300121,7 +300149,7 @@
         "resources": [
           "lane:retire-collaboration-next-read-family-12"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Messaging attachment purchases 237->234; next work-package obligations"
+        "nextAction": "migrated zero-edit close"
       },
       {
         "goalId": "G4",
@@ -350462,8 +350490,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:55:01.816Z",
-          "heartbeatAt": "2026-12-14T09:18:16.776Z",
-          "expiresAt": "2026-12-14T09:48:16.776Z",
+          "heartbeatAt": "2026-12-14T09:19:22.061Z",
+          "expiresAt": "2026-12-14T09:49:22.061Z",
           "generation": 357
         },
         "baseSha": null,
@@ -424519,8 +424547,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:58.833Z",
-          "heartbeatAt": "2026-12-14T09:18:16.776Z",
-          "expiresAt": "2026-12-14T09:48:16.776Z",
+          "heartbeatAt": "2026-12-14T09:19:22.061Z",
+          "expiresAt": "2026-12-14T09:49:22.061Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441280,8 +441308,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:49.881Z",
-          "heartbeatAt": "2026-12-14T09:18:16.776Z",
-          "expiresAt": "2026-12-14T09:48:16.776Z",
+          "heartbeatAt": "2026-12-14T09:19:22.061Z",
+          "expiresAt": "2026-12-14T09:49:22.061Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441702,8 +441730,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:10:33.859Z",
-          "heartbeatAt": "2026-12-14T09:18:16.776Z",
-          "expiresAt": "2026-12-14T09:48:16.776Z",
+          "heartbeatAt": "2026-12-14T09:19:22.061Z",
+          "expiresAt": "2026-12-14T09:49:22.061Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442187,8 +442215,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:10:35.461Z",
-          "heartbeatAt": "2026-12-14T09:18:16.776Z",
-          "expiresAt": "2026-12-14T09:48:16.776Z",
+          "heartbeatAt": "2026-12-14T09:19:22.061Z",
+          "expiresAt": "2026-12-14T09:49:22.061Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442920,8 +442948,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:52.817Z",
-          "heartbeatAt": "2026-12-14T09:18:16.776Z",
-          "expiresAt": "2026-12-14T09:48:16.776Z",
+          "heartbeatAt": "2026-12-14T09:19:22.061Z",
+          "expiresAt": "2026-12-14T09:49:22.061Z",
           "generation": 357
         },
         "baseSha": null,
@@ -443289,20 +443317,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3501,
+      "migratedPackets": 3502,
       "statusCounts": {
         "pending": 36,
         "in_progress": 8,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3501,
-        "blocked": 112,
+        "migrated": 3502,
+        "blocked": 111,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:18:21.359Z",
+    "updatedAt": "2026-12-14T09:19:22.071Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
