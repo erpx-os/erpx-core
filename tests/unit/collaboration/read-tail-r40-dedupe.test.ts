@@ -100,14 +100,14 @@ describe('Collaboration read-tail r40 call sites and protected SQL', () => {
     expect(readPolicy).toContain("'project_purchase_source_absent_head'");
     expect(readPolicy).toContain('const absent=(predicate:string)=>`${absentHead}${sourceRows}${absentJoin}${sources.sql}${absentTail}${predicate})`;');
     expect(planSql('project_purchase_source_absent_head') + SOURCE_ROWS + planSql('project_purchase_source_absent_join') + 'PURCH' + planSql('project_purchase_source_absent_tail') + 'PRED)').toBe(projectPurchaseSourceAbsent(SOURCE_ROWS, 'PURCH', 'PRED'));
-    expect(readPolicy).toContain("absentHandover(purchasedCapabilityPredicate('p.company_id','projects.handover',purpose,'social_purchase_actor.now_ms'))");
+    expect(readPolicy).toContain("absentHandover(await nativeCommercialCapabilityPredicate('p.company_id','projects.handover',purpose,'social_purchase_actor.now_ms'))");
     expect(readPolicy).toContain('operations_rd_project_social_source_read_policy');
     expect(readPolicy).not.toContain('projectSocialPurchaseSources');
     const projectReadLine = readPolicy.split('\n').find(l => l.startsWith('export async function projectRead('))!;
     // Lane 149 de-exported projectOnlyReadWhere (internal-only: three call
     // sites in this adapter); the line hash below pins the de-exported bytes.
     const projectOnlyLine = readPolicy.split('\n').find(l => l.startsWith('const projectOnlyReadWhere='))!;
-    expect(sha(projectReadLine)).toBe('db8fe98624dac0b69e18d22c689895f463e12b202f4cf61277d421456df35b1f');
+    expect(sha(projectReadLine)).toBe('770cda65a9fc9af32d20e9ec41280d9461de57fb98e5a1477f20c966f7d02764');
     expect(sha(projectOnlyLine)).toBe('96730f8eed8ddf5c9222e5372ca36af799ad9d80de0206e89a3a9a1dce75af26');
   });
 

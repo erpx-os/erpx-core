@@ -4,6 +4,16 @@ import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 vi.mock('server-only', () => ({}));
+// FU-C3 collaboration cutover: live scopes now plan predicates through the
+// async native client; answer it with the frozen sync builder so this
+// suite keeps asserting byte-identical composition (r72 precedent).
+vi.mock('@erpx/commercial-server/adapters/native-owner-read', async () => {
+  const builder = await import('@erpx/commercial-server/adapters/purchased-capability-sql');
+  return {
+    nativeCommercialCapabilityPredicate: async (company: string, capability: string, purpose: Parameters<typeof builder.purchasedCapabilityPredicate>[2], now: string) =>
+      builder.purchasedCapabilityPredicate(company, capability, purpose, now),
+  };
+});
 import { postRevisionHistory } from '../../../modules/collaboration/server/src/adapters/social-home';
 // Lane 149 retired readablePostHead; the local literal is the exact retired
 // rendering, pinned against the native planner bytes in the test below.
