@@ -102,7 +102,7 @@ describe('Sales read-tail r26 parameterized presence-guard families', () => {
     expect(native).not.toContain('SALES_RD_PRICE_LIST_ITEMS_ACTIVE');
     expect(native).not.toContain('SALES_RD_NOTIFICATION_ATTEMPT');
     expect(native).not.toContain('SALES_RD_NOTIFICATION_RECONCILIATION_INSTALLED');
-    expect((rustRegistry.match(/pub const RD_\w+: &str =/g) ?? []).length).toBe(71); // lane904: 65 at WT base + 6 followup source-scope kinds
+    expect((rustRegistry.match(/pub const RD_\w+: &str =/g) ?? []).length).toBe(70); // lane904: 65 + 6 source-scope - 2 retired metric kinds + 1 pricing items-by-list-products
     expect((commercial.match(/SELECT/g) ?? []).length).toBe(0);
   });
 });
