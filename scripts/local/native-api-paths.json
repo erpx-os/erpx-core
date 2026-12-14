@@ -168,6 +168,10 @@
       "path": "crm/leads"
     },
     {
+      "method": "POST",
+      "path": "crm"
+    },
+    {
       "method": "GET",
       "path": "customer-duplicates"
     },

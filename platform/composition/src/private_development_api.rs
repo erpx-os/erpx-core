@@ -6439,6 +6439,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut crm_route_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut crm_route_command_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut crm_command_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut crm_identity_targets = Vec::new();
@@ -7282,6 +7284,27 @@ async fn assemble_checked(
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
                         backend: crm_intake_backend.clone(),
+                    },
+                );
+                crm_route_command_targets.push(
+                    erpx_crm_server::public::crm_route_command_http::CrmRouteCommandHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        identity_backend: crm_intake_backend.clone(),
+                        intake_backend: crm_intake_backend.clone(),
+                        lead_backend: Arc::new(crate::crm::CrmCommandBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            Arc::new(crate::crm::CrmCommandService::new(
+                                authorizer.clone(),
+                                crate::crm::CrmConfiguration::new(
+                                    holding.registration.holding_id.clone(),
+                                    company.clone(),
+                                ),
+                                Arc::new(SharedClock(clock.clone())),
+                            )),
+                        )),
                     },
                 );
                 #[cfg(feature = "existing-business")]
@@ -12039,6 +12062,15 @@ async fn assemble_checked(
             router = router.merge(
                 erpx_crm_server::public::crm_route_http::crm_route_http_router(crm_route_targets)
                     .map_err(|_| "PRIVATE_API_CRM_ROUTE_ROUTER_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !crm_route_command_targets.is_empty() {
+            router = router.merge(
+                erpx_crm_server::public::crm_route_command_http::crm_route_command_http_router(
+                    crm_route_command_targets,
+                )
+                .map_err(|_| "PRIVATE_API_CRM_ROUTE_COMMAND_ROUTER_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]
