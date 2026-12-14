@@ -371,6 +371,8 @@
     "./domain/account-access": "./src/domain/account-access.ts",
     "./public/native-work-role-transport": "./src/public/native-work-role-transport.ts",
     "./public/native-account-http": "./src/public/native-account-http.ts",
+    "./adapters/native-account-entry": "./src/adapters/native-account-entry.ts",
+    "./public/native-account-entry": "./src/public/native-account-entry.ts",
     "./public/native-iam-assignments": "./src/public/native-iam-assignments.ts",
     "./public/account-session": "./src/public/account-session.ts",
     "./public/native-position-gpo": "./src/public/native-position-gpo.ts",

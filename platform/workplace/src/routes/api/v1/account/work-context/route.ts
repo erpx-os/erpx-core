@@ -1,32 +1,23 @@
 import {canonicalDestinationLinks} from "@erpx/work-projection-ui/lib/destination-links";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { accountWorkContext } from "@erpx/identity-access-server/public/account-work-context";
+import { nativeAccountWorkContext } from "@erpx/identity-access-server/public/native-account-entry";
 import { errorResponse } from "@erpx/platform-runtime-server/public/http";
-import { holdingBindingBySlug } from "../../../../../../../runtime/server/src/public/runtime";
 
 const query = z.object({ from: z.string().min(1).max(2000), companyId: z.string().min(1).max(128).optional() });
 
+/** Thin native forward: the route keeps the exact query schema; the
+ * native work-context owner resolves the session, workspace choices and
+ * selection and returns the company cookie outcome, which this route
+ * sets verbatim. Missing native transport configuration fails closed in
+ * the bridge; there is no TypeScript fallback. */
 export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
     const input = query.parse({ from: url.searchParams.get("from"), companyId: url.searchParams.get("companyId") ?? undefined });
-    const data = await accountWorkContext(input);
+    const { data, setCookie } = await nativeAccountWorkContext(request, input);
     const response = NextResponse.json(canonicalDestinationLinks({ data }), { headers: { "Cache-Control": "private, no-store" } });
-    // Keep this page's company in this browser even when the new account's
-    // saved preference points elsewhere. Selecting a workspace changes it later.
-    if (data.current && data.current.kind !== "platform") {
-      try {
-        const holding = await holdingBindingBySlug(data.current.holdingSlug);
-        response.cookies.set(`erpx_company_${holding.id}`, data.current.companyId, {
-          httpOnly: true, sameSite: "lax", secure: url.protocol === "https:", path: "/",
-          maxAge: 60 * 60 * 24 * 365, priority: "high",
-        });
-      } catch (error) {
-        // An inactive or removed holding still needs the recovery evidence.
-        if (!(error instanceof Error) || error.message !== "HOLDING_NOT_FOUND") throw error;
-      }
-    }
+    if (setCookie) response.headers.append("set-cookie", setCookie);
     return response;
   } catch (error) { return errorResponse(error); }
 }
