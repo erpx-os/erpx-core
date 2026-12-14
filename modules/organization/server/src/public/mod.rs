@@ -82,3 +82,4 @@ pub use crate::adapters::native_holding_address_http::{
 };
 pub mod native_r3_authority;
 pub mod authority_flow_preview;
+pub mod authority_writes;
