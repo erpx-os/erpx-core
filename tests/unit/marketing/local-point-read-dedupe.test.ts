@@ -45,7 +45,7 @@ describe('marketing owner-local point read dedupe', () => {
     const operational = await readFile(adapter('attachments-operational-facts.ts'), 'utf8');
     const policy = await readFile(adapter('attachments-policy-facts.ts'), 'utf8');
     expect(repo).toContain("nativeMarketingReadFirst<Row>('marketing-asset-point',{assetId:id,companyId:a.companyId},write)");
-    expect(repo).toContain('executeNativeFirst<Row>(write,{sql:`${plan.sql}FOR UPDATE`,values:plan.values})');
+    expect(repo).toContain('executeNativeFirst<Row>(write,{sql:`${plan.sql}${contract.candidatePointLockTail}`,values:plan.values})');
     expect(repo).toContain('readMarketingLane40(LANE40_CANDIDATE_HISTORY, a, {recordId: id})');
     expect(operational).toContain('nativeMarketingReadFirst<TargetRow & { kind: string }>("marketing-attachment-fact-asset",{recordId:facts.targetId,companyId:facts.companyId},db)');
     expect(policy).toContain('nativeMarketingReadFirst<{ company_id: string; version: number; }>("marketing-attachment-fact-campaign",{recordId:facts.targetId,companyId:facts.companyId},db)');

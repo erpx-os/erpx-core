@@ -93,5 +93,8 @@
   "clockNowMsSuffix": " now_ms",
   "clockedReportFramePrefix": "WITH {clock} AS MATERIALIZED{body} ",
   "clockedReportFrameTail": " FROM ({source}) {alias} CROSS JOIN {clock} WHERE ",
-  "sourceRowGuardFrame": "EXISTS({guard})"
+  "sourceRowGuardFrame": "EXISTS({guard})",
+  "campaignExistsFrame": "EXISTS({plan})",
+  "candidatePointLockTail": "FOR UPDATE",
+  "nativePlanJsonbWitnessFrame": "({plan})::jsonb=?::jsonb"
 }

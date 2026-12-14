@@ -1,6 +1,7 @@
 import { nativeCreateCampaign } from '@erpx/marketing-ui/public/native/native-marketing-wave2';
 import { nativeCampaignCostLink, nativeMarketingStatement } from '@erpx/marketing-ui/public/native/native-marketing-command';
 import 'server-only';
+import contract from './marketing-select-head.json' with {type:'json'};
 
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import type {Row} from '@erpx/commerce-server/public/commerce';
@@ -18,6 +19,8 @@ import {createMarketingCampaignApplication,type MarketingCampaignMutation} from 
 import {marketingCampaignCommand} from "@erpx/marketing-server/domain/campaigns";
 import {nativeMarketingPlan} from './native-marketing-read';
 import {requireMarketingPurchasedRead,marketingFinanceHistory,withMarketingPurchasedCommand} from "@erpx/marketing-server/adapters/purchases";
+const fill = (template: string, values: Record<string, string>): string =>
+  template.replace(/\{([A-Za-z]+)\}/g, (_match, key: string) => values[key] ?? _match);
 function access(a:WorkContext,write=false){requirePermission(a,write?'records.write':'records.read');if(!hasModuleAccess(a.modules,'marketing'))throw new ApiError(403,'MODULE_FORBIDDEN','Marketing access required.');}
 function application(a:WorkContext,provided?:SqlDatabase){let resource:Promise<SqlDatabase>|null=provided?Promise.resolve(provided):null;const database=()=>resource??=holdingResources(a.holdingId).then(x=>x.write);return createMarketingCampaignApplication({clock:{now:()=>Date.now()},authorize:write=>access(a,write),authorizeFinance:()=>{requirePermission(a,'finance.read');},
 async campaigns(){return (await nativeMarketingStatement('marketing_campaigns_read',{actor:a}).bind(a.companyId).all<Row>()).results;},
@@ -28,7 +31,7 @@ async function commit<Result>(write:SqlDatabase,a:WorkContext,m:MarketingCampaig
   if(i.action==='create'){await nativeCreateCampaign(a,i,key);return result;}
   const exists=await nativeMarketingPlan('campaign-exists');
   return nativeMarketingCommandCommit(write,a,key,op,i,id,1,result,[
-    assertion(write,key,'campaign',`EXISTS(${exists.sql})`,[i.campaignId,a.companyId]),
+    assertion(write,key,'campaign',fill(contract.campaignExistsFrame,{plan:exists.sql}),[i.campaignId,a.companyId]),
     prepareMarketingExpenseGuard(write,key,a.companyId,i.journalLineId),
     nativeCampaignCostLink(a,{id,companyId:a.companyId,campaignId:i.campaignId,journalLineId:i.journalLineId,evidence:i.evidence,reviewedBy:a.userId,now},key),
   ]);

@@ -10,6 +10,7 @@ import {
 } from './native-lane-40/client';
 
 import "server-only";
+import contract from "./marketing-select-head.json" with {type:'json'};
 
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import type {Row} from '@erpx/commerce-server/public/commerce';
@@ -75,7 +76,7 @@ async asset(id){return nativeMarketingReadFirst<Row>('marketing-asset-point',{as
 candidate:async(id,lock=false)=>{
    if(!lock)return nativeMarketingReadFirst<Row>('marketing-candidate-point',{recordId:id,companyId:a.companyId},write);
    const plan=await nativeMarketingPlan('marketing-candidate-point',{recordId:id,companyId:a.companyId});
-   return executeNativeFirst<Row>(write,{sql:`${plan.sql}FOR UPDATE`,values:plan.values});},
+   return executeNativeFirst<Row>(write,{sql:`${plan.sql}${contract.candidatePointLockTail}`,values:plan.values});},
 async detail(id){return (await readMarketingLane40(LANE40_CANDIDATE_DETAIL, a, {
       recordId: id,
       branchId: a.branchId,

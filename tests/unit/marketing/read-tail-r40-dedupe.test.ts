@@ -139,7 +139,7 @@ describe('marketing projection-source and point-read head dedupe (r40)', () => {
     await expect(src('public-submission.ts')).rejects.toThrow();
     const campaigns = await src('campaigns.ts');
     expect(campaigns).toContain("nativeMarketingPlan('campaign-exists')");
-    expect(campaigns).toContain('`EXISTS(${exists.sql})`');
+    expect(campaigns).toContain('fill(contract.campaignExistsFrame,{plan:exists.sql})');
 
     const purchases = await src('record-purchases.ts');
     expect(purchases).not.toContain("'marketing-record-point'");

@@ -157,6 +157,8 @@ describe('Marketing owner-local campaign read tail', () => {
     }
     expect(purchases).toContain("'marketing-attachment-source-asset'");
     expect(purchases).toContain("'marketing-attachment-source-campaign'");
+    expect(purchases).toContain('fill(contract.nativePlanJsonbWitnessFrame,{plan:source.sql})');
+    expect(purchases).not.toContain('(${source.sql})::jsonb=?::jsonb');
     expect(read).toContain("'marketing-attachment-image-asset'");
     expect(read).toContain("'marketing-attachment-image-campaign'");
   });
@@ -192,7 +194,7 @@ describe('Marketing owner-local campaign read tail', () => {
     // The public-submission consumer retired to the native submission route,
     // which re-derives campaign existence inside the owner transaction.
     expect(campaigns).toContain("nativeMarketingPlan('campaign-exists')");
-    expect(campaigns).toContain('`EXISTS(${exists.sql})`');
+    expect(campaigns).toContain('fill(contract.campaignExistsFrame,{plan:exists.sql})');
     expect(campaigns).toContain('[i.campaignId,a.companyId]');
   });
 

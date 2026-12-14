@@ -51,7 +51,7 @@ describe('marketing read-tail r56 native campaign-existence cutover', () => {
     expect(submission).toContain('submitNativeMarketingPublicSubmission');
     expect(submission).not.toContain('MARKETING_RD_CAMPAIGN_EXISTS');
     expect(campaigns).toContain("const exists=await nativeMarketingPlan('campaign-exists')");
-    expect(campaigns).toContain('`EXISTS(${exists.sql})`');
+    expect(campaigns).toContain('fill(contract.campaignExistsFrame,{plan:exists.sql})');
     for (const consumer of [submission, campaigns]) {
       expect(consumer).not.toContain('campaign-existence');
       expect(consumer).not.toContain('marketingCampaignExistsSql');

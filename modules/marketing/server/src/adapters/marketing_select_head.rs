@@ -32,6 +32,13 @@
 //! The six TypeScript modules fill the contract segments under their
 //! existing exported names; `record-purchases.ts` caller strings stay
 //! byte-identical.
+//!
+//! Fam6 appends the native-plan tail frames formerly authored inline in
+//! `campaigns.ts`, `marketing.ts`, and `attachment-purchases.ts`: the
+//! campaign-exists guard frame, the candidate-point lock tail, and the
+//! jsonb source-witness frame. The three TypeScript modules fill the
+//! contract segments under their existing exported names and call
+//! shapes, so every render and bind list stays byte-identical.
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -105,6 +112,12 @@ pub struct MarketingSelectHead {
     pub clocked_report_frame_tail: String,
     #[serde(rename = "sourceRowGuardFrame")]
     pub source_row_guard_frame: String,
+    #[serde(rename = "campaignExistsFrame")]
+    pub campaign_exists_frame: String,
+    #[serde(rename = "candidatePointLockTail")]
+    pub candidate_point_lock_tail: String,
+    #[serde(rename = "nativePlanJsonbWitnessFrame")]
+    pub native_plan_jsonb_witness_frame: String,
 }
 
 /// One closed purchase-rows variant spec held in the shared contract.
@@ -180,7 +193,7 @@ mod tests {
 
     #[test]
     fn contract_is_byte_exact_and_read_only() {
-        assert_eq!(MARKETING_SELECT_HEAD_JSON.len(), 4371);
+        assert_eq!(MARKETING_SELECT_HEAD_JSON.len(), 4517);
         assert_eq!(marketing_select_head().select_head, "SELECT {head}{tail}");
         let template = &marketing_select_head().select_head;
         for write in [
@@ -386,5 +399,19 @@ mod tests {
             " FROM ({source}) {alias} CROSS JOIN {clock} WHERE "
         );
         assert_eq!(c.source_row_guard_frame, "EXISTS({guard})");
+    }
+
+    /// Fam6 segments: the native-plan tail frames formerly authored
+    /// inline in `campaigns.ts`, `marketing.ts`, and
+    /// `attachment-purchases.ts`.
+    #[test]
+    fn fam6_segments_are_byte_exact() {
+        let c = marketing_select_head();
+        assert_eq!(c.campaign_exists_frame, "EXISTS({plan})");
+        assert_eq!(c.candidate_point_lock_tail, "FOR UPDATE");
+        assert_eq!(
+            c.native_plan_jsonb_witness_frame,
+            "({plan})::jsonb=?::jsonb"
+        );
     }
 }
