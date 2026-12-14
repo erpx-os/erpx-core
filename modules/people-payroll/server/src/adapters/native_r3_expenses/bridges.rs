@@ -12,17 +12,18 @@
 //! owner-local `view`/`payers`/evidence reads stay real.
 //!
 //! Pooled-step decision evidence (the retained
-//! `expense_pool_evidence_json` arm) is sequenced after an evidence
-//! receipts read port: a pooled non-override decision currently
-//! fails closed with `EXPENSE_APPROVAL_PORT_UNAVAILABLE` instead of
-//! recording plain-shaped evidence (OC596 packet risk (a)) — the
-//! assignments/receipts `Value` readers it consumes do not exist
-//! yet, so this branch must not be treated as covered. Evidence
+//! `expenseDecisionEvidence` arm) is implemented people-locally in
+//! [`super::pool_evidence`]: a pooled non-override decision records
+//! the pooled payload (instance company/branch/department, step
+//! stage/authority/required role/route snapshot, eligible ids,
+//! assignments/receipts/person reads) instead of failing closed
+//! (OC596 packet risk (a) closed). Evidence
 //! *removal* and slip *promotion* are real Pg ports
 //! ([`PgExpenseEvidenceRemovePort`], [`PgExpenseEvidencePromotePort`])
 //! bound by the composition mount; the `No*` mirrors remain the
 //! fail-loud defaults for unbound constructions only.
 
+use super::pool_evidence::{Arm, Step as PooledStep, arm, pooled_on};
 use crate::adapters::expense_approval::approval_view_value;
 use crate::adapters::expense_flow_facts::{
     ExpenseDecisionEvidenceActor, override_decision_evidence_json, plain_decision_evidence_json,
@@ -224,14 +225,17 @@ impl ExpenseWorkflowApprovalPort for NoExpenseWorkflowApprovalPort {
 // Decision preview (people-local, read-only).
 // ---------------------------------------------------------------------------
 
-const SQL_CURRENT_INSTANCE: &str = "SELECT id,state,current_step,version FROM approval_instances WHERE record_type='expense' AND record_id=$1 AND company_id=$2 ORDER BY insertion_order DESC LIMIT 1";
-const SQL_STEPS: &str = "SELECT ordinal,approver_user_id,authority,required_role,stage,state,approver_pool_json FROM approval_steps WHERE instance_id=$1 ORDER BY ordinal LIMIT 100";
+const SQL_CURRENT_INSTANCE: &str = "SELECT id,company_id,branch_id,department_id,state,current_step,version FROM approval_instances WHERE record_type='expense' AND record_id=$1 AND company_id=$2 ORDER BY insertion_order DESC LIMIT 1";
+const SQL_STEPS: &str = "SELECT ordinal,approver_user_id,authority,required_role,stage,state,approver_pool_json,route_snapshot_json FROM approval_steps WHERE instance_id=$1 ORDER BY ordinal LIMIT 100";
 
 /// Read-only decision preview behind `prepare_decision`: instance
 /// version (the version the Workflow decide compares against),
-/// final-ness, next pending stage, override eligibility and the
-/// current-step pool flag. Errors carry the Workflow inner codes so
-/// the composing apply surfaces the retained refusal verbatim.
+/// final-ness, next pending stage, override eligibility, the
+/// current-step pool flag and the pooled-evidence facts (instance
+/// company/branch/department, step stage/authority/required role/
+/// route snapshot, eligible approver ids). Errors carry the
+/// Workflow inner codes so the composing apply surfaces the
+/// retained refusal verbatim.
 pub(crate) struct ExpenseDecisionPreview {
     pub instance_id: String,
     pub instance_version: i64,
@@ -240,6 +244,21 @@ pub(crate) struct ExpenseDecisionPreview {
     pub can_override: bool,
     pub current_approver_user_id: String,
     pub pooled: bool,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub stage: Option<String>,
+    pub authority: String,
+    pub required_role: Option<String>,
+    pub route_snapshot_json: Option<String>,
+    pub eligible_ids: Vec<String>,
+}
+
+/// Retained pooled test: the step carries a present non-empty
+/// `approver_pool_json` string (JS truthiness — `"[]"` counts),
+/// exactly the approval-view `has_pool` gate.
+fn step_pooled(pool_json: &Option<String>) -> bool {
+    pool_json.as_deref().is_some_and(|value| !value.is_empty())
 }
 
 fn step_label(stage: &Option<String>, authority: &str) -> String {
@@ -268,6 +287,9 @@ pub(crate) async fn expense_decision_preview(
         .into());
     };
     let instance_id: String = instance_row.try_get("id")?;
+    let instance_company_id: String = instance_row.try_get("company_id")?;
+    let instance_branch_id: Option<String> = instance_row.try_get("branch_id")?;
+    let instance_department_id: Option<String> = instance_row.try_get("department_id")?;
     let state: String = instance_row.try_get("state")?;
     let current_step: i64 = instance_row.try_get("current_step")?;
     let instance_version: i64 = instance_row.try_get("version")?;
@@ -287,24 +309,24 @@ pub(crate) async fn expense_decision_preview(
         ordinal: i64,
         approver_user_id: String,
         authority: String,
+        required_role: Option<String>,
         stage: Option<String>,
         state: String,
         pooled: bool,
+        route_snapshot_json: Option<String>,
     }
     let mut steps: Vec<Step> = Vec::with_capacity(step_rows.len());
     for row in &step_rows {
         let pool_json: Option<String> = row.try_get("approver_pool_json")?;
-        let pooled = pool_json
-            .as_deref()
-            .and_then(|text| serde_json::from_str::<Vec<String>>(text).ok())
-            .is_some_and(|ids| !ids.is_empty());
         steps.push(Step {
             ordinal: row.try_get("ordinal")?,
             approver_user_id: row.try_get("approver_user_id")?,
             authority: row.try_get("authority")?,
+            required_role: row.try_get("required_role")?,
             stage: row.try_get("stage")?,
             state: row.try_get("state")?,
-            pooled,
+            pooled: step_pooled(&pool_json),
+            route_snapshot_json: row.try_get("route_snapshot_json")?,
         });
     }
     let Some(current) = steps.iter().find(|step| step.ordinal == current_step) else {
@@ -331,6 +353,19 @@ pub(crate) async fn expense_decision_preview(
             .unwrap_or(false)
     };
     let (can_decide, can_override) = (flag("canDecide"), flag("canOverride"));
+    // The view's identity-expanded eligible ids (retained
+    // `eligibleApproverIds`: pool candidates expanded through
+    // person identities, empty when blocked) feed the pooled
+    // evidence verbatim.
+    let eligible_ids = view
+        .get("eligibleApproverIds")
+        .and_then(|value| value.as_array())
+        .map(|ids| {
+            ids.iter()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     if !(if override_decision {
         can_override
     } else {
@@ -354,6 +389,14 @@ pub(crate) async fn expense_decision_preview(
         can_override,
         current_approver_user_id: current.approver_user_id.clone(),
         pooled: current.pooled,
+        company_id: instance_company_id,
+        branch_id: instance_branch_id,
+        department_id: instance_department_id,
+        stage: current.stage.clone(),
+        authority: current.authority.clone(),
+        required_role: current.required_role.clone(),
+        route_snapshot_json: current.route_snapshot_json.clone(),
+        eligible_ids,
     })
 }
 
@@ -373,6 +416,14 @@ struct PreparedDecision {
     can_override: bool,
     current_approver_user_id: String,
     pooled: bool,
+    company_id: String,
+    branch_id: Option<String>,
+    department_id: Option<String>,
+    stage: Option<String>,
+    authority: String,
+    required_role: Option<String>,
+    route_snapshot_json: Option<String>,
+    eligible_ids: Vec<String>,
 }
 
 impl PreparedDecision {
@@ -412,6 +463,14 @@ impl PreparedDecision {
             can_override: preview.can_override,
             current_approver_user_id: preview.current_approver_user_id.clone(),
             pooled: preview.pooled,
+            company_id: preview.company_id.clone(),
+            branch_id: preview.branch_id.clone(),
+            department_id: preview.department_id.clone(),
+            stage: preview.stage.clone(),
+            authority: preview.authority.clone(),
+            required_role: preview.required_role.clone(),
+            route_snapshot_json: preview.route_snapshot_json.clone(),
+            eligible_ids: preview.eligible_ids.clone(),
         }
     }
 }
@@ -691,22 +750,45 @@ impl<W: ExpenseWorkflowApprovalPort> app::ExpenseApprovalPort for PgExpenseAppro
                     )
                 }
             };
-            if prepared.pooled && !override_decision {
-                // Pooled decision evidence needs assignments/receipts
-                // Values from an evidence receipts port (OC596 §0b.3
-                // sequencing); fail closed rather than record
-                // plain-shaped evidence for a pooled step.
-                return Err(expense_approval_port_unavailable());
-            }
             let evidence_actor = decision_evidence_actor(actor);
-            let evidence_json = if override_decision {
-                override_decision_evidence_json(
+            // Retained arm selection (workflow `prepareDecision`):
+            // override wins; a pooled expense step records the
+            // pooled payload on both approve and reject neighbours;
+            // anything else records plain evidence. The pooled reads
+            // run on this transaction and fail closed (approval
+            // port unavailable) instead of fabricating evidence.
+            let evidence_json = match arm(
+                approve,
+                override_decision,
+                prepared.pooled && record_type == "expense",
+            ) {
+                Arm::Override => override_decision_evidence_json(
                     &evidence_actor,
                     approve,
                     &prepared.current_approver_user_id,
-                )
-            } else {
-                plain_decision_evidence_json(&evidence_actor)
+                ),
+                Arm::Pooled => {
+                    let step = PooledStep {
+                        company_id: &prepared.company_id,
+                        branch_id: prepared.branch_id.as_deref(),
+                        department_id: prepared.department_id.as_deref(),
+                        stage: prepared.stage.as_deref(),
+                        authority: &prepared.authority,
+                        required_role: prepared.required_role.as_deref(),
+                        route_snapshot_json: prepared.route_snapshot_json.as_deref(),
+                        eligible_ids: &prepared.eligible_ids,
+                    };
+                    pooled_on(
+                        connection,
+                        &evidence_actor,
+                        &step,
+                        &actor.assignment_id,
+                        record_id,
+                        now,
+                    )
+                    .await?
+                }
+                Arm::Plain => plain_decision_evidence_json(&evidence_actor),
             };
             let request = ExpenseWorkflowPrepareRequest {
                 key: key.to_owned(),
@@ -1522,6 +1604,16 @@ mod tests {
         let hash = first.strip_prefix("attachment-bind-").unwrap();
         assert_eq!(hash.len(), 32);
         assert!(hash.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn step_pooled_is_retained_pool_truthiness() {
+        // JS truthiness on the stored string: any present non-empty
+        // pool text counts, including an empty JSON array.
+        assert!(step_pooled(&Some("[\"boss-user\"]".to_owned())));
+        assert!(step_pooled(&Some("[]".to_owned())));
+        assert!(!step_pooled(&Some(String::new())));
+        assert!(!step_pooled(&None));
     }
 
     #[test]

@@ -572,6 +572,69 @@ mod tests {
         }
     }
 
+    struct RecordingCommands {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    impl ExpenseCommandPort for RecordingCommands {
+        fn execute<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a HeaderMap,
+            _: &'a ExpenseActor,
+            path: &'a ExpensePath,
+            body: &'a Value,
+            key: &'a str,
+        ) -> OwnerFuture<'a, Value> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("{path:?}|{key}|{body}"));
+            Box::pin(async { Ok(json!({"ok": true})) })
+        }
+    }
+    struct RecordingPreview {
+        seen: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+    }
+    impl ExpensePreviewPort for RecordingPreview {
+        fn preview<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+            _: &'a Value,
+            current_id: Option<&'a str>,
+        ) -> OwnerFuture<'a, Value> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(current_id.map(str::to_owned));
+            Box::pin(async { Ok(json!({"ok": true})) })
+        }
+    }
+
+    fn recording_ports(
+        commands: Arc<std::sync::Mutex<Vec<String>>>,
+        preview: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+    ) -> Arc<ExpensePorts> {
+        Arc::new(ExpensePorts {
+            owner: Arc::new(OwnerProbe),
+            options: Arc::new(OptionsProbe),
+            preview: Arc::new(RecordingPreview { seen: preview }),
+            commands: Arc::new(RecordingCommands { seen: commands }),
+            ai: Arc::new(AiProbe),
+            cross: Arc::new(ExpenseCrossPorts {
+                approval: Arc::new(ApprovalProbe),
+                payers: Arc::new(PayersProbe),
+                purchase: Arc::new(PurchaseProbe),
+                department: Arc::new(DepartmentProbe),
+                staff: Arc::new(StaffProbe),
+                route: Arc::new(RouteProbe),
+                provider: Arc::new(ProviderProbe),
+                heartbeat: Arc::new(HeartbeatProbe),
+                ai_allowed: Arc::new(AiAllowedProbe),
+                attachments: Arc::new(AttachmentsProbe),
+            }),
+        })
+    }
+
     fn ports() -> Arc<ExpensePorts> {
         Arc::new(ExpensePorts {
             owner: Arc::new(OwnerProbe),
@@ -765,6 +828,405 @@ mod tests {
         let (code, _, body) = http(addr, raw.to_owned()).await;
         assert_eq!(code, 403);
         assert_eq!(body["error"]["code"], "ORIGIN_FORBIDDEN");
+        server.abort();
+    }
+
+    /// The retained TypeScript catch-all exported POST only and dispatched
+    /// exactly four actions; the preview route is a separate POST with no
+    /// Idempotency-Key. Pin the native dispatch for those five shapes.
+    #[tokio::test]
+    async fn ts_catch_all_arms_dispatch_and_preview_needs_no_key() {
+        let commands_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let preview_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let router = router_with_ports(vec![(
+            target(),
+            recording_ports(commands_seen.clone(), preview_seen.clone()),
+        )])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let headers = "Host: acme.test\r\nOrigin: https://acme.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\n";
+        let req = |method: &str, path: &str, extra: &str, body: &str| {
+            format!(
+                "{method} {path} HTTP/1.1\r\n{headers}{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let key = "Idempotency-Key: k-1\r\n";
+
+        for (path, body) in [
+            (
+                "/api/v1/holdings/acme/expenses/e-1/reverse",
+                "{\"expectedVersion\":2,\"periodId\":\"per-1\",\"entryDate\":\"2026-01-02\",\"reason\":\"Duplicate posting\"}",
+            ),
+            (
+                "/api/v1/holdings/acme/expenses/e-1/post",
+                "{\"expectedVersion\":2,\"periodId\":\"per-1\",\"entryDate\":\"2026-01-02\"}",
+            ),
+            (
+                "/api/v1/holdings/acme/expenses/e-1/attachments/a-1/revoke",
+                "{\"expectedVersion\":2}",
+            ),
+            (
+                "/api/v1/holdings/acme/expenses/e-1/payments/p-1/attachments/a-1/revoke",
+                "{\"expectedVersion\":2}",
+            ),
+        ] {
+            let (code, _, _) = http(addr, req("POST", path, key, body)).await;
+            assert_eq!(code, 200, "POST {path}");
+        }
+        let seen = commands_seen.lock().unwrap();
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert!(seen[0].starts_with("Reverse(\"e-1\")|k-1|"), "{}", seen[0]);
+        assert!(seen[1].starts_with("Post(\"e-1\")|k-1|"), "{}", seen[1]);
+        assert!(
+            seen[2].starts_with("AttachmentRevoke(\"e-1\", \"a-1\")|k-1|"),
+            "{}",
+            seen[2]
+        );
+        // The 6-segment payment-slip revoke must not collapse into the
+        // 4-segment claim receipt revoke (the TS route checks it first).
+        assert!(
+            seen[3].starts_with("PaymentSlipRevoke(\"e-1\", \"p-1\", \"a-1\")|k-1|"),
+            "{}",
+            seen[3]
+        );
+        drop(seen);
+
+        // Missing Idempotency-Key fails before dispatch, as the TS route did.
+        let (code, _, body) = http(
+            addr,
+            req(
+                "POST",
+                "/api/v1/holdings/acme/expenses/e-1/reverse",
+                "",
+                "{}",
+            ),
+        )
+        .await;
+        assert_eq!(code, 422);
+        assert_eq!(body["error"]["code"], "COMMAND_KEY_REQUIRED");
+        assert_eq!(commands_seen.lock().unwrap().len(), 4);
+
+        // Unknown actions stay 404, never a fall-through command.
+        let (code, _, body) = http(
+            addr,
+            req("POST", "/api/v1/holdings/acme/expenses/e-1/nope", key, "{}"),
+        )
+        .await;
+        assert_eq!(code, 404);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+        assert_eq!(commands_seen.lock().unwrap().len(), 4);
+
+        // Preview: no Idempotency-Key, string body id forwarded as the
+        // current-claim selector, non-JSON rejected before the port.
+        let (code, _, _) = http(
+            addr,
+            req(
+                "POST",
+                "/api/v1/holdings/acme/expenses/preview",
+                "",
+                "{\"id\":\"e-9\",\"personId\":\"p-1\"}",
+            ),
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(*preview_seen.lock().unwrap(), vec![Some("e-9".to_owned())]);
+
+        let (code, _, _) = http(
+            addr,
+            req(
+                "POST",
+                "/api/v1/holdings/acme/expenses/preview",
+                "",
+                "not-json",
+            ),
+        )
+        .await;
+        assert_eq!(code, 422);
+        assert_eq!(preview_seen.lock().unwrap().len(), 1);
+
+        server.abort();
+    }
+
+    struct RecordingAi {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    impl ExpenseAiPort for RecordingAi {
+        fn status<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+            id: &'a str,
+            payment: Option<&'a str>,
+        ) -> OwnerFuture<'a, Value> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("status|{id}|{}", payment.unwrap_or("-")));
+            Box::pin(async { Ok(json!({"ok": true})) })
+        }
+        fn request<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+            id: &'a str,
+            body: &'a Value,
+            key: &'a str,
+        ) -> OwnerFuture<'a, Value> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("request|{id}|{key}|{body}"));
+            Box::pin(async { Ok(json!({"ok": true})) })
+        }
+    }
+
+    fn wave2_ports(
+        commands: Arc<std::sync::Mutex<Vec<String>>>,
+        ai: Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> Arc<ExpensePorts> {
+        Arc::new(ExpensePorts {
+            owner: Arc::new(OwnerProbe),
+            options: Arc::new(OptionsProbe),
+            preview: Arc::new(PreviewProbe),
+            commands: Arc::new(RecordingCommands { seen: commands }),
+            ai: Arc::new(RecordingAi { seen: ai }),
+            cross: Arc::new(ExpenseCrossPorts {
+                approval: Arc::new(ApprovalProbe),
+                payers: Arc::new(PayersProbe),
+                purchase: Arc::new(PurchaseProbe),
+                department: Arc::new(DepartmentProbe),
+                staff: Arc::new(StaffProbe),
+                route: Arc::new(RouteProbe),
+                provider: Arc::new(ProviderProbe),
+                heartbeat: Arc::new(HeartbeatProbe),
+                ai_allowed: Arc::new(AiAllowedProbe),
+                attachments: Arc::new(AttachmentsProbe),
+            }),
+        })
+    }
+
+    async fn wave2_server(
+        ports: Arc<ExpensePorts>,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let router = router_with_ports(vec![(target(), ports)]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        (addr, server)
+    }
+
+    /// Wave 2: the remaining gateway-pinned POST arms (root create, draft
+    /// save on `{id}`, submit, accounting, payment save/cancel/confirm and
+    /// the three decisions) dispatch to the command port with the exact
+    /// `ExpensePath`, key and body. Wave 1 pinned the four retained-TS arms.
+    #[tokio::test]
+    async fn remaining_post_arms_dispatch_exactly() {
+        let commands_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ai_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (addr, server) =
+            wave2_server(wave2_ports(commands_seen.clone(), ai_seen.clone())).await;
+        let headers = "Host: acme.test\r\nOrigin: https://acme.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\n";
+        let req = |method: &str, path: &str, extra: &str, body: &str| {
+            format!(
+                "{method} {path} HTTP/1.1\r\n{headers}{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let key = "Idempotency-Key: k-2\r\n";
+
+        for (path, body, expected_code) in [
+            (
+                "/api/v1/holdings/acme/expenses",
+                "{\"personId\":\"p-1\"}",
+                201,
+            ),
+            (
+                "/api/v1/holdings/acme/expenses/e-1",
+                "{\"expectedVersion\":2}",
+                200,
+            ),
+            (
+                "/api/v1/holdings/acme/expenses/e-1/submit",
+                "{\"expectedVersion\":2}",
+                200,
+            ),
+            (
+                "/api/v1/holdings/acme/expenses/e-1/accounting",
+                "{\"expectedVersion\":2}",
+                200,
+            ),
+            (
+                "/api/v1/holdings/acme/expenses/e-1/payments",
+                "{\"amount\":10}",
+                200,
+            ),
+            (
+                "/api/v1/holdings/acme/expenses/e-1/payments/p-1",
+                "{\"expectedVersion\":2}",
+                200,
+            ),
+            (
+                "/api/v1/holdings/acme/expenses/e-1/payments/p-1/cancel",
+                "{\"expectedVersion\":2}",
+                200,
+            ),
+            (
+                "/api/v1/holdings/acme/expenses/e-1/payments/p-1/confirm",
+                "{\"expectedVersion\":2}",
+                200,
+            ),
+            (
+                "/api/v1/holdings/acme/expenses/e-1/approve",
+                "{\"expectedVersion\":2}",
+                200,
+            ),
+            (
+                "/api/v1/holdings/acme/expenses/e-1/reject",
+                "{\"expectedVersion\":2,\"reason\":\"No receipt\"}",
+                200,
+            ),
+            (
+                "/api/v1/holdings/acme/expenses/e-1/cancel",
+                "{\"expectedVersion\":2}",
+                200,
+            ),
+        ] {
+            let (code, _, _) = http(addr, req("POST", path, key, body)).await;
+            assert_eq!(code, expected_code, "POST {path}");
+        }
+        let seen = commands_seen.lock().unwrap();
+        let prefixes = [
+            "Root|k-2|",
+            "Detail(\"e-1\")|k-2|",
+            "Submit(\"e-1\")|k-2|",
+            "Accounting(\"e-1\")|k-2|",
+            "Payments(\"e-1\")|k-2|",
+            "PaymentSave(\"e-1\", \"p-1\")|k-2|",
+            "PaymentCancel(\"e-1\", \"p-1\")|k-2|",
+            "PaymentConfirm(\"e-1\", \"p-1\")|k-2|",
+            "Decision(\"e-1\", Approve)|k-2|",
+            "Decision(\"e-1\", Reject)|k-2|",
+            "Decision(\"e-1\", Cancel)|k-2|",
+        ];
+        assert_eq!(seen.len(), prefixes.len(), "{seen:?}");
+        for (entry, prefix) in seen.iter().zip(prefixes) {
+            assert!(entry.starts_with(prefix), "{prefix} vs {entry}");
+        }
+        assert!(seen[0].contains("\"personId\":\"p-1\""), "{}", seen[0]);
+        assert!(seen[9].contains("\"reason\":\"No receipt\""), "{}", seen[9]);
+        drop(seen);
+        assert!(ai_seen.lock().unwrap().is_empty());
+
+        server.abort();
+    }
+
+    /// Wave 2: POST `{id}/ai` is the AI request port, never a command; GET
+    /// on the same path is the status read. POST-only arms stay 404 on GET.
+    #[tokio::test]
+    async fn ai_request_routes_to_ai_port_and_get_fences() {
+        let commands_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ai_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (addr, server) =
+            wave2_server(wave2_ports(commands_seen.clone(), ai_seen.clone())).await;
+        let headers = "Host: acme.test\r\nOrigin: https://acme.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\n";
+        let req = |method: &str, path: &str, extra: &str, body: &str| {
+            format!(
+                "{method} {path} HTTP/1.1\r\n{headers}{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let key = "Idempotency-Key: k-3\r\n";
+
+        // Missing key fails before the AI port, as for every command.
+        let (code, _, body) = http(
+            addr,
+            req("POST", "/api/v1/holdings/acme/expenses/e-1/ai", "", "{}"),
+        )
+        .await;
+        assert_eq!(code, 422);
+        assert_eq!(body["error"]["code"], "COMMAND_KEY_REQUIRED");
+        assert!(ai_seen.lock().unwrap().is_empty());
+        assert!(commands_seen.lock().unwrap().is_empty());
+
+        // With a key the request reaches only the AI port.
+        let (code, _, _) = http(
+            addr,
+            req(
+                "POST",
+                "/api/v1/holdings/acme/expenses/e-1/ai",
+                key,
+                "{\"expectedVersion\":2}",
+            ),
+        )
+        .await;
+        assert_eq!(code, 200);
+        {
+            let seen = ai_seen.lock().unwrap();
+            assert_eq!(seen.len(), 1, "{seen:?}");
+            assert!(
+                seen[0].starts_with("request|e-1|k-3|{\"expectedVersion\":2}"),
+                "{}",
+                seen[0]
+            );
+        }
+        assert!(commands_seen.lock().unwrap().is_empty());
+
+        // GET status forwards the single payment selector.
+        let (code, _, _) = http(
+            addr,
+            req(
+                "GET",
+                "/api/v1/holdings/acme/expenses/e-1/ai?payment=p-1",
+                "",
+                "",
+            ),
+        )
+        .await;
+        assert_eq!(code, 200);
+        {
+            let seen = ai_seen.lock().unwrap();
+            assert_eq!(seen.len(), 2, "{seen:?}");
+            assert_eq!(seen[1], "status|e-1|p-1");
+        }
+
+        // Duplicate payment selectors are invalid before the port.
+        let (code, _, body) = http(
+            addr,
+            req(
+                "GET",
+                "/api/v1/holdings/acme/expenses/e-1/ai?payment=a&payment=b",
+                "",
+                "",
+            ),
+        )
+        .await;
+        assert_eq!(code, 422);
+        assert_eq!(
+            body["error"]["code"],
+            "PEOPLE_PAYROLL_EXPENSES_REQUEST_INVALID"
+        );
+        assert_eq!(ai_seen.lock().unwrap().len(), 2);
+
+        // POST-only arms stay 404 on GET, never a command fall-through.
+        for path in [
+            "/api/v1/holdings/acme/expenses/e-1/submit",
+            "/api/v1/holdings/acme/expenses/e-1/payments",
+            "/api/v1/holdings/acme/expenses/e-1/payments/p-1/confirm",
+            "/api/v1/holdings/acme/expenses/e-1/approve",
+        ] {
+            let (code, _, body) = http(addr, req("GET", path, "", "")).await;
+            assert_eq!(code, 404, "GET {path}");
+            assert_eq!(body["error"]["code"], "NOT_FOUND");
+        }
+        assert!(commands_seen.lock().unwrap().is_empty());
+
         server.abort();
     }
 }

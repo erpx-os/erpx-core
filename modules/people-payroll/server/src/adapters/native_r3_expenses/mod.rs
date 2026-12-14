@@ -19,6 +19,7 @@ mod command;
 mod cross_ports;
 mod domain;
 mod http;
+mod pool_evidence;
 mod postgres;
 
 pub use application::{

@@ -199,6 +199,10 @@ fn finish(configured: BTreeMap<(String, String), Arc<dyn WorkerPeopleOptionsRead
             "/api/v1/holdings/{holding_slug}/people/project-worker-startup/people",
             get(options),
         )
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/learning-worker-startup/people",
+            get(options),
+        )
         .with_state(Arc::new(OptionsState {
             targets: configured,
         }))
@@ -392,6 +396,15 @@ mod tests {
         assert_eq!(ok.0, 200);
         assert_eq!(ok.1["data"]["companyId"], json!("acme-co"));
         assert_eq!(ok.1["data"]["people"][0]["legalName"], json!("Ada"));
+        // The Learning twin mounts the same Company-scoped read.
+        let learn = http(
+            addr,
+            "GET /api/v1/holdings/acme/people/learning-worker-startup/people?query=Ada HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nx-erpx-context-company: acme-co\r\n\r\n"
+                .to_owned(),
+        )
+        .await;
+        assert_eq!(learn.0, 200);
+        assert_eq!(learn.1["data"]["people"][0]["legalName"], json!("Ada"));
         assert_eq!(
             seen.lock().unwrap().last().cloned(),
             Some(("acme-co".to_owned(), "Ada".to_owned()))
