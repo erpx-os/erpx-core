@@ -43,6 +43,7 @@ pub(crate) mod pms_owner_write_http;
 pub(crate) mod pms_owner_write_postgres;
 pub mod pms_social_event;
 pub mod pms_work;
+pub mod pms_workspace_postgres;
 pub mod property_cutover_postgres;
 pub mod quote_postgres;
 pub(crate) mod record_source;

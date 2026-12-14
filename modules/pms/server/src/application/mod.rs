@@ -10,6 +10,7 @@ pub mod money_capture;
 pub mod native_documents;
 pub mod payment_status;
 pub mod pms_work;
+pub mod pms_workspace;
 pub mod property_cutover;
 pub mod quote;
 pub mod refund;
