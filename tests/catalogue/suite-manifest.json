@@ -65106,7 +65106,8 @@
         "collaboration"
       ],
       "files": [
-        "tests/unit/identity_access/technology-services.test.ts"
+        "tests/unit/identity_access/technology-services.test.ts",
+        "tests/unit/identity_access/native-technology-directory-route.test.ts"
       ],
       "fixture": "none",
       "requires": {

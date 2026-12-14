@@ -75,7 +75,7 @@ export async function POST(request: Request, context: Context) {
       raw = await request.json();
     if(path[0]==='provisioning'&&path[1]&&path[2]==='evidence'&&path.length===3)
       return Response.json(canonicalDestinationLinks({data:await bindProvisioningEvidence(db,contextActor,path[1],raw,key)}));
-    if (path[0] === "directory")
+    if (path[0] === "directory" && path[1] === "fields")
       return Response.json(canonicalDestinationLinks({
         data: await directoryOperationsApi(
           db,

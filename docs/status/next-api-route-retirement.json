@@ -1,8 +1,8 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "5238c1e838a66873c8b7a5259c97adf58f3d0d0e",
-  "generatedAt": "2026-12-14T20:26:05Z",
+  "sourceSha": "9ce91db1c913930d9ebbd6b11b39587289382ed7",
+  "generatedAt": "2026-12-14T20:28:08Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
@@ -3969,17 +3969,81 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/technology/directory/refresh",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/technology/directory/configure",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/technology/directory/preview",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/technology/directory/submit",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/technology/directory/apply",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/technology/directory/cancel",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/technology/directory/retry",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
         "apps/admin/src/app/api/v1/holdings/[holdingSlug]/technology/[[...path]]/route.ts"
       ],
       "blockers": [
-        "Catch-all still serves TS technologyData, provisioning preview/apply/retry, organization, directory and evidence paths",
+        "Catch-all still serves TS technologyData, provisioning preview/apply/retry, organization, evidence paths",
         "R3: TS executes SQL on the retained paths",
         "Only GPO subpaths are native-tunnelled"
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/directory/refresh",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/directory/configure",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/directory/preview",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/directory/submit",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/directory/apply",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/directory/cancel",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/directory/retry"
+      ],
       "deletionPlan": [
         "Port all remaining technology subpaths to native routes before deleting catch-all"
       ],
