@@ -1,4 +1,4 @@
-import {nativeFinanceReadFirst, nativeFinanceReadStatement} from './native-finance-read';
+import {financeCapabilityPredicate, nativeFinanceReadFirst, nativeFinanceReadStatement} from './native-finance-read';
 import {serviceInitialStockJournalCapabilities,serviceInitialStockJournalMarked,serviceInitialStockJournalMarkedPredicate,serviceInitialStockJournalPredicate,serviceInitialStockJournalReadPredicate} from '@erpx/finance-server/adapters/service-initial-stock-journal-sources';
 import {posInitialStockJournalCapabilities,posInitialStockJournalMarked,posInitialStockJournalMarkedPredicate,posInitialStockJournalPredicate,posInitialStockJournalReadPredicate} from '@erpx/finance-server/adapters/pos-initial-stock-journal-sources';
 import {manufacturingInitialStockJournalCapabilities,manufacturingInitialStockJournalMarked,manufacturingInitialStockJournalMarkedPredicate,manufacturingInitialStockJournalPredicate,manufacturingInitialStockJournalReadPredicate} from '@erpx/finance-server/adapters/manufacturing-initial-stock-journal-sources';
@@ -14,7 +14,6 @@ import {assignmentReadSql} from "@erpx/identity-access-server/public/record-sour
 import {assertionPlan} from "@erpx/workflow-server/public/command-assertions";
 import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
-import {purchasedCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
 import {pmsFinanceRecordSources} from "@erpx/pms-server/public/finance-record-sources";
 import {payrollFinanceRecordSources} from "@erpx/people-payroll-server/public/finance-record-sources";
 import {commerceFinanceRecordSources,commerceSalesFinanceOrdinaryRecordSources,commercePurchaseFinanceOrdinaryRecordSources,commerceFinanceSourceReadLocks} from "@erpx/commerce-server/public/finance-record-sources";
@@ -108,7 +107,8 @@ async function initialStockValid(alias:string,clock:string){
  const [filterHead,head,join]=await Promise.all([planFragment('finance_rd_document_initial_filter_head'),planFragment('finance_rd_document_owner_exists_head'),planFragment('finance_rd_document_owner_exists_join')]);
  const rootsSql=await rootsFragment('journal','initial_finance_document');
  const sourceJoin=`${head}${rootsSql}${join}${inventoryFinanceRecordSources.salesInitialPhysicalCountJournal}) source ON source.id=root.id AND source.company_id=root.company_id)`;
- return `${filterHead}${alias}.id AND initial_finance_document.company_id=${alias}.company_id AND ${sourceJoin} AND ${['sales.orders','inventory.stock-core','finance.sales-posting'].map(cap=>purchasedCapabilityPredicate('initial_finance_document.company_id',cap,'history',clock)).join(' AND ')} AND ${['sales','inventory','finance'].map(module=>scheduledFeaturePredicate('initial_finance_document.company_id',module)).join(' AND ')})`;
+ const predicates=(await Promise.all(['sales.orders','inventory.stock-core','finance.sales-posting'].map(cap=>financeCapabilityPredicate('initial_finance_document.company_id',cap,'history',clock)))).join(' AND ');
+ return `${filterHead}${alias}.id AND initial_finance_document.company_id=${alias}.company_id AND ${sourceJoin} AND ${predicates} AND ${['sales','inventory','finance'].map(module=>scheduledFeaturePredicate('initial_finance_document.company_id',module)).join(' AND ')})`;
 }
 export async function initialPhysicalStockFinanceJournalFilter(alias:string,clock:string,current=true){
  const [filterHead,head,join]=await Promise.all([planFragment('finance_rd_document_initial_filter_head'),planFragment('finance_rd_document_owner_exists_head'),planFragment('finance_rd_document_owner_exists_join')]);

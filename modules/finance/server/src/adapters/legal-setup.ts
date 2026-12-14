@@ -1,4 +1,4 @@
-import {nativeFinanceReadFirst,nativeFinanceFragmentReadFirst} from './native-finance-read';
+import {financeCapabilityPredicate,nativeFinanceReadFirst,nativeFinanceFragmentReadFirst} from './native-finance-read';
 import { engineeringVerificationPredicate } from "@erpx/platform-administration-server/public/engineering-verification";
 import "server-only";
 import { readPurchasedAccesses } from "@erpx/commercial-server/public/purchase-command-boundary";
@@ -8,7 +8,6 @@ import { financeReferenceCapabilities, financePurchaseControls, requireFinanceCu
 import { taxIdentityWorkspace } from "@erpx/finance-server/adapters/finance-tax-identities";
 import { withholdingWorkspace } from "@erpx/finance-server/adapters/finance-withholding";
 import { withholdingMonthlyWorkspace } from "@erpx/finance-server/adapters/finance-withholding-remittance";
-import {purchasedCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import type {FinanceProductPresentationOptions} from "@erpx/finance-server/adapters/record-presentation";
@@ -24,7 +23,7 @@ export async function financeProductLegalSetupEntry(scope: LegalSetupScope) {
   const access = await readPurchasedAccesses(database, "enforced", scope.companyId, financeReferenceCapabilities());
   const permitted = Object.entries(access).filter(([,value])=>value.history);if(!permitted.length)return null;
   const scheduled=scheduledFeaturePredicate("legal_setup_scope.company_id","finance");
-  const fragments=permitted.map(([capability])=>purchasedCapabilityPredicate("legal_setup_scope.company_id",capability,"history","legal_setup_clock.now_ms"));
+  const fragments=await Promise.all(permitted.map(([capability])=>financeCapabilityPredicate("legal_setup_scope.company_id",capability,"history","legal_setup_clock.now_ms")));
   // Prod arms admit only the exact scheduled shapes frozen or
   // planner-reconstructed by the fragment channel: unbuilt (FALSE accepted
   // in both CASE branches), built (release-<64hex> stamp literal, strictly

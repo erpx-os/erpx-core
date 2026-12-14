@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
 import { executeNativeBatch, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
+import { nativeCommercialCapabilityPredicate, type CommercialCapabilityPurpose } from '@erpx/commercial-server/adapters/native-owner-read';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 /**
  * Strict owner transport for the native Finance `command-plan` read route.
@@ -254,4 +255,18 @@ export async function nativeFinanceReadScalarFirst<T>(
   if (!row || typeof row !== 'object') return null;
   const value = (row as Record<string, unknown>)[column];
   return value === undefined ? null : value as T;
+}
+const capabilityPredicateCache = new Map<string, Promise<string>>();
+/** Plan the Commercial purchased-capability predicate fragment through the
+ * native owner-read registry (byte-identical to the retired sync builder),
+ * cached per exact values for this process; evicts on rejection. */
+export function financeCapabilityPredicate(company: string, capability: string, purpose: CommercialCapabilityPurpose, now: string): Promise<string> {
+  const key = JSON.stringify([company, capability, purpose, now]);
+  let sql = capabilityPredicateCache.get(key);
+  if (!sql) {
+    sql = nativeCommercialCapabilityPredicate(company, capability, purpose, now);
+    sql.catch(() => capabilityPredicateCache.delete(key));
+    capabilityPredicateCache.set(key, sql);
+  }
+  return sql;
 }

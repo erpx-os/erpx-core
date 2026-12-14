@@ -8,6 +8,13 @@ vi.mock('@erpx/quality-server/public/native-quality-read', () => ({
   nativeQualityReadSql: async (_kind: string, values: readonly unknown[]) => ({sql: 'SELECT NULL::text id,NULL::text company_id,NULL::text kind WHERE FALSE', values}),
   nativeQualityLock: async () => [],
 }));
+vi.mock('@erpx/commercial-server/adapters/native-owner-read', async () => {
+  const builder = await import('@erpx/commercial-server/public/purchased-capability-sql');
+  return {
+    nativeCommercialCapabilityPredicate: async (company: string, capability: string, purpose: Parameters<typeof builder.purchasedCapabilityPredicate>[2], now: string) =>
+      builder.purchasedCapabilityPredicate(company, capability, purpose, now),
+  };
+});
 vi.mock('next/headers',()=>({headers:async()=>new Headers({host:'acme.example.com'})}));
 import {initialPhysicalStockFinanceJournalFilter} from '../../../modules/finance/server/src/adapters/document-purchases';
 import {setNativeFinanceReadTransportForTest} from '../../../modules/finance/server/src/adapters/native-finance-read';

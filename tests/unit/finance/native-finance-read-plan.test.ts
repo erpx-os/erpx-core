@@ -4237,7 +4237,8 @@ describe('finance one-site slice (run-20261209-g5-lead-r2)', () => {
     // empty kind which the planner rejects fail-closed (422-class) before
     // execution — drift case pinned below with no prepare remaining.
     const legal = await read('legal-setup.ts');
-    expect(legal).toContain('permitted.map(([capability])=>purchasedCapabilityPredicate');
+    expect(legal).toContain('permitted.map(([capability])=>financeCapabilityPredicate');
+    expect(legal).not.toContain('purchased-capability-sql');
     expect(legal).toContain('nativeFinanceFragmentReadFirst');
     expect(legal).toContain("'finance_rd_legal_setup_entry'");
     expect(legal).toContain("'finance_rd_legal_setup_entry_prod'");

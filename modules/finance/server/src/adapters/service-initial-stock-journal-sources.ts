@@ -1,8 +1,7 @@
 import 'server-only';
-import {nativeFinanceReadFirst,nativeFinanceReadStatement} from './native-finance-read';
+import {financeCapabilityPredicate,nativeFinanceReadFirst,nativeFinanceReadStatement} from './native-finance-read';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {inventoryFinanceRecordSources} from '@erpx/inventory-server/public/finance-record-sources';
-import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 export const serviceInitialStockJournalCapabilities=['service.orders','service.parts-assets','finance.service-invoice'] as const;
 /** Book-root and owner-join segments are Finance-owned zero-bind fragments
@@ -14,5 +13,8 @@ const bookRootsKinds:Record<string,string>={d:'finance_rd_document_book_roots_d'
 async function rootOwnerBook(alias:string,src:string,joinAlias:string){const kind=bookRootsKinds[alias];if(!kind)throw new Error(`Unsupported finance journal alias: ${alias}`);const [head,root,join]=await Promise.all([planFragment('finance_rd_document_owner_exists_head'),planFragment(kind),planFragment('finance_rd_document_owner_exists_join')]);return `${head}${root}${join}${src}) ${joinAlias} ON ${joinAlias}.id=root.id AND ${joinAlias}.company_id=root.company_id)`;}
 export const serviceInitialStockJournalMarkedPredicate=async(alias:string)=>rootOwnerBook(alias,inventoryFinanceRecordSources.serviceInitialPhysicalCountMarkedJournal,'marker');
 export const serviceInitialStockJournalPredicate=async(alias:string)=>rootOwnerBook(alias,inventoryFinanceRecordSources.serviceInitialPhysicalCountJournal,'source');
-export const serviceInitialStockJournalReadPredicate=async(alias:string,clock:string)=>`(${await serviceInitialStockJournalPredicate(alias)} AND ${serviceInitialStockJournalCapabilities.map(cap=>purchasedCapabilityPredicate(`${alias}.company_id`,cap,'history',clock)).join(' AND ')} AND ${['field_service','inventory','finance'].map(module=>scheduledFeaturePredicate(`${alias}.company_id`,module)).join(' AND ')})`;
+export const serviceInitialStockJournalReadPredicate=async(alias:string,clock:string)=>{
+ const predicates=(await Promise.all(serviceInitialStockJournalCapabilities.map(cap=>financeCapabilityPredicate(`${alias}.company_id`,cap,'history',clock)))).join(' AND ');
+ return `(${await serviceInitialStockJournalPredicate(alias)} AND ${predicates} AND ${['field_service','inventory','finance'].map(module=>scheduledFeaturePredicate(`${alias}.company_id`,module)).join(' AND ')})`;
+};
 export async function serviceInitialStockJournalMarked(database:SqlDatabase,companyId:string,id:string){return !!await nativeFinanceReadFirst<Record<string,unknown>>('finance_rd_service_initial_stock_journal_marked',[id,companyId],database);}
