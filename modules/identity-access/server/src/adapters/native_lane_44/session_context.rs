@@ -10,7 +10,6 @@
 use super::application::RouteFuture;
 use super::assignments_active::{
     ActiveWorkFn, ActiveWorkRoleView, WorkScopeLease, active_work_role_payload,
-    selected_permissions,
 };
 use crate::adapters::account_work_roles::read_account_work_roles;
 use crate::adapters::holding_work_context::HoldingAccountWorkScope;
@@ -55,12 +54,7 @@ fn pg_work(now: i64) -> ActiveWorkFn {
             let roles = read_account_work_roles(connection, scope, now, true)
                 .await
                 .map_err(business)?;
-            let permissions = selected_permissions(connection, &roles).await?;
-            Ok(ActiveWorkRoleView::from_owner(
-                &roles,
-                scope.request().session_id.as_str().to_owned(),
-                permissions,
-            ))
+            Ok(ActiveWorkRoleView::from_owner(&roles))
         })
     })
 }
@@ -129,7 +123,7 @@ impl SessionContextService {
                 .and_then(|value| value.as_str())
                 .ok_or_else(work_context_changed)?
                 .to_owned();
-            let (branch_slug, department_slug, modules, role) = data
+            let (branch_slug, department_slug, modules) = data
                 .get("options")
                 .and_then(|value| value.as_array())
                 .and_then(|options| {
@@ -150,10 +144,6 @@ impl SessionContextService {
                                 .map(|value| value.as_str().map(str::to_owned))
                                 .collect::<Option<Vec<_>>>()
                         });
-                    let role = option
-                        .get("role")
-                        .and_then(|value| value.as_str())
-                        .map(str::to_owned);
                     (
                         option
                             .get("branchSlug")
@@ -164,15 +154,10 @@ impl SessionContextService {
                             .and_then(|value| value.as_str())
                             .map(str::to_owned),
                         modules,
-                        role,
                     )
                 })
-                .unwrap_or((None, None, None, None));
+                .unwrap_or((None, None, None));
             let modules = modules.ok_or_else(work_context_changed)?;
-            let role = role.ok_or_else(work_context_changed)?;
-            if view.session_id.is_empty() {
-                return Err(work_context_changed());
-            }
             Ok(SessionContext {
                 holding_id,
                 company_id,
@@ -183,11 +168,6 @@ impl SessionContextService {
                 department_slug,
                 user_id,
                 modules,
-                session_id: view.session_id.clone(),
-                permissions: view.permissions.clone(),
-                role,
-                branch_id: view.branch_id.clone(),
-                department_id: view.department_id.clone(),
             })
         })
     }
@@ -205,11 +185,6 @@ pub struct SessionContext {
     pub department_slug: Option<String>,
     pub user_id: String,
     pub modules: Vec<String>,
-    pub session_id: String,
-    pub permissions: Vec<String>,
-    pub role: String,
-    pub branch_id: Option<String>,
-    pub department_id: Option<String>,
 }
 
 impl SessionContext {
@@ -224,11 +199,6 @@ impl SessionContext {
             "departmentSlug": self.department_slug,
             "userId": self.user_id,
             "modules": self.modules,
-            "sessionId": self.session_id,
-            "permissions": self.permissions,
-            "role": self.role,
-            "branchId": self.branch_id,
-            "departmentId": self.department_id,
         })
     }
 }
@@ -520,10 +490,6 @@ mod tests {
                         applies: true,
                     }],
                     selection,
-                    session_id: "session-1".into(),
-                    permissions: vec!["finance.read".into(), "inventory.read".into()],
-                    branch_id: Some("branch-1".into()),
-                    department_id: None,
                 })
             })
         }
@@ -615,15 +581,10 @@ mod tests {
                 "departmentSlug": null,
                 "userId": "alpha",
                 "modules": ["work.get", "finance.read"],
-                "sessionId": "session-1",
-                "permissions": ["finance.read", "inventory.read"],
-                "role": "ledger_reader",
-                "branchId": "branch-1",
-                "departmentId": null,
             })
         );
         assert_eq!(body["data"]["modules"], json!(["work.get", "finance.read"]));
-        assert_eq!(body["data"].as_object().unwrap().len(), 14);
+        assert_eq!(body["data"].as_object().unwrap().len(), 9);
         assert!(headers.contains("cache-control: private, no-store"));
         assert_eq!(sessions.load(Ordering::SeqCst), 1);
     }
