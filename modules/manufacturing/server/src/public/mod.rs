@@ -11,7 +11,7 @@ pub mod native_command;
 pub mod native_command_http;
 pub mod native_plan;
 pub use crate::adapters::native_command_sql::{bind, BoundPlan, ReadScope};
-pub use native_command::{RD_NATIVE_PRODUCTION_PROBE, RD_PURCHASE_WORKSPACE_RECORD, plan, read_statement};
+pub use native_command::{plan, read_statement};
 pub mod order_events;
 pub mod order_events_http;
 pub mod planning;

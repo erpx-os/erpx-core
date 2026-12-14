@@ -69,7 +69,6 @@ pub const RD_ATTACHMENT_SPECIFICATION_DESCRIPTOR: &str = "attachment-specificati
 pub const RD_ATTACHMENT_ORDER_DESCRIPTOR_ALIASED: &str = "attachment-order-descriptor-aliased";
 pub const RD_PRODUCTION_MODULE_CURRENT: &str = "production-module-current";
 pub const RD_COMMAND_RECEIPT: &str = "command-receipt";
-pub const RD_NATIVE_PRODUCTION_PROBE: &str = "native-production-probe";
 pub const RD_SCOPED_ORDER: &str = "scoped-order";
 pub const RD_ATTACHMENT_SPECIFICATION_IMAGE: &str = "attachment-specification-image";
 pub const RD_ATTACHMENT_SCENARIO_IMAGE: &str = "attachment-scenario-image";
@@ -100,7 +99,6 @@ pub const RD_PURCHASE_WORKSPACE_RECORDS: &str = "purchase-workspace-records";
 pub const RD_ATTACHMENT_PURCHASE_RECORD: &str = "attachment-purchase-record";
 pub const RD_ATTACHMENT_PURCHASE_ALLOWED_READ: &str = "attachment-purchase-allowed-read";
 pub const RD_ATTACHMENT_PURCHASE_ALLOWED_WRITE: &str = "attachment-purchase-allowed-write";
-pub const RD_PURCHASE_WORKSPACE_RECORD: &str = "purchase-workspace-record";
 pub const RD_POSTING_SETUP_ENTRY: &str = "posting-setup-entry";
 pub const RD_POSTING_SETUP_ENTRY_SCHEDULED: &str = "posting-setup-entry-scheduled";
 pub const RD_METRIC_ORDERS_MONTH: &str = "metric-orders-month";
@@ -881,22 +879,6 @@ pub const PLAN_COMMAND_RECEIPT: ReadPlan = ReadPlan {
     cross_owner: &[],
 };
 
-/// Exact native production identity probe shared by workspace records.
-pub const PLAN_NATIVE_PRODUCTION_PROBE: ReadPlan = ReadPlan {
-    kind: RD_NATIVE_PRODUCTION_PROBE,
-    caller: "manufacturing.records|planning.records",
-    sql: "SELECT 1 FROM (SELECT id FROM manufacturing_specifications UNION ALL SELECT id FROM manufacturing_orders UNION ALL SELECT id FROM planning_scenarios UNION ALL SELECT id FROM planning_recommendations) native_production WHERE id=?",
-    binds: &[BindField::Id],
-    scope: ScopeRequirement {
-        company: false,
-        branch: false,
-        order: false,
-        specification: false,
-        version: false,
-    },
-    authority: READ,
-    cross_owner: &[],
-};
 
 /// Exact production order reader used before a purchased order command.
 pub const PLAN_SCOPED_ORDER: ReadPlan = ReadPlan {
@@ -1673,16 +1655,6 @@ pub const PLAN_ATTACHMENT_PURCHASE_ALLOWED_WRITE: ReadPlan = ReadPlan {
 };
 
 /// The closed registry, in stable wire order.
-/// Census-frozen statement for `purchase-workspace-record` (closure over the five-file slice).
-pub const PLAN_PURCHASE_WORKSPACE_RECORD: ReadPlan = ReadPlan {
-    kind: RD_PURCHASE_WORKSPACE_RECORD,
-    caller: "workspace.record-read",
-    sql: "SELECT kind,module_id FROM (SELECT 'specification'::text kind,'manufacturing_spec'::text record_type,'manufacturing'::text module_id,'manufacturing.bom'::text capability,id,company_id,branch_id,advanced,witness FROM (SELECT s.id,s.company_id,NULL::text branch_id,false advanced,\n jsonb_build_object('specification',to_jsonb(s)-'status'-'version'-'updated_at'-'reviewed_by','lines',COALESCE((SELECT jsonb_agg(to_jsonb(line) ORDER BY line.id) FROM manufacturing_specification_lines line WHERE line.specification_id=s.id),'[]'::jsonb),'products',COALESCE((SELECT jsonb_agg(to_jsonb(product) ORDER BY product.id) FROM (SELECT id,company_id,status,item_type FROM commerce_products) product WHERE product.company_id=s.company_id AND (product.id=s.output_product_id OR product.id IN(SELECT product_id FROM manufacturing_specification_lines WHERE specification_id=s.id))),'[]'::jsonb),'operations',COALESCE((SELECT jsonb_agg(to_jsonb(operation) ORDER BY operation.id) FROM manufacturing_specification_operations operation WHERE operation.specification_id=s.id),'[]'::jsonb)) witness\n FROM manufacturing_specifications s) spec\n UNION ALL SELECT 'order','manufacturing_order','manufacturing','manufacturing.execution',id,company_id,branch_id,advanced,witness FROM (SELECT o.id,o.company_id,o.branch_id,o.warehouse_id,recommendation.advanced,\n jsonb_build_object('order',jsonb_build_array(o.id,o.company_id,o.branch_id,o.warehouse_id,o.recommendation_id,o.specification_id,o.specification_version,o.planned_quantity_milli,o.created_by,o.created_at),'recommendation',recommendation.witness,'specification',specification.witness,'warehouse',jsonb_build_array(warehouse.id,warehouse.company_id,warehouse.branch_id)) witness\n FROM manufacturing_orders o JOIN (SELECT r.id,s.company_id,s.branch_id,s.warehouse_id,s.specification_id,s.specification_version,s.advanced,\n jsonb_build_object('recommendation',to_jsonb(r)-'status'-'version'-'updated_at'-'reviewed_by','scenario',s.witness) witness\n FROM planning_recommendations r JOIN (SELECT s.id,s.company_id,s.branch_id,s.warehouse_id,s.specification_id,s.specification_version,\n (COALESCE(s.context_json::jsonb->>'comparisonScenarioId','')<>'' OR jsonb_exists(s.context_json::jsonb,'comparison')) advanced,\n jsonb_build_object('scenario',to_jsonb(s)-'status'-'version'-'updated_at','comparison',CASE WHEN comparison.id IS NULL THEN NULL ELSE jsonb_build_array(comparison.id,comparison.company_id,comparison.branch_id,comparison.specification_id,comparison.version) END) witness\n FROM planning_scenarios s LEFT JOIN planning_scenarios comparison ON comparison.id=s.context_json::jsonb->>'comparisonScenarioId'\n AND comparison.id=s.context_json::jsonb->'comparison'->>'scenarioId' AND comparison.company_id=s.company_id AND comparison.branch_id=s.branch_id AND comparison.specification_id=s.specification_id\n AND comparison.version>=(s.context_json::jsonb->'comparison'->>'sourceVersion')::bigint\n WHERE (COALESCE(s.context_json::jsonb->>'comparisonScenarioId','')='' AND NOT(jsonb_exists(s.context_json::jsonb,'comparison'))) OR comparison.id IS NOT NULL) s ON s.id=r.scenario_id) recommendation ON recommendation.id=o.recommendation_id AND recommendation.company_id=o.company_id AND recommendation.branch_id=o.branch_id AND recommendation.warehouse_id=o.warehouse_id AND recommendation.specification_id=o.specification_id AND recommendation.specification_version=o.specification_version\n JOIN (SELECT s.id,s.company_id,NULL::text branch_id,false advanced,\n jsonb_build_object('specification',to_jsonb(s)-'status'-'version'-'updated_at'-'reviewed_by','lines',COALESCE((SELECT jsonb_agg(to_jsonb(line) ORDER BY line.id) FROM manufacturing_specification_lines line WHERE line.specification_id=s.id),'[]'::jsonb),'products',COALESCE((SELECT jsonb_agg(to_jsonb(product) ORDER BY product.id) FROM (SELECT id,company_id,status,item_type FROM commerce_products) product WHERE product.company_id=s.company_id AND (product.id=s.output_product_id OR product.id IN(SELECT product_id FROM manufacturing_specification_lines WHERE specification_id=s.id))),'[]'::jsonb),'operations',COALESCE((SELECT jsonb_agg(to_jsonb(operation) ORDER BY operation.id) FROM manufacturing_specification_operations operation WHERE operation.specification_id=s.id),'[]'::jsonb)) witness\n FROM manufacturing_specifications s) specification ON specification.id=o.specification_id AND specification.company_id=o.company_id\n JOIN (SELECT id,company_id,branch_id,status FROM commerce_warehouses) warehouse ON warehouse.id=o.warehouse_id AND warehouse.company_id=o.company_id AND warehouse.branch_id=o.branch_id) production\n UNION ALL SELECT 'scenario','planning_scenario','planning','planning.basic',id,company_id,branch_id,advanced,source_witness FROM (SELECT planning.*,jsonb_build_object('planning',planning.witness,'specification',specification.witness,'warehouse',jsonb_build_array(warehouse.id,warehouse.company_id,warehouse.branch_id)) source_witness FROM (SELECT s.id,s.company_id,s.branch_id,s.warehouse_id,s.specification_id,s.specification_version,\n (COALESCE(s.context_json::jsonb->>'comparisonScenarioId','')<>'' OR jsonb_exists(s.context_json::jsonb,'comparison')) advanced,\n jsonb_build_object('scenario',to_jsonb(s)-'status'-'version'-'updated_at','comparison',CASE WHEN comparison.id IS NULL THEN NULL ELSE jsonb_build_array(comparison.id,comparison.company_id,comparison.branch_id,comparison.specification_id,comparison.version) END) witness\n FROM planning_scenarios s LEFT JOIN planning_scenarios comparison ON comparison.id=s.context_json::jsonb->>'comparisonScenarioId'\n AND comparison.id=s.context_json::jsonb->'comparison'->>'scenarioId' AND comparison.company_id=s.company_id AND comparison.branch_id=s.branch_id AND comparison.specification_id=s.specification_id\n AND comparison.version>=(s.context_json::jsonb->'comparison'->>'sourceVersion')::bigint\n WHERE (COALESCE(s.context_json::jsonb->>'comparisonScenarioId','')='' AND NOT(jsonb_exists(s.context_json::jsonb,'comparison'))) OR comparison.id IS NOT NULL) planning JOIN (SELECT s.id,s.company_id,NULL::text branch_id,false advanced,\n jsonb_build_object('specification',to_jsonb(s)-'status'-'version'-'updated_at'-'reviewed_by','lines',COALESCE((SELECT jsonb_agg(to_jsonb(line) ORDER BY line.id) FROM manufacturing_specification_lines line WHERE line.specification_id=s.id),'[]'::jsonb),'products',COALESCE((SELECT jsonb_agg(to_jsonb(product) ORDER BY product.id) FROM (SELECT id,company_id,status,item_type FROM commerce_products) product WHERE product.company_id=s.company_id AND (product.id=s.output_product_id OR product.id IN(SELECT product_id FROM manufacturing_specification_lines WHERE specification_id=s.id))),'[]'::jsonb),'operations',COALESCE((SELECT jsonb_agg(to_jsonb(operation) ORDER BY operation.id) FROM manufacturing_specification_operations operation WHERE operation.specification_id=s.id),'[]'::jsonb)) witness\n FROM manufacturing_specifications s) specification ON specification.id=planning.specification_id AND specification.company_id=planning.company_id JOIN (SELECT id,company_id,branch_id,status FROM commerce_warehouses) warehouse ON warehouse.id=planning.warehouse_id AND warehouse.company_id=planning.company_id AND warehouse.branch_id=planning.branch_id) scenario\n UNION ALL SELECT 'recommendation','planning_recommendation','planning','planning.basic',id,company_id,branch_id,advanced,source_witness FROM (SELECT planning.*,jsonb_build_object('planning',planning.witness,'specification',specification.witness,'warehouse',jsonb_build_array(warehouse.id,warehouse.company_id,warehouse.branch_id)) source_witness FROM (SELECT r.id,s.company_id,s.branch_id,s.warehouse_id,s.specification_id,s.specification_version,s.advanced,\n jsonb_build_object('recommendation',to_jsonb(r)-'status'-'version'-'updated_at'-'reviewed_by','scenario',s.witness) witness\n FROM planning_recommendations r JOIN (SELECT s.id,s.company_id,s.branch_id,s.warehouse_id,s.specification_id,s.specification_version,\n (COALESCE(s.context_json::jsonb->>'comparisonScenarioId','')<>'' OR jsonb_exists(s.context_json::jsonb,'comparison')) advanced,\n jsonb_build_object('scenario',to_jsonb(s)-'status'-'version'-'updated_at','comparison',CASE WHEN comparison.id IS NULL THEN NULL ELSE jsonb_build_array(comparison.id,comparison.company_id,comparison.branch_id,comparison.specification_id,comparison.version) END) witness\n FROM planning_scenarios s LEFT JOIN planning_scenarios comparison ON comparison.id=s.context_json::jsonb->>'comparisonScenarioId'\n AND comparison.id=s.context_json::jsonb->'comparison'->>'scenarioId' AND comparison.company_id=s.company_id AND comparison.branch_id=s.branch_id AND comparison.specification_id=s.specification_id\n AND comparison.version>=(s.context_json::jsonb->'comparison'->>'sourceVersion')::bigint\n WHERE (COALESCE(s.context_json::jsonb->>'comparisonScenarioId','')='' AND NOT(jsonb_exists(s.context_json::jsonb,'comparison'))) OR comparison.id IS NOT NULL) s ON s.id=r.scenario_id) planning JOIN (SELECT s.id,s.company_id,NULL::text branch_id,false advanced,\n jsonb_build_object('specification',to_jsonb(s)-'status'-'version'-'updated_at'-'reviewed_by','lines',COALESCE((SELECT jsonb_agg(to_jsonb(line) ORDER BY line.id) FROM manufacturing_specification_lines line WHERE line.specification_id=s.id),'[]'::jsonb),'products',COALESCE((SELECT jsonb_agg(to_jsonb(product) ORDER BY product.id) FROM (SELECT id,company_id,status,item_type FROM commerce_products) product WHERE product.company_id=s.company_id AND (product.id=s.output_product_id OR product.id IN(SELECT product_id FROM manufacturing_specification_lines WHERE specification_id=s.id))),'[]'::jsonb),'operations',COALESCE((SELECT jsonb_agg(to_jsonb(operation) ORDER BY operation.id) FROM manufacturing_specification_operations operation WHERE operation.specification_id=s.id),'[]'::jsonb)) witness\n FROM manufacturing_specifications s) specification ON specification.id=planning.specification_id AND specification.company_id=planning.company_id JOIN (SELECT id,company_id,branch_id,status FROM commerce_warehouses) warehouse ON warehouse.id=planning.warehouse_id AND warehouse.company_id=planning.company_id AND warehouse.branch_id=planning.branch_id) recommendation) production_record WHERE id=? AND company_id=?",
-    binds: &[BindField::Id, BindField::CompanyId],
-    scope: ScopeRequirement { company: true, branch: false, order: false, specification: false, version: false },
-    authority: READ,
-    cross_owner: &["(SELECT id,company_id,status,item_type FROM commerce_products) product", "(SELECT id,company_id,branch_id,status FROM commerce_warehouses) warehouse", "FROM planning_scenarios s", "FROM planning_recommendations r"],
-};
 /// Census-frozen statement for `posting-setup-entry` (closure over the five-file slice).
 pub const PLAN_POSTING_SETUP_ENTRY: ReadPlan = ReadPlan {
     kind: RD_POSTING_SETUP_ENTRY,
@@ -2008,7 +1980,6 @@ pub const PLANS: &[ReadPlan] = &[
     PLAN_ATTACHMENT_ORDER_DESCRIPTOR_ALIASED,
     PLAN_PRODUCTION_MODULE_CURRENT,
     PLAN_COMMAND_RECEIPT,
-    PLAN_NATIVE_PRODUCTION_PROBE,
     PLAN_SCOPED_ORDER,
     PLAN_ATTACHMENT_SPECIFICATION_IMAGE,
     PLAN_ATTACHMENT_SCENARIO_IMAGE,
@@ -2038,7 +2009,6 @@ pub const PLANS: &[ReadPlan] = &[
     PLAN_ATTACHMENT_PURCHASE_RECORD,
     PLAN_ATTACHMENT_PURCHASE_ALLOWED_READ,
     PLAN_ATTACHMENT_PURCHASE_ALLOWED_WRITE,
-    PLAN_PURCHASE_WORKSPACE_RECORD,
     PLAN_POSTING_SETUP_ENTRY,
     PLAN_POSTING_SETUP_ENTRY_SCHEDULED,
     PLAN_METRIC_ORDERS_MONTH,
@@ -2275,8 +2245,8 @@ mod tests {
 
     #[test]
     fn closed_registry_of_caller_unit_reads_and_guards() {
-        assert_eq!(PLANS.len(), 84);
-        assert_eq!(kinds().count(), 84);
+        assert_eq!(PLANS.len(), 82);
+        assert_eq!(kinds().count(), 82);
         assert_eq!(GUARDS.len(), 9);
         assert_eq!(guard_kinds().count(), 9);
         assert_eq!(LOCKS.len(), 8);
@@ -2295,7 +2265,7 @@ mod tests {
         }
         assert_eq!(
             kinds().collect::<std::collections::BTreeSet<_>>().len(),
-            84,
+            82,
             "read kinds must be unique"
         );
         assert_eq!(
@@ -2558,10 +2528,6 @@ mod tests {
             "SELECT 1 FROM command_receipts WHERE command_id=? AND operation=? AND record_id=? AND actor_id=? AND authority_json::jsonb->>'companyId'=?"
         );
         assert_eq!(
-            plan(RD_NATIVE_PRODUCTION_PROBE).unwrap().sql,
-            "SELECT 1 FROM (SELECT id FROM manufacturing_specifications UNION ALL SELECT id FROM manufacturing_orders UNION ALL SELECT id FROM planning_scenarios UNION ALL SELECT id FROM planning_recommendations) native_production WHERE id=?"
-        );
-        assert_eq!(
             plan(RD_SCOPED_ORDER).unwrap().sql,
             "SELECT o.*,s.output_product_id,s.batch_quantity_milli,p.tracking_mode output_tracking_mode FROM manufacturing_orders o JOIN manufacturing_specifications s ON s.id=o.specification_id JOIN commerce_products p ON p.id=s.output_product_id WHERE o.id=? AND o.company_id=? AND (?::text IS NULL OR o.branch_id=?)"
         );
@@ -2690,7 +2656,6 @@ mod tests {
             (RD_ATTACHMENT_PURCHASE_RECORD, 10320, 3),
             (RD_ATTACHMENT_PURCHASE_ALLOWED_READ, 11301, 12),
             (RD_ATTACHMENT_PURCHASE_ALLOWED_WRITE, 11302, 12),
-            (RD_PURCHASE_WORKSPACE_RECORD, 10277, 2),
         ];
         for &(kind, len, binds) in cases {
             let entry = plan(kind).unwrap();
@@ -2788,10 +2753,6 @@ mod tests {
         let cost_enf = plan(RD_METRIC_PRODUCTION_COST_MONTH_ENFORCED).unwrap();
         assert_eq!(cost_enf.binds[4], BindField::Currency);
         assert_eq!(cost_enf.binds[9], BindField::ToMs);
-        assert!(plan(RD_PURCHASE_WORKSPACE_RECORD)
-            .unwrap()
-            .sql
-            .starts_with("SELECT kind,module_id FROM ("));
     }
 
     #[test]

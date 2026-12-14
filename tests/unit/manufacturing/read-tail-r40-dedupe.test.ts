@@ -24,8 +24,8 @@ const records = () => readFileSync(resolve(__dirname, '../../../modules/manufact
 describe('manufacturing read-tail r40 literalized bridge kinds (lane540)', () => {
   it('literalizes the Records workspace-record kinds in the prod caller', () => {
     const caller = records();
-    expect(caller).toContain("'purchase-workspace-record'");
-    expect(caller).toContain("'native-production-probe'");
+    expect(caller).not.toContain("'purchase-workspace-record'");
+    expect(caller).not.toContain("'native-production-probe'");
     expect(caller).not.toContain('MANUFACTURING_RD_PURCHASE_WORKSPACE_RECORD');
     expect(caller).not.toContain('MANUFACTURING_RD_NATIVE_PRODUCTION_PROBE');
   });
@@ -80,8 +80,6 @@ describe('manufacturing read-tail r40 literalized bridge kinds (lane540)', () =>
     for (const literal of [
       "'posting-source-state'",
       "'attachment-order-descriptor-aliased'",
-      "'native-production-probe'",
-      "'purchase-workspace-record'",
       "'guard-attachment-order-version'",
     ]) expect(bridge).toContain(literal);
     expect(bridge).not.toContain("MANUFACTURING_LOCK_SOURCES = 'manufacturing_lock_sources'");

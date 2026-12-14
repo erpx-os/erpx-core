@@ -17,7 +17,6 @@ describe('manufacturing read-tail r16 parameterized family dedupe', () => {
     for (const [name, plan] of [
       ['purchases.ts', 'purchase-workspace-records'],
       ['attachment-purchases.ts', 'attachment-purchase-record'],
-      ['native-manufacturing-read.ts', 'purchase-workspace-record'],
     ] as const) {
       const text = src(name);
       expect(text.split('manufacturingPurchaseRecordSelect(').length - 1).toBe(0);
