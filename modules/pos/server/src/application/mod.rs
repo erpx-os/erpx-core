@@ -4,5 +4,6 @@ pub mod pos_work;
 pub mod day_close;
 pub mod day_report;
 pub mod read;
+pub mod startup_workspace;
 
 pub mod stripe;

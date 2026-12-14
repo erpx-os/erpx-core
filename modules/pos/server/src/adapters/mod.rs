@@ -8,6 +8,8 @@ pub(crate) mod day_control_reads;
 pub(crate) mod day_report_reads;
 pub(crate) mod audit_reads;
 pub(crate) mod sale_child_reads;
+pub mod startup_port_facts;
+pub mod startup_workspace_facts;
 pub(crate) mod child_tail_reads;
 pub(crate) mod list_reads;
 pub(crate) mod workspace_reads;
