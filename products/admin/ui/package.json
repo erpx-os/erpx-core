@@ -171,7 +171,6 @@
     "./routes/holdings/[holdingSlug]/@record/administration/agents/records/agent_version/[id]/[recordSection]/page": "./src/routes/holdings/[holdingSlug]/@record/administration/agents/records/agent_version/[id]/[recordSection]/page.tsx",
     "./routes/holdings/[holdingSlug]/@record/administration/agents/records/agent_version/[id]/page": "./src/routes/holdings/[holdingSlug]/@record/administration/agents/records/agent_version/[id]/page.tsx",
     "./routes/api/v1/platform/page-layouts/[pageKey]/route": "./src/routes/api/v1/platform/page-layouts/[pageKey]/route.ts",
-    "./routes/api/v1/platform/assignments/active/route": "./src/routes/api/v1/platform/assignments/active/route.ts",
     "./routes/api/v1/platform/commercial/[[...path]]/route": "./src/routes/api/v1/platform/commercial/[[...path]]/route.ts",
     "./routes/api/v1/platform/iam/[[...path]]/route": "./src/routes/api/v1/platform/iam/[[...path]]/route.ts",
     "./routes/api/v1/platform/billing/[[...path]]/route": "./src/routes/api/v1/platform/billing/[[...path]]/route.ts",

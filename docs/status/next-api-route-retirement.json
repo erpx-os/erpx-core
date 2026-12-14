@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "f42395cf22df598f91fb9556db3dcbcfa384bfea",
-  "generatedAt": "2026-12-14T17:18:53Z",
+  "sourceSha": "e22b767b455eabef8decf84046fc2835b80ea329",
+  "generatedAt": "2026-12-14T17:26:09Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 151,
-    "remaining": 97,
+    "retired": 152,
+    "remaining": 96,
     "deleteReady": 0,
     "catchAlls": 35,
     "R3-ts-read": 122,
@@ -3267,23 +3267,31 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/platform/assignments/active",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
         "apps/admin/src/app/api/v1/platform/assignments/active/route.ts"
       ],
-      "blockers": [
-        "R5: Platform assignment selection mutates provider context cookie and session state; runtime semantics need explicit proof",
-        "No exact Rust route for the Platform path; Rust serves the holding path",
-        "TS provider-context-store executes SQL and transactional locks"
+      "blockers": [],
+      "gatewayEntries": [
+        "admin.jesadakorn.com|GET|/api/v1/platform/assignments/active",
+        "admin.jesadakorn.com|POST|/api/v1/platform/assignments/active"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "Prove native assignment selection parity including cookie and revision semantics",
         "Repoint browser callers, add gateway entry, then delete handler"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L05",
@@ -12743,16 +12751,16 @@
     }
   ],
   "routeFiles": {
-    "current": 459,
-    "app": 363,
-    "handlers": 96,
+    "current": 457,
+    "app": 362,
+    "handlers": 95,
     "baseline": {
       "app": 1044,
       "handlers": 181,
       "total": 1225
     },
-    "retired": 705,
-    "retiredApp": 676,
-    "retiredHandlers": 80
+    "retired": 707,
+    "retiredApp": 677,
+    "retiredHandlers": 81
   }
 }
