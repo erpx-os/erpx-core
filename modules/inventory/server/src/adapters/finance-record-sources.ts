@@ -37,14 +37,28 @@ function landedCostJournalSql(): Promise<string> {
  }
  return landedCostJournalCache;
 }
-const manufacturingInitialPhysicalCountJournal=initialPhysicalCountJournalSql(manufacturingInitialPhysicalStockCountSourceRows,initialPhysicalCountJournalTail);
+let manufacturingJournalCache: Promise<string> | undefined;
+function manufacturingInitialPhysicalCountJournalSql(): Promise<string> {
+ if (!manufacturingJournalCache) {
+  manufacturingJournalCache = manufacturingInitialPhysicalStockCountSourceRows().then(rows => initialPhysicalCountJournalSql(rows,initialPhysicalCountJournalTail));
+  manufacturingJournalCache.catch(() => { manufacturingJournalCache = undefined; });
+ }
+ return manufacturingJournalCache;
+}
 const manufacturingInitialPhysicalCountMarkedJournal=countMarkedJournalSql(manufacturingInitialPhysicalStockMarkedRows);
 const posInitialPhysicalCountJournal=initialPhysicalCountJournalSql(posInitialPhysicalStockCountSourceRows,initialPhysicalCountJournalTail);
 const posInitialPhysicalCountMarkedJournal=countMarkedJournalSql(posInitialPhysicalStockMarkedRows);
-const serviceInitialPhysicalCountJournal=initialPhysicalCountJournalSql(serviceInitialPhysicalStockCountSourceRows,initialPhysicalCountJournalTail);
+let serviceJournalCache: Promise<string> | undefined;
+function serviceInitialPhysicalCountJournalSql(): Promise<string> {
+ if (!serviceJournalCache) {
+  serviceJournalCache = serviceInitialPhysicalStockCountSourceRows().then(rows => initialPhysicalCountJournalSql(rows,initialPhysicalCountJournalTail));
+  serviceJournalCache.catch(() => { serviceJournalCache = undefined; });
+ }
+ return serviceJournalCache;
+}
 const serviceInitialPhysicalCountMarkedJournal=countMarkedJournalSql(serviceInitialPhysicalStockMarkedRows);
 const initialPhysicalCountMarkedJournal=countMarkedJournalSql(initialPhysicalStockMarkedRows);
-export const inventoryFinanceRecordSources={serviceInitialPhysicalCountJournal,serviceInitialPhysicalCountMarkedJournal,posInitialPhysicalCountJournal,posInitialPhysicalCountMarkedJournal,manufacturingInitialPhysicalCountJournal,manufacturingInitialPhysicalCountMarkedJournal,initialPhysicalCountMarkedJournal,countJournal,transitLossJournal,salesInitialPhysicalCountJournal} as const;
+export const inventoryFinanceRecordSources={serviceInitialPhysicalCountJournal:serviceInitialPhysicalCountJournalSql,serviceInitialPhysicalCountMarkedJournal,posInitialPhysicalCountJournal,posInitialPhysicalCountMarkedJournal,manufacturingInitialPhysicalCountJournal:manufacturingInitialPhysicalCountJournalSql,manufacturingInitialPhysicalCountMarkedJournal,initialPhysicalCountMarkedJournal,countJournal,transitLossJournal,salesInitialPhysicalCountJournal} as const;
 export async function salesCountJournal(){return `${await salesQualityCountJournal()} UNION ${salesInitialPhysicalCountJournal}`;}
 export async function inventoryFinanceRecordSourcesJournal(){const landedCostJournal=await landedCostJournalSql();return `${countJournal} UNION ${transitLossJournal} UNION (${landedCostJournal})`;}
 /** Relation leases precede the first business snapshot, including an absent
