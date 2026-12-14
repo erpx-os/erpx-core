@@ -1,4 +1,5 @@
 pub mod beta_http;
+pub mod beta_catchall;
 pub mod beta_policy;
 pub mod identity_snapshot_sources;
 pub mod email_delivery_http;
