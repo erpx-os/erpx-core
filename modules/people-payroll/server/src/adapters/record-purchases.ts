@@ -9,7 +9,7 @@ import {assignmentReadSql} from "@erpx/identity-access-server/public/record-sour
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
-import {packageClockSql,purchasedCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
+import {packageClockSql,nativeCommercialCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
 
 type SourceKind="run"|"correction"|"advance"|"final-pay"|"payment";
 const tables={run:"hr_payroll_runs",correction:"hr_payroll_corrections",advance:"hr_payroll_advances","final-pay":"hr_payroll_final_pay_preparations",payment:"hr_payment_batches"} as const;
@@ -30,7 +30,7 @@ async function companyAuthority(actor:WorkContext,company:string,permission:stri
  return actor.branchId||actor.departmentId?{where:"FALSE",args:[]}:await authority(actor,company,"NULL::text","NULL::text",permission);
 }
 async function sourceQuery(actor:WorkContext,kind:SourceKind,id:string,company:string,purchased:boolean):Promise<{sql:string;args:unknown[]}>{
- const purchase=purchased?purchasedCapabilityPredicate("s.company_id","people.payroll","history","payroll_source_clock.now_ms"):"TRUE";
+ const purchase=purchased?await nativeCommercialCapabilityPredicate("s.company_id","people.payroll","history","payroll_source_clock.now_ms"):"TRUE";
  let policy:Fragment;
  if(kind==="advance"){
   const self=await authority(actor,"s.company_id","payroll_engagement.branch_id","payroll_engagement.department_id"),privileged=await companyAuthority(actor,"s.company_id","payroll.read");
@@ -86,7 +86,7 @@ async function baseSourceQuery(actor:WorkContext,kind:PeopleSourceKind,id:string
  }else if(work&&kind==="lifecycle"){
   const hr=await authority(actor,ownerCompany,branch,department,"people.manage"),it=await authority(actor,ownerCompany,branch,department,"iam.read");policy={where:`((${hr.where}) OR (${it.where}))`,args:[...hr.args,...it.args]};
  }else policy=await authority(actor,ownerCompany,branch,department,"people.manage");
- const purchase=purchased?purchasedCapabilityPredicate(ownerCompany,capability,"history","people_source_clock.now_ms"):"TRUE";
+ const purchase=purchased?await nativeCommercialCapabilityPredicate(ownerCompany,capability,"history","people_source_clock.now_ms"):"TRUE";
  return {sql:render(kind==="person"?contract.peopleSourcePerson:kind==="engagement"?contract.peopleSourceEngagement:kind==="compensation"?contract.peopleSourceCompensation:kind==="lifecycle"?contract.peopleSourceLifecycle:contract.peopleSourceClearance,[['id',id],['company',company],['policy',policy.where],['purchase',purchase]]),args:policy.args,policy};
 }
 async function baseVisible(actor:WorkContext,kinds:readonly PeopleSourceKind[],id:string,company:string,purchased:boolean,work=false){const queries=await Promise.all(kinds.map(kind=>baseSourceQuery(actor,kind,id,company,purchased,work)));return {sql:`${contract.peopleSourceClock} ${queries.map(q=>q.sql).join(" UNION ALL ")}`,args:queries.flatMap(q=>q.args)};}
@@ -105,12 +105,12 @@ async function peopleWorkSourceAccess(database:SqlDatabase,actor:WorkContext,ids
  const mode=await peoplePackageEnforcementMode();if(mode==="disabled"||!ids.length)return null;
  if(mode==="shadow"){for(const capability of ["people.directory","people.lifecycle","foundation.identity"])await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability});return null;}
  const now="people_source_clock.now_ms",lifecycle=await baseSourceQuery(actor,"lifecycle","people_work_input.id","people_work_input.company_id",true,true),clearance=await baseSourceQuery(actor,"clearance","people_work_input.id","people_work_input.company_id",true,true);
- lifecycle.sql=render(contract.peopleWorkLifecycle,[['purchaseSettle',purchasedCapabilityPredicate("s.company_id","people.lifecycle","settle-existing",now)],['purchaseNew',purchasedCapabilityPredicate("s.company_id","people.lifecycle","new-work",now)],['policy',lifecycle.policy.where],['purchase',purchasedCapabilityPredicate("s.company_id","people.lifecycle","history",now)]]);
- clearance.sql=render(contract.peopleWorkClearance,[['purchaseSettle',purchasedCapabilityPredicate("s.company_id","people.lifecycle","settle-existing",now)],['policy',clearance.policy.where],['purchase',purchasedCapabilityPredicate("s.company_id","people.lifecycle","history",now)]]);
+ lifecycle.sql=render(contract.peopleWorkLifecycle,[['purchaseSettle',await nativeCommercialCapabilityPredicate("s.company_id","people.lifecycle","settle-existing",now)],['purchaseNew',await nativeCommercialCapabilityPredicate("s.company_id","people.lifecycle","new-work",now)],['policy',lifecycle.policy.where],['purchase',await nativeCommercialCapabilityPredicate("s.company_id","people.lifecycle","history",now)]]);
+ clearance.sql=render(contract.peopleWorkClearance,[['purchaseSettle',await nativeCommercialCapabilityPredicate("s.company_id","people.lifecycle","settle-existing",now)],['policy',clearance.policy.where],['purchase',await nativeCommercialCapabilityPredicate("s.company_id","people.lifecycle","history",now)]]);
  const foundation=await authority(actor,"s.company_id","COALESCE(p.branch_id,ce.branch_id)","COALESCE(p.department_id,ce.department_id)","iam.read"),hr=await authority(actor,"s.company_id","COALESCE(p.branch_id,ce.branch_id)","COALESCE(p.department_id,ce.department_id)","people.manage"),organization=await authority(actor,"s.company_id","COALESCE(p.branch_id,ce.branch_id)","COALESCE(p.department_id,ce.department_id)","organization.manage"),review=await companyAuthority(actor,"s.company_id","iam.review"),directory=await companyAuthority(actor,"s.company_id","iam.read");
- const foundationHistory=purchasedCapabilityPredicate("s.company_id","foundation.identity","history",now),foundationSettle=purchasedCapabilityPredicate("s.company_id","foundation.identity","settle-existing",now),lifecycleHistory=purchasedCapabilityPredicate("s.company_id","people.lifecycle","history",now),lifecycleNew=purchasedCapabilityPredicate("s.company_id","people.lifecycle","new-work",now);
- const preparation=render(contract.peopleWorkPreparation,[['foundationSettle',foundationSettle],['lifecycleSettle',purchasedCapabilityPredicate("s.company_id","people.lifecycle","settle-existing",now)],['lifecycleNew',lifecycleNew],['foundationHistory',foundationHistory],['lifecycleHistory',lifecycleHistory],['foundation',foundation.where],['hr',hr.where],['organization',organization.where]]);
- const reviews=render(contract.peopleWorkReviews,[['lifecycleSettle',purchasedCapabilityPredicate("s.company_id","people.lifecycle","settle-existing",now)],['lifecycleNew',lifecycleNew],['review',review.where],['lifecycleHistory',lifecycleHistory]]);
+ const foundationHistory=await nativeCommercialCapabilityPredicate("s.company_id","foundation.identity","history",now),foundationSettle=await nativeCommercialCapabilityPredicate("s.company_id","foundation.identity","settle-existing",now),lifecycleHistory=await nativeCommercialCapabilityPredicate("s.company_id","people.lifecycle","history",now),lifecycleNew=await nativeCommercialCapabilityPredicate("s.company_id","people.lifecycle","new-work",now);
+ const preparation=render(contract.peopleWorkPreparation,[['foundationSettle',foundationSettle],['lifecycleSettle',await nativeCommercialCapabilityPredicate("s.company_id","people.lifecycle","settle-existing",now)],['lifecycleNew',lifecycleNew],['foundationHistory',foundationHistory],['lifecycleHistory',lifecycleHistory],['foundation',foundation.where],['hr',hr.where],['organization',organization.where]]);
+ const reviews=render(contract.peopleWorkReviews,[['lifecycleSettle',await nativeCommercialCapabilityPredicate("s.company_id","people.lifecycle","settle-existing",now)],['lifecycleNew',lifecycleNew],['review',review.where],['lifecycleHistory',lifecycleHistory]]);
  const operations=render(contract.peopleWorkOperations,[['foundationSettle',foundationSettle],['directory',directory.where],['foundationHistory',foundationHistory]]);
  const manageWork=hasPermission(actor,"people.manage"),iamWork=hasPermission(actor,"iam.read"),workKind=manageWork?(iamWork?'people_payroll_rd_people_work_source_manage_auth_iam_auth_frag':'people_payroll_rd_people_work_source_manage_auth_iam_denied_frag'):(iamWork?'people_payroll_rd_people_work_source_manage_denied_iam_auth_frag':'people_payroll_rd_people_work_source_manage_denied_iam_denied_frag');
  const rows=await nativePeoplePayrollReadAll<{target_id:string;can_act:boolean}>(workKind,[JSON.stringify([...new Set(ids)]),actor.companyId,...lifecycle.args,...clearance.args,...foundation.args,...hr.args,...organization.args,...review.args,...directory.args],database,[clearance.sql,preparation,reviews,operations].join(" UNION ALL "));
