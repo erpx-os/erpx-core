@@ -487,16 +487,61 @@ pub async fn release_acceptance_status<P: ReleaseAcceptanceStatusPorts + ?Sized>
     if !actor.company_scope {
         return Err(company_workspace_required());
     }
-    let company = actor.company_id.as_str();
-    let row = ports
-        .row(company, release_id, ReleaseScopeVersion::Production)
-        .await?;
+    let result = release_acceptance_status_value(
+        ports,
+        &actor.company_id,
+        &actor.software_version,
+        release_id,
+        ReleaseScopeVersion::Production,
+    )
+    .await?;
+    let scope = parse_scope(
+        result["inputs"]["scopeVersion"]
+            .as_str()
+            .ok_or_else(|| inputs_changed())?,
+    )?;
+    let mut permissions: Vec<&str> = Vec::new();
+    for criterion in scope.criterion_details() {
+        if !permissions.contains(&criterion.3) {
+            permissions.push(criterion.3);
+        }
+    }
+    if !permissions.iter().any(|permission| actor.has_permission(permission)) {
+        return Err(review_assignment_required());
+    }
+    if release_id.is_some() && result["release"].is_null() {
+        return Err(not_found());
+    }
+    Ok(result)
+}
+
+/// Retained `companyReleaseStatus` without the reviewer authority gate:
+/// the same GET payload for one scope, for composition fact reads that
+/// only need `state === 'passed'` (retained TS `companyReleaseStatus`
+/// carries no actor gate; the gate lives in `releaseAcceptance`).
+pub async fn release_acceptance_status_value<P: ReleaseAcceptanceStatusPorts + ?Sized>(
+    ports: &P,
+    company: &str,
+    software_version: &str,
+    release_id: Option<&str>,
+    scope_version: ReleaseScopeVersion,
+) -> Result<Value, BusinessError> {
+    let row = ports.row(company, release_id, scope_version).await?;
     let scope = match &row {
         Some(row) => parse_scope(&row.scope_version)?,
-        None => ReleaseScopeVersion::Production,
+        None => scope_version,
     };
     let facts = ports.input_facts(company, scope).await?;
-    let inputs = inputs_from_facts(actor, scope, facts);
+    let inputs = ReleaseInputs {
+        scope,
+        software_version: software_version.to_owned(),
+        configuration_revision: facts.revision.map(|fact| fact.revision).unwrap_or(0),
+        setup_version: facts.setup.as_ref().map(|fact| fact.version).unwrap_or(0),
+        setup_accepted: facts.setup.as_ref().is_some_and(|fact| fact.status == "accepted"),
+        establishment_count: facts.branches.map(|fact| fact.count).unwrap_or(0),
+        currency_compatible: scope == ReleaseScopeVersion::Legal
+            || facts.currency.as_ref().is_some_and(|fact| fact.compatible),
+    };
     let details = scope.criterion_details();
     let result = match &row {
         None => {
@@ -581,18 +626,6 @@ pub async fn release_acceptance_status<P: ReleaseAcceptanceStatusPorts + ?Sized>
             })
         }
     };
-    let mut permissions: Vec<&str> = Vec::new();
-    for criterion in details {
-        if !permissions.contains(&criterion.3) {
-            permissions.push(criterion.3);
-        }
-    }
-    if !permissions.iter().any(|permission| actor.has_permission(permission)) {
-        return Err(review_assignment_required());
-    }
-    if release_id.is_some() && result["release"].is_null() {
-        return Err(not_found());
-    }
     Ok(result)
 }
 

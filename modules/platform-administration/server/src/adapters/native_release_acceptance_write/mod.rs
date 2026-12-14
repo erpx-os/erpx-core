@@ -19,6 +19,7 @@ pub use application::{
     OP_EVIDENCE, OP_REVIEW, OP_REVOKE, OP_SUBMIT, ReleaseAcceptanceStatusPorts,
     ReleaseAcceptanceWriteFuture, ReleaseAcceptanceWritePorts, ReleaseInputs, authorize,
     bind_release_evidence, fingerprint, input_blockers, release_acceptance_status,
+    release_acceptance_status_value,
     review_release_acceptance, revoke_release_acceptance, submit_release_acceptance,
 };
 pub use domain::{

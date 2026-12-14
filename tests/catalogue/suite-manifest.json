@@ -190377,6 +190377,42 @@
         "@erpx/platform-runtime-server",
         "@erpx/platform-shared-server"
       ]
+    },
+    {
+      "id": "pms.native-feature-catalogue-route-gone.unit",
+      "lane": "unit",
+      "owner": "pms",
+      "modules": [
+        "pms",
+        "identity_access",
+        "organization",
+        "platform_administration"
+      ],
+      "files": [
+        "tests/unit/pms/native-feature-catalogue-route-gone.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Assertions or helpers cover a business state, money/accounting, current authority, idempotency, company/branch/private-file isolation, or required-test result integrity; retain it in every PR baseline."
+      },
+      "apps": [
+        "apps",
+        "account",
+        "admin"
+      ],
+      "packages": [
+        "@erpx/pms-server",
+        "@erpx/platform-administration-server",
+        "@erpx/platform-catalogue",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server",
+        "@erpx/workflow-server"
+      ]
     }
   ]
 }

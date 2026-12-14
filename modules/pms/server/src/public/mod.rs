@@ -16,6 +16,7 @@ pub mod money_capture;
 pub mod native_documents;
 pub mod native_lane_19;
 pub mod native_lane_20;
+pub mod native_read_sql;
 pub mod night_audit;
 pub mod package_obligation_fragments;
 pub mod read_tail_fragments;

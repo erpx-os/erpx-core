@@ -1674,6 +1674,14 @@
     {
       "method": "POST",
       "path": "business-readiness/releases/{release_id}/evidence"
+    },
+    {
+      "method": "GET",
+      "path": "feature-catalogue"
+    },
+    {
+      "method": "POST",
+      "path": "feature-catalogue"
     }
   ],
   "platform": [

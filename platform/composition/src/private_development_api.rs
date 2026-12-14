@@ -4276,6 +4276,554 @@ impl erpx_platform_administration_server::public::native_release_acceptance_writ
     }
 }
 
+/// PMS feature-catalogue backend: resolves the holding session through
+/// the work authorizer, then runs the owner use cases over the holding
+/// pool. Cross-owner readiness facts execute the retained owner kind
+/// SQLs (POS/PMS/Finance/Commerce/Organization/Legal rollout facts);
+/// release acceptance reads the ungated PA status value per scope;
+/// engineering uses the PMS availability probe; inventory acceptance
+/// is the static hospitality-evidence gate set. The rollout change
+/// runs the owner writer on one serializable unit with the workflow
+/// command fingerprint as `request_hash`.
+#[cfg(feature = "existing-business")]
+struct FeatureCatalogueBackend {
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    policy: Arc<AccountPolicy>,
+    pool: DatabasePool,
+}
+
+#[cfg(feature = "existing-business")]
+type FeatureCatalogueTxError = PgTransactionError<BusinessError>;
+
+#[cfg(feature = "existing-business")]
+fn fc_business(error: FeatureCatalogueTxError) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => fa_read_unavailable(),
+    }
+}
+
+#[cfg(feature = "existing-business")]
+async fn fc_kind_exists(
+    connection: &mut sqlx::PgConnection,
+    sql: &str,
+    company_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let mut query = sqlx::query(sql);
+    for _ in 0..sql.matches('?').count() {
+        query = query.bind(company_id);
+    }
+    query
+        .fetch_optional(&mut *connection)
+        .await
+        .map(|row| row.is_some())
+}
+
+#[cfg(feature = "existing-business")]
+fn fc_inventory_accepted() -> Vec<String> {
+    use std::sync::OnceLock;
+    static ACCEPTED: OnceLock<Vec<String>> = OnceLock::new();
+    ACCEPTED
+        .get_or_init(|| {
+            let summary: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../catalogue/src/hospitality-evidence.generated.json"
+            ))
+            .expect("hospitality evidence summary must be valid JSON");
+            let mut ids = Vec::new();
+            if let Some(entries) = summary.as_object() {
+                for (id, gates) in entries {
+                    let accepted = ["automated", "browser", "provider", "production"]
+                        .iter()
+                        .all(|gate| gates.get(gate).and_then(|v| v.as_bool()) == Some(true));
+                    if accepted {
+                        ids.push(id.clone());
+                    }
+                }
+            }
+            ids
+        })
+        .clone()
+}
+
+#[cfg(feature = "existing-business")]
+async fn fc_accepted(
+    pool: &DatabasePool,
+    company_id: &str,
+    scope: erpx_platform_administration_server::public::release_predicate::ReleaseScopeVersion,
+) -> Result<bool, BusinessError> {
+    use erpx_platform_administration_server::public::native_release_acceptance_write as rel;
+    let read =
+        erpx_platform_administration_server::public::native_release_acceptance_read::PgReleaseAcceptanceRead::new(
+            pool.clone(),
+        );
+    let value = rel::release_acceptance_status_value(
+        &read,
+        company_id,
+        &crate::finance_production_release::current_software_version(),
+        None,
+        scope,
+    )
+    .await?;
+    Ok(value["state"].as_str() == Some("passed"))
+}
+
+#[cfg(feature = "existing-business")]
+async fn fc_external_facts(
+    pool: DatabasePool,
+    company_id: &str,
+) -> Result<erpx_pms_server::public::feature_catalogue::FeatureCatalogueExternalFacts, BusinessError>
+{
+    use erpx_pms_server::public::feature_catalogue::FeatureCatalogueExternalFacts;
+    use std::collections::BTreeMap;
+    let company = company_id.to_owned();
+    let (readiness, engineering) = PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let company = company.clone();
+            Box::pin(async move {
+                let pos_sql = erpx_pos_server::public::attachment_policy_reads::sql(
+                    "pos_read_pms_rollout_facts",
+                )
+                .ok_or_else(|| PgTransactionError::Business(fa_read_unavailable()))?;
+                let pms_statement = erpx_pms_server::public::native_read_sql::read_statement(
+                    erpx_pms_server::public::native_read_sql::PMS_RD_ROLLOUT_SETUP_READY,
+                )
+                .ok_or_else(|| PgTransactionError::Business(fa_read_unavailable()))?;
+                let finance_statement = erpx_finance_server::public::native_finance_read::read_statement(
+                    "finance_rd_pms_rollout_finance_ready",
+                )
+                .ok_or_else(|| PgTransactionError::Business(fa_read_unavailable()))?;
+                let warehouse_statement = erpx_commerce_server::public::native_commerce_read_sql::read_statement(
+                    erpx_commerce_server::public::native_commerce_read_sql::RD_PMS_WAREHOUSE_ACTIVE,
+                )
+                .ok_or_else(|| PgTransactionError::Business(fa_read_unavailable()))?;
+                let settings_statement = erpx_commerce_server::public::native_commerce_read_sql::read_statement(
+                    erpx_commerce_server::public::native_commerce_read_sql::RD_PMS_SETTINGS_EXISTS,
+                )
+                .ok_or_else(|| PgTransactionError::Business(fa_read_unavailable()))?;
+                let organization_sql =
+                    erpx_organization_server::public::sql_for(
+                        "pms_rollout_active_branch",
+                        &[serde_json::Value::String(company.clone())],
+                    )
+                    .ok_or_else(|| PgTransactionError::Business(fa_read_unavailable()))?;
+                let legal_sql =
+                    erpx_legal_server::public::legal_read_plan::legal_read_plan_sql(
+                        "legal_rd_settings_enabled_flag",
+                    )
+                    .ok_or_else(|| PgTransactionError::Business(fa_read_unavailable()))?;
+                let pos = fc_kind_exists(connection, pos_sql, &company).await?;
+                let pms = fc_kind_exists(connection, pms_statement.sql, &company).await?;
+                let finance =
+                    fc_kind_exists(connection, finance_statement.sql, &company).await?;
+                let inventory =
+                    fc_kind_exists(connection, warehouse_statement.sql, &company).await?;
+                let organization =
+                    fc_kind_exists(connection, &organization_sql, &company).await?;
+                let commerce =
+                    fc_kind_exists(connection, settings_statement.sql, &company).await?;
+                let legal = fc_kind_exists(connection, legal_sql, &company).await?;
+                let engineering = erpx_pms_server::public::feature_availability::PgFeatureAvailability::new(
+                    connection,
+                )
+                .engineering(&company)
+                .await
+                .map_err(|error| {
+                    PgTransactionError::Business(
+                        erpx_pms_server::public::feature_availability::feature_availability_business_error(
+                            &error,
+                        ),
+                    )
+                })?;
+                let mut readiness = BTreeMap::new();
+                readiness.insert("pos".to_owned(), pos);
+                readiness.insert("pms".to_owned(), pms);
+                readiness.insert("finance".to_owned(), finance);
+                readiness.insert("inventory".to_owned(), inventory);
+                readiness.insert("organization".to_owned(), organization);
+                readiness.insert("procurement".to_owned(), commerce);
+                readiness.insert("sales".to_owned(), commerce);
+                readiness.insert("legal".to_owned(), legal);
+                Ok((readiness, engineering))
+            })
+        })
+        .await
+        .map_err(fc_business)?;
+    use erpx_platform_administration_server::public::release_predicate::ReleaseScopeVersion;
+    let production_accepted = fc_accepted(&pool, company_id, ReleaseScopeVersion::Production).await?;
+    let legal_accepted = fc_accepted(&pool, company_id, ReleaseScopeVersion::Legal).await?;
+    Ok(FeatureCatalogueExternalFacts {
+        readiness,
+        production_accepted,
+        legal_accepted,
+        engineering,
+        inventory_accepted: fc_inventory_accepted(),
+    })
+}
+
+#[cfg(feature = "existing-business")]
+struct FeatureCatalogueFactsSource {
+    pool: DatabasePool,
+}
+
+#[cfg(feature = "existing-business")]
+impl erpx_pms_server::public::feature_catalogue::FeatureCatalogueFactsPort
+    for FeatureCatalogueFactsSource
+{
+    type Error = FeatureCatalogueTxError;
+
+    fn external_facts<'a>(
+        &'a self,
+        company_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<
+        'a,
+        erpx_pms_server::public::feature_catalogue::FeatureCatalogueExternalFacts,
+        Self::Error,
+    > {
+        let pool = self.pool.clone();
+        let company_id = company_id.to_owned();
+        Box::pin(async move {
+            fc_external_facts(pool, &company_id)
+                .await
+                .map_err(PgTransactionError::Business)
+        })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+struct FeatureCatalogueReadSource {
+    pool: DatabasePool,
+}
+
+#[cfg(feature = "existing-business")]
+impl erpx_pms_server::public::feature_catalogue::FeatureCatalogueReadRepository
+    for FeatureCatalogueReadSource
+{
+    type Error = FeatureCatalogueTxError;
+
+    fn rollouts<'a>(
+        &'a mut self,
+        company_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<
+        'a,
+        Vec<erpx_pms_server::public::feature_catalogue::FeatureRolloutRow>,
+        Self::Error,
+    > {
+        let pool = self.pool.clone();
+        let company_id = company_id.to_owned();
+        Box::pin(async move {
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let company_id = company_id.clone();
+                    Box::pin(async move {
+                        erpx_pms_server::public::feature_catalogue::PgFeatureCatalogueRead::new(
+                            connection,
+                        )
+                        .rollouts(&company_id)
+                        .await
+                    })
+                })
+                .await
+        })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+struct FeatureCatalogueAcceptanceSource {
+    pool: DatabasePool,
+}
+
+#[cfg(feature = "existing-business")]
+impl erpx_pms_server::public::feature_catalogue::FeatureReleaseAcceptancePort
+    for FeatureCatalogueAcceptanceSource
+{
+    type Error = FeatureCatalogueTxError;
+
+    fn accepted<'a>(
+        &'a self,
+        company_id: &'a str,
+        legal_scope: bool,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, bool, Self::Error> {
+        use erpx_platform_administration_server::public::release_predicate::ReleaseScopeVersion;
+        let pool = self.pool.clone();
+        let company_id = company_id.to_owned();
+        Box::pin(async move {
+            let scope = if legal_scope {
+                ReleaseScopeVersion::Legal
+            } else {
+                ReleaseScopeVersion::Production
+            };
+            fc_accepted(&pool, &company_id, scope)
+                .await
+                .map_err(PgTransactionError::Business)
+        })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn fc_command_actor(
+    current: &erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext,
+) -> erpx_workflow_server::public::commands::CommandActor {
+    use erpx_identity_access_server::public::effective_authority::WorkScopeKind;
+    use erpx_workflow_server::public::commands::{CommandActor, CommandField, WorkAuthority};
+    let selected = current.selection();
+    let workspace = selected.workspace();
+    let assignment = selected.assignment();
+    let scope_field = |node: Option<&erpx_platform_shared_server::public::RecordId>| {
+        node.map(|node| CommandField::Value(node.as_str().to_owned()))
+            .unwrap_or(CommandField::Null)
+    };
+    CommandActor {
+        user_id: current.user_id().clone(),
+        assignment_id: assignment.id.clone(),
+        role: assignment.role.clone(),
+        company_id: workspace.company_id.clone(),
+        branch_id: scope_field(workspace.branch_id.as_ref()),
+        department_id: scope_field(workspace.department_id.as_ref()),
+        authority: CommandField::Value(WorkAuthority {
+            session_id: current.session_id().as_str().into(),
+            revision: selected.revision(),
+            assignment_version: assignment.version,
+        }),
+        iam: CommandField::Omitted,
+        assignment_scope_kind: match assignment.scope_kind {
+            WorkScopeKind::Holding => "holding",
+            WorkScopeKind::Branch => "branch",
+            WorkScopeKind::Department => "department",
+        }
+        .into(),
+        assignment_scope_node_id: assignment
+            .scope_node_id
+            .as_ref()
+            .map(|node| node.as_str().to_owned()),
+    }
+}
+
+#[cfg(feature = "existing-business")]
+impl erpx_pms_server::public::feature_catalogue::FeatureCatalogueHttpBackend
+    for FeatureCatalogueBackend
+{
+    fn catalogue<'a>(
+        &'a self,
+        request: erpx_pms_server::public::feature_catalogue::FeatureCatalogueRequest<'a>,
+    ) -> erpx_pms_server::public::feature_catalogue::FeatureCatalogueHttpFuture<
+        'a,
+        Vec<erpx_pms_server::public::feature_catalogue::FeatureCatalogueView>,
+    > {
+        Box::pin(async move {
+            use erpx_pms_server::public::feature_catalogue as fc;
+            use erpx_pms_server::public::room_board::PmsBoardActor;
+            let host = fa_header_str(request.headers, "host")
+                .ok_or_else(fa_unauthenticated)?
+                .to_owned();
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(fa_unauthenticated());
+            }
+            let header_company = fa_header_str(request.headers, "x-erpx-context-company")
+                .ok_or_else(fa_unauthenticated)?
+                .to_owned();
+            if header_company != request.company_id {
+                return Err(fa_unauthenticated());
+            }
+            let workspace_req = HoldingWorkspaceRequest {
+                company_id: CompanyId::new(header_company.clone())
+                    .map_err(|_| fa_unauthenticated())?,
+                branch_slug: fa_optional_slug(request.headers, "x-erpx-workspace-branch")?,
+                department_slug: fa_optional_slug(request.headers, "x-erpx-workspace-department")?,
+                expected: None,
+                mutation: false,
+            };
+            let pool = self.pool.clone();
+            let target_company = header_company.clone();
+            self.authorizer
+                .execute(
+                    &host,
+                    inbound.into_proof(),
+                    workspace_req,
+                    WorkAuthorizationRequest {
+                        permission: WorkPermissionRequirement::SelectedAssignment,
+                        module: None,
+                        destination: "admin/feature-catalogue".to_owned(),
+                        api: true,
+                    },
+                    move |_connection, current| {
+                        let pool = pool.clone();
+                        let target_company = target_company.clone();
+                        Box::pin(async move {
+                            let selected = current.selection();
+                            let ws = selected.workspace();
+                            if ws.company_id.as_str() != target_company {
+                                return Err(PgTransactionError::Business(fa_unauthenticated()));
+                            }
+                            let actor = PmsBoardActor {
+                                user_id: current.user_id().as_str().to_owned(),
+                                company_id: ws.company_id.as_str().to_owned(),
+                                branch_id: ws
+                                    .branch_id
+                                    .clone()
+                                    .map(|id| id.as_str().to_owned()),
+                                department_id: ws
+                                    .department_id
+                                    .clone()
+                                    .map(|id| id.as_str().to_owned()),
+                                permissions: current
+                                    .command_iam_metadata()
+                                    .permissions
+                                    .clone(),
+                                modules: current.modules().to_vec(),
+                                expires_at: current.expires_at(),
+                            };
+                            let mut read = FeatureCatalogueReadSource { pool: pool.clone() };
+                            let facts = FeatureCatalogueFactsSource { pool };
+                            fc::company_feature_catalogue(
+                                &mut read,
+                                &facts,
+                                &actor,
+                                fc::registry_entries(),
+                                fc::production_environment(),
+                            )
+                            .await
+                        })
+                    },
+                )
+                .await
+                .map_err(fc_business)
+        })
+    }
+
+    fn change<'a>(
+        &'a self,
+        request: erpx_pms_server::public::feature_catalogue::FeatureCatalogueChangeRequest<'a>,
+    ) -> erpx_pms_server::public::feature_catalogue::FeatureCatalogueHttpFuture<
+        'a,
+        erpx_pms_server::public::feature_catalogue::FeatureRolloutChangeResult,
+    > {
+        Box::pin(async move {
+            use erpx_pms_server::public::feature_catalogue as fc;
+            use erpx_pms_server::public::room_board::PmsBoardActor;
+            let host = fa_header_str(request.headers, "host")
+                .ok_or_else(fa_unauthenticated)?
+                .to_owned();
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(fa_unauthenticated());
+            }
+            let header_company = fa_header_str(request.headers, "x-erpx-context-company")
+                .ok_or_else(fa_unauthenticated)?
+                .to_owned();
+            if header_company != request.company_id {
+                return Err(fa_unauthenticated());
+            }
+            let workspace_req = HoldingWorkspaceRequest {
+                company_id: CompanyId::new(header_company.clone())
+                    .map_err(|_| fa_unauthenticated())?,
+                branch_slug: fa_optional_slug(request.headers, "x-erpx-workspace-branch")?,
+                department_slug: fa_optional_slug(request.headers, "x-erpx-workspace-department")?,
+                expected: None,
+                mutation: true,
+            };
+            let input = request.input.clone();
+            let key = request.key.clone();
+            let pool = self.pool.clone();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_millis() as i64)
+                .unwrap_or(0);
+            let target_company = header_company.clone();
+            self.authorizer
+                .execute(
+                    &host,
+                    inbound.into_proof(),
+                    workspace_req,
+                    WorkAuthorizationRequest {
+                        permission: WorkPermissionRequirement::SelectedAssignment,
+                        module: None,
+                        destination: "admin/feature-catalogue".to_owned(),
+                        api: true,
+                    },
+                    move |_connection, current| {
+                        let pool = pool.clone();
+                        let input = input.clone();
+                        let key = key.clone();
+                        let target_company = target_company.clone();
+                        Box::pin(async move {
+                            let selected = current.selection();
+                            let ws = selected.workspace();
+                            if ws.company_id.as_str() != target_company {
+                                return Err(PgTransactionError::Business(fa_unauthenticated()));
+                            }
+                            let actor = PmsBoardActor {
+                                user_id: current.user_id().as_str().to_owned(),
+                                company_id: ws.company_id.as_str().to_owned(),
+                                branch_id: ws.branch_id.clone().map(|id| id.as_str().to_owned()),
+                                department_id: ws
+                                    .department_id
+                                    .clone()
+                                    .map(|id| id.as_str().to_owned()),
+                                permissions: current
+                                    .command_iam_metadata()
+                                    .permissions
+                                    .clone(),
+                                modules: current.modules().to_vec(),
+                                expires_at: current.expires_at(),
+                            };
+                            let record_id = input.command_id(&actor.company_id);
+                            let input_value = serde_json::json!({
+                                "moduleId": input.module_id,
+                                "state": input.state,
+                                "expectedVersion": input.expected_version,
+                                "reason": input.reason,
+                            });
+                            let hash = erpx_workflow_server::public::commands::command_fingerprint(
+                                &fc_command_actor(&current),
+                                fc::FEATURE_ROLLOUT_OPERATION,
+                                &record_id,
+                                &erpx_workflow_server::public::commands::CommandJson::from_serializable(
+                                    &input_value,
+                                )
+                                .map_err(PgTransactionError::Business)?,
+                            )
+                            .map_err(PgTransactionError::Business)?;
+                            PgUnitOfWork::new(pool.clone())
+                                .run::<_, BusinessError, _>(
+                                    TransactionOptions::default(),
+                                    move |connection| {
+                                        let actor = actor.clone();
+                                        let input = input.clone();
+                                        let key = key.clone();
+                                        let hash = hash.clone();
+                                        let acceptance_pool = pool.clone();
+                                        Box::pin(async move {
+                                            let mut writer =
+                                                fc::PgFeatureRolloutWriter::new(connection);
+                                            let acceptance = FeatureCatalogueAcceptanceSource {
+                                                pool: acceptance_pool,
+                                            };
+                                            fc::change_company_feature_rollout(
+                                                &mut writer,
+                                                &acceptance,
+                                                &actor,
+                                                &input,
+                                                &key,
+                                                &hash,
+                                                fc::registry_entries(),
+                                                fc::production_environment(),
+                                                now,
+                                            )
+                                            .await
+                                        })
+                                    },
+                                )
+                                .await
+                        })
+                    },
+                )
+                .await
+                .map_err(fc_business)
+        })
+    }
+}
+
 /// Commercial purchased-access reads for the financial-assets gates
 /// (OC815): `assets.register`, `finance.asset-recognition` and
 /// `finance.asset-disposal` purposes on the Holding pool, enforced mode,
@@ -5840,6 +6388,7 @@ async fn assemble_checked(
         let mut pos_command_targets = Vec::new();
         let mut pos_workspace_targets = Vec::new();
         let mut release_acceptance_targets = Vec::new();
+        let mut feature_catalogue_targets = Vec::new();
         let mut pos_stripe_webhook_targets = Vec::new();
         let mut commercial_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -6420,6 +6969,19 @@ async fn assemble_checked(
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(ReleaseAcceptanceBackend {
+                            authorizer: authorizer.clone(),
+                            policy: config.policy.clone(),
+                            pool: pools[i + 1].clone(),
+                        }),
+                    },
+                );
+                #[cfg(feature = "existing-business")]
+                feature_catalogue_targets.push(
+                    erpx_pms_server::public::feature_catalogue::FeatureCatalogueHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(FeatureCatalogueBackend {
                             authorizer: authorizer.clone(),
                             policy: config.policy.clone(),
                             pool: pools[i + 1].clone(),
@@ -10888,6 +11450,15 @@ async fn assemble_checked(
             router = router.merge(
                 erpx_platform_administration_server::public::native_release_acceptance_write::release_acceptance_router(release_acceptance_targets)
                     .map_err(|_| "PRIVATE_API_RELEASE_ACCEPTANCE_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !feature_catalogue_targets.is_empty() {
+            router = router.merge(
+                erpx_pms_server::public::feature_catalogue::feature_catalogue_router(
+                    feature_catalogue_targets,
+                )
+                .map_err(|_| "PRIVATE_API_FEATURE_CATALOGUE_CONFIGURATION_INVALID")?,
             );
         }
         if !pos_stripe_webhook_targets.is_empty() {
