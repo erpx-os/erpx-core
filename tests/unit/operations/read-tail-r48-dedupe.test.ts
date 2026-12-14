@@ -36,7 +36,8 @@ describe('operations read-tail r48 thin-alias retirement', () => {
 
   it('renders the r48 handover probe and the full readability literal byte-identically', async () => {
     const handover = await src('handover-policy.ts');
-    expect(handover).toContain('SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=${post}.company_id');
+    expect(handover).not.toContain('SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=${post}.company_id');
+    expect(handover).toContain('OPERATIONS_FRAGMENT_HANDOVER_STAFF_TASK_HEAD_P');
     expect(handover).not.toContain('operationsStaffTaskExists(');
     // Exact retired literal from before r48; only the widened inner probe changed.
     const access = `(iam_same_person(ht.creator_user_id,hu,ht.company_id)
@@ -71,7 +72,7 @@ describe('operations read-tail r48 thin-alias retirement', () => {
     expect(obligations).not.toContain('MATERIALIZED(SELECT s.* FROM (${operations.schedules})s');
     expect(obligations).not.toContain('obligationSourceHead');
     expect(handover.match(/operationsStaffTaskExists\(/g) ?? []).toHaveLength(0);
-    expect(handover).toContain('SELECT 1 FROM staff_tasks ht WHERE');
+    expect(handover).not.toContain('SELECT 1 FROM staff_tasks ht WHERE');
     expect(purchases).toContain("nativeOperationsReadSql('operations_rd_work_record_project_exists_records')");
     await expect(src('operations-staff-task-exists.ts')).rejects.toThrow();
     expect(guard.match(/export const operationsOwnerVersionExists/g)).toHaveLength(1);

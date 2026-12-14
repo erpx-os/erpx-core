@@ -79,11 +79,11 @@ mod tests {
 
     #[test]
     fn contract_is_closed_bounded_and_lock_or_fixed_write_only() {
-        assert_eq!(fnv(OPERATIONS_CALLER_UNIT_PLANS_JSON), 0x540869b946bf0e51);
+        assert_eq!(fnv(OPERATIONS_CALLER_UNIT_PLANS_JSON), 0xd2f020923bb95b13);
         let plans = plans();
         assert_eq!(plans.lock.len(), 10);
         assert_eq!(plans.write.len(), 1);
-        assert_eq!(plans.fragment.len(), 24);
+        assert_eq!(plans.fragment.len(), 43);
         for (kind, sql) in &plans.lock {
             assert!(kind.starts_with("operations_lock_"), "{kind}");
             assert!(sql.starts_with("LOCK TABLE "), "{kind}:{sql}");
@@ -175,6 +175,33 @@ mod tests {
             ("operations_fragment_workforce_actor_scope_exists_both_empty", "SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE ", 3),
             ("operations_fragment_workforce_purchased_clock_workspace_head", "EXISTS(SELECT 1 FROM(SELECT workspace_records.company_id company_id,workspace_records.branch_id,workspace_records.department_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)workforce_actor_scope WHERE ", 0),
             ("operations_fragment_workforce_purchased_clock_bound_head", "EXISTS(SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)workforce_actor_scope WHERE ", 3),
+        ] {
+            assert_eq!(fragment_plan(kind), Some(sql), "{kind}");
+            assert_eq!(fragment_plan_bind_count(kind), Some(binds), "{kind}");
+        }
+        // Handover access family (retired handover-policy,
+        // task-approver-access-source and task-delegation-source
+        // literals, byte-exact).
+        for (kind, sql, binds) in [
+            ("operations_fragment_handover_staff_task_head_p", "SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=p.company_id", 0),
+            ("operations_fragment_handover_staff_task_head_social_stories", "SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=social_stories.company_id", 0),
+            ("operations_fragment_handover_staff_task_head_hp", "SELECT 1 FROM staff_tasks ht WHERE ht.id=hs.source_id AND ht.company_id=hp.company_id", 0),
+            ("operations_fragment_handover_approver_ht_start_a_user_id", "EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=a.user_id)", 0),
+            ("operations_fragment_handover_approver_ht_completion_a_user_id", "EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=a.user_id)", 0),
+            ("operations_fragment_handover_approver_ht_start_hu", "EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=hu)", 0),
+            ("operations_fragment_handover_approver_ht_completion_hu", "EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=hu)", 0),
+            ("operations_fragment_handover_approver_ht_start_bound", "EXISTS(SELECT 1 FROM erpx_json_each(ht.start_approvers_json) WHERE value=?)", 1),
+            ("operations_fragment_handover_approver_ht_completion_bound", "EXISTS(SELECT 1 FROM erpx_json_each(ht.completion_approvers_json) WHERE value=?)", 1),
+            ("operations_fragment_task_approver_t_completion_v_user_id", "EXISTS(SELECT 1 FROM erpx_json_each(t.completion_approvers_json) WHERE value=v.user_id)", 0),
+            ("operations_fragment_task_approver_project_task_record_start_v_user_id", "EXISTS(SELECT 1 FROM erpx_json_each(project_task_record.start_approvers_json) WHERE value=v.user_id)", 0),
+            ("operations_fragment_task_approver_project_task_record_completion_v_user_id", "EXISTS(SELECT 1 FROM erpx_json_each(project_task_record.completion_approvers_json) WHERE value=v.user_id)", 0),
+            ("operations_fragment_handover_delegation_hd_a_user_id", "SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,a.user_id,ht.company_id)", 0),
+            ("operations_fragment_handover_delegation_hd_hu", "SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,hu,ht.company_id)", 0),
+            ("operations_fragment_handover_delegation_hd_bound", "SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND iam_same_person(hd.delegate_user_id,?,ht.company_id)", 1),
+            ("operations_fragment_handover_delegation_hd_empty_tail", "SELECT 1 FROM staff_task_delegations hd WHERE hd.task_id=ht.id\n      AND hd.company_id=ht.company_id AND hd.status='active'\n      AND hd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n      AND hd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint", 0),
+            ("operations_fragment_delegation_work_task_file_source_viewer", "SELECT 1 FROM staff_task_delegations delegation WHERE delegation.task_id=work_task_file_source.id AND delegation.company_id=work_task_file_source.company_id AND delegation.status='active' AND delegation.starts_at<=${viewer}.now_ms AND delegation.expires_at>${viewer}.now_ms AND iam_same_person(delegation.delegate_user_id,${viewer}.user_id,delegation.company_id)", 0),
+            ("operations_fragment_delegation_project_task_record_viewer", "SELECT sd.delegate_user_id FROM staff_task_delegations sd WHERE sd.task_id=project_task_record.id AND sd.company_id=project_task_record.company_id AND sd.status='active' AND sd.starts_at<=${viewer}.now_ms AND sd.expires_at>${viewer}.now_ms ORDER BY sd.created_at DESC,sd.id DESC LIMIT 1", 0),
+            ("operations_fragment_delegation_staff_task_t_floor_clock", "SELECT sd.id,sd.delegate_user_id,sd.expires_at,sd.reason,sd.version FROM staff_task_delegations sd WHERE sd.task_id=t.id AND sd.company_id=t.company_id AND sd.status='active' AND sd.starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND sd.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint ORDER BY sd.created_at DESC,sd.id DESC LIMIT 1", 0),
         ] {
             assert_eq!(fragment_plan(kind), Some(sql), "{kind}");
             assert_eq!(fragment_plan_bind_count(kind), Some(binds), "{kind}");

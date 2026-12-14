@@ -584,6 +584,7 @@ describe('Operations approver JSON exists alias/column family dedupe',()=>{
  test('one alias/column-parameterized helper renders every prior site byte-identically',()=>{
   const sites:[string,'start'|'completion',string][]=[['t','start','?'],['t','completion','?'],['ht','start','?'],['t','completion','v.user_id'],['project_task_record','start','v.user_id'],['project_task_record','completion','v.user_id']];
   for(const [alias,column,value] of sites)expect(approverJsonExistsSql(alias,column,value)).toBe(canonical(alias,column,value));
+  for(const render of [()=>approverJsonExistsSql('x','start','?'),()=>handoverSourcesReadableSql('x','hu')]){let code:unknown;try{render();}catch(error){code=(error as {code?:unknown}).code;}expect(code).toBe('OPERATIONS_NATIVE_PLAN_UNAVAILABLE');}
   // Cohort `t` approver bytes are fenced in the Rust successor.
   const native=readFileSync(new URL('../../../modules/operations/server/src/adapters/native_operations_read_sql.rs',import.meta.url),'utf8');
   expect(native).toContain(canonical('t','start','?'));
@@ -638,7 +639,7 @@ describe('Operations active-delegation clock window dedupe',()=>{
   expect(window('sd.delegate_user_id','sd','project_task_record.id','project_task_record.company_id','${viewer}.now_ms',' ORDER BY sd.created_at DESC,sd.id DESC LIMIT 1')).toBe(projectWindow);
   expect(window('1','delegation','work_task_file_source.id','work_task_file_source.company_id','${viewer}.now_ms',' AND iam_same_person(delegation.delegate_user_id,${viewer}.user_id,delegation.company_id)')).toBe(attachmentWindow);
   expect(window('sd.id,sd.delegate_user_id,sd.expires_at,sd.reason,sd.version','sd','t.id','t.company_id',clock,' ORDER BY sd.created_at DESC,sd.id DESC LIMIT 1')).toBe(staffTaskWindow);
-  expect(window('1','delegation','x','y','z').match(/SELECT /g)).toHaveLength(1);
+  for(const render of [()=>window('1','delegation','x','y','z')]){let code:unknown;try{render();}catch(error){code=(error as {code?:unknown}).code;}expect(code).toBe('OPERATIONS_NATIVE_PLAN_UNAVAILABLE');}
  });
  test('the project record reader fetches the Rust policy kind and keeps no local literal',()=>{
   const source=readFileSync(new URL('../../../modules/operations/server/src/adapters/record-purchases.ts',import.meta.url),'utf8');
@@ -901,7 +902,7 @@ describe('Operations read-tail r41 retirement',()=>{
     walk(root);
     // r42 deduped the social task-origin EXISTS family and r43 deduped the
     // command-receipt version guard; the r41 BEFORE=110 baseline is unchanged.
-    expect(space).toBe(7);
+    expect(space).toBe(4);
     expect(space).toBeLessThan(110);
   });
 });
@@ -940,7 +941,7 @@ describe('Operations read-tail r42 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(7);
+    expect(space).toBe(4);
     expect(space).toBeLessThan(110);
   });
 });
@@ -975,7 +976,7 @@ describe('Operations read-tail r43 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(7);
+    expect(space).toBe(4);
     expect(space).toBeLessThan(109);
   });
 });
@@ -1017,7 +1018,7 @@ describe('Operations read-tail r44 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(7);
+    expect(space).toBe(4);
     expect(space).toBeLessThan(108);
   });
 });
@@ -1065,7 +1066,7 @@ describe('Operations read-tail r45 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(7);
+    expect(space).toBe(4);
     expect(space).toBeLessThan(107);
   });
 });
@@ -1107,7 +1108,7 @@ describe('Operations read-tail r46 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(7);
+    expect(space).toBe(4);
     expect(space).toBeLessThan(106);
   });
 });
