@@ -49,7 +49,7 @@ describe('manufacturing read-tail r38 literalized bridge kinds (lane526)', () =>
       "'guard-attachment-specification-version'",
     ]) expect(bridge).toContain(literal);
     expect(bridge).not.toContain("MANUFACTURING_LOCK_SOURCES = 'manufacturing_lock_sources'");
-    expect(src('finance-record-sources.ts')).toContain('"manufacturing_lock_sources"');
+    expect(src('finance-record-sources.ts')).not.toContain('"manufacturing_lock_sources"');
     expect(src('finance-record-sources.ts')).not.toContain('MANUFACTURING_LOCK_SOURCES');
     expect(src('purchases.ts')).toContain('"manufacturing_lock_sources"');
     expect(src('purchases.ts')).not.toContain('MANUFACTURING_LOCK_SOURCES');
