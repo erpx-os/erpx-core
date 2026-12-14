@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41278,
+    "revision": 41280,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T02:21:43.341Z",
-      "expiresAt": "2026-12-14T02:51:43.341Z",
+      "heartbeatAt": "2026-12-14T02:29:22.314Z",
+      "expiresAt": "2026-12-14T02:59:22.314Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52314,8 +52314,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:28:47.222Z",
-          "heartbeatAt": "2026-12-14T02:28:47.222Z",
-          "expiresAt": "2026-12-14T02:58:47.222Z",
+          "heartbeatAt": "2026-12-14T02:29:22.314Z",
+          "expiresAt": "2026-12-14T02:59:22.314Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289763,8 +289763,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T02:21:43.341Z",
-          "expiresAt": "2026-12-14T02:51:43.341Z",
+          "heartbeatAt": "2026-12-14T02:29:22.314Z",
+          "expiresAt": "2026-12-14T02:59:22.314Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423100,8 +423100,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:18:18.612Z",
-          "heartbeatAt": "2026-12-14T02:21:43.341Z",
-          "expiresAt": "2026-12-14T02:51:43.341Z",
+          "heartbeatAt": "2026-12-14T02:29:22.314Z",
+          "expiresAt": "2026-12-14T02:59:22.314Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423256,22 +423256,37 @@
       {
         "goalId": "G4",
         "owner": "people-payroll",
-        "status": "integrating",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:17:15.959Z",
-          "heartbeatAt": "2026-12-14T02:21:43.341Z",
-          "expiresAt": "2026-12-14T02:51:43.341Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "35cbb3e2ea8683af0cefa725ce6c8cb13d9c1b6f",
+        "implementedCommit": "5e03ca0fa29eaaad666285ce2b02f223120b957d",
+        "lastPushedSha": "5e03ca0fa29eaaad666285ce2b02f223120b957d",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/people-payroll/server/src",
+            "result": "passed",
+            "sourceSha": "5e03ca0fa29eaaad666285ce2b02f223120b957d",
+            "before": 14,
+            "after": 0,
+            "residual": [],
+            "note": "Family B (R8W913): 13 true statements to 2 Rust-owned JSON contracts (5 templates) + attachment-read comment reword; split 14->0, READS 706/GUARDS 211 unchanged."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit (r72 oracle extended + 33 pin suites)",
+            "result": "passed",
+            "sourceSha": "5e03ca0fa29eaaad666285ce2b02f223120b957d",
+            "note": "Lead reran r72 green 8/8. Packet: post-edit failure set identical to base (17 files/22 tests pre-existing), none new."
+          },
+          {
+            "command": "cargo test -p erpx-people-payroll-server --lib",
+            "result": "passed",
+            "sourceSha": "5e03ca0fa29eaaad666285ce2b02f223120b957d",
+            "note": "721 passed; 1 pre-existing assistant_quota_sql failure (absent at HEAD)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -423295,7 +423310,7 @@
         "resources": [
           "owner:people-payroll"
         ],
-        "nextAction": "Integrating at 5e03ca0fa29eaaad666285ce2b02f223120b957d.",
+        "nextAction": "Migrated at 5e03ca0fa29eaaad666285ce2b02f223120b957d pushed 5e03ca0fa29eaaad666285ce2b02f223120b957d; people owner split census now 0. Exports byte-identical to HEAD (client/route/presenter parity).",
         "scope": "Family B residual after Family C (R8W843): split-ruler census falls 14 to 0 (13 true statements in 4 files plus 1 comment reword in attachment-read.ts) over modules/people-payroll/server/src/**/*.ts. Files: expense-payment-cancellation-sources.ts 9 (expensePaymentCancellations const with {steps} slot; expensePaymentTreasurySql with repeated {alias} plus {assignments}/{instances}/{steps} borrowed slots), commercial-owner-projection-sources.ts 1 (finance_expenses zero-bind static), organization-channel-member-projection.ts 2 (organizationChannelEngagementSql with {node}/{user}/{assignment} slots), technology-provisioning-projection.ts 1 (zero-arg zero-bind fragment). Contract-plus-render route mirroring Family C in native_read_sql.rs: two new Rust-owned JSON contracts embedded with include_str!, template getters and render functions per template, adapters import the JSON and render locally with exported names and shapes unchanged, borrowed fragments stay live caller-fed slots, no new READS or GUARDS entries (lengths stay 706 and 211). Existing whole-statement kinds (expense payment cancel validity/image reads x4, cancel guards x4, org channel member read x1) stay as parity witnesses. Stamp only after Family C record-purchase-scopes commits (shared native_read_sql.rs and 33 pin suites).",
         "deliverables": [
           "expense-payment-cancellation-sources.json and owner-projection-sources.json Rust-owned contracts (5 templates), mirrored in native_read_sql.rs with getters, renders, and contract tests",
@@ -423306,7 +423321,10 @@
         ],
         "cutover": {
           "removalCondition": "Split-ruler SELECT count 0 over modules/people-payroll/server/src/**/*.ts (1 if the lead drops the attachment-read.ts reword, with the 33 pins set to 1), true statement count 0 in the 4 residual files, oracle byte-identity across the full matrix, READS.len() 706 and GUARDS.len() 211 unchanged.",
-          "retainedLegacy": "Existing whole-statement native kinds (expense payment cancel validity/image reads, cancel guards, org channel member read) remain executed statements; only the TS spliced-fragment literals retire. Borrowed owner fragments (recordAttachmentVersionSteps, identity assignments, workflow approval sources, organizationChannelAssignmentSql) remain live imports feeding template slots."
+          "retainedLegacy": "Existing whole-statement native kinds (expense payment cancel validity/image reads, cancel guards, org channel member read) remain executed statements; only the TS spliced-fragment literals retire. Borrowed owner fragments (recordAttachmentVersionSteps, identity assignments, workflow approval sources, organizationChannelAssignmentSql) remain live imports feeding template slots.",
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
         }
       },
       {
@@ -426354,8 +426372,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:36.450Z",
-          "heartbeatAt": "2026-12-14T02:21:43.341Z",
-          "expiresAt": "2026-12-14T02:51:43.341Z",
+          "heartbeatAt": "2026-12-14T02:29:22.314Z",
+          "expiresAt": "2026-12-14T02:59:22.314Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426777,8 +426795,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:25:46.528Z",
-          "heartbeatAt": "2026-12-14T02:25:46.528Z",
-          "expiresAt": "2026-12-14T02:55:46.528Z",
+          "heartbeatAt": "2026-12-14T02:29:22.314Z",
+          "expiresAt": "2026-12-14T02:59:22.314Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427045,8 +427063,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:51:24.011Z",
-          "heartbeatAt": "2026-12-14T02:21:43.341Z",
-          "expiresAt": "2026-12-14T02:51:43.341Z",
+          "heartbeatAt": "2026-12-14T02:29:22.314Z",
+          "expiresAt": "2026-12-14T02:59:22.314Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427432,8 +427450,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:17:14.682Z",
-          "heartbeatAt": "2026-12-14T02:21:43.341Z",
-          "expiresAt": "2026-12-14T02:51:43.341Z",
+          "heartbeatAt": "2026-12-14T02:29:22.314Z",
+          "expiresAt": "2026-12-14T02:59:22.314Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428005,8 +428023,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:25:45.036Z",
-          "heartbeatAt": "2026-12-14T02:25:45.036Z",
-          "expiresAt": "2026-12-14T02:55:45.036Z",
+          "heartbeatAt": "2026-12-14T02:29:22.314Z",
+          "expiresAt": "2026-12-14T02:59:22.314Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428403,20 +428421,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3507,
-      "migratedPackets": 3297,
+      "migratedPackets": 3298,
       "statusCounts": {
         "pending": 56,
         "in_progress": 8,
         "ready_for_integration": 3,
-        "integrating": 1,
-        "migrated": 3297,
+        "integrating": 0,
+        "migrated": 3298,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:29:17.583Z",
+    "updatedAt": "2026-12-14T02:29:43.626Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
