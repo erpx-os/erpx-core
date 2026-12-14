@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43411,
+    "revision": 43412,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -437722,24 +437722,42 @@
       {
         "goalId": "G4",
         "owner": "workflow",
-        "status": "integrating",
+        "status": "migrated",
         "dependsOn": [
           "retire.workflow.next-read-family-6"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T10:45:02.374Z",
-          "heartbeatAt": "2026-12-14T11:06:12.492Z",
-          "expiresAt": "2026-12-14T11:36:12.492Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "6c08232bde979f04487aa266428aec49c9c8e7d5",
+        "lastPushedSha": "bd79e121a19b419b4209fde696353312db7b5038",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-workflow-server --lib flow_advance (4 passed)",
+            "result": "passed",
+            "sourceSha": "6c08232bde979f04487aa266428aec49c9c8e7d5"
+          },
+          {
+            "command": "cargo test -p erpx-workflow-server --lib workflow_wave3 (40 passed)",
+            "result": "passed",
+            "sourceSha": "6c08232bde979f04487aa266428aec49c9c8e7d5",
+            "note": "Lead registered wf_flow_flowaftereffects planner kind: values[0] resolves via flow_advance_sql, 4 binds unchanged, unknown/arity fail closed."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit tests/unit/workflow/approval-point-reads-native.test.ts tests/unit/workflow/read-tail-r55-fragment-contract.test.ts (32 passed, 3 files)",
+            "result": "passed",
+            "sourceSha": "6c08232bde979f04487aa266428aec49c9c8e7d5"
+          },
+          {
+            "command": "retirement:ts-statements workflow flow-advance",
+            "result": "passed",
+            "sourceSha": "6c08232bde979f04487aa266428aec49c9c8e7d5",
+            "before": 11,
+            "after": 0,
+            "note": "flow-advance-sql.json (11 keys) deleted; TS plans via wave3 wire; Rust digests byte-pin all 11 kinds."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -437756,7 +437774,7 @@
         "resources": [
           "owner:workflow"
         ],
-        "nextAction": "Lead integration; code pushed",
+        "nextAction": "Verified landed; planner kind registered same wave",
         "scope": "R8W1122 refresh of the R8W993 packet for the minted ledger row retire.workflow.next-read-family-9 (index 4046, pending, 23 keys field-equal to the R8W1068 add-payload), the workflow read family after the fam6 mint (R8W1053), the fam7 zero-guard prep (R8W943) and the fam8 prep (R8W962, public evidence .sql primary). Census at HEAD c780890c5d8fadd9f0aa14094cf5d6c06cd540c5 over modules/workflow/server/src/**/*.ts (149 files, 5332 lines by newline count): split SELECT-space 0, word SELECT 0, substring SELECT 0, split INSERT/UPDATE/DELETE 0/0/0, executeCommand substring 1 at adapters/native-workflow-commit.ts:28 in a doc comment (call sites 0), nativeStatement lines 5 (1 fam9 wire at adapters/flow-planning-ports.ts:65, 2 planned execution at adapters/native-workflow-read.ts:176 and :195, 2 retained transports at adapters/native-workflow-wave3.ts:130 and adapters/native-workflow-write.ts:143), JSON import lines 10 (9 fragments importers plus 1 flow-advance), .prepare lifecycle lines 4, CASE WHEN tokens 8 on lines 57 and 58 of flow-planning-ports.ts. Contracts at HEAD: workflow-read-fragments-sql.json 20 keys and 22 SELECT (fam6 minted pending at index 4041, dependsOn fam5, 12 paths, scopeRefinementRequired false at this read, twin domain/read_fragments.rs:39); the 3 fam4 adapter JSON contracts absent (fam4 migrated at 5f12933edc31ff133606e1373359fdf1375582af); flow-advance-sql.json 11 keys, 26 SELECT split and substring, 11 UPDATE, 1 TypeScript importer and twin domain/flow_advance.rs:113. The fam5 row is migrated (90f8cc14333cc60e1b8bf9470dfa9c3543137974, 4 stamped paths) as a stamped slice only: its stamp nextAction holds the wave3 wire cut plus JSON deletion plus guard25 for a follow-up stamp, and the JSON is confirmed untouched at HEAD (import flow-planning-ports.ts:6, JSON map :14, selector flowAdvanceStatement :15, wire nativeStatement :65 forwarding flowAdvanceStatement(kind) with binds kind, key, actor.companyId, id). That follow-up is this row: cut the TS wire to the Rust-owned flow_advance successor (the fam5 seam; successor mechanism held for the lead at stamp), delete flow-advance-sql.json in the same landing, and re-pin the flow_advance.rs contract oracle to the Rust consts. Guard25 is excluded: its key flowDefaultsMaxRevision (read flow-planning-ports.ts:13, splice :130) already sits in the fam6 stamp, and guard24 (:129, via flowVersionGuardSql :75 to tableExistsGuard) resolves through a fam6 key as well. The fam8 primary slice (public/field_outbox_command_evidence.sql and public/field_files_outbox_command_evidence.sql, 25 lines and 8 split SELECT, binds public/field_outbox.rs:3,5, zero TS readers) is disjoint and stays in fam8. Sequencing: fam9 dependsOn fam6 for the shared flow-planning-ports.ts; fam7 and fam8 still have no rows, and the fam7 and fam8 edges stay held.",
         "deliverables": [
           "TS flow-advance wire cut at modules/workflow/server/src/adapters/flow-planning-ports.ts (import, JSON map, selector and the line-65 execution) to the Rust-owned flow_advance successor with byte-identical statement text per kind and unchanged bind order",
@@ -437765,9 +437783,9 @@
           "Lane REPORT with before and after census counts, per-kind byte proof, the guard25 exclusion proof, and held stamp decisions recorded"
         ],
         "cutover": {
-          "clientParity": false,
-          "routeAuthority": false,
-          "presenterParity": false
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
         }
       },
       {
@@ -444956,20 +444974,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3664,
-      "migratedPackets": 3557,
+      "migratedPackets": 3558,
       "statusCounts": {
         "pending": 4,
         "in_progress": 7,
         "ready_for_integration": 0,
-        "integrating": 1,
-        "migrated": 3557,
+        "integrating": 0,
+        "migrated": 3558,
         "blocked": 95,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T11:12:40.090Z",
+    "updatedAt": "2026-12-14T11:13:03.497Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
