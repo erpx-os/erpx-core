@@ -151,37 +151,19 @@ async fn removed_child_parent_or_binding_rejects_previously_authenticated_sessio
  }
 }
 
-// Temporary TS assertion oracle; its lease and role checks run before source
-// queries. It does not run the global runtime wrapper or normal authentication.
-fn legacy_assertion(database:&str,proof:&erpx_identity_access_server::public::portal_session::PortalSessionProof,audience:Option<&str>,now:i64)->serde_json::Value {
- use std::process::{Command,Stdio};
- let token=database.strip_prefix("erpx_dev_rust_").expect("leased database");
- let node=std::env::var("ERPX_NODE_BIN").expect("pinned Node required");
- let helper=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/testing/fixtures/portal-private-session-legacy-assert.ts");
- let mut child=Command::new(node).arg("--conditions=react-server").arg("--import=tsx").arg(helper).current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start isolated oracle");
- serde_json::to_writer(child.stdin.take().unwrap(),&serde_json::json!({"database":database,"token":token,"actor":{"userId":proof.user_id,"sessionId":proof.session_id,"email":proof.email,"audience":audience},"now":now})).unwrap();
- let out=child.wait_with_output().unwrap();let stderr=String::from_utf8_lossy(&out.stderr); let stage=["input","lease-check","transaction","begin","session-lock","sso-lock","assertion","rollback"].into_iter().find(|stage|stderr.contains(&format!("PORTAL_PRIVATE_SESSION_ORACLE_FAILED:{stage}"))).unwrap_or("startup"); assert!(out.status.success(),"legacy assertion oracle failed at {stage}");serde_json::from_slice(&out.stdout).expect("bounded oracle result")
-}
-async fn legacy_assertion_async(database:&str,proof:&erpx_identity_access_server::public::portal_session::PortalSessionProof,audience:Option<&str>,now:i64)->serde_json::Value {
- let db=database.to_owned();let proof=proof.clone();let audience=audience.map(str::to_owned);
- tokio::task::spawn_blocking(move||legacy_assertion(&db,&proof,audience.as_deref(),now)).await.unwrap()
-}
 #[tokio::test]
-async fn actual_ts_assertion_matches_native_on_same_control_rows() {
+async fn native_lease_assertion_rules_on_same_control_rows() {
  fixture::with_database(4,|pool| async move {
-  setup(&pool).await;let mut c=pool.raw().acquire().await.unwrap();let database:String=sqlx::query_scalar("SELECT current_database()").fetch_one(&mut *c).await.unwrap();
+  setup(&pool).await;let mut c=pool.raw().acquire().await.unwrap();
   let portal=PortalSessionReadRequest{token:"child-valid-token",audience:Some("portal"),environment:"development"};let proof=verify_portal_session(&mut c,&portal,NOW).await.unwrap().unwrap();
   let direct=PortalSessionReadRequest{token:"direct-token",audience:None,environment:"development"};let direct_proof=verify_portal_session(&mut c,&direct,NOW).await.unwrap().unwrap();drop(c);
   for (p,a,t,expected) in [(&proof,Some("portal"),NOW,true),(&direct_proof,None,NOW,true),(&proof,Some("portal"),NOW+60_000,false),(&proof,Some("wrong"),NOW,false)] {
-   let ts=legacy_assertion_async(&database,p,a,t).await;let native=PortalPrivateSessionLease::begin(&pool,p.clone(),a.map(str::to_owned),t).await;
-   assert_eq!(ts.get("ok").and_then(|v|v.as_bool()).unwrap_or(false),expected);
-   match native {Ok(lease)=>{assert!(expected);lease.rollback().await.unwrap();},Err(_)=>assert!(!expected)}
+   let native=PortalPrivateSessionLease::begin(&pool,p.clone(),a.map(str::to_owned),t).await;
+   match native {Ok(lease)=>{assert!(expected,"lease unexpectedly acquired");lease.rollback().await.unwrap();},Err(error)=>{assert!(!expected);assert!(matches!(&error,erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(e) if e.code=="SESSION_REVOKED"),"unexpected lease error: {error:?}")}}
   }
   sqlx::query("DELETE FROM account_device_accounts WHERE session_id='parent-valid'").execute(pool.raw()).await.unwrap();
-  assert_eq!(legacy_assertion_async(&database,&proof,Some("portal"),NOW).await["ok"],true);
   let lease=PortalPrivateSessionLease::begin(&pool,proof.clone(),Some("portal".into()),NOW).await.unwrap();lease.rollback().await.unwrap();
   sqlx::query("UPDATE \"user\" SET \"emailVerified\"=0 WHERE id='user-valid'").execute(pool.raw()).await.unwrap();
-  assert_eq!(legacy_assertion_async(&database,&proof,Some("portal"),NOW).await["error"]["code"],"SESSION_REVOKED");
-  assert!(PortalPrivateSessionLease::begin(&pool,proof,Some("portal".into()),NOW).await.is_err());
+  match PortalPrivateSessionLease::begin(&pool,proof,Some("portal".into()),NOW).await {Ok(_)=>panic!("unverified email accepted"),Err(error)=>assert!(matches!(&error,erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(e) if e.code=="SESSION_REVOKED"),"unexpected lease error: {error:?}")}
  }).await;
 }
