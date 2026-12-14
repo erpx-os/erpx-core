@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41189,
+    "revision": 41192,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -423370,24 +423370,41 @@
       {
         "goalId": "G4",
         "owner": "legal",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.legal.next-read-family-21"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:30:10.668Z",
-          "heartbeatAt": "2026-12-14T01:44:44.788Z",
-          "expiresAt": "2026-12-14T02:14:44.788Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "3c34075c8264a12e0969d37326b6b5c9af561111",
+        "implementedCommit": "b8ef87b29ebaa482d9797862b3832b1e854e5388",
+        "lastPushedSha": "b8ef87b29ebaa482d9797862b3832b1e854e5388",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/legal/package-obligations-native.test.ts tests/unit/legal/legal-application.test.ts",
+            "result": "passed",
+            "sourceSha": "b8ef87b29ebaa482d9797862b3832b1e854e5388"
+          },
+          {
+            "command": "cargo test -p erpx-legal-server --lib",
+            "result": "passed",
+            "sourceSha": "b8ef87b29ebaa482d9797862b3832b1e854e5388"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "b8ef87b29ebaa482d9797862b3832b1e854e5388"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/legal/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "b8ef87b29ebaa482d9797862b3832b1e854e5388",
+            "before": 14,
+            "after": 0,
+            "flatZero": true
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -423406,7 +423423,7 @@
         "resources": [
           "owner:legal"
         ],
-        "nextAction": "Depends on retire.legal.next-read-family-21 (same file, sequential). R8W593 census at bc3e0a99e448: covers METRIC_VIS_N (line 337, 1 token), METRIC_VIS_R (line 338, 1 token) and METRIC_PROD_SCHEDULED_I (line 339, 1 token) in adapters/native-legal-read.ts, including the RUNTIME_PROD_SCHEDULED_RUNTIME split-join derivation at line 399 which carries no SELECT token itself, plus the byte-exact trailing-bind validation of vis and scheduled values in plannedStatement (metric and ops branches). All three literals already exist byte-exact in Rust (native_read_plan.rs consts at lines 2109-2110 and following, exact occurrence counts 2, 1 and 1 at HEAD), so default plan is delete the TS literals and their validation branches once the last TS planner consumer cuts to Rust-planned statements, with no new SQL; re-verify byte equality, caller-supplied bind shapes (executive-metric-projections.ts, legal/operations.ts) and this census at claim HEAD before editing. After this family lands, legal TS SELECT residual on both rulers should read 0."
+        "nextAction": "Migrated Train R8-208; 17 pin sweep 3->0 follow-up"
       },
       {
         "goalId": "G4",
@@ -427679,20 +427696,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3505,
-      "migratedPackets": 3280,
+      "migratedPackets": 3281,
       "statusCounts": {
         "pending": 63,
-        "in_progress": 17,
+        "in_progress": 16,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3280,
+        "migrated": 3281,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:47:49.877Z",
+    "updatedAt": "2026-12-14T01:50:49.940Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
