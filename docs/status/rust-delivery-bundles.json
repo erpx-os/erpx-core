@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43123,
+    "revision": 43136,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:23:39.134Z",
-      "expiresAt": "2026-12-14T09:53:39.134Z",
+      "heartbeatAt": "2026-12-14T09:24:37.923Z",
+      "expiresAt": "2026-12-14T09:54:37.923Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -62017,15 +62017,8 @@
           "lane:migrate-manufacturing-native-order-cancel",
           "lane:order-cancel2"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:04:06.368Z",
-          "heartbeatAt": "2026-12-14T09:23:39.134Z",
-          "expiresAt": "2026-12-14T09:53:39.134Z",
-          "generation": 357
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -62053,14 +62046,14 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "nextAction": "Blocked partial-complete (R8W66): native Cancel verified mounted (private_development_api.rs:12638), HTTP dispatch native, TS writer inert (503 pre-write). Remainder shared literals only; blocked by direct TS callers integration production.test.ts:700/764/767 + unit contract:339-346. Next: migrate integration cancel callers to native HTTP, then delete 4 literals. Tests native-only 2 passed + cargo cancel ok.",
         "handoff": {
-          "runId": "run-20261213-muse-lead-r8",
+          "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
-          "at": "2026-12-13T20:37:33.975Z",
+          "at": "2026-12-14T09:24:38.664Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
+          "reason": "released with work preserved",
           "nextAction": "Blocked partial-complete (R8W66): native Cancel verified mounted (private_development_api.rs:12638), HTTP dispatch native, TS writer inert (503 pre-write). Remainder shared literals only; blocked by direct TS callers integration production.test.ts:700/764/767 + unit contract:339-346. Next: migrate integration cancel callers to native HTTP, then delete 4 literals. Tests native-only 2 passed + cargo cancel ok."
         },
         "procedureRef": "executionPlan.sliceProcedure",
@@ -133090,7 +133083,7 @@
         "owner": "manufacturing",
         "title": "Manufacturing native read HTTP transport + per-caller parity harness",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -133115,7 +133108,7 @@
         "claim": null,
         "baseSha": null,
         "implementedCommit": "5e37cd9b45e4ca323eec6618415261f143b5dee2",
-        "lastPushedSha": null,
+        "lastPushedSha": "67c9e92adb8b0088df4c1eaefe55beac3a0b0741",
         "checks": [
           {
             "command": "cargo check -p erpx-server-manufacturing",
@@ -133136,11 +133129,38 @@
             "command": "vitest manufacturing units (24) + tsc manufacturing + structure + composition test",
             "result": "passed",
             "sourceSha": "dfa3b0f21"
+          },
+          {
+            "command": "retirement:ts-statements modules/manufacturing/server/src/adapters",
+            "result": "passed",
+            "sourceSha": "5e37cd9b45e4ca323eec6618415261f143b5dee2",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (V13 LANDED): SELECT word hits 0 across manufacturing adapters; 13 TS callers import nativeManufacturingRead transport; production-command-sources 20 native-read refs 0 SELECT residue. Tests: native-manufacturing-read-transport 10/10 + native-lane-28 13/13 passed; cargo check -p erpx-manufacturing-server passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/manufacturing/server/src/adapters",
+            "result": "passed",
+            "sourceSha": "5e37cd9b45e4ca323eec6618415261f143b5dee2",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (V13 LANDED): SELECT word hits 0 across manufacturing adapters; 13 TS callers import nativeManufacturingRead transport; production-command-sources 20 native-read refs 0 SELECT residue. Tests: native-manufacturing-read-transport 10/10 + native-lane-28 13/13 passed; cargo check -p erpx-manufacturing-server passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/manufacturing/server/src/adapters",
+            "result": "passed",
+            "sourceSha": "5e37cd9b45e4ca323eec6618415261f143b5dee2",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (V13 LANDED): SELECT word hits 0 across manufacturing adapters; 13 TS callers import nativeManufacturingRead transport; production-command-sources 20 native-read refs 0 SELECT residue. Tests: native-manufacturing-read-transport 10/10 + native-lane-28 13/13 passed; cargo check -p erpx-manufacturing-server passed."
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Transport dormant; caller cutover needs scope extension.",
+        "blocker": null,
+        "nextAction": "migrated zero-edit close",
         "handoff": {
           "runId": "run-20261123-i",
           "agentId": "wF09man",
@@ -262650,17 +262670,45 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "ca21080ab06e414bbd47df98be6e543517026929",
+        "lastPushedSha": "67c9e92adb8b0088df4c1eaefe55beac3a0b0741",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src",
+            "result": "passed",
+            "sourceSha": "ca21080ab06e414bbd47df98be6e543517026929",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: TS SELECT 0 in identity server src, private-file-denial-authority.ts deleted, pc_private_file_denial_image native (Rust const + TS pin f0bb05a8..cac7a). Tests: access-problem 28/28, read-tail-r31 private-file 4/4, cargo private_file_denial 6/6 passed. Lead ERPX_NATIVE_PRIVATE_FILE_DENIAL_CONFIG provisioning outside stamp (bridge fails closed 503)."
+          },
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src",
+            "result": "passed",
+            "sourceSha": "ca21080ab06e414bbd47df98be6e543517026929",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: TS SELECT 0 in identity server src, private-file-denial-authority.ts deleted, pc_private_file_denial_image native (Rust const + TS pin f0bb05a8..cac7a). Tests: access-problem 28/28, read-tail-r31 private-file 4/4, cargo private_file_denial 6/6 passed. Lead ERPX_NATIVE_PRIVATE_FILE_DENIAL_CONFIG provisioning outside stamp (bridge fails closed 503)."
+          },
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src",
+            "result": "passed",
+            "sourceSha": "ca21080ab06e414bbd47df98be6e543517026929",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: TS SELECT 0 in identity server src, private-file-denial-authority.ts deleted, pc_private_file_denial_image native (Rust const + TS pin f0bb05a8..cac7a). Tests: access-problem 28/28, read-tail-r31 private-file 4/4, cargo private_file_denial 6/6 passed. Lead ERPX_NATIVE_PRIVATE_FILE_DENIAL_CONFIG provisioning outside stamp (bridge fails closed 503)."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-identity-access",
@@ -262680,7 +262728,7 @@
         "resources": [
           "lane:retire-identity-access-private-file-denial"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Private-file denial 423->390; lead router mount written in native_lane_mounts; config provisioning remains"
+        "nextAction": "migrated zero-edit close"
       },
       {
         "goalId": "G4",
@@ -350605,7 +350653,7 @@
         "owner": "files",
         "title": "Port Generic record and publication-source bind to Files Rust",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [
           "cutover.files.attachment-link-withdraw",
           "migrate.files.bind-generic-contract",
@@ -350618,14 +350666,7 @@
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T08:55:01.816Z",
-          "heartbeatAt": "2026-12-14T09:23:39.134Z",
-          "expiresAt": "2026-12-14T09:53:39.134Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "a75604eb9d64a159eecaef664bfdec119627a598",
         "lastPushedSha": "a75604eb9d64a159eecaef664bfdec119627a598",
@@ -350650,13 +350691,13 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "handoff": {
-          "runId": "run-20261213-muse-lead-r8",
+          "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
-          "at": "2026-12-13T22:55:42.530Z",
+          "at": "2026-12-14T09:24:03.887Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
+          "reason": "released with work preserved",
           "nextAction": "R8W447 BLOCKED/HOLD per frozen packet; see .scratch/dev/lanes/R8W447/REPORT.md."
         },
         "scopeRefinementRequired": false,
@@ -424655,7 +424696,7 @@
         "owner": "sales",
         "title": "sales followup recipients and events plan-only reads",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -424675,27 +424716,20 @@
           "lane:retire-sales-plan-followup-history",
           "lane:sales-repin"
         ],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:09:58.833Z",
-          "heartbeatAt": "2026-12-14T09:23:39.134Z",
-          "expiresAt": "2026-12-14T09:53:39.134Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "nextAction": "W218 repin landed (28/29 pass, committed): recipients oracle tail binds11 len2829, events 123/e407e3a8 binds4. Remaining 1 failure pre-existing: recipients oracle interpolates retired identity/commerce sync projections (now async/native-transport only) expected 2829 got 2187 — no hermetic in-stamp fix; follow-up claim must replace oracle with native HTTP transport assertion or owner-approved retirement of that oracle case.",
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
-          "at": "2026-12-14T09:02:17.551Z",
+          "at": "2026-12-14T09:24:04.632Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
+          "reason": "released with work preserved",
           "nextAction": "W218 repin landed (28/29 pass, committed): recipients oracle tail binds11 len2829, events 123/e407e3a8 binds4. Remaining 1 failure pre-existing: recipients oracle interpolates retired identity/commerce sync projections (now async/native-transport only) expected 2829 got 2187 — no hermetic in-stamp fix; follow-up claim must replace oracle with native HTTP transport assertion or owner-approved retirement of that oracle case."
         },
         "scopeRefinementRequired": false
@@ -443469,20 +443503,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3509,
+      "migratedPackets": 3511,
       "statusCounts": {
         "pending": 34,
-        "in_progress": 3,
+        "in_progress": 0,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3509,
-        "blocked": 111,
+        "migrated": 3511,
+        "blocked": 112,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:23:40.651Z",
+    "updatedAt": "2026-12-14T09:24:44.452Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
