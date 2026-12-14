@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40969,
+    "revision": 40986,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T00:53:44.967Z",
-      "expiresAt": "2026-12-14T01:23:44.967Z",
+      "heartbeatAt": "2026-12-14T00:55:49.646Z",
+      "expiresAt": "2026-12-14T01:25:49.646Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52293,8 +52293,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-14T00:53:44.967Z",
-          "expiresAt": "2026-12-14T01:23:44.967Z",
+          "heartbeatAt": "2026-12-14T00:55:49.646Z",
+          "expiresAt": "2026-12-14T01:25:49.646Z",
           "generation": 356
         },
         "baseSha": null,
@@ -259276,8 +259276,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-14T00:53:44.967Z",
-          "expiresAt": "2026-12-14T01:23:44.967Z",
+          "heartbeatAt": "2026-12-14T00:55:49.646Z",
+          "expiresAt": "2026-12-14T01:25:49.646Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289533,8 +289533,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T00:53:44.967Z",
-          "expiresAt": "2026-12-14T01:23:44.967Z",
+          "heartbeatAt": "2026-12-14T00:55:49.646Z",
+          "expiresAt": "2026-12-14T01:25:49.646Z",
           "generation": 356
         },
         "baseSha": null,
@@ -421030,8 +421030,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-14T00:53:44.967Z",
-          "expiresAt": "2026-12-14T01:23:44.967Z",
+          "heartbeatAt": "2026-12-14T00:55:49.646Z",
+          "expiresAt": "2026-12-14T01:25:49.646Z",
           "generation": 356
         },
         "baseSha": null,
@@ -422985,8 +422985,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:42:16.181Z",
-          "heartbeatAt": "2026-12-14T00:53:44.967Z",
-          "expiresAt": "2026-12-14T01:23:44.967Z",
+          "heartbeatAt": "2026-12-14T00:55:49.646Z",
+          "expiresAt": "2026-12-14T01:25:49.646Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423022,8 +423022,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:42:13.593Z",
-          "heartbeatAt": "2026-12-14T00:53:44.967Z",
-          "expiresAt": "2026-12-14T01:23:44.967Z",
+          "heartbeatAt": "2026-12-14T00:55:49.646Z",
+          "expiresAt": "2026-12-14T01:25:49.646Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423328,8 +423328,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:53:46.418Z",
-          "heartbeatAt": "2026-12-14T00:53:46.418Z",
-          "expiresAt": "2026-12-14T01:23:46.418Z",
+          "heartbeatAt": "2026-12-14T00:55:49.646Z",
+          "expiresAt": "2026-12-14T01:25:49.646Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423808,8 +423808,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:46:22.891Z",
-          "heartbeatAt": "2026-12-14T00:53:44.967Z",
-          "expiresAt": "2026-12-14T01:23:44.967Z",
+          "heartbeatAt": "2026-12-14T00:55:49.646Z",
+          "expiresAt": "2026-12-14T01:25:49.646Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424033,11 +424033,18 @@
       {
         "goalId": "G4",
         "owner": "pos",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T00:55:00.072Z",
+          "heartbeatAt": "2026-12-14T00:55:49.646Z",
+          "expiresAt": "2026-12-14T01:25:49.646Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -424045,7 +424052,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.pos.next-read-family-8",
         "title": "Retire POS core settlement and finance/platform record fragment SQL (next-read family 8)",
         "kind": "migration",
@@ -424127,8 +424134,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:46:25.323Z",
-          "heartbeatAt": "2026-12-14T00:53:44.967Z",
-          "expiresAt": "2026-12-14T01:23:44.967Z",
+          "heartbeatAt": "2026-12-14T00:55:49.646Z",
+          "expiresAt": "2026-12-14T01:25:49.646Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424423,11 +424430,18 @@
       {
         "goalId": "G4",
         "owner": "learning",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T00:55:01.392Z",
+          "heartbeatAt": "2026-12-14T00:55:49.646Z",
+          "expiresAt": "2026-12-14T01:25:49.646Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -424435,7 +424449,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.learning.next-read-family-2",
         "title": "learning next read family 2 (record-purchases source-scope fragment)",
         "kind": "migration",
@@ -424604,8 +424618,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:53:47.745Z",
-          "heartbeatAt": "2026-12-14T00:53:47.745Z",
-          "expiresAt": "2026-12-14T01:23:47.745Z",
+          "heartbeatAt": "2026-12-14T00:55:49.646Z",
+          "expiresAt": "2026-12-14T01:25:49.646Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424645,6 +424659,307 @@
         "handoff": null,
         "scopeRefinementRequired": false,
         "nextAction": "Census R8W606 at 9a26c5e93497297aa4ae537696bf63ebc4ca0ccf: 3 SELECT occurrences on 3 lines in 1 file(s). native-assets-read.ts lines 215 (read route), 217 (lock route) and 220 (predicate route) are RegExp SQL-shape validators in the ROUTES table, applied at line 289 to the Rust-planned statement before executeNativeBatch/nativeStatement; no assets TS prepares SQL text from these literals and the strict audit reports 0 executed under modules/assets/. Retire by re-homing shape proof to the owner plan response (lead decides the home at claim); do not delete the validators without a replacement check. Imported by 10 sibling adapters. Proposed guard at claim: retirement:ts-statements -- ':(glob)modules/assets/server/src/**/*.ts' (owner total 3 occurrences; this family removes 3). Lead adds claim/baseSha before editing; no composition or register edits by worker."
+      },
+      {
+        "goalId": "G4",
+        "owner": "inventory",
+        "status": "pending",
+        "dependsOn": [
+          "retire.inventory.commerce-stock-owner-effects"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.inventory.next-read-family-6-projection-sources",
+        "title": "Retire inventory owner-projection source SQL (commercial projections and ledger projection)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/inventory/server/src/adapters/commercial-owner-projection-sources.ts",
+          "modules/inventory/server/src/adapters/inventory-read-projections.ts",
+          "modules/inventory/server/src/public/commercial-owner-projection-sources.ts",
+          "tests/unit/inventory/**"
+        ],
+        "resources": [
+          "owner:inventory"
+        ],
+        "nextAction": "Next-read family draft from R8W588 census at fc38014c7d18: 6 SELECT literals in 2 files (commercial-owner-projection-sources 5, inventory-read-projections 1), all pure projection string constants with no execution in the defining file. Exact-string check against HEAD inventory native rs/sql (251 files): commerce_stock projection occurs verbatim 5 times (reuse candidate); the other five projections have no verbatim native match and the ledger file comment states the native registry states the same fixed ledger selection, so byte-check each at claim and add native fragment kinds or prove whole-kind equivalence per consumer. Keep the exported commercialOwnerProjectionSources map shape for cross-module owner-projection consumers. Depends on held retire.inventory.commerce-stock-owner-effects, to which both files are retainedLegacy removal-bound; lead may reassign at stamp time. Re-derive counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "inventory",
+        "status": "pending",
+        "dependsOn": [
+          "retire.inventory.commerce-stock-owner-effects"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.inventory.next-read-family-7-finance-record-sources",
+        "title": "Retire inventory finance-record journal source SQL (finance record sources and supply terminal receipts)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/inventory/server/src/adapters/finance-record-sources.ts",
+          "modules/inventory/server/src/adapters/supply-terminal-receipts.ts",
+          "modules/inventory/server/src/public/finance-record-sources.ts",
+          "modules/finance/server/src/adapters/document-purchases.ts",
+          "modules/finance/server/src/adapters/manufacturing-initial-stock-journal-sources.ts",
+          "modules/finance/server/src/adapters/pos-initial-stock-journal-sources.ts",
+          "modules/finance/server/src/adapters/service-initial-stock-journal-sources.ts",
+          "tests/unit/finance/initial-stock-journal-filter.test.ts",
+          "tests/unit/inventory/**"
+        ],
+        "resources": [
+          "owner:inventory",
+          "owner:finance"
+        ],
+        "nextAction": "Next-read family draft from R8W588 census at fc38014c7d18: 12 SELECT literals in 2 files (finance-record-sources 6, supply-terminal-receipts 6). finance-record-sources exports composed journal strings (inventoryFinanceRecordSources map, salesCountJournal, inventoryFinanceRecordSourcesJournal) executed by finance document-purchases and the three initial-stock-journal source files; supplyInventoryTerminalReceipts is spliced only by finance-record-sources through terminalReceiptMatchSql from read-tail-sql. No native whole-kind equivalence is proven at census time, so plan native journal-source kinds after byte checks at claim, or widen scope per consumer. Held: finance-module consumers and shared read-tail helpers (owned by the read-tail family draft) need lead sequencing at stamp time; worktree finance files are dirty at census time, so re-derive at claim HEAD. Depends on held retire.inventory.commerce-stock-owner-effects, to which both files are retainedLegacy removal-bound."
+      },
+      {
+        "goalId": "G4",
+        "owner": "inventory",
+        "status": "pending",
+        "dependsOn": [
+          "retire.inventory.commerce-stock-owner-effects"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.inventory.next-read-family-8-read-tail-purchase-guards",
+        "title": "Retire inventory read-tail fragment and record-purchase predicate SQL",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/inventory/server/src/adapters/read-tail-sql.ts",
+          "modules/inventory/server/src/adapters/count-record-purchases.ts",
+          "modules/inventory/server/src/adapters/transfer-record-purchases.ts",
+          "modules/inventory/server/src/adapters/landed-cost-purchases.ts",
+          "modules/inventory/server/src/public/count-record-purchases.ts",
+          "modules/inventory/server/src/public/transfer-record-purchases.ts",
+          "modules/inventory/server/src/public/landed-cost-purchases.ts",
+          "modules/inventory/server/src/adapters/initial-physical-stock-count-source-sql.ts",
+          "modules/inventory/server/src/adapters/manufacturing-initial-physical-stock-count-source-sql.ts",
+          "modules/inventory/server/src/adapters/pos-initial-physical-stock-count-source-sql.ts",
+          "modules/inventory/server/src/adapters/service-initial-physical-stock-count-source-sql.ts",
+          "modules/inventory/server/src/adapters/quality-count-purchases.ts",
+          "modules/inventory/server/src/adapters/landed-cost-record-purchases.ts",
+          "tests/unit/inventory/**"
+        ],
+        "resources": [
+          "owner:inventory"
+        ],
+        "nextAction": "Next-read family draft from R8W588 census at fc38014c7d18: 27 SELECT literals (read-tail-sql 21 incl. 2 on the clockScopedPurchaseExistsSql line, count-record-purchases 2, transfer-record-purchases 3 on one line, landed-cost-purchases 1). Helpers are parameterized by rows, alias, or predicate text and are spliced into caller statements, so no single native kind covers a helper; retire per consumer cluster as consumers cut to whole inventory_rd statements, following the in-file r12-r53 retirement precedents. reservedStockAggSql (1) has no production consumer at HEAD (tests only) and can delete with its test pins. Zero-SELECT splice consumers carry no literals of their own and enter scope only if their composed statements change. Sequencing: land after the finance-record family draft, whose files are the sole production consumers of journalAccountLineExistsSql, journalLineSumSql, terminalReceiptMatchSql, countMarkedJournalSql, and initialPhysicalCountJournalSql. Depends on held retire.inventory.commerce-stock-owner-effects, to which all four census files are retainedLegacy removal-bound. Re-derive at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "inventory",
+        "status": "pending",
+        "dependsOn": [
+          "retire.inventory.commerce-stock-owner-effects"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.inventory.next-read-family-9-service-count-outbox",
+        "title": "Retire inventory service-count outbox generated predicate SQL",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/inventory/server/src/public/service-count-outbox-predicate.generated.ts",
+          "modules/inventory/server/src/public/service_count_outbox.rs",
+          "modules/inventory/server/src/public/service_count_outbox_eligible.sql",
+          "modules/inventory/server/src/public/service_count_outbox_quarantine.sql",
+          "modules/inventory/server/src/public/service_count_outbox_ambiguous.sql",
+          "scripts/docs/generate-service-count-outbox-predicate.ts",
+          "scripts/local/jobs.ts",
+          "tests/unit/inventory/**"
+        ],
+        "resources": [
+          "owner:inventory"
+        ],
+        "nextAction": "Next-read family draft from R8W588 census at fc38014c7d18: 4 SELECT literals in public/service-count-outbox-predicate.generated.ts (2 in the shared marker on line 2, 2 in serviceCountOutboxQuarantine on line 3). Native service_count_outbox.rs already owns the same predicates via include_str of the three service_count_outbox_*.sql inputs (eligible 5, quarantine 4, ambiguous 6 word SELECTs), so the generated TS copy is a duplicate whose sole production consumer at HEAD is scripts/local/jobs.ts. Held nuance: the HEAD generator emits eligible, quarantine, and ambiguous exports while the HEAD generated file exports only quarantine, so re-derive generator and generated file together at claim and repoint the generator instead of hand-editing the generated file. Depends on held retire.inventory.commerce-stock-owner-effects, to which this file is retainedLegacy removal-bound."
+      },
+      {
+        "id": "retire.pms.next-read-family-14",
+        "goalId": "G4",
+        "owner": "pms",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "pms package-obligation settlement sources (addon and core)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/pms/server/src/adapters/addon-package-obligations.ts",
+          "modules/pms/server/src/adapters/package-obligations.ts",
+          "tests/unit/pms/**"
+        ],
+        "resources": [
+          "owner:pms"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "nextAction": "Census R8W600 at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 26 SELECT occurrences on 21 lines in 2 file(s). addon-package-obligations 18 occ/16 lines (sourceSql CTE heads plus accounts/postings/requiredPostings/payments/stockMoves projections); package-obligations 8 occ/5 lines (properties/postings/stockMoves/roomCharges/clearing). Both are closed declarations consumed via the Commercial package-settlement-source port; runtime facts come from nativePmsReadAll kinds pms_rd_package_obligation_facts and pms_rd_addon_package_facts_pos/linen. Fam12 residual rows named retire.pms.hotel-metrics-read as removal owner for these files; lead may fold or re-point. Proposed guard at claim: retirement:ts-statements -- ':(glob)modules/pms/server/src/**/*.ts' (owner total 53 occurrences; this family removes 26). Lead adds claim/baseSha before editing; no composition or register edits by worker."
+      },
+      {
+        "id": "retire.pms.next-read-family-15",
+        "goalId": "G4",
+        "owner": "pms",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "pms read-tail fragment heads r20 r22 r27 r31 r39",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/pms/server/src/adapters/pms-read-tail-r20-sql.ts",
+          "modules/pms/server/src/adapters/pms-read-tail-r22-sql.ts",
+          "modules/pms/server/src/adapters/pms-read-tail-r27-sql.ts",
+          "modules/pms/server/src/adapters/pms-read-tail-r31-sql.ts",
+          "modules/pms/server/src/adapters/pms-read-tail-r39-sql.ts",
+          "tests/unit/pms/**"
+        ],
+        "resources": [
+          "owner:pms"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "nextAction": "Census R8W600 at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 7 SELECT occurrences on 7 lines in 5 file(s). Text-only exported heads (projections, recipient FROM, purchase-clock CTE, CRM reservation source, journal identity unions); each consumer keeps its own binds, guards and transaction. Census: r20 2/2, r22 1/1, r27 1/1, r31 1/1, r39 2/2. Proposed guard at claim: retirement:ts-statements -- ':(glob)modules/pms/server/src/**/*.ts' (owner total 53 occurrences; this family removes 7). Lead adds claim/baseSha before editing; no composition or register edits by worker."
+      },
+      {
+        "id": "retire.pms.next-read-family-16",
+        "goalId": "G4",
+        "owner": "pms",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "pms read-tail fragment heads r44 r45 r49 r50 r53",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/pms/server/src/adapters/pms-read-tail-r44-sql.ts",
+          "modules/pms/server/src/adapters/pms-read-tail-r45-sql.ts",
+          "modules/pms/server/src/adapters/pms-read-tail-r49-sql.ts",
+          "modules/pms/server/src/adapters/pms-read-tail-r50-sql.ts",
+          "modules/pms/server/src/adapters/pms-read-tail-r53-sql.ts",
+          "tests/unit/pms/**"
+        ],
+        "resources": [
+          "owner:pms"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "nextAction": "Census R8W600 at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 8 SELECT occurrences on 6 lines in 5 file(s). Text-only exported heads (payment union, record-property join heads, settlement source key, settled projection head, pms_postings head); variants from closed unions owned by each module. Census: r44 3 occ on 1 line, r45 2/2, r49 1/1, r50 1/1, r53 1/1. Proposed guard at claim: retirement:ts-statements -- ':(glob)modules/pms/server/src/**/*.ts' (owner total 53 occurrences; this family removes 8). Lead adds claim/baseSha before editing; no composition or register edits by worker."
+      },
+      {
+        "id": "retire.pms.next-read-family-17",
+        "goalId": "G4",
+        "owner": "pms",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "pms source port fragments and denied sentinel",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/pms/server/src/adapters/pms/source.ts",
+          "modules/pms/server/src/adapters/pms/source-query.ts",
+          "tests/unit/pms/**"
+        ],
+        "resources": [
+          "owner:pms"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "nextAction": "Census R8W600 at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 4 SELECT occurrences on 4 lines in 2 file(s). source.ts readablePmsSourceIds returns the denied fragment SELECT NULL::text id WHERE FALSE at line 39 (denied:true) or a recipient-scoped SELECT at line 53; source-query.ts pmsSourcesSql carries transfer/correction SELECTs at lines 5 and 9 and is referenced from 5 pms TS files. Overlaps pending retire.support.next-read-family-7 (structured denied flag in this producer port); lead sequences the two so the sniff in Support retires with the flag. Proposed guard at claim: retirement:ts-statements -- ':(glob)modules/pms/server/src/**/*.ts' (owner total 53 occurrences; this family removes 4). Lead adds claim/baseSha before editing; no composition or register edits by worker."
+      },
+      {
+        "id": "retire.pms.next-read-family-18",
+        "goalId": "G4",
+        "owner": "pms",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "pms misc projection sources, booking publications query and scheduled-feature contract",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/pms/server/src/adapters/finance-record-sources.ts",
+          "modules/pms/server/src/adapters/hospitality-owner-projection-sources.ts",
+          "modules/pms/server/src/adapters/pms-booking.ts",
+          "modules/pms/server/src/adapters/native-pms-read.ts",
+          "tests/unit/pms/**"
+        ],
+        "resources": [
+          "owner:pms"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "nextAction": "Census R8W600 at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 8 SELECT occurrences on 6 lines in 4 file(s). finance-record-sources 1/1 (invoice identity head, re-exported from public/); hospitality-owner-projection-sources 1/1 (pms_sources projection, re-exported from public/); pms-booking 2 occ on line 283 passed to the Files-owner pmsBookingPublications helper; native-pms-read 4 occ on 3 lines = 1 JSDoc occurrence at line 23 (comment only, no SQL text) plus 3 scheduled-feature contract occurrences at lines 44-45 filled by feature-availability.ts. Live occurrences in this family: 7 of 8. Proposed guard at claim: retirement:ts-statements -- ':(glob)modules/pms/server/src/**/*.ts' (owner total 53 occurrences; this family removes 8). Lead adds claim/baseSha before editing; no composition or register edits by worker."
       }
     ],
     "migrationProgress": {
@@ -424653,11 +424968,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3454,
+      "totalPackets": 3463,
       "migratedPackets": 3255,
       "statusCounts": {
-        "pending": 43,
-        "in_progress": 10,
+        "pending": 50,
+        "in_progress": 12,
         "ready_for_integration": 3,
         "integrating": 0,
         "migrated": 3255,
@@ -424667,7 +424982,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T00:53:48.416Z",
+    "updatedAt": "2026-12-14T00:55:49.657Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
