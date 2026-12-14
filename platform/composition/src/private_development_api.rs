@@ -6237,6 +6237,7 @@ async fn assemble_checked(
         let mut people_grants_targets = Vec::new();
         let mut user_management_targets = Vec::new();
         let mut directory_operation_targets = Vec::new();
+        let mut technology_targets = Vec::new();
         let mut iam_roles_targets = Vec::new();
         let mut position_gpo_targets = Vec::new();
         let mut position_gpo_system_targets: Vec<(
@@ -8848,6 +8849,28 @@ async fn assemble_checked(
                         backend: identity_backend.clone(),
                     },
                 );
+                technology_targets.push(
+                    erpx_identity_access_server::public::technology_http::TechnologyHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(crate::identity_access::IdentityAccessBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            Arc::new(
+                                crate::identity_access::IdentityAccessService::new(
+                                    authorizer.clone(),
+                                    crate::identity_access::IdentityAccessConfiguration::new(
+                                        holding.registration.holding_id.clone(),
+                                        company.clone(),
+                                    ),
+                                    Arc::new(SharedClock(clock.clone())),
+                                )
+                                .with_control_pool(pools[0].clone()),
+                            ),
+                        )),
+                    },
+                );
                 // Reviewed People access command family. The staging pools are
                 // only used after the Holding unit commits.
                 let people_grants_backend = Arc::new(
@@ -11366,6 +11389,14 @@ async fn assemble_checked(
                     directory_operation_targets,
                 )
                 .map_err(|_| "PRIVATE_API_DIRECTORY_OPERATION_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !technology_targets.is_empty() {
+            router = router.merge(
+                erpx_identity_access_server::public::technology_http::technology_http_router(
+                    technology_targets,
+                )
+                .map_err(|_| "PRIVATE_API_TECHNOLOGY_CONFIGURATION_INVALID")?,
             );
         }
         if !billing_targets.is_empty() {
@@ -19989,6 +20020,26 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             }
             _ => false,
         };
+    let technology_directory = request.method() == axum::http::Method::POST
+        && match request
+            .uri()
+            .path()
+            .split('/')
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "technology",
+                "directory",
+                "refresh" | "configure" | "preview" | "submit" | "apply" | "cancel" | "retry",
+            ] if !slug.is_empty() => state.policy.audience(host).is_some(),
+            _ => false,
+        };
     let directory_connection = state.directory_connection
         && request.method() == axum::http::Method::POST
         && match request
@@ -20477,6 +20528,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || bootstrap
         || directory_sign_in
         || directory_source
+        || technology_directory
         || directory_connection)
         || !(test_password_hash
             || bootstrap

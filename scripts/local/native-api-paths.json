@@ -1316,6 +1316,34 @@
       "path": "iam/people-access/apply"
     },
     {
+      "method": "POST",
+      "path": "technology/directory/refresh"
+    },
+    {
+      "method": "POST",
+      "path": "technology/directory/configure"
+    },
+    {
+      "method": "POST",
+      "path": "technology/directory/preview"
+    },
+    {
+      "method": "POST",
+      "path": "technology/directory/submit"
+    },
+    {
+      "method": "POST",
+      "path": "technology/directory/apply"
+    },
+    {
+      "method": "POST",
+      "path": "technology/directory/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "technology/directory/retry"
+    },
+    {
       "method": "GET",
       "path": "attachment-sets"
     },

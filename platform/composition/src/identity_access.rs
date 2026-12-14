@@ -8,6 +8,10 @@ use erpx_identity_access_server::public::directory_operation::{
     apply_operation_review, cancel_operation, configure_automation, directory_automation_data,
     parse_change, preview_change, refresh_inventory, retry_operation, submit_change,
 };
+use erpx_identity_access_server::public::technology_http::{
+    TechnologyHttpBackend, TechnologyHttpCommand, TechnologyHttpFuture,
+    TechnologyHttpRequest, TechnologyHttpResponse,
+};
 use erpx_identity_access_server::public::iam_roles::{
     AccessReviewCampaignInput, AccessReviewCancelInput, AccessReviewDecisionInput, IamRoleActor,
     PgIamRolesReviews, ReviewDecisionInput, RoleSaveInput, cancel_access_review_campaign,
@@ -249,6 +253,22 @@ fn directory_operation_route_access(
         permission,
         module: Some("iam".into()),
         destination: "iam".into(),
+        api: true,
+    }
+}
+
+fn technology_route_access(command: &TechnologyHttpCommand) -> WorkAuthorizationRequest {
+    let permission = match command {
+        TechnologyHttpCommand::DirectorySubmit { direct: true, .. }
+        | TechnologyHttpCommand::DirectoryRetry { .. } => {
+            WorkPermissionRequirement::Exact("iam.directory.apply".into())
+        }
+        _ => WorkPermissionRequirement::Exact("iam.directory.manage".into()),
+    };
+    WorkAuthorizationRequest {
+        permission,
+        module: Some("iam".into()),
+        destination: "technology".into(), // D2-A; D2-B would be "iam"
         api: true,
     }
 }
@@ -874,6 +894,185 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                             data,
                             context: context(current),
                         })
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn technology_command<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        command: TechnologyHttpCommand,
+    ) -> Result<TechnologyHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let control = self.control.clone();
+        let expected = company.clone();
+        let mutation = true;
+        let input = move || {
+            let mut request = input()?;
+            if request.company_id != expected {
+                return Err(scope());
+            }
+            request.mutation = mutation;
+            Ok(request)
+        };
+        let access = technology_route_access(&command);
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                input,
+                access,
+                IdentityAccessSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let control = control.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        let actor = management_actor(current)?;
+                        let now = clock.now().get();
+                        let needs_fresh = matches!(
+                            command,
+                            TechnologyHttpCommand::DirectoryConfigure { .. }
+                                | TechnologyHttpCommand::DirectorySubmit { .. }
+                                | TechnologyHttpCommand::DirectoryRetry { .. }
+                        );
+                        let fresh = if needs_fresh {
+                            fresh_mfa(
+                                control.as_ref(),
+                                current.user_id().as_str(),
+                                current.session_id().as_str(),
+                                now,
+                            )
+                            .await
+                        } else {
+                            false
+                        };
+                        let profile = std::env::var("ERPX_IAM_SECRET_PROFILES")
+                            .map(std::path::PathBuf::from)
+                            .unwrap_or_default();
+                        let connector = PgPositionGpoDirectory::new(profile, ReqwestConnector);
+                        let mut data = match command {
+                            TechnologyHttpCommand::DirectoryRefresh {
+                                input,
+                                idempotency_key,
+                            } => {
+                                let key = CommandKey::new(idempotency_key)
+                                    .map_err(PgTransactionError::Business)?;
+                                refresh_inventory(
+                                    connection,
+                                    &actor,
+                                    &connector,
+                                    &input.connection_id,
+                                    input.expected_version,
+                                    key.as_str(),
+                                    now,
+                                )
+                                .await?
+                            }
+                            TechnologyHttpCommand::DirectoryConfigure {
+                                input,
+                                idempotency_key,
+                            } => {
+                                let key = CommandKey::new(idempotency_key)
+                                    .map_err(PgTransactionError::Business)?;
+                                configure_automation(
+                                    connection,
+                                    &actor,
+                                    AutomationConfiguration {
+                                        connection_id: input.connection_id,
+                                        expected_version: input.expected_version,
+                                        write_enabled: input.write_enabled,
+                                        mappings: input.mappings,
+                                    },
+                                    key.as_str(),
+                                    fresh,
+                                    now,
+                                )
+                                .await?
+                            }
+                            TechnologyHttpCommand::DirectoryPreview { change, .. } => {
+                                preview_change(connection, &actor, change, now).await?
+                            }
+                            TechnologyHttpCommand::DirectorySubmit {
+                                change,
+                                token,
+                                direct,
+                                idempotency_key,
+                            } => {
+                                let key = CommandKey::new(idempotency_key)
+                                    .map_err(PgTransactionError::Business)?;
+                                submit_change(
+                                    connection,
+                                    &actor,
+                                    change,
+                                    &token,
+                                    key.as_str(),
+                                    direct,
+                                    fresh,
+                                    now,
+                                )
+                                .await?
+                            }
+                            TechnologyHttpCommand::DirectoryRetry {
+                                input,
+                                idempotency_key,
+                            } => {
+                                let key = CommandKey::new(idempotency_key)
+                                    .map_err(PgTransactionError::Business)?;
+                                retry_operation(
+                                    connection,
+                                    &actor,
+                                    &input.id,
+                                    input.expected_version,
+                                    key.as_str(),
+                                    fresh,
+                                    now,
+                                )
+                                .await?
+                            }
+                            TechnologyHttpCommand::DirectoryCancel {
+                                input,
+                                idempotency_key,
+                            } => {
+                                let key = CommandKey::new(idempotency_key)
+                                    .map_err(PgTransactionError::Business)?;
+                                cancel_operation(
+                                    connection,
+                                    &actor,
+                                    &input.id,
+                                    input.expected_version,
+                                    key.as_str(),
+                                    now,
+                                )
+                                .await?
+                            }
+                            // Fail closed this pin: Overview, provisioning
+                            // Preview|Apply|Retry, FieldsPreview|FieldsSync
+                            // (browser traffic for these is NOT pinned).
+                            _ => return Err(PgTransactionError::Business(unavailable())),
+                        };
+                        // D3: canonical links only here, never in the shared
+                        // directory_operation_command (iam path would
+                        // double-wrap via the shim).
+                        erpx_work_projection_server::public::work_navigation_http::
+                            canonical_destination_links(&mut data);
+                        Ok(TechnologyHttpResponse { data })
                     })
                 },
             )
@@ -1565,6 +1764,26 @@ impl<C: Clock + Send + Sync + 'static> UserManagementHttpBackend for IdentityAcc
             let (proof, selection) = self.context(request.headers)?;
             self.service
                 .user_management_command(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    request.command,
+                )
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> TechnologyHttpBackend for IdentityAccessBackend<C> {
+    fn execute<'a>(
+        &'a self,
+        request: TechnologyHttpRequest<'a>,
+    ) -> TechnologyHttpFuture<'a, TechnologyHttpResponse> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .technology_command(
                     request.host,
                     proof,
                     move || Ok(selection),
