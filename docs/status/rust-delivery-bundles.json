@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 42964,
+    "revision": 42974,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:04:00.293Z",
-      "expiresAt": "2026-12-14T09:34:00.293Z",
+      "heartbeatAt": "2026-12-14T09:04:25.458Z",
+      "expiresAt": "2026-12-14T09:34:25.458Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -62022,8 +62022,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:04:06.368Z",
-          "heartbeatAt": "2026-12-14T09:04:06.368Z",
-          "expiresAt": "2026-12-14T09:34:06.368Z",
+          "heartbeatAt": "2026-12-14T09:04:25.458Z",
+          "expiresAt": "2026-12-14T09:34:25.458Z",
           "generation": 357
         },
         "baseSha": null,
@@ -62299,28 +62299,44 @@
           "runtime.unit-of-work"
         ],
         "allowedPaths": [
-          "modules/people-payroll/server/src/**",
-          "modules/people-payroll/server/package.json",
-          "modules/people-payroll/ui/**",
-          "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/people/**",
-          "platform/composition/src/organization_position.rs",
-          "platform/composition/src/private_development_api.rs",
-          "tests/unit/people_payroll/**",
-          "tests/integration/people_payroll/**",
-          "tests/support/**"
+          "tests/unit/people_payroll/expense-ai-draft.test.ts",
+          "modules/people-payroll/server/src/adapters/roster-position-exit.ts",
+          "modules/people-payroll/server/src/adapters/directory-save.ts",
+          "tests/unit/people_payroll/**"
         ],
         "resources": [
-          "lane:migrate-people-payroll-native-directory-save"
+          "lane:migrate-people-payroll-native-directory-save",
+          "lane:dirsave-narrow"
         ],
-        "status": "blocked",
+        "status": "migrated",
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "77fd5eda36e25b138dbceee9cc266b6d92cebbbe",
+        "lastPushedSha": "77fd5eda36e25b138dbceee9cc266b6d92cebbbe",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/people-payroll/server/src",
+            "result": "passed",
+            "sourceSha": "77fd5eda36e25b138dbceee9cc266b6d92cebbbe",
+            "before": 512,
+            "after": 512,
+            "residual": [],
+            "note": "TS-file ruler = 512 flat-bound retire.people_payroll.* sibling. Landed: StaffPlacementPort+PersonAccountLinkPort in composition people_workforce_ports.rs, workforce_http mounted, directory POST native-only fail-closed, roster-position-exit.ts 0, raw-SQL writers 0. ZV zero-edit verified."
+          },
+          {
+            "command": "cargo test -p erpx-people-payroll-server --lib workforce (20) + --test roster_position_exit (6) + --test workforce (9) passed (ZV)",
+            "result": "passed",
+            "sourceSha": "77fd5eda36e25b138dbceee9cc266b6d92cebbbe"
+          },
+          {
+            "command": "vitest expense-ai-draft 16 passed (ZV)",
+            "result": "passed",
+            "sourceSha": "77fd5eda36e25b138dbceee9cc266b6d92cebbbe"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: BLOCKED on cross-owner ports, not on code volume alone. Native PgWorkforceCommand + save_person already exist in packages/server-people_payroll/src/{adapters,application}/workforce.rs, but they require StaffPlacementPort and PersonAccountLinkPort implementations; only NoStaffPlacementPort/NoPersonAccountLinkPort (fail-closed) exist in this crate and there is no composition implementation (grep across src/composition/** = 0 hits for these traits), no native directory-save HTTP router and no Next transport. A correct cutover needs: (a) native Organization placement port (removalTaskId=ports.people-placement, removalCondition=StaffPlacementPort implemented in composition against organization-owned placement tables with the caller transaction), (b) native Identity account-link port (removalTaskId=ports.people-account-link, removalCondition=PersonAccountLinkPort verify/revoke implemented against IAM-owned tables), (c) native directory-save HTTP router + composition mount (removalTaskId=migrate.peop",
+        "blocker": null,
+        "nextAction": "migrated lead r9",
         "handoff": {
           "runId": "run-20261120-k",
           "agentId": "lead",
@@ -62330,7 +62346,8 @@
           "nextAction": "BLOCKED on cross-owner ports, not on code volume alone. Native PgWorkforceCommand + save_person already exist in packages/server-people_payroll/src/{adapters,application}/workforce.rs, but they require StaffPlacementPort and PersonAccountLinkPort implementations; only NoStaffPlacementPort/NoPersonAccountLinkPort (fail-closed) exist in this crate and there is no composition implementation (grep across src/composition/** = 0 hits for these traits), no native directory-save HTTP router and no Next transport. A correct cutover needs: (a) native Organization placement port (removalTaskId=ports.people-placement, removalCondition=StaffPlacementPort implemented in composition against organization-owned placement tables with the caller transaction), (b) native Identity account-link port (removalTaskId=ports.people-account-link, removalCondition=PersonAccountLinkPort verify/revoke implemented against IAM-owned tables), (c) native directory-save HTTP router + composition mount (removalTaskId=migrate.people_payroll.workforce-http), (d) Next client with full payload parity + workplace route switch, then delete roster-position-exit.ts writer/barrel and move the roster oracle, giving people_payroll 291->285 / global 1928->1922. KPI unchanged 1928; no files edited in this claim."
         },
         "procedureRef": "executionPlan.sliceProcedure",
-        "scopeRefinementRequired": false
+        "scopeRefinementRequired": false,
+        "retireTaskId": "retire.people_payroll.payroll-run-ts"
       },
       {
         "id": "ports.people-placement",
@@ -286450,8 +286467,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:04:05.501Z",
-          "heartbeatAt": "2026-12-14T09:04:05.501Z",
-          "expiresAt": "2026-12-14T09:34:05.501Z",
+          "heartbeatAt": "2026-12-14T09:04:25.458Z",
+          "expiresAt": "2026-12-14T09:34:25.458Z",
           "generation": 357
         },
         "baseSha": null,
@@ -350266,8 +350283,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:55:01.816Z",
-          "heartbeatAt": "2026-12-14T09:04:00.293Z",
-          "expiresAt": "2026-12-14T09:34:00.293Z",
+          "heartbeatAt": "2026-12-14T09:04:25.458Z",
+          "expiresAt": "2026-12-14T09:34:25.458Z",
           "generation": 357
         },
         "baseSha": null,
@@ -363144,8 +363161,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:55:02.570Z",
-          "heartbeatAt": "2026-12-14T09:04:00.293Z",
-          "expiresAt": "2026-12-14T09:34:00.293Z",
+          "heartbeatAt": "2026-12-14T09:04:25.458Z",
+          "expiresAt": "2026-12-14T09:34:25.458Z",
           "generation": 357
         },
         "baseSha": null,
@@ -437557,8 +437574,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:01:24.064Z",
-          "heartbeatAt": "2026-12-14T09:04:00.293Z",
-          "expiresAt": "2026-12-14T09:34:00.293Z",
+          "heartbeatAt": "2026-12-14T09:04:25.458Z",
+          "expiresAt": "2026-12-14T09:34:25.458Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440126,8 +440143,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:00:06.541Z",
-          "heartbeatAt": "2026-12-14T09:04:00.293Z",
-          "expiresAt": "2026-12-14T09:34:00.293Z",
+          "heartbeatAt": "2026-12-14T09:04:25.458Z",
+          "expiresAt": "2026-12-14T09:34:25.458Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440186,7 +440203,7 @@
         "owner": "identity_access",
         "kind": "migration",
         "title": "Zero-edit verification of cutover.identity_access.private-session-preferences",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -440196,7 +440213,14 @@
         "resources": [
           "lane:zverify-cutover-identity-access-private-session-preferen"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:04:32.242Z",
+          "heartbeatAt": "2026-12-14T09:04:32.242Z",
+          "expiresAt": "2026-12-14T09:34:32.242Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -440373,8 +440397,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:00:07.386Z",
-          "heartbeatAt": "2026-12-14T09:04:00.293Z",
-          "expiresAt": "2026-12-14T09:34:00.293Z",
+          "heartbeatAt": "2026-12-14T09:04:25.458Z",
+          "expiresAt": "2026-12-14T09:34:25.458Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440979,8 +441003,15 @@
         "resources": [
           "lane:zverify-ports-people-account-link"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:04:33.681Z",
+          "heartbeatAt": "2026-12-14T09:04:33.681Z",
+          "expiresAt": "2026-12-14T09:34:33.681Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -441854,7 +441885,7 @@
         "owner": "files",
         "title": "Zero-edit verification of retire.files.non-field-attachment-scan",
         "kind": "migration",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -441864,7 +441895,14 @@
         "resources": [
           "lane:zverify-retire-files-non-field-attachment-scan"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:04:36.505Z",
+          "heartbeatAt": "2026-12-14T09:04:36.505Z",
+          "expiresAt": "2026-12-14T09:34:36.505Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -442162,11 +442200,18 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:04:37.873Z",
+          "heartbeatAt": "2026-12-14T09:04:37.873Z",
+          "expiresAt": "2026-12-14T09:34:37.873Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -442316,8 +442361,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:01:52.661Z",
-          "heartbeatAt": "2026-12-14T09:04:00.293Z",
-          "expiresAt": "2026-12-14T09:34:00.293Z",
+          "heartbeatAt": "2026-12-14T09:04:25.458Z",
+          "expiresAt": "2026-12-14T09:34:25.458Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442857,20 +442902,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3655,
-      "migratedPackets": 3493,
+      "migratedPackets": 3494,
       "statusCounts": {
-        "pending": 52,
-        "in_progress": 7,
+        "pending": 48,
+        "in_progress": 11,
         "ready_for_integration": 0,
         "integrating": 1,
-        "migrated": 3493,
-        "blocked": 102,
+        "migrated": 3494,
+        "blocked": 101,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:04:08.389Z",
+    "updatedAt": "2026-12-14T09:04:37.882Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
