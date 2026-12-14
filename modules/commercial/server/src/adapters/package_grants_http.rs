@@ -1,5 +1,10 @@
 //! Owner-local HTTP ingress for Commercial package grant preview/apply and
-//! reviewed package change batches.
+//! reviewed package change batches. Besides the internal
+//! `package-grants/{preview,apply,batches/*,legacy/*}` paths this router
+//! serves the external Platform Commercial POST contract directly
+//! (`packages/{preview,apply}` and `legacy-grants/{preview,apply}`), which
+//! the retained TypeScript `providerCommercialApi` currently translates to
+//! the internal batch/legacy paths.
 //!
 //! Transport facts only: registered Platform Host, exact browser Origin,
 //! Idempotency-Key, bounded JSON and business-error mapping. The composition
@@ -318,6 +323,22 @@ pub fn package_grants_router(
         )
         .route(
             "/api/v1/platform/commercial/package-grants/legacy/apply",
+            post(legacy_apply),
+        )
+        .route(
+            "/api/v1/platform/commercial/packages/preview",
+            post(preview_batch),
+        )
+        .route(
+            "/api/v1/platform/commercial/packages/apply",
+            post(apply_batch),
+        )
+        .route(
+            "/api/v1/platform/commercial/legacy-grants/preview",
+            post(legacy_preview),
+        )
+        .route(
+            "/api/v1/platform/commercial/legacy-grants/apply",
             post(legacy_apply),
         )
         .with_state(Arc::new(PackageGrantHttpState { targets })))

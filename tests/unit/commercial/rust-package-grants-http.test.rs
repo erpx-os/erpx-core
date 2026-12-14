@@ -341,7 +341,111 @@ async fn actual_router_retains_host_origin_key_body_and_business_errors() {
     assert_eq!(status, 409);
     assert_eq!(value["error"]["code"], "PACKAGE_DEPENDENCY_REQUIRED");
 
-    let (status, _, _) = http(
+    // External Platform Commercial contract (formerly translated by the TS
+    // providerCommercialApi): packages/* is the lifecycle batch and
+    // legacy-grants/* is the legacy migration review, same bodies and
+    // Idempotency-Key rule as the internal paths.
+    let (status, value, _) = http(
+        addr,
+        post(
+            "erpx-internal.example.test",
+            "/api/v1/platform/commercial/packages/preview",
+            "https://erpx-internal.example.test",
+            None,
+            "application/json",
+            &serde_json::json!({"holdingId": "h001", "request": batch()}).to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(
+        value["data"]["echo"]
+            .as_str()
+            .unwrap()
+            .contains("PreviewBatch")
+    );
+
+    let (status, value, _) = http(
+        addr,
+        post(
+            "erpx-internal.example.test",
+            "/api/v1/platform/commercial/packages/apply",
+            "https://erpx-internal.example.test",
+            None,
+            "application/json",
+            &serde_json::json!({"holdingId": "h001", "request": batch(), "token": "review-token"})
+                .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, 422);
+    assert_eq!(value["error"]["code"], "IDEMPOTENCY_KEY_REQUIRED");
+
+    let (status, value, _) = http(
+        addr,
+        post(
+            "erpx-internal.example.test",
+            "/api/v1/platform/commercial/packages/apply",
+            "https://erpx-internal.example.test",
+            Some("commercial-http-key-0001"),
+            "application/json",
+            &serde_json::json!({"holdingId": "h001", "request": batch(), "token": "review-token"})
+                .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let seen = value["data"]["echo"].as_str().unwrap();
+    assert!(seen.contains("ApplyBatch"));
+    assert!(seen.contains("review-token"));
+
+    let legacy_preview = serde_json::json!({
+        "holdingId": "h001",
+        "companyId": "company",
+        "reason": "Migrate legacy baseline",
+        "evidence": "Reviewed owner evidence",
+    })
+    .to_string();
+    let (status, value, _) = http(
+        addr,
+        post(
+            "erpx-internal.example.test",
+            "/api/v1/platform/commercial/legacy-grants/preview",
+            "https://erpx-internal.example.test",
+            None,
+            "application/json",
+            &legacy_preview,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(
+        value["data"]["echo"]
+            .as_str()
+            .unwrap()
+            .contains("LegacyPreview")
+    );
+
+    let (status, value, _) = http(
+        addr,
+        post(
+            "erpx-internal.example.test",
+            "/api/v1/platform/commercial/legacy-grants/apply",
+            "https://erpx-internal.example.test",
+            Some("commercial-http-key-0001"),
+            "application/json",
+            &serde_json::json!({"holdingId": "h001", "request": batch(), "token": "review-token"})
+                .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let seen = value["data"]["echo"].as_str().unwrap();
+    assert!(seen.contains("LegacyApply"));
+
+    // Wrong body shape on the external legacy preview is a validation
+    // failure, not a missing route.
+    let (status, value, _) = http(
         addr,
         post(
             "erpx-internal.example.test",
@@ -353,5 +457,6 @@ async fn actual_router_retains_host_origin_key_body_and_business_errors() {
         ),
     )
     .await;
-    assert_eq!(status, 404);
+    assert_eq!(status, 422);
+    assert_eq!(value["error"]["code"], "VALIDATION_FAILED");
 }

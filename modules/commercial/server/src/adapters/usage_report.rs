@@ -843,6 +843,15 @@ impl PlatformItem {
     }
 }
 
+/// Company/branch/item ordering mirrors the TS `localeCompare` sorts through
+/// the crate's pinned en-US ICU collator. The sort is stable, so collation
+/// `Equal` keeps first-seen order exactly as `Array.sort` does.
+fn sort_by_name<T>(items: &mut [T], name: impl Fn(&T) -> &str) -> Result<(), BusinessError> {
+    let collator = crate::domain::collation::package_id_collator()?;
+    items.sort_by(|a, b| collator.compare(name(a), name(b)));
+    Ok(())
+}
+
 /// Assemble the platform route envelope exactly as the retained handler and
 /// `readPlatformUsageProjection` compose it. `bindings` are the route's
 /// active bindings before its `h003` exclusion; the exclusion is applied
@@ -852,7 +861,7 @@ pub fn platform_report_value(
     month: &str,
     selected_id: Option<&str>,
     data: &PlatformProjectionData,
-) -> serde_json::Value {
+) -> Result<serde_json::Value, BusinessError> {
     let all: Vec<&UsageBinding> = bindings
         .iter()
         .filter(|binding| binding.id != "h003")
@@ -1006,11 +1015,9 @@ pub fn platform_report_value(
                 });
             }
         }
-        companies.sort_by(|a, b| a.company_name.cmp(&b.company_name));
+        sort_by_name(&mut companies, |company| company.company_name.as_str())?;
         for company in &mut companies {
-            company
-                .branches
-                .sort_by(|a, b| a.branch_name.cmp(&b.branch_name));
+            sort_by_name(&mut company.branches, |branch| branch.branch_name.as_str())?;
         }
         let active_now = match active_headers.get(binding.id.as_str()) {
             Some(active)
@@ -1063,7 +1070,7 @@ pub fn platform_report_value(
         }));
     }
 
-    serde_json::json!({"data": {
+    Ok(serde_json::json!({"data": {
         "month": month,
         "scope": "platform",
         "holdings": holdings,
@@ -1075,7 +1082,7 @@ pub fn platform_report_value(
         "unavailable": unavailable_rows,
         "measured": true,
         "coverage": "partial",
-    }})
+    }}))
 }
 
 // -- Holding assembly (readHoldingUsage + route visibility) -------------------
@@ -1124,7 +1131,7 @@ pub fn holding_report_value(
     branch_id: Option<&str>,
     owner: bool,
     data: &HoldingUsageData,
-) -> serde_json::Value {
+) -> Result<serde_json::Value, BusinessError> {
     let duration = end - start;
     let names: BTreeMap<&str, &str> = data
         .nodes
@@ -1361,13 +1368,12 @@ pub fn holding_report_value(
         );
     }
 
-    companies.sort_by(|a, b| a.company_name.cmp(&b.company_name));
+    sort_by_name(&mut companies, |company| company.company_name.as_str())?;
     for company in &mut companies {
-        company
-            .branches
-            .sort_by(|a, b| a.branch_name.cmp(&b.branch_name));
+        sort_by_name(&mut company.branches, |branch| branch.branch_name.as_str())?;
     }
-    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let collator = crate::domain::collation::package_id_collator()?;
+    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| collator.compare(&a.1, &b.1)));
 
     let mut holding = serde_json::json!({
         "holdingId": binding.id,
@@ -1423,14 +1429,14 @@ pub fn holding_report_value(
         })
         .collect();
 
-    serde_json::json!({"data": {
+    Ok(serde_json::json!({"data": {
         "month": month,
         "scope": if owner { "holding" } else { "branch" },
         "holdings": [holding],
         "items": visible_items,
         "measured": true,
         "coverage": "partial",
-    }})
+    }}))
 }
 
 // -- HTTP layer ----------------------------------------------------------------
@@ -1506,12 +1512,17 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
 
 /// Parse at most one `month` and, when allowed, one `holdingId`; reject any
 /// duplicated or unknown key. `holdingId` is an opaque selection token: a
-/// value naming no registered binding is the route's 404, not a 422.
+/// value naming no registered binding is the route's 404, not a 422. Empty
+/// values mirror the retained `URLSearchParams.get` reads: an empty `month`
+/// reaches month resolution and fails as `INVALID_MONTH`, while an empty
+/// `holdingId` is falsy in the handler and selects nothing. A bare key (no
+/// `=`) reads as the empty value, exactly as `searchParams.get` does.
 fn report_query(
     query: Option<&str>,
     allow_holding: bool,
 ) -> Result<(Option<String>, Option<String>), BusinessError> {
-    let (mut month, mut holding) = (None, None);
+    let (mut month, mut month_seen) = (None, false);
+    let (mut holding, mut holding_seen) = (None, false);
     let Some(query) = query.filter(|value| !value.is_empty()) else {
         return Ok((None, None));
     };
@@ -1519,13 +1530,19 @@ fn report_query(
         return Err(request_invalid());
     }
     for pair in query.split('&') {
-        let (name, value) = pair.split_once('=').ok_or_else(request_invalid)?;
-        if value.is_empty() || value.contains('%') || value.len() > 200 {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if value.contains('%') || value.len() > 200 {
             return Err(request_invalid());
         }
         match name {
-            "month" if month.is_none() => month = Some(value.to_owned()),
-            "holdingId" if allow_holding && holding.is_none() => holding = Some(value.to_owned()),
+            "month" if !month_seen => {
+                month_seen = true;
+                month = Some(value.to_owned());
+            }
+            "holdingId" if allow_holding && !holding_seen => {
+                holding_seen = true;
+                holding = (!value.is_empty()).then(|| value.to_owned());
+            }
             _ => return Err(request_invalid()),
         }
     }
@@ -1645,7 +1662,7 @@ async fn holding_usage(
             .reader
             .usage(&binding, &month, start, end, branch_id.as_deref())
             .await?;
-        Ok::<_, BusinessError>(holding_report_value(
+        holding_report_value(
             &binding,
             &month,
             start,
@@ -1653,7 +1670,7 @@ async fn holding_usage(
             branch_id.as_deref(),
             owner,
             &data,
-        ))
+        )
     }
     .await;
     match result {
@@ -1686,12 +1703,12 @@ async fn platform_usage(State(state): State<Arc<UsageReportState>>, request: Req
             .reader
             .projection(&month, &billing_month(now), holding_id.as_deref())
             .await?;
-        Ok::<_, BusinessError>(platform_report_value(
+        platform_report_value(
             &target.bindings,
             &month,
             holding_id.as_deref(),
             &data,
-        ))
+        )
     }
     .await;
     match result {
@@ -2110,7 +2127,7 @@ mod tests {
     #[test]
     fn platform_value_groups_meters_and_reports_unavailable_holdings() {
         let (bindings, data) = platform_fixture();
-        let value = platform_report_value(&bindings, "2026-09", None, &data);
+        let value = platform_report_value(&bindings, "2026-09", None, &data).expect("report");
         let report = &value["data"];
         assert_eq!(report["month"], "2026-09");
         assert_eq!(report["scope"], "platform");
@@ -2194,7 +2211,8 @@ mod tests {
         );
 
         // Selecting the pending Holding yields only its unavailable row.
-        let selected = platform_report_value(&bindings, "2026-09", Some("h002"), &data);
+        let selected =
+            platform_report_value(&bindings, "2026-09", Some("h002"), &data).expect("report");
         assert_eq!(selected["data"]["holdings"].as_array().expect("h").len(), 0);
         assert_eq!(selected["data"]["items"].as_array().expect("i").len(), 0);
         assert_eq!(selected["data"]["accounts"], report["accounts"]);
@@ -2205,7 +2223,9 @@ mod tests {
     fn holding_value_owner_view_matches_read_holding_usage() {
         let binding = binding("h001", "acme", "Acme Group");
         let data = holding_fixture();
-        let value = holding_report_value(&binding, "2026-09", 10_000, 20_000, None, true, &data);
+        let value =
+            holding_report_value(&binding, "2026-09", 10_000, 20_000, None, true, &data)
+                .expect("report");
         let report = &value["data"];
         assert_eq!(report["scope"], "holding");
         let holding = &report["holdings"][0];
@@ -2294,7 +2314,8 @@ mod tests {
             Some("b1"),
             false,
             &data,
-        );
+        )
+        .expect("report");
         let report = &value["data"];
         assert_eq!(report["scope"], "branch");
         let holding = &report["holdings"][0];
@@ -2341,12 +2362,23 @@ mod tests {
             report_query(Some("holdingId=h-1"), false).unwrap_err().code,
             "USAGE_REPORT_REQUEST_INVALID"
         );
+        // Empty/bare values mirror `searchParams.get`: an empty month stays
+        // Some("") so month resolution reports INVALID_MONTH, and an empty
+        // holdingId is the handler's falsy no-selection.
+        let (month, holding) = report_query(Some("month="), true).expect("empty month");
+        assert_eq!((month.as_deref(), holding.as_deref()), (Some(""), None));
+        let (month, holding) = report_query(Some("month"), true).expect("bare month");
+        assert_eq!((month.as_deref(), holding.as_deref()), (Some(""), None));
+        let (month, holding) = report_query(Some("holdingId="), true).expect("empty holding");
+        assert_eq!((month.as_deref(), holding.as_deref()), (None, None));
+        let (_, holding) = report_query(Some("holdingId"), true).expect("bare holding");
+        assert_eq!(holding.as_deref(), None);
         for bad in [
             "month=2026-10&month=2026-10",
             "month=2026-10&scope=x",
             "month=%32%30%32%36",
-            "holdingId=",
-            "month",
+            "holdingId=h-1&holdingId=h-1",
+            "holdingId=&holdingId=h-1",
         ] {
             assert_eq!(
                 report_query(Some(bad), true).unwrap_err().code,
@@ -2708,6 +2740,89 @@ mod tests {
         let dup = http(addr, &platform_request("?month=2026-09&month=2026-09")).await;
         assert_eq!(dup.0, 422);
         assert_eq!(dup.2["error"]["code"], "USAGE_REPORT_REQUEST_INVALID");
+
+        // Empty/bare values mirror the TS handler: an empty month is
+        // INVALID_MONTH, an empty holdingId selects the full report.
+        for query in ["?month=", "?month"] {
+            let empty = http(addr, &platform_request(query)).await;
+            assert_eq!(empty.0, 422, "{query}");
+            assert_eq!(empty.2["error"]["code"], "INVALID_MONTH", "{query}");
+            assert_eq!(
+                empty.2["error"]["message"],
+                "Choose this month or an earlier month in YYYY-MM format.",
+                "{query}"
+            );
+        }
+        let unselected = http(addr, &platform_request("?holdingId=")).await;
+        assert_eq!(unselected.0, 200);
+        assert_eq!(unselected.2["data"]["accounts"], all.2["data"]["accounts"]);
+        assert_eq!(
+            unselected.2["data"]["holdings"].as_array().expect("h").len(),
+            1
+        );
         server.abort();
+    }
+
+    #[test]
+    fn platform_company_order_uses_locale_compare_not_bytes() {
+        // `localeCompare` orders "apple Co" before "Zebra Co"; byte order
+        // reverses them, so this pins the collator-backed sort.
+        let bindings = vec![binding("h001", "acme", "Acme Group")];
+        let data = PlatformProjectionData {
+            snapshots: vec![SnapshotHeaderFact {
+                holding_id: "h001".to_owned(),
+                ai_coverage: "measured".to_owned(),
+                storage_coverage: "measured".to_owned(),
+                seat_coverage: "unavailable".to_owned(),
+                seat_source_count: 0,
+                unreconciled_originals: 0,
+                active_seat_count: None,
+                active_seat_observed_at: None,
+            }],
+            meters: vec![
+                meter_row(
+                    "h001",
+                    "key-z",
+                    "c-z",
+                    "Zebra Co",
+                    None,
+                    None,
+                    "storage",
+                    10,
+                    0,
+                    0,
+                    10,
+                    true,
+                    None,
+                    None,
+                ),
+                meter_row(
+                    "h001",
+                    "key-a",
+                    "c-a",
+                    "apple Co",
+                    None,
+                    None,
+                    "storage",
+                    20,
+                    0,
+                    0,
+                    20,
+                    true,
+                    None,
+                    None,
+                ),
+            ],
+            current_snapshots: Vec::new(),
+            seat_summaries: BTreeMap::new(),
+        };
+        let value =
+            platform_report_value(&bindings, "2026-09", None, &data).expect("report");
+        let companies = value["data"]["holdings"][0]["companies"]
+            .as_array()
+            .expect("companies");
+        assert_eq!(companies.len(), 2);
+        assert_eq!(companies[0]["companyName"], "apple Co");
+        assert_eq!(companies[1]["companyName"], "Zebra Co");
     }
 }
