@@ -50,6 +50,10 @@ pub const WF_FLOW_STAGEASSIGNFLOWPRIMARYEFFECT: &str = "wf_flow_stageassignflowp
 pub const WF_FLOW_STAGEASSIGNFLOWPRIMARYEFFECT2: &str = "wf_flow_stageassignflowprimaryeffect2";
 pub const WF_FLOW_STAGEASSIGNFLOWPRIMARYEFFECT3: &str = "wf_flow_stageassignflowprimaryeffect3";
 pub const WF_FLOW_STAGEASSIGNFLOWPRIMARYEFFECT4: &str = "wf_flow_stageassignflowprimaryeffect4";
+/// Flow-advance wire kind: the first bind selects the per-kind UPDATE from
+/// the Rust-owned `flow_advance_sql` table; all four binds pass through
+/// unchanged (kind, command key, company id, record id).
+pub const WF_FLOW_FLOWAFTEREFFECTS: &str = "wf_flow_flowaftereffects";
 pub const WF_PORTAL_AUDIT: &str = "wf_portal_audit";
 pub const WF_PORTAL_OUTBOX: &str = "wf_portal_outbox";
 pub const WF_NATIVE_APPROVAL_PLANNING_0: &str = "wf_native_approval_planning_0";
@@ -1262,6 +1266,27 @@ pub fn plan(kind: &str, values: Vec<Value>) -> Result<WorkflowWave3Statement, Bu
             values: vec![],
         });
     }
+    // Flow-advance: values[0] selects the per-kind UPDATE owned by
+    // `flow_advance`; the four binds pass through unchanged. Unknown flow
+    // kinds or wrong arity fail closed.
+    if kind == crate::domain::flow_advance::FLOW_ADVANCE_KIND {
+        if values.len() != 4 {
+            return Err(invalid());
+        }
+        let flow_kind = values
+            .first()
+            .and_then(Value::as_str)
+            .ok_or_else(invalid)?;
+        let sql = crate::domain::flow_advance::flow_advance_sql(flow_kind)
+            .ok_or_else(invalid)?;
+        if sql.matches('?').count() != 4 {
+            return Err(invalid());
+        }
+        return Ok(WorkflowWave3Statement {
+            sql: sql.to_owned(),
+            values,
+        });
+    }
     if let Some(planned) = plan_fragment(kind, &values)? {
         return Ok(planned);
     }
@@ -1299,6 +1324,28 @@ mod tests {
     fn planner_rejects_mismatch_and_unknown_kinds() {
         assert!(plan(COMMAND_RECEIPT, vec![json!(1)]).is_err());
         assert!(plan("unknown", vec![json!(1)]).is_err());
+    }
+
+    #[test]
+    fn flow_advance_kind_plans_all_kinds_and_rejects_unknown() {
+        use crate::domain::flow_advance::{flow_advance_sql, KINDS};
+        assert_eq!(WF_FLOW_FLOWAFTEREFFECTS, "wf_flow_flowaftereffects");
+        for flow_kind in KINDS {
+            let planned = plan(
+                WF_FLOW_FLOWAFTEREFFECTS,
+                vec![json!(flow_kind), json!("key"), json!("co"), json!("id")],
+            )
+            .expect("flow kind must plan");
+            assert_eq!(planned.sql, flow_advance_sql(flow_kind).expect("sql"));
+            assert_eq!(planned.values.len(), 4);
+            assert_eq!(planned.values[0], json!(flow_kind));
+        }
+        assert!(plan(
+            WF_FLOW_FLOWAFTEREFFECTS,
+            vec![json!("unknown"), json!("k"), json!("c"), json!("i")]
+        )
+        .is_err());
+        assert!(plan(WF_FLOW_FLOWAFTEREFFECTS, vec![json!("expense")]).is_err());
     }
 
     fn frag(kind: &str, values: Vec<Value>) -> String {

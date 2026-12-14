@@ -2,13 +2,12 @@ import { workflowFinalOwnerProjections as commerceFinalOwnerProjections } from '
 import {workflowWave3Statement} from './native-workflow-wave3';
 import {nativeWorkflowFragmentSql,nativeWorkflowReadAll,nativeWorkflowReadFirst} from './native-workflow-read';
 import {nativeWorkflowWrite} from './native-workflow-write';
-import flowAdvanceContract from '../flow-advance-sql.json' with { type: 'json' };
 import { workflowFinalOwnerProjections as financeFinalOwnerProjections } from '@erpx/finance-server/public/workflow-final-owner-projections';
 import { workflowFinalOwnerProjections as peoplepayrollFinalOwnerProjections } from '@erpx/people-payroll-server/public/workflow-final-owner-projections';
 /** Final-owner spans resolve lazily inside flowRecipientSql: Commerce plans
- * natively (async), People Payroll stays sync, Finance plans in flowAfterEffects. */
-const flowAdvanceSql: Readonly<Partial<Record<string,string>>> = flowAdvanceContract;
-function flowAdvanceStatement(kind:FlowKind):string{const sql=flowAdvanceSql[kind];if(!sql)throw new Error(`FLOW_ADVANCE_SQL_MISSING:${kind}`);return sql;}
+ * natively (async), People Payroll stays sync, Finance plans in flowAfterEffects.
+ * The per-kind advance UPDATE is Rust-owned (domain/flow_advance.rs) and plans
+ * through the wave3 wire kind wf_flow_flowaftereffects. */
 
 
 
@@ -30,7 +29,6 @@ import { hasPolicyReadSnapshot } from "@erpx/identity-access-server/public/iam-r
 import { currentPersonPrincipals, personIdentityIds } from "@erpx/identity-access-server/public/iam-person";
 
 import type { SqlDatabase, SqlStatement } from "@erpx/platform-runtime-server/public/runtime/types";
-import { nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import { nativeOwnerWriteStatement } from '@erpx/platform-runtime-server/public/native/owner-write';
 import { isTransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import type { FlowKind } from "@erpx/platform-shared-ui/lib/flow";
@@ -60,8 +58,8 @@ async function flowAfterEffects(db: SqlDatabase, actor: StaffActor, key: string,
     /** Finance projections plan natively (async); resolve lazily only for the order branch, never at import. */
     const financeJoin = kind === "order" ? (await financeFinalOwnerProjections()).flow_routing_finance_journals_j_join : "";
     const after = [await stageWorkflowNotification(db, actor as WorkContext, { id: crypto.randomUUID(), kind, now: Date.now(), companyId: actor.companyId, recordId: id, actorId: actor.userId, documentTable: tables[kind], recipientSql: await flowRecipientSql(kind, financeJoin) })];
-    // Rust owns the per-kind statement; this adapter only binds it.
-    after.push(nativeStatement(db, { sql: flowAdvanceStatement(kind), values: [kind, key, actor.companyId, id] }));
+    // Rust owns the per-kind statement; this adapter only plans and binds it.
+    after.push(await workflowWave3Statement(db, {kind:'system'}, 'wf_flow_flowaftereffects', [kind, key, actor.companyId, id], String(key).slice(0,180), Date.now()));
     if (kind === 'journal')
         after.unshift(nativeOwnerWriteStatement('ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG', 'commerce', 'order.posted-revision', [Date.now(), id, actor.companyId], id, actor.userId, key, actor.companyId));
     if (kind === 'journal')

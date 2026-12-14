@@ -48,6 +48,12 @@ async function stubFragmentSql(kind: string, values: readonly unknown[] = []): P
     }
   }
 }
+vi.mock('../../../modules/workflow/server/src/adapters/native-workflow-wave3', () => ({
+  workflowWave3Statement: vi.fn(async (_db: unknown, _scope: unknown, kind: string, values: readonly unknown[]) => {
+    if (kind !== 'wf_flow_flowaftereffects') throw new Error(`unstubbed wave3 kind ${kind}`);
+    return { sql: `advance:${String(values[0])}`, values };
+  }),
+}));
 vi.mock('../../../modules/workflow/server/src/adapters/native-workflow-read', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../modules/workflow/server/src/adapters/native-workflow-read')>();
   return { ...actual, nativeWorkflowFragmentSql: stubFragmentSql };

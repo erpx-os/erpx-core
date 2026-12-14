@@ -40,6 +40,13 @@ vi.mock('../../../modules/workflow/server/src/adapters/native-workflow-read', ()
   nativeWorkflowReadFirst: vi.fn(async () => null),
   nativeWorkflowFragmentSql: stubFragmentSql,
 }));
+vi.mock('../../../modules/workflow/server/src/adapters/native-workflow-wave3', () => ({
+  workflowWave3Statement: vi.fn(async (db: unknown, _scope: unknown, kind: string, values: readonly unknown[]) => {
+    if (kind !== 'wf_flow_flowaftereffects') throw new Error(`unstubbed wave3 kind ${kind}`);
+    const stmt = (db as { prepare: (sql: string) => { bind: (...binds: unknown[]) => unknown } }).prepare(`advance:${String(values[0])}`);
+    return stmt.bind(...values);
+  }),
+}));
 vi.mock('@erpx/commerce-server/public/workflow-final-owner-projections', () => ({
   workflowFinalOwnerProjections: async () => ({
     flow_routing_commerce_fulfillments_f_from: 'FROM (SELECT "id","order_id","number","fulfillment_date","created_by","created_at","journal_id","invoice_id","version","evidence_note" FROM commerce_fulfillments) f',
@@ -55,6 +62,7 @@ vi.mock('@erpx/platform-runtime-server/public/native/owner-write', () => ({
   nativeOwnerWriteStatement: vi.fn(() => ({ sql: 'SELECT native-owner-write', values: [] })),
 }));
 import { nativeWorkflowReadAll, nativeWorkflowReadFirst } from '../../../modules/workflow/server/src/adapters/native-workflow-read';
+import { workflowWave3Statement } from '../../../modules/workflow/server/src/adapters/native-workflow-wave3';
 import { nativeApprovalPlanningPorts, expenseApprovalReadBatch } from '../../../modules/workflow/server/src/adapters/approval-planning';
 import { nativeFlowPlanningPorts } from '../../../modules/workflow/server/src/adapters/flow-planning-ports';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
@@ -62,6 +70,7 @@ import { setNativeFinanceReadTransportForTest } from '../../../modules/finance/s
 
 const readAll = vi.mocked(nativeWorkflowReadAll);
 const readFirst = vi.mocked(nativeWorkflowReadFirst);
+const wave3Statement = vi.mocked(workflowWave3Statement);
 
 /** The retired TypeScript owner projection, reconstructed here so byte
  * identity is checked against an independent literal, not the registry copy. */
@@ -98,6 +107,7 @@ function capture() {
 beforeEach(() => {
   readAll.mockClear();
   readFirst.mockClear();
+  wave3Statement.mockClear();
   readAll.mockResolvedValue([]);
   readFirst.mockResolvedValue(null);
 });
@@ -202,36 +212,62 @@ describe('approval instance and step-list native cutover (r56)', () => {
     expect(readAll).toHaveBeenCalledWith('wf_native_approval_steps_by_instance', ['inst-1'], 'co-1', db);
   });
 
-  it('binds the Rust flow-advance statement through nativeStatement', async () => {
-    const contract = JSON.parse(
-      await readFile(new URL('../../../modules/workflow/server/src/flow-advance-sql.json', import.meta.url), 'utf8'),
-    ) as Record<string, string>;
+  it('binds the Rust flow-advance statement through the wave3 wire', async () => {
     const { db, calls } = capture();
     const actor = { companyId: 'co-1', userId: 'u-1' } as never;
     const effects = await nativeFlowPlanningPorts(db).flowAfterEffects(actor, 'cmd-1', 'expense', 'rec-1');
     expect(effects).toHaveLength(2);
-    expect(calls).toEqual([{ sql: contract.expense, binds: ['expense', 'cmd-1', 'co-1', 'rec-1'] }]);
+    expect(wave3Statement).toHaveBeenCalledTimes(1);
+    expect(wave3Statement).toHaveBeenCalledWith(db, { kind: 'system' }, 'wf_flow_flowaftereffects', ['expense', 'cmd-1', 'co-1', 'rec-1'], 'cmd-1', expect.any(Number));
+    expect(calls).toEqual([{ sql: 'advance:expense', binds: ['expense', 'cmd-1', 'co-1', 'rec-1'] }]);
+  });
+
+  it('pins the flow-advance JSON deletion to the Rust digest oracle', async () => {
+    await expect(readFile(new URL('../../../modules/workflow/server/src/flow-advance-sql.json', import.meta.url), 'utf8')).rejects.toThrow();
+    const [ports, rust] = await Promise.all([
+      readFile(new URL('../../../modules/workflow/server/src/adapters/flow-planning-ports.ts', import.meta.url), 'utf8'),
+      readFile(new URL('../../../modules/workflow/server/src/domain/flow_advance.rs', import.meta.url), 'utf8'),
+    ]);
+    expect(ports).not.toContain('flow-advance-sql.json');
+    expect(ports).not.toContain('flowAdvanceStatement');
+    expect(ports).toContain("'wf_flow_flowaftereffects'");
+    expect(rust).not.toContain('flow-advance-sql.json');
+    expect(rust).toContain('pub const FLOW_ADVANCE_KIND: &str = "wf_flow_flowaftereffects";');
+    for (const digest of [
+      '8b9ee60aae80b276c3a1cc81a14bc40fbfc91df6ede353f60632011b1b3249cf',
+      '13596ebea37fcaf66c897b80c42a9a81538e5ffe4d024e99d94c4819bb82ccc6',
+      '3ef3d3d1f10e16760cf335c4cd9df5c7ba70959e02e4c069f0bbc5ef17ef1a3b',
+      'ad5e37444b4fd15361cd86cc4fa68feaa5d4e0ba822e325d11142084a20ef059',
+      'f35e3176a078749375ceefb3bb84ea04feebffe21ecf5decd318b9ccb24ba4b3',
+      'a2f03ce4ebfdf3ff1f7096ef6e9916d4b08a0ee8c21c488d9899933a734474d1',
+      '6b672ada61cf1bb577e5b1cec7e22d8c91e180dee496dea2578b91537d7d414f',
+      '545fed7334d7c180003a18b294b35cd82d711bd864a7aad9b675515c4097b345',
+      'b4b42f08257afdb67cf641ed69018f74b5c3892d2fb36d840816cd498ff1f8cd',
+      'edf5271be0a0c475167c710857835196a54f275d5c2dec5619679fe339b0a693',
+      '27d08879747c8acac7ed30afc4fb07bc53b157b8c05f4c3b4e9df0f854b537a3',
+    ]) expect(rust).toContain(digest);
   });
 
   it('binds every other flow-kind advance statement with unchanged binds', async () => {
-    const contract = JSON.parse(
-      await readFile(new URL('../../../modules/workflow/server/src/flow-advance-sql.json', import.meta.url), 'utf8'),
-    ) as Record<string, string>;
     const actor = { companyId: 'co-1', userId: 'u-1' } as never;
     // Kinds without the lazy finance join or journal owner-write effects.
     for (const kind of ['leave', 'staff_task', 'request', 'stock_count', 'transfer', 'invoice', 'payroll', 'record']) {
+      wave3Statement.mockClear();
       const { db, calls } = capture();
       const effects = await nativeFlowPlanningPorts(db).flowAfterEffects(actor, 'cmd-1', kind as never, 'rec-1');
       expect(effects, kind).toHaveLength(2);
-      expect(calls, kind).toEqual([{ sql: contract[kind], binds: [kind, 'cmd-1', 'co-1', 'rec-1'] }]);
+      expect(wave3Statement, kind).toHaveBeenCalledWith(db, { kind: 'system' }, 'wf_flow_flowaftereffects', [kind, 'cmd-1', 'co-1', 'rec-1'], 'cmd-1', expect.any(Number));
+      expect(calls, kind).toEqual([{ sql: `advance:${kind}`, binds: [kind, 'cmd-1', 'co-1', 'rec-1'] }]);
     }
     // Journal adds the commerce owner-write and invoicing notice effects;
     // the advance bind itself stays identical.
     {
+      wave3Statement.mockClear();
       const { db, calls } = capture();
       const effects = await nativeFlowPlanningPorts(db).flowAfterEffects(actor, 'cmd-1', 'journal' as never, 'rec-1');
       expect(effects).toHaveLength(4);
-      expect(calls).toEqual([{ sql: contract.journal, binds: ['journal', 'cmd-1', 'co-1', 'rec-1'] }]);
+      expect(wave3Statement).toHaveBeenCalledWith(db, { kind: 'system' }, 'wf_flow_flowaftereffects', ['journal', 'cmd-1', 'co-1', 'rec-1'], 'cmd-1', expect.any(Number));
+      expect(calls).toEqual([{ sql: 'advance:journal', binds: ['journal', 'cmd-1', 'co-1', 'rec-1'] }]);
     }
     // Order resolves the finance journal join lazily through its planner.
     const envKey = 'ERPX_NATIVE_FINANCE_READ_CONFIG';
@@ -248,10 +284,12 @@ describe('approval instance and step-list native cutover (r56)', () => {
       return new Response(JSON.stringify({ data: { statements: [{ sql: FINANCE_JOURNALS_JOIN_SQL, values: body.values }] } }), { status: 200, headers: { 'content-type': 'application/json' } });
     }));
     try {
+      wave3Statement.mockClear();
       const { db, calls } = capture();
       const effects = await nativeFlowPlanningPorts(db).flowAfterEffects(actor, 'cmd-1', 'order' as never, 'rec-1');
       expect(effects).toHaveLength(2);
-      expect(calls).toEqual([{ sql: contract.order, binds: ['order', 'cmd-1', 'co-1', 'rec-1'] }]);
+      expect(wave3Statement).toHaveBeenCalledWith(db, { kind: 'system' }, 'wf_flow_flowaftereffects', ['order', 'cmd-1', 'co-1', 'rec-1'], 'cmd-1', expect.any(Number));
+      expect(calls).toEqual([{ sql: 'advance:order', binds: ['order', 'cmd-1', 'co-1', 'rec-1'] }]);
     } finally {
       if (original === undefined) delete process.env[envKey];
       else process.env[envKey] = original;

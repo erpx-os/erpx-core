@@ -1,11 +1,10 @@
 //! Rust-owned SQL for advancing a Flow event after a workflow command.
 //!
-//! The TypeScript adapter binds and executes these on the caller transaction so
+//! The TypeScript adapter plans the per-kind statement through the wave3
+//! wire ([`FLOW_ADVANCE_KIND`]) and executes it on the caller transaction so
 //! command, guards, receipt and after-effects stay in one serializable unit.
-//! `flow-advance-sql.json` mirrors this table and the test below keeps both in
-//! lockstep, exactly like the command-assertion contract. The state and
-//! recipient CASE expressions below are the Rust successors for the adapter
-//! assembly; tests pin their bytes against independent digests.
+//! The state and recipient CASE expressions below are the Rust successors for
+//! the adapter assembly; tests pin their bytes against independent digests.
 pub const KINDS: &[&str] = &[
     "expense",
     "leave",
@@ -19,6 +18,10 @@ pub const KINDS: &[&str] = &[
     "payroll",
     "record",
 ];
+
+/// Wave3 wire kind for the flow-advance effect, planned at system scope.
+/// Binds: kind, command key, company id, record id.
+pub const FLOW_ADVANCE_KIND: &str = "wf_flow_flowaftereffects";
 
 /// Exact per-kind UPDATE statement. Binds: kind, command key, company id, record id.
 pub fn flow_advance_sql(kind: &str) -> Option<&'static str> {
@@ -108,15 +111,9 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     #[test]
-    fn contract_matches_owned_sql() {
-        let contract: serde_json::Value =
-            serde_json::from_str(include_str!("../flow-advance-sql.json")).expect("contract json");
-        let object = contract.as_object().expect("contract object");
-        assert_eq!(object.len(), KINDS.len());
-        for kind in KINDS {
-            let expected = object.get(*kind).and_then(|value| value.as_str()).expect(kind);
-            assert_eq!(flow_advance_sql(kind), Some(expected), "{kind}");
-        }
+    fn kinds_are_closed() {
+        assert_eq!(KINDS.len(), 11);
+        assert_eq!(FLOW_ADVANCE_KIND, "wf_flow_flowaftereffects");
         assert_eq!(flow_advance_sql("unknown"), None);
     }
 
@@ -128,8 +125,8 @@ mod tests {
         )
     }
 
-    /// Byte oracles captured from the contract JSON values. They keep the
-    /// owned literals pinned even after the JSON bind above is trimmed.
+    /// Byte oracles for the owned literals, captured from the retired
+    /// contract values; they keep the statements pinned without any JSON.
     #[test]
     fn update_digests_match_contract_bytes() {
         let expected: [(&str, (&str, usize, usize)); 11] = [
