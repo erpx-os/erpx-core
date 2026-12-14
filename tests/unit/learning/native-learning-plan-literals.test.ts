@@ -82,3 +82,101 @@ describe('native Learning plan kind literals (lane 622)', () => {
     for (const kind of retiredRecordKinds) expect(recordPurchases).not.toContain(`'${kind}'`);
   });
 });
+
+// retire.learning.next-read-family-4 zero-guard (verify-only stamp): the
+// owner-route transports and pure composition helpers emit no SQL, but every
+// fam4 file still has a production caller at HEAD 51178fe4, so none is
+// deletable and no package.json export is pruned. This guard pins the
+// uppercase-SELECT ruler at 0 over the fam4 paths, confines split assembly
+// to the fam3 bridge (the one fam4 split is content-type parsing), records
+// the per-file consumer census, and keeps the 103-key JSON plan Rust-bound.
+// When a named caller cuts over to direct mounted-axum calls, the census
+// pin below fails and the file must move to a deletion stamp instead.
+const fam4Files = [
+  'public/native-learning.ts',
+  'adapters/native-lane-31/client.ts',
+  'adapters/executive-evidence-sources.ts',
+  'adapters/executive-metric-projections.ts',
+  'adapters/learning.ts',
+  'adapters/benefit-continuation.ts',
+  'application/learning.ts',
+  'domain/learning.ts',
+  'domain/benefit-continuation.ts',
+  'public/executive-evidence-sources.ts',
+  'public/executive-metric-projections.ts',
+  'public/learning.ts',
+  'public/benefit-continuation.ts',
+  'adapters/record-purchases.ts',
+  'public/record-purchases.ts',
+] as const;
+const fam4Text = (name: string) => readFileSync(resolve(srcRoot, name), 'utf8');
+const repoText = (name: string) => readFileSync(resolve(__dirname, '../../..', name), 'utf8');
+// External production callers per public barrel (specifier-verified census).
+const fam4Callers: Readonly<Record<string, readonly string[]>> = {
+  'public/native-learning.ts': ['platform/workplace/src/lib/native-learning.ts', 'products/learn/ui/src/lib/native-learning-command.ts'],
+  'public/learning.ts': ['platform/runtime/server/src/adapters/executive/learning-evidence.ts', 'modules/work-projection/server/src/adapters/work-items.ts'],
+  'public/executive-evidence-sources.ts': ['platform/runtime/server/src/adapters/executive/learning-evidence.ts'],
+  'public/executive-metric-projections.ts': ['platform/runtime/server/src/adapters/executive/metrics.ts'],
+  'public/benefit-continuation.ts': ['platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/learning/[id]/screen.tsx'],
+  'public/record-purchases.ts': ['modules/collaboration/server/src/adapters/inbox.ts', 'modules/collaboration/server/src/adapters/staff-notifications.ts', 'modules/workflow/server/src/adapters/flow-work.ts'],
+};
+const fam4Specifier: Readonly<Record<string, string>> = {
+  'public/native-learning.ts': '@erpx/learning-server/public/native-learning',
+  'public/learning.ts': '@erpx/learning-server/public/learning',
+  'public/executive-evidence-sources.ts': '@erpx/learning-server/public/executive-evidence-sources',
+  'public/executive-metric-projections.ts': '@erpx/learning-server/public/executive-metric-projections',
+  'public/benefit-continuation.ts': '@erpx/learning-server/public/benefit-continuation',
+  'public/record-purchases.ts': '@erpx/learning-server/public/record-purchases',
+};
+
+describe('native Learning fam4 zero-guard (verify-only)', () => {
+  test('uppercase SELECT ruler is 0 over every fam4 path', () => {
+    for (const file of fam4Files) {
+      const text = fam4Text(file);
+      expect(text.match(/SELECT/g) ?? [], file).toEqual([]);
+      expect(text.match(/\bINSERT\s+INTO\b|\bDELETE\s+FROM\b|\bUPDATE\s+\w+\s+SET\b/g) ?? [], file).toEqual([]);
+    }
+  });
+  test('no split SELECT reconstruction in fam4 files; splits confined to fam3 bridge plus content-type', () => {
+    for (const file of fam4Files) {
+      const text = fam4Text(file);
+      expect(text, file).not.toContain("'SEL'");
+      expect(text, file).not.toContain('"SEL"');
+      expect(text, file).not.toContain("'ECT'");
+      expect(text, file).not.toContain('"ECT"');
+      const splits = text.match(/\.split\(/g) ?? [];
+      expect(splits, file).toHaveLength(file === 'public/native-learning.ts' ? 1 : 0);
+    }
+    expect(fam4Text('public/native-learning.ts')).toContain(".split(';')");
+    expect(src('native-learning-plan.ts')).toContain(".split('__LEARNING_RELEASE__')");
+  });
+  test('per-file consumer census: every fam4 public barrel still has its named production callers', () => {
+    for (const [file, callers] of Object.entries(fam4Callers)) {
+      const specifier = fam4Specifier[file];
+      for (const caller of callers) expect(repoText(caller), `${file} <- ${caller}`).toContain(specifier);
+    }
+    // Internal chain stays live through the barrels above.
+    expect(fam4Text('public/learning.ts')).toContain('@erpx/learning-server/adapters/learning');
+    expect(fam4Text('adapters/learning.ts')).toContain('@erpx/learning-server/application/learning');
+    expect(fam4Text('application/learning.ts')).toContain('@erpx/learning-server/domain/learning');
+    expect(fam4Text('adapters/executive-evidence-sources.ts')).toContain('./native-lane-31/client');
+    expect(fam4Text('adapters/learning.ts')).toContain('./native-lane-31/client');
+    expect(fam4Text('adapters/record-purchases.ts')).toContain('@erpx/learning-server/public/learning');
+    expect(fam4Text('public/benefit-continuation.ts')).toContain('@erpx/learning-server/adapters/benefit-continuation');
+  });
+  test('fail-closed transport codes retained until caller cutover', () => {
+    expect(fam4Text('public/native-learning.ts')).toContain('NATIVE_LEARNING_UNAVAILABLE');
+    expect(fam4Text('public/native-learning.ts')).toContain('NATIVE_LEARNING_CONFIGURATION_INVALID');
+    expect(fam4Text('adapters/executive-metric-projections.ts')).toContain('NATIVE_LEARNING_UNAVAILABLE');
+    expect(fam4Text('adapters/native-lane-31/client.ts')).toContain('LEARNING_EVIDENCE_READ_UNAVAILABLE');
+    expect(fam4Text('adapters/native-lane-31/client.ts')).toContain('LEARNING_EVIDENCE_READ_CONFIGURATION_INVALID');
+    expect(fam4Text('adapters/record-purchases.ts')).toContain('LEARNING_OWNER_READ_UNAVAILABLE');
+    expect(fam4Text('adapters/record-purchases.ts')).toContain('LEARNING_OWNER_READ_CONFIG_INVALID');
+  });
+  test('JSON plan stays Rust-bound at 103 keys and is never a fam4 deletion target', () => {
+    const contract = JSON.parse(src('learning-plan-sources.json')) as Record<string, string>;
+    expect(Object.keys(contract)).toHaveLength(103);
+    const rust = readFileSync(resolve(srcRoot, 'adapters/native_plan_sql.rs'), 'utf8');
+    expect(rust).toContain('include_str!("learning-plan-sources.json")');
+  });
+});
