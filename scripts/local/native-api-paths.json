@@ -133,6 +133,10 @@
     },
     {
       "method": "POST",
+      "path": "billing/target/approve"
+    },
+    {
+      "method": "POST",
       "path": "talent"
     },
     {
@@ -1118,6 +1122,10 @@
     {
       "method": "POST",
       "path": "billing/hosted/withdraw"
+    },
+    {
+      "method": "POST",
+      "path": "billing/hosted/enroll"
     },
     {
       "method": "POST",

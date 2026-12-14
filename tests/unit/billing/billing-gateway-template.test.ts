@@ -35,6 +35,8 @@ const batch = [
   { method: 'POST', path: 'billing/evidence/access', file: 'modules/billing/server/src/adapters/access_event_http.rs', handler: 'append_handler' },
   { method: 'POST', path: 'billing/owner-write', file: 'modules/billing/server/src/adapters/access_event_http.rs', handler: 'owner_write_handler' },
   { method: 'POST', path: 'billing/jobs/retry', file: 'modules/billing/server/src/adapters/retry_job_http.rs', handler: 'retry_handler' },
+  { method: 'POST', path: 'billing/hosted/enroll', file: 'modules/billing/server/src/adapters/enroll_http.rs', handler: 'enroll_handler' },
+  { method: 'POST', path: 'billing/target/approve', file: 'modules/billing/server/src/adapters/target_approve_http.rs', handler: 'approve_handler' },
 ];
 
 const mounts = [
@@ -46,6 +48,8 @@ const mounts = [
   'erpx_billing_server::public::target_rollout_http::billing_target_rollout_router(',
   'erpx_billing_server::public::access_event_http::billing_access_event_router(',
   'erpx_billing_server::public::retry_job_http::billing_retry_job_router(',
+  'erpx_billing_server::public::enroll_http::billing_enroll_router(',
+  'erpx_billing_server::public::target_approve_http::billing_approve_target_router(',
 ];
 
 describe('Billing gateway template batch (OC335)', () => {
