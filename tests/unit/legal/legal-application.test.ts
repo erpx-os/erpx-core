@@ -361,6 +361,9 @@ it('citation page maps authorized native outcomes through the actual page-error 
   const {createPageErrorService}=await import('@erpx/work-projection-server/application/page-error');
   const navigation=await import('next/navigation');
   const service=createPageErrorService({headers:async()=>new Headers({'x-erpx-page-path':'/holdings/acme/services/legal/citations/law%3Ax'}),requestedHoldingScope:async()=>{throw Error('unexpected scope read')},forbidden:navigation.forbidden,notFound:navigation.notFound,redirect:navigation.redirect,unstableRethrow:navigation.unstable_rethrow,isApiError:(error):error is ApiError=>error instanceof ApiError});
+  // The 403 mapping below needs interrupts; pin the real Legal app config, not only the env simulation.
+  const {appNextConfig}=await import('../../../scripts/local/app-next-config.ts');
+  expect(appNextConfig('legal').experimental?.authInterrupts).toBe(true);
   const priorInterrupts=process.env.__NEXT_EXPERIMENTAL_AUTH_INTERRUPTS;
   try {
     process.env.__NEXT_EXPERIMENTAL_AUTH_INTERRUPTS='true';
