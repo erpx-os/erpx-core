@@ -54,7 +54,7 @@ export interface StaffNotificationPorts {
     getCRMLead(...args: Parameters<typeof import("@erpx/crm-server/public/crm").getCRMLead>): ReturnType<typeof import("@erpx/crm-server/public/crm").getCRMLead>;
     getLandedCost(...args: Parameters<typeof import("@erpx/inventory-server/public/inventory-landed-costs").getLandedCost>): ReturnType<typeof import("@erpx/inventory-server/public/inventory-landed-costs").getLandedCost>;
     getCount(actor:WorkContext,id:string):Promise<unknown>;
-    getCustomerFollowup(...args: Parameters<typeof import("@erpx/sales-server/public/customer-followups").getCustomerFollowup>): ReturnType<typeof import("@erpx/sales-server/public/customer-followups").getCustomerFollowup>;
+    getCustomerFollowup(actor:WorkContext,id:string):Promise<Record<string,unknown>>;
     getSupplierBill(...args: Parameters<typeof import("@erpx/procurement-server/public/supplier-bill-matching").getSupplierBill>): ReturnType<typeof import("@erpx/procurement-server/public/supplier-bill-matching").getSupplierBill>;
     getRfq(...args: Parameters<typeof import("@erpx/procurement-server/public/procurement-rfqs").getRfq>): ReturnType<typeof import("@erpx/procurement-server/public/procurement-rfqs").getRfq>;
     getSupplierPromiseOrder(...args: Parameters<typeof import("@erpx/procurement-server/public/supplier-promises").getSupplierPromiseOrder>): ReturnType<typeof import("@erpx/procurement-server/public/supplier-promises").getSupplierPromiseOrder>;

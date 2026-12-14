@@ -338,6 +338,64 @@ describe('native Sales customer follow-up transport', () => {
     }
   });
 
+  it('reads the detail with a bodyless GET on the by-id path', async () => {
+    const detail = {
+      row: { id: 'followup-1', status: 'open', owner_id: 'manager', owner_eligible: 1 },
+      history: [{ id: 'event-1', version: 1, action: 'created' }],
+      recipients: [{ id: 'manager', name: 'Ada Manager' }],
+      canComplete: true,
+      canManage: false,
+    };
+    const purchase = { newWork: false, settleExisting: true, history: true, revision: 'r1' };
+    const transport = vi
+      .fn()
+      .mockResolvedValueOnce(okView(detail))
+      .mockResolvedValueOnce(okView({ ...detail, purchase }));
+    const client = readClient(transport);
+    expect(await client.detail(incoming(), actor, 'followup-1')).toEqual(detail);
+    const [method, url, headers, body] = transport.mock.calls[0];
+    expect(method).toBe('GET');
+    expect(url.toString()).toBe(
+      'http://127.0.0.1:44994/api/v1/holdings/acme/customer-followups/followup-1',
+    );
+    expect(headers.get('idempotency-key')).toBeNull();
+    expect(headers.get('content-type')).toBeNull();
+    expect(headers.get('x-erpx-context-company')).toBe('company');
+    expect(headers.get('x-erpx-context-user')).toBe('manager');
+    expect(body.byteLength).toBe(0);
+    expect(await client.detail(incoming(), actor, 'followup-1')).toMatchObject({ purchase });
+
+    for (const invalid of [
+      { ...detail, extra: true },
+      { ...detail, row: null },
+      { ...detail, history: {} },
+      { ...detail, recipients: [{ id: 'manager' }] },
+      { ...detail, canComplete: 'yes' },
+      { ...detail, purchase: { history: true } },
+    ]) {
+      await expect(
+        readClient(vi.fn().mockResolvedValue(okView(invalid))).detail(incoming(), actor, 'followup-1'),
+      ).rejects.toMatchObject({ code: 'NATIVE_SALES_FOLLOWUPS_RESPONSE_INVALID' });
+    }
+    const badTransport = vi.fn().mockResolvedValue(okView(detail));
+    for (const bad of ['', 'a/b', 'a?b']) {
+      await expect(readClient(badTransport).detail(incoming(), actor, bad)).rejects.toMatchObject({
+        code: 'CUSTOMER_FOLLOWUP_REQUEST_INVALID',
+      });
+    }
+    expect(badTransport).not.toHaveBeenCalled();
+    await expect(
+      readClient(
+        vi.fn().mockResolvedValue(
+          new Response(JSON.stringify({ error: { code: 'CUSTOMER_FOLLOWUP_NOT_FOUND', message: 'Synthetic.' } }), {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+          }),
+        ),
+      ).detail(incoming(), actor, 'followup-1'),
+    ).rejects.toMatchObject({ code: 'CUSTOMER_FOLLOWUP_NOT_FOUND', status: 404 });
+  });
+
   it('maps owner codes without collapsing conflict truth', () => {
     expect(
       nativeFollowupFailure(new NativeFollowupError('CONFLICT', 409)),

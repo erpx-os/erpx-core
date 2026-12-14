@@ -9,9 +9,9 @@ import type {FollowupPurchaseControls} from "@erpx/sales-ui/lib/followup-purchas
 import { useRouter } from "@erpx/platform-shared-ui/lib/destination-router";
 import { hubResultHref } from "@erpx/platform-shared-ui/lib/hub-result";
 import type {Row} from '@erpx/commerce-server/public/commerce';
-import type { customerFollowupDetail } from "@erpx/sales-server/public/customer-followups";
+import type { NativeFollowupDetail } from "@erpx/sales-ui/public/native-sales-followups";
 import { Card } from "@erpx/platform-ui/components/foundation";
-type FollowupProps={base:string;order?:Row|null;recipients:{id:string;name:string}[];detail?:Awaited<ReturnType<typeof customerFollowupDetail>>;purchase?:FollowupPurchaseControls;inlineCreate?:boolean};
+type FollowupProps={base:string;order?:Row|null;recipients:{id:string;name:string}[];detail?:NativeFollowupDetail;purchase?:FollowupPurchaseControls;inlineCreate?:boolean};
 export function CustomerFollowupForm(props:FollowupProps){
  const captured=useCRMSnapshot(props),{base,order,recipients,detail,inlineCreate}=captured.snapshot,router=useRouter(),purchase=props.purchase??props.detail?.purchase;
  const allowed=(input:unknown)=>{if(!input||typeof input!=='object')return false;const value=input as {id?:unknown;action?:unknown};return value.id?(!purchase||purchase.settleExisting)&&(value.action==='complete'?!!props.detail?.canComplete:value.action==='reassign'?!!props.detail?.canManage:value.action==='cancel'?!!props.detail?.canComplete||!!props.detail?.canManage:false):(!purchase||purchase.newWork);};

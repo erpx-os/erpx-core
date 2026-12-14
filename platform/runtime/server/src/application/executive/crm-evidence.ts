@@ -7,7 +7,7 @@ import { crmEvidenceMetrics, type CrmEvidenceMetric, opportunityProviderId, oppo
 import { BusinessRuleError, type Clock } from '@erpx/platform-shared-server/index';
 import type { assertProductionModuleEnabled } from "@erpx/pms-server/public/feature-availability";
 import type { crmOpportunityEvidenceRow } from "@erpx/crm-server/public/crm";
-import type { customerFollowupEvidenceRow } from "@erpx/sales-server/public/customer-followups";
+
 import type { currentAuthority } from "@erpx/platform-runtime-server/public/executive/access";
 import type { metricCatalogFor } from "@erpx/platform-runtime-server/public/executive/metrics";
 type Tail<Value extends unknown[]> = Value extends [
@@ -35,7 +35,7 @@ export interface CrmEvidencePorts {
     digest(value: string): Promise<string>;
     assertProductionModuleEnabled(...args: Tail<Parameters<typeof assertProductionModuleEnabled>>): ReturnType<typeof assertProductionModuleEnabled>;
     crmOpportunityEvidenceRow(actor: WorkContext, id: string): ReturnType<typeof crmOpportunityEvidenceRow>;
-    customerFollowupEvidenceRow(actor: WorkContext, id: string, from: string, to: string, beforeDate: string): ReturnType<typeof customerFollowupEvidenceRow>;
+    customerFollowupEvidenceRow(actor: WorkContext, id: string, from: string, to: string, beforeDate: string): Promise<Record<string, unknown> | null>;
     currentAuthority(...args: Tail<Parameters<typeof currentAuthority>>): ReturnType<typeof currentAuthority>;
     metricCatalogFor(...args: Tail<Parameters<typeof metricCatalogFor>>): ReturnType<typeof metricCatalogFor>;
 }

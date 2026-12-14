@@ -5,7 +5,7 @@ import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/t
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { assertProductionModuleEnabled } from "@erpx/pms-server/public/feature-availability";
 import { crmOpportunityEvidenceRow } from "@erpx/crm-server/public/crm";
-import { customerFollowupEvidenceRow } from "@erpx/sales-server/public/customer-followups";
+import { customerFollowupEvidenceRow } from "@erpx/sales-server/public/executive-followup-evidence-sources";
 import { sha256 } from "@erpx/platform-runtime-server/public/crypto";
 import { currentAuthority } from "@erpx/platform-runtime-server/public/executive/access";
 import { metricCatalogFor } from "@erpx/platform-runtime-server/public/executive/metrics";

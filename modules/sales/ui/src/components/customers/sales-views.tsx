@@ -24,7 +24,7 @@ import { crmIdentities } from "@erpx/crm-server/public/crm-identities";
 import { analyticsOptions, crmAnalytics } from "@erpx/crm-server/public/crm-marketing-report";
 import { legacyCrmReportFilters, nativeCrmReport } from "../../public/native-crm-report";
 import { oasisDemoStagingEnabled } from "@erpx/platform-contracts/holding-hosts";
-import { customerFollowupWorkspace } from "@erpx/sales-server/public/customer-followups";
+import { nativeCustomerFollowupWorkspaceRead } from "../../public/native-sales-followups";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { pricingWorkspace } from "@erpx/sales-server/public/sales-pricing";
 import { salesToday } from "@erpx/sales-server/public/sales-customers";
@@ -37,7 +37,7 @@ import styles from "@erpx/sales-ui/components/customers/hub.module.css";
 import { headers } from "next/headers";
 
 export async function SalesTodayView({ actor, base, query }: { actor: WorkContext; base: string; query: HubQuery }) {
-  const cookie = (await headers()).get("cookie");
+  const incoming = await headers(), cookie = incoming.get("cookie");
   // An order-linked CTA bypasses the CRM pipeline hub gate: the follow-up
   // owner port has already scoped this actual quotation or Sales order.
   const orderId = queryValue(query, "orderId");
@@ -47,7 +47,7 @@ export async function SalesTodayView({ actor, base, query }: { actor: WorkContex
   // A linked source that the owner workspace cannot read (out of scope or
   // package history denied) fails closed with a notice below, never the
   // order picker and never a whole-page error.
-  const source = newForm && orderId ? await customerFollowupWorkspace(actor, orderId).catch(() => null) : null;
+  const source = newForm && orderId ? await nativeCustomerFollowupWorkspaceRead(actor, orderId, incoming).catch(() => null) : null;
   const sourceUnavailable = newForm && !!orderId && !source;
   const orders = newForm && !source && !sourceUnavailable ? (await workOrderRows(actor, undefined, cookie)).filter(row => ["quote", "sales"].includes(String(row.kind))) : [];
   const showCreate = data.canCreateFollowup || (linkedSource && (!!source || sourceUnavailable));

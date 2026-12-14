@@ -1,1 +1,1 @@
-export { executiveFollowupEvidenceSources } from '@erpx/sales-server/adapters/executive-followup-evidence-sources';
+export { executiveFollowupEvidenceSources, customerFollowupEvidenceRow } from '@erpx/sales-server/adapters/executive-followup-evidence-sources';

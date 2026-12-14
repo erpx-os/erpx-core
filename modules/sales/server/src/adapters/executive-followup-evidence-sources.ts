@@ -1,10 +1,26 @@
 import "server-only";
 import {salesFollowupMetricSource} from "@erpx/sales-server/adapters/metric-purchases";
+import {followupProjectionScope,requireFollowupPurchasedRead} from './followup-purchases';
+import {hasPermission} from "@erpx/platform-contracts/permissions";
+import type {Row} from '@erpx/commerce-server/public/commerce';
 import {nativeSalesReadRows} from './native-sales-read';
 import { z } from "zod";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { inputSchema, type FollowupRow, parseFollowupCursor } from '@erpx/platform-runtime-server/public/executive/crm-evidence-contract';
+/** Owner-local single evidence row: the purchased-read gate runs first
+ * (exactly as the retired followups evidence export did), then the native
+ * owner executes the registered evidence statement (read-execute, LIMIT 1)
+ * for the actor's purchase-scope variant. The executive caller opens its own
+ * autocommit handle and writes nothing on it before this read, so pool
+ * execution observes the same committed state. No TypeScript SQL remains. */
+export async function customerFollowupEvidenceRow(a: WorkContext, id: string, from: string, to: string, beforeDate: string, db: SqlDatabase): Promise<Row | null> {
+    await requireFollowupPurchasedRead(db, a, { kind: 'followup', id });
+    const purchase = await followupProjectionScope(db, a, 'c');
+    const kind = purchase.args.length ? (hasPermission(a, 'commerce.read') ? 'sales_rd_followup_evidence_purchase_read' : 'sales_rd_followup_evidence_purchase_deny') : 'sales_rd_followup_evidence_true';
+    const args = [a.companyId, a.branchId, a.branchId, a.departmentId, a.departmentId];
+    return (await nativeSalesReadRows<Row>(kind, [...args, ...purchase.args, id, from, to, beforeDate]))[0] ?? null;
+}
 export function executiveFollowupEvidenceSources(db: SqlDatabase) {
     return { async searchRows1(actor: WorkContext, input: z.infer<typeof inputSchema>, cursor: ReturnType<typeof parseFollowupCursor>, referenceDate: string): Promise<FollowupRow[]> {
             // Owner-local executive search read: salesFollowupMetricSource still runs first

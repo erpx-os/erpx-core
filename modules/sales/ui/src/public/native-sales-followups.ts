@@ -3,6 +3,7 @@ import { Agent, request } from 'node:http';
 import { Readable } from 'node:stream';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
+import type { FollowupPurchaseControls } from '../lib/followup-purchases';
 
 export type NativeFollowupPageContext = {
   userId: string;
@@ -45,13 +46,23 @@ export type NativeFollowupTransport = (
 /** Exact workspace view the native GET returns inside `{data}` (no context
  * envelope on reads; see route.ts `nativeCustomerFollowupWorkspace`). */
 export type NativeFollowupWorkspace = Readonly<{
-  order: Record<string, unknown> | null;
-  items: readonly unknown[];
-  recipients: readonly unknown[];
+  order: Record<string, string | number | null> | null;
+  items: readonly Record<string, unknown>[];
+  recipients: { id: string; name: string }[];
   canCreate: boolean;
   canManage: boolean;
   userId: string;
-  purchase?: Record<string, unknown>;
+  purchase?: FollowupPurchaseControls;
+}>;
+
+/** Exact detail view the native GET by id returns inside `{data}`. */
+export type NativeFollowupDetail = Readonly<{
+  row: Record<string, string | number | null>;
+  history: readonly Record<string, unknown>[];
+  recipients: { id: string; name: string }[];
+  canComplete: boolean;
+  canManage: boolean;
+  purchase?: FollowupPurchaseControls;
 }>;
 
 export class NativeFollowupError extends Error {
@@ -221,6 +232,22 @@ function receipt(value: unknown): NativeFollowupReceipt {
   return value as NativeFollowupReceipt;
 }
 
+function purchaseControls(value: unknown): value is FollowupPurchaseControls {
+  return (
+    record(value) &&
+    typeof value.newWork === 'boolean' &&
+    typeof value.settleExisting === 'boolean' &&
+    typeof value.history === 'boolean' &&
+    typeof value.revision === 'string'
+  );
+}
+
+const recipientRows = (value: unknown): value is { id: string; name: string }[] =>
+  Array.isArray(value) &&
+  value.every(
+    (item: unknown) => record(item) && text(item.id, 200) && text(item.name, 4096),
+  );
+
 /** Strict workspace view: key subset + required keys + types mirroring the
  * route.ts forwarder and the Rust `valid_workspace`; a userId drift is a
  * context change (409), every other shape violation is response-invalid. */
@@ -239,17 +266,41 @@ function workspaceView(
     ) ||
     !(value.order === null || record(value.order)) ||
     !Array.isArray(value.items) ||
-    !Array.isArray(value.recipients) ||
+    !value.items.every(record) ||
+    !recipientRows(value.recipients) ||
     typeof value.canCreate !== 'boolean' ||
     typeof value.canManage !== 'boolean' ||
     !identifier(value.userId) ||
-    (Object.hasOwn(value, 'purchase') &&
-      (!record(value.purchase) || typeof value.purchase.newWork !== 'boolean'))
+    (Object.hasOwn(value, 'purchase') && !purchaseControls(value.purchase))
   )
     return failure('NATIVE_SALES_FOLLOWUPS_RESPONSE_INVALID');
   if (value.userId !== actor.userId)
     return failure('NATIVE_SALES_FOLLOWUPS_CONTEXT_CHANGED', 409);
   return value as NativeFollowupWorkspace;
+}
+
+/** Strict detail view: key subset + required keys + types mirroring the
+ * retired TS detail projection; every shape violation is response-invalid. */
+function detailView(value: unknown): NativeFollowupDetail {
+  if (
+    !record(value) ||
+    Object.keys(value).some(
+      (key) =>
+        !['row', 'history', 'recipients', 'canComplete', 'canManage', 'purchase'].includes(key),
+    ) ||
+    ['row', 'history', 'recipients', 'canComplete', 'canManage'].some(
+      (key) => !Object.hasOwn(value, key),
+    ) ||
+    !record(value.row) ||
+    !Array.isArray(value.history) ||
+    !value.history.every(record) ||
+    !recipientRows(value.recipients) ||
+    typeof value.canComplete !== 'boolean' ||
+    typeof value.canManage !== 'boolean' ||
+    (Object.hasOwn(value, 'purchase') && !purchaseControls(value.purchase))
+  )
+    return failure('NATIVE_SALES_FOLLOWUPS_RESPONSE_INVALID');
+  return value as NativeFollowupDetail;
 }
 
 const reserved = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
@@ -374,6 +425,7 @@ function readCall(
   incoming: Pick<Headers, 'get'>,
   actor: NativeFollowupPageContext,
   orderId: string | undefined,
+  path: string,
   signal?: AbortSignal,
 ): Promise<Response> {
   const host = incoming.get('host');
@@ -398,7 +450,7 @@ function readCall(
     headers.set('cookie', cookie);
   }
   const url = new URL(
-    `/api/v1/holdings/${encodeURIComponent(actor.holdingSlug)}/customer-followups`,
+    `/api/v1/holdings/${encodeURIComponent(actor.holdingSlug)}/customer-followups${path}`,
     config.base,
   );
   if (orderId !== undefined) url.searchParams.set('orderId', orderId);
@@ -569,6 +621,7 @@ export function createNativeFollowupClient(
         incoming,
         actor,
         orderId,
+        '',
         signal,
       ).catch((error: unknown) => {
         if (error instanceof NativeFollowupError) throw error;
@@ -579,6 +632,32 @@ export function createNativeFollowupClient(
       if (!exact(value, ['data']))
         return failure('NATIVE_SALES_FOLLOWUPS_RESPONSE_INVALID');
       return workspaceView(value.data, actor);
+    },
+    async detail(
+      incoming: Pick<Headers, 'get'>,
+      actor: NativeFollowupPageContext,
+      id: string,
+      signal?: AbortSignal,
+    ): Promise<NativeFollowupDetail> {
+      if (!identifier(id))
+        return Promise.reject(new NativeFollowupError('CUSTOMER_FOLLOWUP_REQUEST_INVALID'));
+      const response = await readCall(
+        transport,
+        config,
+        incoming,
+        actor,
+        undefined,
+        `/${encodeURIComponent(id)}`,
+        signal,
+      ).catch((error: unknown) => {
+        if (error instanceof NativeFollowupError) throw error;
+        return failure('NATIVE_SALES_FOLLOWUPS_UNAVAILABLE');
+      });
+      // Reads carry no context envelope; the forwarder bound is 2 MiB.
+      const value = await boundedJson(response, 2 * 1024 * 1024);
+      if (!exact(value, ['data']))
+        return failure('NATIVE_SALES_FOLLOWUPS_RESPONSE_INVALID');
+      return detailView(value.data);
     },
   };
 }
@@ -592,6 +671,16 @@ export async function nativeCreateCustomerFollowup(
   signal?: AbortSignal,
 ): Promise<NativeFollowupReceipt> {
   return run((client) => client.create(incoming, pageContext(actor), input, key, signal));
+}
+
+/** Native detail read ingress; unset configuration fails closed with no TS fallback. */
+export async function nativeCustomerFollowupDetailRead(
+  actor: WorkContext,
+  id: string,
+  incoming: Pick<Headers, 'get'>,
+  signal?: AbortSignal,
+): Promise<NativeFollowupDetail> {
+  return run((client) => client.detail(incoming, pageContext(actor), id, signal));
 }
 
 /** Native workspace read ingress; unset configuration fails closed with no TS fallback. */

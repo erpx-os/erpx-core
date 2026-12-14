@@ -120,7 +120,7 @@ function workSnapshotPorts(write: SqlDatabase): WorkSnapshotPorts {
                 case "customerAccessWork": return (await import("@erpx/customer-authority-server/public/customer-access")).customerAccessWork(actor);
                 case "customerDuplicateWork": return (await import("@erpx/customer-authority-server/public/customer-duplicates")).customerDuplicateWork(actor);
                 case "customerIdentityWork": return (await import("@erpx/customer-authority-server/public/customer-identity-changes")).customerIdentityWork(actor);
-                case "customerFollowupWork": return (await import("@erpx/sales-server/public/customer-followups")).customerFollowupWork(actor);
+                case "customerFollowupWork": return (await import("@erpx/sales-server/public/customer-followup-work")).customerFollowupWork(write, actor);
                 case "supplierBillWork": return (await import("@erpx/procurement-server/public/supplier-bill-matching")).supplierBillWork(actor);
                 case "landedCostWork": return (await import("@erpx/inventory-server/public/inventory-landed-costs")).landedCostWork(actor);
                 case "rfqWork": return (await import("@erpx/procurement-server/public/procurement-rfqs")).rfqWork(actor);
