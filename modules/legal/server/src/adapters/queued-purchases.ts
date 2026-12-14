@@ -4,7 +4,7 @@ import type {WorkContext} from '@erpx/identity-access-server/public/authorizatio
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {legalPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
-import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
+import {nativeCommercialCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import {legalItemPurchasePredicate,withLegalPurchasedCommand,deferLegalOwnerCheck,inLegacyLegalOperationsUnit,requireCurrentLegalCommandAuthority} from '@erpx/legal-server/adapters/purchases';
 import {lockQueuedCommandAuthority,requireQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
@@ -17,7 +17,7 @@ import {nativeLegalReadFirst} from './native-legal-read';
 export async function legalQueuedPurchasePredicate(database:SqlDatabase,alias:string,kind:'ai'|'documents'|'invitations'|'feature'|'operations'){
  if(await legalPackageEnforcementMode()!=='enforced')return 'TRUE';
  const extra=kind==='ai'||kind==='documents'?['legal.documents']:kind==='invitations'?['legal.documents','legal.access']:kind==='feature'?['legal.obligations']:[];
- return legalPurchaseClockExistsSql('legal_queued_clock',`${legalItemPurchasePredicate(alias,'settle-existing','legal_queued_clock.now_ms')} ${extra.map(code=>`AND ${purchasedCapabilityPredicate(`${alias}.company_id`,code,'settle-existing','legal_queued_clock.now_ms')}`).join(' ')}`,'');
+ return legalPurchaseClockExistsSql('legal_queued_clock',`${await legalItemPurchasePredicate(alias,'settle-existing','legal_queued_clock.now_ms')} ${(await Promise.all(extra.map(async code=>`AND ${await nativeCommercialCapabilityPredicate(`${alias}.company_id`,code,'settle-existing','legal_queued_clock.now_ms')}`))).join(' ')}`,'');
 }
 type JobTable='legal_ai_proposals'|'legal_processing_jobs';
 type QueuedSource={item_id:string;company_id:string;actor_json:string;image:string;document_id:string|null;checksum:string|null};

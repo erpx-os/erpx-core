@@ -9,7 +9,7 @@ import {legalKindCapability} from '@erpx/legal-server/domain/purchases';
 import {legalItemPurchasePredicate,inLegalOwnerUnit,deferLegalOwnerCheck,legalSourceWitness} from '@erpx/legal-server/adapters/purchases';
 import {checkPurchasedCapability, purchaseCommandBoundary, runPurchaseBoundary} from '@erpx/commercial-server/public/purchase-command-boundary';
 import {legalPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
-import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
+import {nativeCommercialCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import {legalPurchaseClockExistsSql} from './legal-read-tail-r29-sources';
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import {engineeringVerificationPredicate,engineeringVerificationContext} from "@erpx/platform-administration-server/public/engineering-verification";
@@ -19,7 +19,7 @@ import {nativeLegalLock,LEGAL_LOCK_PORTAL_PURCHASE} from './native-legal-lock';
 import {nativeLegalReadFirst} from './native-legal-read';
 export async function legalPortalPurchasePredicate(alias='i',strictHistory=false){
  if(!strictHistory&&await legalPackageEnforcementMode()!=='enforced')return 'TRUE';
- const clock='legal_portal_purchase_clock.now_ms';return legalPurchaseClockExistsSql('legal_portal_purchase_clock',`${legalItemPurchasePredicate(alias,'history',clock)} AND ${purchasedCapabilityPredicate(`${alias}.company_id`,'legal.documents','history',clock)} AND ${purchasedCapabilityPredicate(`${alias}.company_id`,'legal.access','history',clock)} AND ${scheduledFeaturePredicate(`${alias}.company_id`,'legal')}`);
+ const clock='legal_portal_purchase_clock.now_ms';return legalPurchaseClockExistsSql('legal_portal_purchase_clock',`${await legalItemPurchasePredicate(alias,'history',clock)} AND ${await nativeCommercialCapabilityPredicate(`${alias}.company_id`,'legal.documents','history',clock)} AND ${await nativeCommercialCapabilityPredicate(`${alias}.company_id`,'legal.access','history',clock)} AND ${scheduledFeaturePredicate(`${alias}.company_id`,'legal')}`);
 }
 /* retire.legal.next-read-family-15: one gate owns the enrollment share and
    continuation dispatch formerly copied in both callers; unmatched shapes
