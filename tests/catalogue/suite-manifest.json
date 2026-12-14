@@ -109745,7 +109745,7 @@
    },
    "ci": {
     "critical": true,
-    "reason": "Native PMS staff booking-changes bridge must retain fail-closed configuration, exact Host/Holding/session forwarding and owner error mapping without a TypeScript booking-changes fallback."
+    "reason": "PMS staff booking-changes Next route must stay deleted; POST must reach the native Rust route through the checked-in gateway row on every registered Holding."
    },
    "apps": [
     "pms",
@@ -109824,8 +109824,11 @@
     "tests/unit/pms/booking-changes-native-bridge.test.ts"
    ],
    "verificationInputs": [
-    "modules/pms/ui/src/routes/api/v1/holdings/[holdingSlug]/pms/booking-changes/route.ts",
-    "modules/pms/server/src/adapters/native-refund-command.ts"
+    "modules/pms/server/src/adapters/pms_http.rs",
+    "platform/composition/src/pms.rs",
+    "platform/composition/src/private_development_api.rs",
+    "scripts/local/native-api-paths.json",
+    "modules/pms/ui/src/components/staff-booking-change.tsx"
    ]
   },
   {

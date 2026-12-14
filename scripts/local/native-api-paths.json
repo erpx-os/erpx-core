@@ -1229,6 +1229,10 @@
     },
     {
       "method": "POST",
+      "path": "pms/booking-changes"
+    },
+    {
+      "method": "POST",
       "path": "iam/roles"
     },
     {
