@@ -3,6 +3,7 @@ pub mod feature_availability;
 pub mod feature_catalogue_http;
 pub mod feature_catalogue_postgres;
 pub mod feature_availability_pg;
+pub(crate) mod hospitality_setup_backend;
 pub(crate) mod initial_count_modules;
 pub(crate) mod scheduled_inventory_rollouts;
 pub mod scheduled_legal;
