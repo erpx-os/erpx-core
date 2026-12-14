@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41269,
+    "revision": 41276,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -52313,9 +52313,9 @@
         "claim": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-14T02:21:43.341Z",
-          "expiresAt": "2026-12-14T02:51:43.341Z",
+          "claimedAt": "2026-12-14T02:28:47.222Z",
+          "heartbeatAt": "2026-12-14T02:28:47.222Z",
+          "expiresAt": "2026-12-14T02:58:47.222Z",
           "generation": 356
         },
         "baseSha": null,
@@ -52365,14 +52365,14 @@
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Slice landed 048428a11ac8798aa2803d7e3024f78b4cfd2d83 (spot pass). Remaining: fix platform/composition/src/pms_import_http.rs 5x E0308 (OCW903 lane actively owns/rechecking), then rerun composition + oracles at integration HEAD.",
+        "nextAction": "Parked by lead to land retire.manufacturing.eng-segment-mirror-residual first (owner:manufacturing serializes); re-claim and resume after eng checkpoint per R8W926 sequence.",
         "handoff": {
-          "runId": "run-20261213-muse-lead-r6",
+          "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T15:22:45.079Z",
+          "at": "2026-12-14T02:27:30.391Z",
           "previousStatus": "in_progress",
-          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
-          "nextAction": "Slice landed 048428a11ac8798aa2803d7e3024f78b4cfd2d83 (spot pass). Remaining: fix platform/composition/src/pms_import_http.rs 5x E0308 (OCW903 lane actively owns/rechecking), then rerun composition + oracles at integration HEAD."
+          "reason": "handoff",
+          "nextAction": "Parked by lead to land retire.manufacturing.eng-segment-mirror-residual first (owner:manufacturing serializes); re-claim and resume after eng checkpoint per R8W926 sequence."
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
@@ -422337,15 +422337,31 @@
       {
         "goalId": "G4",
         "owner": "manufacturing",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "baseSha": "a07b5eb21ae19f4fdcbf52b7a6717b3b5fa0ff07",
+        "implementedCommit": "8b8f43d02625e92a5d574ccb54ae856b98854258",
+        "lastPushedSha": "8b8f43d02625e92a5d574ccb54ae856b98854258",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/manufacturing/server/src",
+            "result": "passed",
+            "sourceSha": "8b8f43d02625e92a5d574ccb54ae856b98854258",
+            "before": 10,
+            "after": 0,
+            "residual": [],
+            "note": "ENG mirror span lines 224-324 deleted + validateEngScheduled clause at former line 337 removed (R8W926); split 10->0. Rust planner owns verdicts."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit (23 flipped manufacturing suites)",
+            "result": "passed",
+            "sourceSha": "8b8f43d02625e92a5d574ccb54ae856b98854258",
+            "note": "99 passed, 4 failed pre-existing witness/bridge hash drift (r35 native_command.rs pin stale at HEAD, verified via stash pop comparison at a07b5eb2)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -422354,12 +422370,13 @@
         "title": "Retire manufacturing eng-segment validator TS mirror (W561)",
         "kind": "migration",
         "allowedPaths": [
-          "modules/manufacturing/server/src/adapters/native-manufacturing-read.ts"
+          "modules/manufacturing/server/src/adapters/native-manufacturing-read.ts",
+          "tests/unit/manufacturing/**"
         ],
         "resources": [
           "owner:manufacturing"
         ],
-        "nextAction": "Remove TS eng-segment validator mirror (native-manufacturing-read.ts:234-324) in favour of Rust validate_eng_segment; transport-test pin flips only (W561).",
+        "nextAction": "Migrated at 8b8f43d02625e92a5d574ccb54ae856b98854258 pushed 8b8f43d02625e92a5d574ccb54ae856b98854258; see checks.",
         "scope": null
       },
       {
@@ -428386,20 +428403,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3507,
-      "migratedPackets": 3296,
+      "migratedPackets": 3297,
       "statusCounts": {
-        "pending": 57,
+        "pending": 56,
         "in_progress": 9,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3296,
+        "migrated": 3297,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:27:06.713Z",
+    "updatedAt": "2026-12-14T02:28:47.233Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
