@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43394,
+    "revision": 43403,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T10:46:10.895Z",
-      "expiresAt": "2026-12-14T11:16:10.895Z",
+      "heartbeatAt": "2026-12-14T10:56:11.704Z",
+      "expiresAt": "2026-12-14T11:26:11.704Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -430133,7 +430133,7 @@
       {
         "goalId": "G4",
         "owner": "commerce",
-        "status": "in_progress",
+        "status": "integrating",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -430141,8 +430141,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:37:53.070Z",
-          "heartbeatAt": "2026-12-14T10:46:10.895Z",
-          "expiresAt": "2026-12-14T11:16:10.895Z",
+          "heartbeatAt": "2026-12-14T10:56:11.704Z",
+          "expiresAt": "2026-12-14T11:26:11.704Z",
           "generation": 357
         },
         "baseSha": null,
@@ -430166,7 +430166,7 @@
         "resources": [
           "owner:commerce"
         ],
-        "nextAction": "R8W596 census at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: record-purchases.ts 3 occ (visible :42 and relevant :43 predicate fragments, composed EXISTS/WITH forms) + entrypoint-facts.ts 3 occ (settings/warehouses/products on :4; file doc states no statement is prepared or executed on the retained database argument and native-lane-13 owns the queries). Family target 6->0 occ. Owner guards at census HEAD: ts-sql-execution-audit TS_SQL_EXECUTION_AUDIT:0, KPI commerce 217 tsFiles/0 executeCommand call sites. Worker records per-family checks.json before/after with sourceSha=implementedCommit. Held commerce families (next-read-family, -2..-11, -13..-15, -20) hold the whole-tree glob modules/commerce/server/src/**; this draft names files only and is disjoint from sibling drafts -21..-26. Lead narrows/releases held tasks before claim and narrows the shared tests/unit/commerce/** glob to the pinning suites at claim."
+        "nextAction": "Lead integration; code pushed"
       },
       {
         "goalId": "G4",
@@ -435436,8 +435436,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:45:00.878Z",
-          "heartbeatAt": "2026-12-14T10:46:10.895Z",
-          "expiresAt": "2026-12-14T11:16:10.895Z",
+          "heartbeatAt": "2026-12-14T10:56:11.704Z",
+          "expiresAt": "2026-12-14T11:26:11.704Z",
           "generation": 357
         },
         "baseSha": null,
@@ -437696,8 +437696,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:45:02.374Z",
-          "heartbeatAt": "2026-12-14T10:46:10.895Z",
-          "expiresAt": "2026-12-14T11:16:10.895Z",
+          "heartbeatAt": "2026-12-14T10:56:11.704Z",
+          "expiresAt": "2026-12-14T11:26:11.704Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441890,8 +441890,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:37:54.215Z",
-          "heartbeatAt": "2026-12-14T10:46:10.895Z",
-          "expiresAt": "2026-12-14T11:16:10.895Z",
+          "heartbeatAt": "2026-12-14T10:56:11.704Z",
+          "expiresAt": "2026-12-14T11:26:11.704Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444592,8 +444592,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:30.780Z",
-          "heartbeatAt": "2026-12-14T10:46:10.895Z",
-          "expiresAt": "2026-12-14T11:16:10.895Z",
+          "heartbeatAt": "2026-12-14T10:56:11.704Z",
+          "expiresAt": "2026-12-14T11:26:11.704Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444629,8 +444629,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:31.509Z",
-          "heartbeatAt": "2026-12-14T10:46:10.895Z",
-          "expiresAt": "2026-12-14T11:16:10.895Z",
+          "heartbeatAt": "2026-12-14T10:56:11.704Z",
+          "expiresAt": "2026-12-14T11:26:11.704Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444668,8 +444668,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:32.221Z",
-          "heartbeatAt": "2026-12-14T10:46:10.895Z",
-          "expiresAt": "2026-12-14T11:16:10.895Z",
+          "heartbeatAt": "2026-12-14T10:56:11.704Z",
+          "expiresAt": "2026-12-14T11:26:11.704Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444704,8 +444704,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:33.001Z",
-          "heartbeatAt": "2026-12-14T10:46:10.895Z",
-          "expiresAt": "2026-12-14T11:16:10.895Z",
+          "heartbeatAt": "2026-12-14T10:56:11.704Z",
+          "expiresAt": "2026-12-14T11:26:11.704Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444740,8 +444740,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:33.750Z",
-          "heartbeatAt": "2026-12-14T10:46:10.895Z",
-          "expiresAt": "2026-12-14T11:16:10.895Z",
+          "heartbeatAt": "2026-12-14T10:56:11.704Z",
+          "expiresAt": "2026-12-14T11:26:11.704Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444831,6 +444831,86 @@
           "lane:profiles-media-handler"
         ],
         "nextAction": "Handlers deleted all copies; register regen same wave"
+      },
+      {
+        "goalId": "G4",
+        "owner": "work_projection",
+        "status": "migrated",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": "61986114b64837fdad8b6068fd64b0b9a7e46ebf",
+        "lastPushedSha": "9f1303123f8b2164faa32efcc3e1c0b12e247cce",
+        "checks": [
+          {
+            "command": "bun scripts/testing/test.ts unit tests/unit/work_projection/native-switcher-route-gone.test.ts tests/unit/work_projection/account-switcher-native-routes.test.ts (8 passed)",
+            "result": "passed",
+            "sourceSha": "61986114b64837fdad8b6068fd64b0b9a7e46ebf",
+            "note": "32 app copies deleted; Rust account_switcher_http.rs:848-849 routes, mount private_development_api.rs:14345, gateway pins 5 hosts x2."
+          },
+          {
+            "command": "retirement:ts-statements account switcher handlers",
+            "result": "passed",
+            "sourceSha": "61986114b64837fdad8b6068fd64b0b9a7e46ebf",
+            "before": 32,
+            "after": 0,
+            "residual": [
+              {
+                "path": "modules/work-projection/server/src/adapters/account-switcher.ts",
+                "note": "accountContinueRequest retained TS (no native continue route/pin); switcherContext/roleSelection exports now dead, removal tracked separately"
+              }
+            ],
+            "note": "Scoped: 16 switcher-context + 16 role-selection app copies deleted."
+          }
+        ],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.work-projection.switcher-handlers",
+        "title": "Retire account switcher handlers (32 app copies); native switcher router owns GET/POST",
+        "kind": "migration",
+        "allowedPaths": [
+          "apps/admin/src/app/api/v1/account/switcher-context/route.ts",
+          "apps/assets/src/app/api/v1/account/switcher-context/route.ts",
+          "apps/finance/src/app/api/v1/account/switcher-context/route.ts",
+          "apps/launcher/src/app/api/v1/account/switcher-context/route.ts",
+          "apps/learn/src/app/api/v1/account/switcher-context/route.ts",
+          "apps/legal/src/app/api/v1/account/switcher-context/route.ts",
+          "apps/manufacturing/src/app/api/v1/account/switcher-context/route.ts",
+          "apps/people/src/app/api/v1/account/switcher-context/route.ts",
+          "apps/pms/src/app/api/v1/account/switcher-context/route.ts",
+          "apps/pos/src/app/api/v1/account/switcher-context/route.ts",
+          "apps/projects/src/app/api/v1/account/switcher-context/route.ts",
+          "apps/recruit/src/app/api/v1/account/switcher-context/route.ts",
+          "apps/sales/src/app/api/v1/account/switcher-context/route.ts",
+          "apps/service/src/app/api/v1/account/switcher-context/route.ts",
+          "apps/supply/src/app/api/v1/account/switcher-context/route.ts",
+          "apps/support/src/app/api/v1/account/switcher-context/route.ts",
+          "apps/admin/src/app/api/v1/account/role-selection/route.ts",
+          "apps/assets/src/app/api/v1/account/role-selection/route.ts",
+          "apps/finance/src/app/api/v1/account/role-selection/route.ts",
+          "apps/launcher/src/app/api/v1/account/role-selection/route.ts",
+          "apps/learn/src/app/api/v1/account/role-selection/route.ts",
+          "apps/legal/src/app/api/v1/account/role-selection/route.ts",
+          "apps/manufacturing/src/app/api/v1/account/role-selection/route.ts",
+          "apps/people/src/app/api/v1/account/role-selection/route.ts",
+          "apps/pms/src/app/api/v1/account/role-selection/route.ts",
+          "apps/pos/src/app/api/v1/account/role-selection/route.ts",
+          "apps/projects/src/app/api/v1/account/role-selection/route.ts",
+          "apps/recruit/src/app/api/v1/account/role-selection/route.ts",
+          "apps/sales/src/app/api/v1/account/role-selection/route.ts",
+          "apps/service/src/app/api/v1/account/role-selection/route.ts",
+          "apps/supply/src/app/api/v1/account/role-selection/route.ts",
+          "apps/support/src/app/api/v1/account/role-selection/route.ts",
+          "tests/unit/work_projection/native-switcher-route-gone.test.ts"
+        ],
+        "resources": [
+          "lane:switcher-handlers"
+        ],
+        "nextAction": "Verified landed; closed same wave"
       }
     ],
     "migrationProgress": {
@@ -444839,21 +444919,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3663,
-      "migratedPackets": 3554,
+      "totalPackets": 3664,
+      "migratedPackets": 3555,
       "statusCounts": {
         "pending": 5,
-        "in_progress": 9,
+        "in_progress": 8,
         "ready_for_integration": 0,
-        "integrating": 0,
-        "migrated": 3554,
+        "integrating": 1,
+        "migrated": 3555,
         "blocked": 95,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T10:51:16.067Z",
+    "updatedAt": "2026-12-14T10:58:09.925Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",

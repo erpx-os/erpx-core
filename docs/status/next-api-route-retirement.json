@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "49e311c53d95f5704716b456857eccbed4bf3e61",
+  "sourceSha": "61986114b64837fdad8b6068fd64b0b9a7e46ebf",
   "generatedAt": "2026-12-14T09:05:09Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 113,
-    "remaining": 135,
+    "retired": 145,
+    "remaining": 103,
     "deleteReady": 0,
     "catchAlls": 35,
     "R3-ts-read": 122,
@@ -8532,16 +8532,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches POST /api/v1/account/role-selection; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for POST /api/v1/account/role-selection that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -8552,7 +8543,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -8608,16 +8599,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches GET /api/v1/account/switcher-context; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for GET /api/v1/account/switcher-context that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -8628,7 +8610,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -8684,16 +8666,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches POST /api/v1/account/role-selection; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for POST /api/v1/account/role-selection that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -8704,7 +8677,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -8760,16 +8733,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches GET /api/v1/account/switcher-context; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for GET /api/v1/account/switcher-context that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -8780,7 +8744,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -8836,16 +8800,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches POST /api/v1/account/role-selection; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for POST /api/v1/account/role-selection that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -8856,7 +8811,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -8912,16 +8867,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches GET /api/v1/account/switcher-context; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for GET /api/v1/account/switcher-context that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -8932,7 +8878,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -8988,16 +8934,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches POST /api/v1/account/role-selection; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for POST /api/v1/account/role-selection that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -9008,7 +8945,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -9064,16 +9001,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches GET /api/v1/account/switcher-context; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for GET /api/v1/account/switcher-context that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -9084,7 +9012,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -9140,16 +9068,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches POST /api/v1/account/role-selection; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for POST /api/v1/account/role-selection that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -9160,7 +9079,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -9216,16 +9135,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches GET /api/v1/account/switcher-context; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for GET /api/v1/account/switcher-context that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -9236,7 +9146,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -9292,16 +9202,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches POST /api/v1/account/role-selection; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for POST /api/v1/account/role-selection that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -9312,7 +9213,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -9368,16 +9269,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches GET /api/v1/account/switcher-context; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for GET /api/v1/account/switcher-context that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -9388,7 +9280,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -9444,16 +9336,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches POST /api/v1/account/role-selection; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for POST /api/v1/account/role-selection that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -9464,7 +9347,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -9520,16 +9403,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches GET /api/v1/account/switcher-context; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for GET /api/v1/account/switcher-context that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -9540,7 +9414,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -9596,16 +9470,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches POST /api/v1/account/role-selection; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for POST /api/v1/account/role-selection that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -9616,7 +9481,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -9672,16 +9537,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches GET /api/v1/account/switcher-context; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for GET /api/v1/account/switcher-context that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -9692,7 +9548,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -9748,16 +9604,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches POST /api/v1/account/role-selection; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for POST /api/v1/account/role-selection that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -9768,7 +9615,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -9824,16 +9671,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches GET /api/v1/account/switcher-context; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for GET /api/v1/account/switcher-context that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -9844,7 +9682,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -9900,16 +9738,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches POST /api/v1/account/role-selection; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for POST /api/v1/account/role-selection that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -9920,7 +9749,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -9976,16 +9805,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches GET /api/v1/account/switcher-context; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for GET /api/v1/account/switcher-context that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -9996,7 +9816,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -10052,16 +9872,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches POST /api/v1/account/role-selection; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for POST /api/v1/account/role-selection that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -10072,7 +9883,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -10128,16 +9939,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches GET /api/v1/account/switcher-context; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for GET /api/v1/account/switcher-context that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -10148,7 +9950,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -10204,16 +10006,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches POST /api/v1/account/role-selection; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for POST /api/v1/account/role-selection that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -10224,7 +10017,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -10280,16 +10073,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches GET /api/v1/account/switcher-context; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for GET /api/v1/account/switcher-context that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -10300,7 +10084,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -10356,16 +10140,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches POST /api/v1/account/role-selection; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for POST /api/v1/account/role-selection that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -10376,7 +10151,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -10432,16 +10207,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches GET /api/v1/account/switcher-context; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for GET /api/v1/account/switcher-context that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -10452,7 +10218,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -10508,16 +10274,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches POST /api/v1/account/role-selection; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for POST /api/v1/account/role-selection that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -10528,7 +10285,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -10584,16 +10341,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches GET /api/v1/account/switcher-context; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for GET /api/v1/account/switcher-context that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -10604,7 +10352,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -10660,16 +10408,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches POST /api/v1/account/role-selection; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for POST /api/v1/account/role-selection that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -10680,7 +10419,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -10736,16 +10475,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches GET /api/v1/account/switcher-context; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for GET /api/v1/account/switcher-context that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -10756,7 +10486,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -10812,16 +10542,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches POST /api/v1/account/role-selection; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for POST /api/v1/account/role-selection that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -10832,7 +10553,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L13",
@@ -10888,16 +10609,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No Rust HTTP route matches GET /api/v1/account/switcher-context; grep of .route(...) in *.rs under src/ and packages/server-*/src finds only private Holding work-roles, identity control-read-plan and owner-write routes at different paths.",
-        "Business calculation remains in TypeScript: modules/work-projection/server/src/adapters/account-switcher.ts:53-108 (inspect, roles, workspaces, frontParts) plus host/origin/CAS/idempotency validation; this is not R1 or R4 transport.",
-        "Directly imported server adapters still execute owner SQL in TypeScript (admin-workspace.ts:42, authorization.ts:94, iam-store.ts:93-111, workspace-choices.ts:17-36, product-company.ts:7, package-grants.ts:35, feature-availability.ts:36).",
-        "R2-native-exec is present but not native delivery: provider-context-store.ts:21 binds Rust-planned SQL from control_read_plan.rs and lines 27-29/67-72 execute LOCK TABLE and owner write statements on a TS-owned transaction.",
-        "R5 semantics need special proof: sessionFromRequest/currentSession cookies, exact-host admission, origin + Idempotency-Key + CAS revision, provider-context lease order and private/no-store headers have no native parity test.",
-        "No gateway entry exists for these paths in ERPX_DEV_NATIVE_PATHS or scripts/local/native-cutover-routes.ts; the Next route is the only public entry.",
-        "apps/compat does NOT serve either path (it only has account iam/preferences/profile/quick-access/security/work-context); all 16 staff apps serve identical standalone route files and must be retired together.",
-        "Live browser caller product-account-provider.tsx:96/145/207 and the integration tests at product-sso-auth.test.ts:567-597 still target the Next path/shared handler; no test proves a native route returns the same payload after Next-route deletion."
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust owner HTTP route for GET /api/v1/account/switcher-context that executes SQL in Rust and returns the same {data:...} envelope with Cache-Control private,no-store.",
@@ -10908,7 +10620,7 @@
         "Update docs/contracts/next/identity-access.md:121 and route-table.md:21-22."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L14",
@@ -12923,8 +12635,8 @@
     }
   ],
   "routeFiles": {
-    "current": 506,
-    "app": 402,
+    "current": 474,
+    "app": 370,
     "handlers": 104,
     "baseline": {
       "app": 1044,
@@ -12932,7 +12644,7 @@
       "total": 1225
     },
     "retired": 702,
-    "retiredApp": 642,
+    "retiredApp": 674,
     "retiredHandlers": 77
   }
 }
