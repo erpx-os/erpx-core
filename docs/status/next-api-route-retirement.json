@@ -1,15 +1,15 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "e80ab80995f9b2285d3c3972941a569a8e951c1c",
-  "generatedAt": "2026-12-14T20:58:52Z",
+  "sourceSha": "88ffbce7c43b6d4776fbdd6e46bf74c03088566f",
+  "generatedAt": "2026-12-14T21:02:59Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 155,
-    "remaining": 93,
+    "retired": 156,
+    "remaining": 92,
     "deleteReady": 0,
-    "catchAlls": 35,
+    "catchAlls": 34,
     "R3-ts-read": 122,
     "R2-native-exec": 3,
     "R5-provider": 12,
@@ -11340,6 +11340,24 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/money",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/money/{*rest}",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
@@ -11360,11 +11378,7 @@
         "apps/legal/src/app/api/v1/holdings/[holdingSlug]/money/[[...path]]/route.ts",
         "apps/assets/src/app/api/v1/holdings/[holdingSlug]/money/[[...path]]/route.ts"
       ],
-      "blockers": [
-        "No Rust route at /money or any subpath; company-money read routes are under /companies/{company_id}/finance/...",
-        "R3 raw SELECT plus R2 nativeFinanceOwnerWriteSystem statements executed from TS",
-        "Catch-all GET root and POST preference/convert/rates/scales must all be native to delete the file"
-      ],
+      "blockers": [],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/money",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/money/convert",
@@ -11372,15 +11386,9 @@
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/money/rates",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/money/scales"
       ],
-      "deletionPlan": [
-        "keep handler until every blocker is cleared",
-        "port remaining TS SQL/calculation to a mounted Rust owner route that executes SQL",
-        "add gateway entry and parity test proving Next route 404 + native payload",
-        "delete handler, then delete app re-exports from lanes.json consumers",
-        "delete dead server adapter/helper only after no other consumer references it"
-      ],
+      "deletionPlan": [],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L14",
@@ -12853,9 +12861,9 @@
     }
   ],
   "routeFiles": {
-    "current": 451,
-    "app": 359,
-    "handlers": 92,
+    "current": 434,
+    "app": 343,
+    "handlers": 91,
     "baseline": {
       "app": 1044,
       "handlers": 181,

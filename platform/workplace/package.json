@@ -503,7 +503,6 @@
     "./routes/api/v1/holdings/[holdingSlug]/work/review/route": "./src/routes/api/v1/holdings/[holdingSlug]/work/review/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/work/summary/route": "./src/routes/api/v1/holdings/[holdingSlug]/work/summary/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/work/reports/route": "./src/routes/api/v1/holdings/[holdingSlug]/work/reports/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/money/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/money/[[...path]]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/people/[...path]/route": "./src/routes/api/v1/holdings/[holdingSlug]/people/[...path]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/people/hire-handoffs/[id]/pay-groups/route": "./src/routes/api/v1/holdings/[holdingSlug]/people/hire-handoffs/[id]/pay-groups/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/finance/sales/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/finance/sales/[[...path]]/route.ts",
