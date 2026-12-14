@@ -1,7 +1,8 @@
 //! Native customer-portal HTTP ingress.
 //!
-//! Transport facts only: one registered Host/Holding target, one exact portal
-//! path, one bounded read and one idempotent acknowledgement. Verified portal
+//! Transport facts only: one registered Host/Holding target, the exact portal
+//! paths (the v1 holding path and the public customer-portal path), one
+//! bounded read and one idempotent acknowledgement. Verified portal
 //! session proof, the Commercial purchase scope, the Files shared-file read and
 //! the owned transaction remain composition responsibilities behind
 //! [`CustomerPortalHttpBackend`].
@@ -285,7 +286,105 @@ pub fn customer_portal_http_router(
             "/api/v1/holdings/{holding_slug}/customer-portal",
             get(read).post(command),
         )
+        .route(
+            "/api/customer-portal/{holding_slug}",
+            get(read).post(command),
+        )
         .with_state(Arc::new(CustomerPortalHttpState {
             targets: configured,
         })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::serve;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct Probe;
+
+    impl CustomerPortalHttpBackend for Probe {
+        fn projection<'a>(
+            &'a self,
+            _: CustomerPortalHttpReadRequest<'a>,
+        ) -> CustomerPortalHttpFuture<'a, CustomerPortalProjection> {
+            Box::pin(async {
+                Ok(CustomerPortalProjection {
+                    items: Vec::new(),
+                    projection_version: "customer-order-v1",
+                })
+            })
+        }
+
+        fn command<'a>(
+            &'a self,
+            _: CustomerPortalHttpCommandRequest<'a>,
+        ) -> CustomerPortalHttpCommandFuture<'a, PortalCommandOutcome> {
+            Box::pin(async {
+                Ok(PortalCommandOutcome::new(
+                    "action".into(),
+                    "binding".into(),
+                    "order".into(),
+                    "request_support",
+                    "recorded".into(),
+                    100,
+                ))
+            })
+        }
+    }
+
+    async fn raw(addr: std::net::SocketAddr, request: String) -> String {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        stream.write_all(request.as_bytes()).await.expect("write");
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.expect("read");
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[tokio::test]
+    async fn public_portal_path_dispatches_like_the_v1_path() {
+        let router = customer_portal_http_router(vec![CustomerPortalHttpTarget {
+            host: "portal.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://portal.example.test".into(),
+            backend: Arc::new(Probe),
+        }])
+        .expect("router");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let addr = listener.local_addr().expect("addr");
+        let _server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+
+        let get = raw(
+            addr,
+            "GET /api/customer-portal/acme HTTP/1.1\r\nHost: portal.example.test\r\nConnection: close\r\n\r\n"
+                .into(),
+        )
+        .await;
+        assert!(get.starts_with("HTTP/1.1 200"), "{get}");
+        assert!(get.contains("customer-order-v1"), "{get}");
+
+        let payload = r#"{"bindingId":"binding","expectedBindingVersion":3,"action":"request_support","note":"help","attachmentSetIds":["set-1"]}"#;
+        let post = raw(
+            addr,
+            format!(
+                "POST /api/customer-portal/acme HTTP/1.1\r\nHost: portal.example.test\r\nOrigin: https://portal.example.test\r\nIdempotency-Key: command-key-0001\r\ncontent-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            ),
+        )
+        .await;
+        assert!(post.starts_with("HTTP/1.1 200"), "{post}");
+        assert!(post.contains("\"action\":\"request_support\""), "{post}");
+
+        let unknown = raw(
+            addr,
+            "GET /api/customer-portal/nope HTTP/1.1\r\nHost: portal.example.test\r\nConnection: close\r\n\r\n"
+                .into(),
+        )
+        .await;
+        assert!(unknown.starts_with("HTTP/1.1 404"), "{unknown}");
+    }
 }
