@@ -7,7 +7,7 @@ import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/typ
 import {currentAssignmentReadScope} from '@erpx/identity-access-server/public/record-source-authority';
 import {readPurchasedAccess} from '@erpx/commercial-server/public/purchase-command-boundary';
 import {peoplePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
-import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
+import {nativeCommercialCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import {expenseCurrentAuthorityImage} from '@erpx/people-payroll-server/adapters/expense-purchases';
 import {lockQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
@@ -29,7 +29,7 @@ export async function expenseSourceReadScope(database:SqlDatabase,actor:WorkCont
  const mode=await peoplePackageEnforcementMode();if(mode!=='enforced'){if(mode==='shadow')await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability:'people.expenses'});return {where:'TRUE',args:[] as unknown[]};}
  const id=surface==='records'?'workspace_records.id':surface==='staff'?'staff_notifications.record_id':'e.source_id',company=surface==='records'?'workspace_records.company_id':surface==='staff'?'staff_notifications.company_id':'e.company_id';
  const unit=surface==='records'?recordReadUnits.get(database):undefined,recordScope=surface==='records'?{where:unit?.actor===recordActor(actor)&&unit.companyId===actor.companyId?contract.expenseRecordScopeIds:'FALSE',args:unit?.actor===recordActor(actor)&&unit.companyId===actor.companyId?[JSON.stringify(unit.ids)]:[]}: {where:'TRUE',args:[]};
- const current=await currentAssignmentReadScope(actor,'workforce_actor_scope'),purchase=purchasedCapabilityPredicate('expense_source.company_id','people.expenses','history','expense_source_clock.now_ms');
+ const current=await currentAssignmentReadScope(actor,'workforce_actor_scope'),purchase=await nativeCommercialCapabilityPredicate('expense_source.company_id','people.expenses','history','expense_source_clock.now_ms');
  return {where:render(contract.expenseSourceScope,[['actual',actual(id,company)],['purchase',purchase],['current',current.where],['recordScope',recordScope.where]]),args:[...current.args,...recordScope.args]};
 }
 /** The native current-reviewer policy is asynchronous. Its permitted IDs are

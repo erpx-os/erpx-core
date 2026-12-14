@@ -80,6 +80,16 @@ vi.mock('../../../modules/people-payroll/server/src/adapters/native-people-payro
     return handler.fn(kind, values, predicate);
   },
 }));
+// FU-C3 people-payroll cutover: live scopes now plan predicates through the
+// async native client; answer it with the frozen sync builder so this
+// oracle keeps asserting byte-identical composition (finance precedent).
+vi.mock('@erpx/commercial-server/adapters/native-owner-read', async () => {
+  const builder = await import('@erpx/commercial-server/adapters/purchased-capability-sql');
+  return {
+    nativeCommercialCapabilityPredicate: async (company: string, capability: string, purpose: Parameters<typeof builder.purchasedCapabilityPredicate>[2], now: string) =>
+      builder.purchasedCapabilityPredicate(company, capability, purpose, now),
+  };
+});
 
 // Retired TS composition oracle for the three record-purchase scope builders,
 // kept here so the Rust-owned JSON contracts stay byte-identical to the
