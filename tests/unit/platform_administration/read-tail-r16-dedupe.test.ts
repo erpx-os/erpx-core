@@ -3,6 +3,11 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 vi.mock('server-only', () => ({}));
+vi.mock('@erpx/finance-server/public/platform-owner-projection-sources', () => ({
+  platformOwnerProjectionSources: async () => Object.freeze({
+    finance_charts: 'SELECT "id","company_id","name","base_currency","accounting_basis","status","version","created_by","created_at","updated_at" FROM finance_charts',
+  }),
+}));
 
 import {
   releaseAcceptanceExistsSql,
@@ -51,13 +56,13 @@ describe('Platform Administration read-tail r16 parameterized-family dedupe', ()
     expect(predicate.match(/export function releaseTableExistsSql/g)).toHaveLength(1);
   });
 
-  test('F2: one closed projection-source head renders byte-identically for all three callers', () => {
+  test('F2: one closed projection-source head renders byte-identically for all three callers', async () => {
     expect(activeBranchCountSql('?')).toBe(preBranchDefault);
     expect(activeBranchCountSql('?', { countAlias: 'count' })).toBe(preBranchCountAlias);
     expect(activeBranchCountSql('release.company_id', { qualifier: 'branch' })).toBe(preBranchQualified);
     expect(businessAcceptanceSetupSql('?', { acceptedVersion: '?' })).toBe(preSetupGuard);
     expect(businessAcceptanceSetupSql('?', { columns: 'version,status' })).toBe(preSetupInputs);
-    expect(releaseCurrencyPredicate('?')).toBe(preCurrency);
+    expect(await releaseCurrencyPredicate('?')).toBe(preCurrency);
     for (const sql of [preBranchDefault, preSetupGuard, preThb]) {
       expect(sql).toMatch(/^SELECT .+ FROM \(.+\) \w+ WHERE /);
       expect(sql).not.toMatch(/FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);

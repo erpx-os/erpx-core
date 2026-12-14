@@ -125,10 +125,11 @@ function thbCurrencyProbeSql(source: string, condition: string) {
   return projectionSourceHeadSql('1', source, 'c', `c.company_id=scope_company.id AND ${condition}`);
 }
 
-export function releaseCurrencyPredicate(companyExpression: string) {
+export async function releaseCurrencyPredicate(companyExpression: string) {
+  const finance = await financePlatformSources();
   // The scalar wrapper uses a parameter expression exactly once.
   return fillReadHead(predicateTemplates.currencyPredicate, {
-    financeProbe: thbCurrencyProbeSql(financePlatformSources.finance_charts, "c.base_currency<>'THB'"),
+    financeProbe: thbCurrencyProbeSql(finance.finance_charts, "c.base_currency<>'THB'"),
     commerceProbe: thbCurrencyProbeSql(commercePlatformSources.commerce_settings, "c.currency<>'THB'"),
     posProbe: thbCurrencyProbeSql(posPlatformSources.pos_settings, "c.currency<>'THB'"),
     pmsProbe: thbCurrencyProbeSql(pmsPlatformSources.pms_properties, "c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB'"),
@@ -137,7 +138,7 @@ export function releaseCurrencyPredicate(companyExpression: string) {
   });
 }
 
-export function acceptedReleasePredicate(companyExpression: string, scope: ReleaseScopeVersion = productionScope.version) {
+export async function acceptedReleasePredicate(companyExpression: string, scope: ReleaseScopeVersion = productionScope.version) {
   if (artifact.softwareVersion === 'unbuilt') return 'FALSE';
   const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
   const criteria = criteriaForScope(scope).map(row => `(${literal(row.id)},${literal(row.permission)})`).join(',');
@@ -151,7 +152,7 @@ export function acceptedReleasePredicate(companyExpression: string, scope: Relea
     scopeLiteral: literal(scope),
     softwareLiteral: literal(artifact.softwareVersion),
     latestReleaseId: latestReleaseIdSql('release.company_id', 'release.scope_version'),
-    branchCurrency: scope === productionScope.version ? `AND (${activeBranchCountSql('release.company_id', { qualifier: 'branch' })})=1 AND ${releaseCurrencyPredicate('release.company_id')}` : '',
+    branchCurrency: scope === productionScope.version ? `AND (${activeBranchCountSql('release.company_id', { qualifier: 'branch' })})=1 AND ${await releaseCurrencyPredicate('release.company_id')}` : '',
     requiredGate: derivedSourceExistsSql(`VALUES ${criteria}`,'AS required(id,permission)', requiredGate),
   });
 }

@@ -69,7 +69,7 @@ describe('Platform Administration EXISTS-head and latest-id parameterized fold',
     expect(predicate).toContain('export function releaseAcceptanceRowSql');
     expect(predicate).toContain('function projectionSourceHeadSql');
     expect(predicate).not.toContain('export function projectionSourceHeadSql');
-    expect(predicate).toContain('export function releaseCurrencyPredicate');
+    expect(predicate).toContain('export async function releaseCurrencyPredicate');
   });
 
   test('retirement:ts-statements drops below the 23 baseline', () => {

@@ -3,6 +3,11 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 vi.mock('server-only', () => ({}));
+vi.mock('@erpx/finance-server/public/platform-owner-projection-sources', () => ({
+  platformOwnerProjectionSources: async () => Object.freeze({
+    finance_charts: 'SELECT "id","company_id","name","base_currency","accounting_basis","status","version","created_by","created_at","updated_at" FROM finance_charts',
+  }),
+}));
 
 import { releaseCurrencyPredicate } from '../../../modules/platform-administration/server/src/adapters/release-predicate';
 import { platformOwnerProjectionSources as financePlatformSources } from '../../../modules/finance/server/src/public/platform-owner-projection-sources';
@@ -16,7 +21,7 @@ const source = (relative: string) => readFileSync(resolve(srcRoot, relative), 'u
 
 // Pre-dedupe literal copied verbatim from HEAD (r10 baseline, BEFORE=42). Used
 // only as a byte-identity oracle; the five inline probes are no longer present.
-const preCurrencyPredicate = (companyExpression: string) => `(SELECT NOT EXISTS(SELECT 1 FROM (${financePlatformSources.finance_charts}) c WHERE c.company_id=scope_company.id AND c.base_currency<>'THB')
+const preCurrencyPredicate = async (companyExpression: string) => `(SELECT NOT EXISTS(SELECT 1 FROM (${(await financePlatformSources()).finance_charts}) c WHERE c.company_id=scope_company.id AND c.base_currency<>'THB')
     AND NOT EXISTS(SELECT 1 FROM (${commercePlatformSources.commerce_settings}) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
     AND NOT EXISTS(SELECT 1 FROM (${posPlatformSources.pos_settings}) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
     AND NOT EXISTS(SELECT 1 FROM (${pmsPlatformSources.pms_properties}) c WHERE c.company_id=scope_company.id AND c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB')
@@ -24,18 +29,18 @@ const preCurrencyPredicate = (companyExpression: string) => `(SELECT NOT EXISTS(
     FROM (SELECT ${companyExpression}::text AS id) scope_company)`;
 
 describe('Platform Administration release-currency parameterized-family dedupe (r10)', () => {
-  test('the shared probe is owner-local and byte-identical through the currency predicate', () => {
+  test('the shared probe is owner-local and byte-identical through the currency predicate', async () => {
     const text = source('adapters/release-predicate.ts');
     expect(text).toContain("return projectionSourceHeadSql('1', source, 'c', `c.company_id=scope_company.id AND ${condition}`)");
     expect(text).toContain('function thbCurrencyProbeSql');
     expect(text).not.toContain('export function thbCurrencyProbeSql');
-    expect(releaseCurrencyPredicate('?')).toContain("SELECT 1 FROM (SELECT");
-    expect(releaseCurrencyPredicate('?')).not.toMatch(/FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    expect(await releaseCurrencyPredicate('?')).toContain("SELECT 1 FROM (SELECT");
+    expect(await releaseCurrencyPredicate('?')).not.toMatch(/FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
   });
 
-  test('releaseCurrencyPredicate renders byte-identical to the pre-dedupe literal', () => {
+  test('releaseCurrencyPredicate renders byte-identical to the pre-dedupe literal', async () => {
     for (const expression of ['?', 'release.company_id']) {
-      expect(releaseCurrencyPredicate(expression)).toBe(preCurrencyPredicate(expression));
+      expect(await releaseCurrencyPredicate(expression)).toBe(await preCurrencyPredicate(expression));
     }
   });
 
@@ -45,7 +50,7 @@ describe('Platform Administration release-currency parameterized-family dedupe (
     expect(text.match(/export function thbCurrencyProbeSql/g)).toBeNull();
     expect(text.split('c.company_id=scope_company.id').length - 1).toBe(1);
     for (const call of [
-      'thbCurrencyProbeSql(financePlatformSources.finance_charts,',
+      'thbCurrencyProbeSql(finance.finance_charts,',
       'thbCurrencyProbeSql(commercePlatformSources.commerce_settings,',
       'thbCurrencyProbeSql(posPlatformSources.pos_settings,',
       'thbCurrencyProbeSql(pmsPlatformSources.pms_properties,',

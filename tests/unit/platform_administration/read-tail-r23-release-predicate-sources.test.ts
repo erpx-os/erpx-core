@@ -7,6 +7,11 @@ vi.mock('server-only', () => ({}));
 vi.mock('@erpx/platform-catalogue/release-artifact.json', () => ({
   default: { softwareVersion: `release-${'a'.repeat(64)}` },
 }));
+vi.mock('@erpx/finance-server/public/platform-owner-projection-sources', () => ({
+  platformOwnerProjectionSources: async () => Object.freeze({
+    finance_charts: 'SELECT "id","company_id","name","base_currency","accounting_basis","status","version","created_by","created_at","updated_at" FROM finance_charts',
+  }),
+}));
 
 import {
   acceptedReleasePredicate,
@@ -24,7 +29,7 @@ const source = (relative: string) => readFileSync(resolve(srcRoot, relative), 'u
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 
 // Byte oracle from the pre-r23 inline currency template (r10 baseline).
-const preCurrencyPredicate = (companyExpression: string) => `(SELECT NOT EXISTS(SELECT 1 FROM (${financePlatformSources.finance_charts}) c WHERE c.company_id=scope_company.id AND c.base_currency<>'THB')
+const preCurrencyPredicate = async (companyExpression: string) => `(SELECT NOT EXISTS(SELECT 1 FROM (${(await financePlatformSources()).finance_charts}) c WHERE c.company_id=scope_company.id AND c.base_currency<>'THB')
     AND NOT EXISTS(SELECT 1 FROM (${commercePlatformSources.commerce_settings}) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
     AND NOT EXISTS(SELECT 1 FROM (${posPlatformSources.pos_settings}) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
     AND NOT EXISTS(SELECT 1 FROM (${pmsPlatformSources.pms_properties}) c WHERE c.company_id=scope_company.id AND c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB')
@@ -50,25 +55,25 @@ describe('Platform Administration release-predicate template contract family (r2
     expect(contract).not.toMatch(/INSERT INTO|DELETE FROM|LOCK TABLE|FOR UPDATE|FOR SHARE|pg_advisory/);
   });
 
-  test('the currency predicate renders byte-identical through the contract', () => {
+  test('the currency predicate renders byte-identical through the contract', async () => {
     for (const expression of ['?', 'release.company_id']) {
-      expect(releaseCurrencyPredicate(expression)).toBe(preCurrencyPredicate(expression));
+      expect(await releaseCurrencyPredicate(expression)).toBe(await preCurrencyPredicate(expression));
     }
     // Owner-controlled fragments are inserted literally, never as patterns.
-    expect(releaseCurrencyPredicate('t.$&')).toContain('(SELECT t.$&::text AS id) scope_company)');
-    expect(releaseCurrencyPredicate('?')).not.toMatch(/FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    expect(await releaseCurrencyPredicate('t.$&')).toContain('(SELECT t.$&::text AS id) scope_company)');
+    expect(await releaseCurrencyPredicate('?')).not.toMatch(/FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
   });
 
-  test('the built accepted predicate is byte-identical to the Rust port oracle', () => {
+  test('the built accepted predicate is byte-identical to the Rust port oracle', async () => {
     // Hashes/lengths pinned in Rust `release_predicate.rs` (oracle generated
     // from the pre-r23 TS generator, artifact release-<64 a>).
-    const prod = acceptedReleasePredicate('f.company_id');
+    const prod = await acceptedReleasePredicate('f.company_id');
     expect(prod).toHaveLength(4245);
     expect(sha(prod)).toBe('c6483cbd7f813ef4fc1bf374c1b72e29576a329b7be31aeca1c2477b07bf90b7');
     expect(prod).toContain('JOIN company_release_revisions revision');
     expect(prod).toContain('scope_company)');
 
-    const legal = acceptedReleasePredicate('f.company_id', legalProductionScope.version);
+    const legal = await acceptedReleasePredicate('f.company_id', legalProductionScope.version);
     expect(legal).toHaveLength(2208);
     expect(sha(legal)).toBe('63629e29b3ec01913a2ee43bbd85aa50209c59e33df1df1103ddc64b059bcd7d');
     expect(legal).toContain('JOIN company_legal_release_revisions revision');
