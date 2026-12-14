@@ -115,7 +115,7 @@ describe('Inventory read-tail r60 transfer detail head dedupe', () => {
     // adapters into one renderer: 2 source tokens -> 1, i.e. 293 -> 292.
     // Native transfer list/detail cutovers retired the two SELECT
     // authorities in inventory-transfers.ts: 276 -> 274.
-    expect(total).toBe(49); // 54 -> 51 landed in 58dac1c709 (r16 wave17 checkpoint); 51 -> 50 R8W262 visible fold; 50 -> 49 R8W285 child-agg head fold; sibling pins re-pinned R8W116/R8W262
+    expect(total).toBe(43); // 54 -> 51 landed in 58dac1c709 (r16 wave17 checkpoint); 51 -> 50 R8W262 visible fold; 50 -> 49 R8W285 child-agg head fold; sibling pins re-pinned R8W116/R8W262; 49 -> 43 fam6 projection JSON contract R8W1095
     expect(total).toBeLessThan(293);
   });
 });

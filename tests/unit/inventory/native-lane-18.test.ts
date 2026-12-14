@@ -18,7 +18,7 @@ const RESULT_ORACLE = '77aaeea853b67153f2d4040897a2d3e47a21f8c48e2a63658ac90a1b9
 // row-lock, authority-guard and attachment-proof batch retired eight more, the
 // manufacturing attachment image read retired one more, and the closed count/
 // transit/quality/landed reads retired eighteen more.
-const OWNER_SELECT_PIN = 49; // 50 -> 49 R8W285 child-agg head fold
+const OWNER_SELECT_PIN = 43; // 50 -> 49 R8W285 child-agg head fold; 49 -> 43 fam6 projection JSON contract R8W1095
 const envKey = 'ERPX_NATIVE_INVENTORY_LANE18_READ_CONFIG';
 const original = process.env[envKey];
 
