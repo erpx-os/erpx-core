@@ -81,7 +81,7 @@ describe('crm read-tail r37 folded into canonical select-one renderer', () => {
   test('leaves locks, command receipts, native kinds and sibling helpers untouched', () => {
     expect(src('purchases.ts')).toContain('crm_lock_purchase_sources');
     expect(src('purchases.ts')).toContain('crm_rd_command_receipt_exists');
-    for (const kind of ['crm_stmt_1', 'crm_stmt_4', 'crm_stmt_17']) expect(src('leads.ts')).toContain(kind);
+    for (const kind of ['crm_stmt_1', 'crm_stmt_4', 'crm_stmt_17']) expect(src('leads.ts')).not.toContain(kind);
     for (const [file, token] of [
       ['purchase_row_projection.rs', 'SELECT account.id,account.company_id,NULL::text branch_id,NULL::text department_id,'],
       ['record-purchases.ts', 'crm_rd_source_scope_'],

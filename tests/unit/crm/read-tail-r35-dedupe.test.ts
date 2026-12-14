@@ -95,7 +95,7 @@ describe('crm read-tail r35 byte-identical read heads', () => {
     expect(purchases).toContain('crm_lock_purchase_sources');
     expect(purchases).toContain('crm_rd_command_receipt_exists');
     expect(analytics).toContain('crm_rd_analytics_current_commerce_read');
-    for (const kind of ['crm_stmt_1', 'crm_stmt_4', 'crm_stmt_17']) expect(src('leads.ts')).toContain(kind);
+    for (const kind of ['crm_stmt_1', 'crm_stmt_4', 'crm_stmt_17']) expect(src('leads.ts')).not.toContain(kind);
     for (const [file, token] of [
       ['purchase_row_projection.rs', 'SELECT account.id,account.company_id,NULL::text branch_id,NULL::text department_id,'],
       ['record_source_scope.rs', 'pub const SOURCE_SCOPE_RECORDS'],

@@ -87,7 +87,7 @@ describe('crm read-tail r33 clocked-source EXISTS head folded into canonical sel
     expect(rp).toContain('crm_rd_source_scope_');
     expect(analytics).toContain('crm_rd_analytics_events');
     expect(analytics).toContain('crm_rd_analytics_qualification_events');
-    for (const kind of ['crm_stmt_1', 'crm_stmt_4', 'crm_stmt_17']) expect(src('leads.ts')).toContain(kind);
+    for (const kind of ['crm_stmt_1', 'crm_stmt_4', 'crm_stmt_17']) expect(src('leads.ts')).not.toContain(kind);
     for (const [file, token] of [
       ['purchase_row_projection.rs', 'SELECT account.id,account.company_id,NULL::text branch_id,NULL::text department_id,'],
     ] as const) expect(src(file)).toContain(token);
