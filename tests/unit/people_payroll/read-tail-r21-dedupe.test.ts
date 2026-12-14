@@ -136,10 +136,17 @@ describe('People Payroll read-tail r21 byte-identical dedupe', () => {
     expect(updateTotal).toBe(0);
     const deleteTotal = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/\bDELETE\b/g) ?? []).length, 0);
     expect(deleteTotal).toBe(0);
-    // Sole surviving lowercase hit: the user-facing 409 string at
-    // adapters/worker-startup.ts:77, left byte-identical by design.
     const lowerTotal = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/\bselect\b/g) ?? []).length, 0);
-    expect(lowerTotal).toBe(1);
+    expect(lowerTotal).toBe(0);
+    // Sole surviving bare hit: EXCEPTION_SELECTOR_REQUIRED at
+    // application/spending-templates.ts:7, kept byte-identical with its Rust twin.
+    const bareFiles = files
+      .filter((p) => /SELECT/.test(readFileSync(p, 'utf8')))
+      .map((p) => p.pathname);
+    expect(bareFiles).toHaveLength(1);
+    expect(bareFiles[0]).toContain('application/spending-templates.ts');
+    const bareTotal = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT/g) ?? []).length, 0);
+    expect(bareTotal).toBe(1);
   });
 });
 
