@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43049,
+    "revision": 43076,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:11:59.197Z",
-      "expiresAt": "2026-12-14T09:41:59.197Z",
+      "heartbeatAt": "2026-12-14T09:18:16.776Z",
+      "expiresAt": "2026-12-14T09:48:16.776Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -61975,8 +61975,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:54.323Z",
-          "heartbeatAt": "2026-12-14T09:11:59.197Z",
-          "expiresAt": "2026-12-14T09:41:59.197Z",
+          "heartbeatAt": "2026-12-14T09:18:16.776Z",
+          "expiresAt": "2026-12-14T09:48:16.776Z",
           "generation": 357
         },
         "baseSha": "7356a8ecf6743fce13b9efaf40db29166c2fd4e3",
@@ -62029,8 +62029,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:04:06.368Z",
-          "heartbeatAt": "2026-12-14T09:11:59.197Z",
-          "expiresAt": "2026-12-14T09:41:59.197Z",
+          "heartbeatAt": "2026-12-14T09:18:16.776Z",
+          "expiresAt": "2026-12-14T09:48:16.776Z",
           "generation": 357
         },
         "baseSha": null,
@@ -286333,17 +286333,45 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+        "lastPushedSha": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (V15 LANDED via fam18/19/20 supersession): SELECT/WHERE/EXISTS/FROM/JOIN/UPDATE/DELETE word lines 0, executeCommand 0 across 320 owner TS files; INSERT 7 all doc-comments. Cargo queued_reply_guard test 1/1 passed; trio suites 26 passed, 2 pre-existing baseline failures unchanged (work-social guard repin + wave3 env outside stamp)."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (V15 LANDED via fam18/19/20 supersession): SELECT/WHERE/EXISTS/FROM/JOIN/UPDATE/DELETE word lines 0, executeCommand 0 across 320 owner TS files; INSERT 7 all doc-comments. Cargo queued_reply_guard test 1/1 passed; trio suites 26 passed, 2 pre-existing baseline failures unchanged (work-social guard repin + wave3 env outside stamp)."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (V15 LANDED via fam18/19/20 supersession): SELECT/WHERE/EXISTS/FROM/JOIN/UPDATE/DELETE word lines 0, executeCommand 0 across 320 owner TS files; INSERT 7 all doc-comments. Cargo queued_reply_guard test 1/1 passed; trio suites 26 passed, 2 pre-existing baseline failures unchanged (work-social guard repin + wave3 env outside stamp)."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-collaboration",
@@ -286363,7 +286391,7 @@
         "resources": [
           "lane:retire-collaboration-next-read-family-6"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Work-social first family 284->279; next queued-reply/claim"
+        "nextAction": "migrated zero-edit close"
       },
       {
         "goalId": "G4",
@@ -292444,17 +292472,45 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "f2719fe6115ed3bf2a74103b7a6fec7cd16c31e7",
+        "lastPushedSha": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "f2719fe6115ed3bf2a74103b7a6fec7cd16c31e7",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (LANDED verdict): SELECT 0=0 across 320 TS files, executeCommand 0, past fam9 target 257->247; six audience/witness kinds registered in notification_statement.rs. Tests: native-audience-witness 4/4, native-messaging-attachment-projection 9/9, apps-messaging-route-gone 5/5 passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "f2719fe6115ed3bf2a74103b7a6fec7cd16c31e7",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (LANDED verdict): SELECT 0=0 across 320 TS files, executeCommand 0, past fam9 target 257->247; six audience/witness kinds registered in notification_statement.rs. Tests: native-audience-witness 4/4, native-messaging-attachment-projection 9/9, apps-messaging-route-gone 5/5 passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "f2719fe6115ed3bf2a74103b7a6fec7cd16c31e7",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (LANDED verdict): SELECT 0=0 across 320 TS files, executeCommand 0, past fam9 target 257->247; six audience/witness kinds registered in notification_statement.rs. Tests: native-audience-witness 4/4, native-messaging-attachment-projection 9/9, apps-messaging-route-gone 5/5 passed."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-collaboration",
@@ -292474,7 +292530,7 @@
         "resources": [
           "lane:retire-collaboration-next-read-family-9"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Audience/source witness 257->247; next attachment witness projection"
+        "nextAction": "migrated zero-edit close"
       },
       {
         "goalId": "G4",
@@ -350406,8 +350462,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:55:01.816Z",
-          "heartbeatAt": "2026-12-14T09:11:59.197Z",
-          "expiresAt": "2026-12-14T09:41:59.197Z",
+          "heartbeatAt": "2026-12-14T09:18:16.776Z",
+          "expiresAt": "2026-12-14T09:48:16.776Z",
           "generation": 357
         },
         "baseSha": null,
@@ -424463,8 +424519,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:58.833Z",
-          "heartbeatAt": "2026-12-14T09:11:59.197Z",
-          "expiresAt": "2026-12-14T09:41:59.197Z",
+          "heartbeatAt": "2026-12-14T09:18:16.776Z",
+          "expiresAt": "2026-12-14T09:48:16.776Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440685,23 +440741,23 @@
         "resources": [
           "lane:zverify-migrate-collaboration-web-push-registration"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:09:49.007Z",
-          "heartbeatAt": "2026-12-14T09:11:59.197Z",
-          "expiresAt": "2026-12-14T09:41:59.197Z",
-          "generation": 357
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "nextAction": "Zero-edit verification verdict for migrate.collaboration.web-push-registration: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: HEAD and verified pushed SHA 77b57db71c7d58608a71d7155a21a0dcc32c30b5; preserve uncommitted preference and registration WIP. Preference unit and leased PG rollback tests pass; registration Zod issue-order",
-        "handoff": null,
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:18:01.494Z",
+          "previousStatus": "in_progress",
+          "reason": "released with work preserved",
+          "nextAction": "Zero-edit verification verdict for migrate.collaboration.web-push-registration: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: HEAD and verified pushed SHA 77b57db71c7d58608a71d7155a21a0dcc32c30b5; preserve uncommitted preference and registration WIP. Preference unit and leased PG rollback tests pass; registration Zod issue-order"
+        },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false,
         "pathPolicy": "Shared product shells/app routes, root Cargo/lock, contracts, composition and catalogue need exact lead integration. Refine/add bounded tasks before editing; do not grant an entire sibling product shell.",
@@ -441224,8 +441280,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:49.881Z",
-          "heartbeatAt": "2026-12-14T09:11:59.197Z",
-          "expiresAt": "2026-12-14T09:41:59.197Z",
+          "heartbeatAt": "2026-12-14T09:18:16.776Z",
+          "expiresAt": "2026-12-14T09:48:16.776Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441646,8 +441702,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:10:33.859Z",
-          "heartbeatAt": "2026-12-14T09:11:59.197Z",
-          "expiresAt": "2026-12-14T09:41:59.197Z",
+          "heartbeatAt": "2026-12-14T09:18:16.776Z",
+          "expiresAt": "2026-12-14T09:48:16.776Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442131,8 +442187,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:10:35.461Z",
-          "heartbeatAt": "2026-12-14T09:11:59.197Z",
-          "expiresAt": "2026-12-14T09:41:59.197Z",
+          "heartbeatAt": "2026-12-14T09:18:16.776Z",
+          "expiresAt": "2026-12-14T09:48:16.776Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442864,8 +442920,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:52.817Z",
-          "heartbeatAt": "2026-12-14T09:11:59.197Z",
-          "expiresAt": "2026-12-14T09:41:59.197Z",
+          "heartbeatAt": "2026-12-14T09:18:16.776Z",
+          "expiresAt": "2026-12-14T09:48:16.776Z",
           "generation": 357
         },
         "baseSha": null,
@@ -443233,20 +443289,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3499,
+      "migratedPackets": 3501,
       "statusCounts": {
         "pending": 36,
-        "in_progress": 9,
+        "in_progress": 8,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3499,
-        "blocked": 113,
+        "migrated": 3501,
+        "blocked": 112,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:12:01.354Z",
+    "updatedAt": "2026-12-14T09:18:21.359Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
