@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43437,
+    "revision": 43445,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T11:46:15.451Z",
-      "expiresAt": "2026-12-14T12:16:15.451Z",
+      "heartbeatAt": "2026-12-14T12:06:16.872Z",
+      "expiresAt": "2026-12-14T12:36:16.872Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -441992,8 +441992,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:37:54.215Z",
-          "heartbeatAt": "2026-12-14T11:46:15.451Z",
-          "expiresAt": "2026-12-14T12:16:15.451Z",
+          "heartbeatAt": "2026-12-14T12:06:16.872Z",
+          "expiresAt": "2026-12-14T12:36:16.872Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444694,8 +444694,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:30.780Z",
-          "heartbeatAt": "2026-12-14T11:46:15.451Z",
-          "expiresAt": "2026-12-14T12:16:15.451Z",
+          "heartbeatAt": "2026-12-14T12:06:16.872Z",
+          "expiresAt": "2026-12-14T12:36:16.872Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444731,8 +444731,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:31.509Z",
-          "heartbeatAt": "2026-12-14T11:46:15.451Z",
-          "expiresAt": "2026-12-14T12:16:15.451Z",
+          "heartbeatAt": "2026-12-14T12:06:16.872Z",
+          "expiresAt": "2026-12-14T12:36:16.872Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444830,8 +444830,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:33.001Z",
-          "heartbeatAt": "2026-12-14T11:46:15.451Z",
-          "expiresAt": "2026-12-14T12:16:15.451Z",
+          "heartbeatAt": "2026-12-14T12:06:16.872Z",
+          "expiresAt": "2026-12-14T12:36:16.872Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444866,8 +444866,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:33.750Z",
-          "heartbeatAt": "2026-12-14T11:46:15.451Z",
-          "expiresAt": "2026-12-14T12:16:15.451Z",
+          "heartbeatAt": "2026-12-14T12:06:16.872Z",
+          "expiresAt": "2026-12-14T12:36:16.872Z",
           "generation": 357
         },
         "baseSha": null,
@@ -445105,22 +445105,61 @@
       {
         "goalId": "G4",
         "owner": "commerce",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T11:24:41.668Z",
-          "heartbeatAt": "2026-12-14T11:46:15.451Z",
-          "expiresAt": "2026-12-14T12:16:15.451Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+        "lastPushedSha": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-commerce-server --lib (255 passed by fam27 worker; lead rerun blocked by sibling identity-access technology_http compile break, unrelated)",
+            "result": "passed",
+            "sourceSha": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+            "note": "Includes fam27 byte-pin test fam27_crm_and_quality_origin_fragments_keep_their_exact_literals; fragment census 71->73."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src SELECT-token census",
+            "result": "passed",
+            "sourceSha": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+            "before": 6,
+            "after": 0,
+            "residual": [],
+            "note": "crm-purchase-sources 1 + quality-purchase-sources 4 + owner-source-locks doc 1 -> 0 across modules/commerce/server/src. Bun: 14/16 touched suites pass; r22/r23 failures identical to pre-edit baseline; crm suite 3 failures proven identical at HEAD (fam24-26 oracle debt)."
+          },
+          {
+            "command": "cargo test -p erpx-commerce-server --lib (255 passed by fam27 worker; lead rerun blocked by sibling identity-access technology_http compile break, unrelated)",
+            "result": "passed",
+            "sourceSha": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+            "note": "Includes fam27 byte-pin test fam27_crm_and_quality_origin_fragments_keep_their_exact_literals; fragment census 71->73."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src SELECT-token census",
+            "result": "passed",
+            "sourceSha": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+            "before": 6,
+            "after": 0,
+            "residual": [],
+            "note": "crm-purchase-sources 1 + quality-purchase-sources 4 + owner-source-locks doc 1 -> 0 across modules/commerce/server/src. Bun: 14/16 touched suites pass; r22/r23 failures identical to pre-edit baseline; crm suite 3 failures proven identical at HEAD (fam24-26 oracle debt)."
+          },
+          {
+            "command": "cargo test -p erpx-commerce-server --lib (255 passed by fam27 worker; lead rerun blocked by sibling identity-access technology_http compile break, unrelated)",
+            "result": "passed",
+            "sourceSha": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+            "note": "Includes fam27 byte-pin test fam27_crm_and_quality_origin_fragments_keep_their_exact_literals; fragment census 71->73."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src SELECT-token census",
+            "result": "passed",
+            "sourceSha": "db4fb62c6e9e42ab4eea64d0e5eb844843e2bf8f",
+            "before": 6,
+            "after": 0,
+            "residual": [],
+            "note": "crm-purchase-sources 1 + quality-purchase-sources 4 + owner-source-locks doc 1 -> 0 across modules/commerce/server/src. Bun: 14/16 touched suites pass; r22/r23 failures identical to pre-edit baseline; crm suite 3 failures proven identical at HEAD (fam24-26 oracle debt)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -445141,27 +445180,87 @@
         "resources": [
           "owner:commerce"
         ],
-        "nextAction": "Fam26 left commerce SELECT census at 6: crm-purchase-sources.ts (1), owner-source-locks.ts (1), quality-purchase-sources.ts (4). Convert each to cached nativeCommerceReadPlan shells with Rust fragments in native_commerce_read_sql.rs (fam24-26 pattern), byte-pin cargo+bun tests, census pins 6->0 across tests/unit/commerce suites. Report outside-scope consumers needing awaits."
+        "nextAction": "fam27 fragments landed db4fb62c6e pushed; SELECT census 6->0; next commerce catch-all impl wave"
       },
       {
         "goalId": "G4",
         "owner": "finance",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T11:26:03.072Z",
-          "heartbeatAt": "2026-12-14T11:46:15.451Z",
-          "expiresAt": "2026-12-14T12:16:15.451Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "5a7f157c0bf6689af3c67f188b9f44ee0a1e3099",
+        "lastPushedSha": "5a7f157c0bf6689af3c67f188b9f44ee0a1e3099",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-finance-server --lib pos_startup (21 passed by prereq worker; lead rerun blocked by sibling identity-access compile break)",
+            "result": "passed",
+            "sourceSha": "5a7f157c0bf6689af3c67f188b9f44ee0a1e3099",
+            "note": "Pins unavailable shapes/reasons, filters, date slicing, rate trimming, SQL literals, refs/authority images, context-key TS preimage. Pg reader has no live-DB integration run; literals unit-pinned."
+          },
+          {
+            "command": "retirement:ts-statements modules/finance/server/src pos-startup prerequisite read statements",
+            "result": "passed",
+            "sourceSha": "5a7f157c0bf6689af3c67f188b9f44ee0a1e3099",
+            "before": 5,
+            "after": 5,
+            "residual": [
+              {
+                "path": "modules/finance/server/src/adapters/native-finance-read.ts",
+                "writes": 5,
+                "removalTaskId": "retire.pos.startup-handler",
+                "removalCondition": "POS startup composition pin + TS route deletion lands (retire.pos.startup-handler); Rust PgPosStartupPrerequisitesReader then serves the same five reads"
+              }
+            ],
+            "note": "TS census unchanged at 5 statements by design (Rust read added, TS deleted only at POS pin); Rust carries identical 5 read statements + receipt literal, 21 tests pass (worker run; lead rerun blocked by sibling identity-access break)."
+          },
+          {
+            "command": "cargo test -p erpx-finance-server --lib pos_startup (21 passed by prereq worker; lead rerun blocked by sibling identity-access compile break)",
+            "result": "passed",
+            "sourceSha": "5a7f157c0bf6689af3c67f188b9f44ee0a1e3099",
+            "note": "Pins unavailable shapes/reasons, filters, date slicing, rate trimming, SQL literals, refs/authority images, context-key TS preimage. Pg reader has no live-DB integration run; literals unit-pinned."
+          },
+          {
+            "command": "retirement:ts-statements modules/finance/server/src pos-startup prerequisite read statements",
+            "result": "passed",
+            "sourceSha": "5a7f157c0bf6689af3c67f188b9f44ee0a1e3099",
+            "before": 5,
+            "after": 5,
+            "residual": [
+              {
+                "path": "modules/finance/server/src/adapters/native-finance-read.ts",
+                "writes": 5,
+                "removalTaskId": "retire.pos.startup-handler",
+                "removalCondition": "POS startup composition pin + TS route deletion lands (retire.pos.startup-handler); Rust PgPosStartupPrerequisitesReader then serves the same five reads"
+              }
+            ],
+            "note": "TS census unchanged at 5 statements by design (Rust read added, TS deleted only at POS pin); Rust carries identical 5 read statements + receipt literal, 21 tests pass (worker run; lead rerun blocked by sibling identity-access break)."
+          },
+          {
+            "command": "cargo test -p erpx-finance-server --lib pos_startup (21 passed by prereq worker; lead rerun blocked by sibling identity-access compile break)",
+            "result": "passed",
+            "sourceSha": "5a7f157c0bf6689af3c67f188b9f44ee0a1e3099",
+            "note": "Pins unavailable shapes/reasons, filters, date slicing, rate trimming, SQL literals, refs/authority images, context-key TS preimage. Pg reader has no live-DB integration run; literals unit-pinned."
+          },
+          {
+            "command": "retirement:ts-statements modules/finance/server/src pos-startup prerequisite read statements",
+            "result": "passed",
+            "sourceSha": "5a7f157c0bf6689af3c67f188b9f44ee0a1e3099",
+            "before": 5,
+            "after": 5,
+            "residual": [
+              {
+                "path": "modules/finance/server/src/adapters/native-finance-read.ts",
+                "writes": 5,
+                "removalTaskId": "retire.pos.startup-handler",
+                "removalCondition": "POS startup composition pin + TS route deletion lands (retire.pos.startup-handler); Rust PgPosStartupPrerequisitesReader then serves the same five reads"
+              }
+            ],
+            "note": "TS census unchanged at 5 statements by design (Rust read added, TS deleted only at POS pin); Rust carries identical 5 read statements + receipt literal, 21 tests pass (worker run; lead rerun blocked by sibling identity-access break)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -445184,7 +445283,7 @@
         "resources": [
           "owner:finance"
         ],
-        "nextAction": "POS startup cutover (retire.pos.startup-handler) needs the Finance prerequisites read in Rust: implement domain facts + Pg reader + view builder mirroring pos-startup-prerequisites.ts byte-for-byte, exported via public/pos_startup_prerequisites.rs with cargo JSON-shape pins. Composition maps facts to POS PrerequisitesView and deletes TS in its slice."
+        "nextAction": "finance POS startup prerequisites Rust read landed 5a7f157c0b pushed; TS deletion at POS pin (retire.pos.startup-handler)"
       }
     ],
     "migrationProgress": {
@@ -445194,20 +445293,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3667,
-      "migratedPackets": 3562,
+      "migratedPackets": 3564,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 7,
+        "in_progress": 5,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3562,
+        "migrated": 3564,
         "blocked": 95,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T11:52:49.247Z",
+    "updatedAt": "2026-12-14T12:06:42.933Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
