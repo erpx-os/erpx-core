@@ -119,6 +119,7 @@ impl HoldingWorkSourcePreparation for RecordBindSources {
             erpx_commercial_server::public::purchases::lock_commercial_authority_sources(c).await?;
             if self.shared {
                 crate::field_attachment_link_routing::lock_bind_set_routing_sources(c).await?;
+                erpx_quality_server::public::attachment_descriptor::lock_quality_attachment_descriptor(c).await?;
             }
             Ok(())
         })

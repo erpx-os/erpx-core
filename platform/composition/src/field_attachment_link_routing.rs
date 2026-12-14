@@ -318,7 +318,8 @@ pub enum NativeGenericBindOwner {
     /// Ordinary generic record bind through the Files executor.
     /// Mounted only for record targets whose dispatcher facts are
     /// bound in `StaffAttachmentDispatcherPorts` today
-    /// (`ecommerce_listing`, `marketing_asset`); widen this gate
+    /// (`ecommerce_listing`, `marketing_asset`, `quality_hold`,
+    /// `inventory_quality_hold`); widen this gate
     /// only as the missing family facts ports land (portal social,
     /// sensitive people-payroll/talent/learning/benefits/evaluation,
     /// remaining transfer/module-scoped/commerce/bill-match/
@@ -452,6 +453,9 @@ impl CurrentBindSetRoute {
                 Some(NativeGenericBindOwner::PmsRecord)
             }
             ("ecommerce_listing" | "marketing_asset", "record") => {
+                Some(NativeGenericBindOwner::GenericRecord)
+            }
+            ("quality_hold" | "inventory_quality_hold", "record") => {
                 Some(NativeGenericBindOwner::GenericRecord)
             }
             _ => None,

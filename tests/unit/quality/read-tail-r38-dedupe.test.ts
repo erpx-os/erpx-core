@@ -8,7 +8,6 @@ vi.mock('../../../modules/quality/server/src/adapters/native-quality-read', () =
   nativeQualityPlanFirst: readFirst,
   nativeQualityGuardAssertion: vi.fn(),
 }));
-import { policyQualityFacts } from '../../../modules/quality/server/src/adapters/attachments-policy-facts';
 import { legacyAttachmentScopequality } from '../../../modules/quality/server/src/adapters/attachment-migration-owner';
 import { OperationalAttachmentQualityFacts } from '../../../modules/quality/server/src/adapters/attachments-operational-facts';
 
@@ -64,18 +63,16 @@ describe('quality read-tail r38 attachment scope-read native cutover', () => {
   test('the TypeScript SQL builder is deleted and its adapters emit no SQL', () => {
     expect(() => read('adapters/quality-attachment-scope-read-sql.ts')).toThrow();
     const migration = read('adapters/attachment-migration-owner.ts');
-    const policy = read('adapters/attachments-policy-facts.ts');
+    expect(() => read('adapters/attachments-policy-facts.ts')).toThrow();
     const operational = read('adapters/attachments-operational-facts.ts');
     const scope = read('adapters/native-quality-scope.ts');
-    for (const text of [migration, policy, operational, scope]) {
+    for (const text of [migration, operational, scope]) {
       expect(text).not.toContain('SELECT ');
       expect(text).not.toContain('qualityAttachmentScopeReadSql');
     }
     expect(migration).toContain('quality_rd_legacy_attachment_scope');
     expect(operational).toContain('quality_rd_attachment_spec_scope');
     expect(scope).toContain('readNativeQualityScope');
-    expect(policy).toContain('nativeQualityPlanFirst');
-    expect(policy).toContain('quality_rd_attachment_descriptor');
   });
 
   test('native registry, CAS guards and all protected locks are untouched', () => {
@@ -99,8 +96,6 @@ describe('quality read-tail r38 attachment scope-read native cutover', () => {
 
 describe('quality attachment descriptor native cutover', () => {
   beforeEach(() => { readFirst.mockReset(); });
-  const row = { company_id: 'company', branch_id: 'branch', department_id: null, version: 7 };
-  const db = {} as never;
 
   test('the native plan is byte-identical to the fenced owner port capture', () => {
     const registry = read('adapters/native_quality_read_sql.rs');
@@ -117,35 +112,12 @@ describe('quality attachment descriptor native cutover', () => {
     expect(read('adapters/native-quality-read.ts')).not.toContain('export const RD_ATTACHMENT_DESCRIPTOR'); // retired export; Rust owns the kind
   });
 
-  test('admitted descriptor targets run on the native plan with exact binds', async () => {
-    readFirst.mockResolvedValue({ ...row });
-    for (const targetType of ['quality_hold', 'inventory_quality_hold']) {
-      await expect(policyQualityFacts(db).readDescriptor({ targetId: 'hold-1', companyId: 'company', targetType })).resolves.toEqual(row);
-      expect(readFirst).toHaveBeenLastCalledWith('quality_rd_attachment_descriptor', ['hold-1', 'company'], db);
-    }
-    await expect(policyQualityFacts(db).readQualityHold({ targetId: 'hold-1', companyId: 'company' })).resolves.toEqual(row);
-    expect(readFirst).toHaveBeenLastCalledWith('quality_rd_attachment_descriptor', ['hold-1', 'company'], db);
-  });
-
-  test('unadmitted targets and missing rows return null without emitting SQL', async () => {
-    await expect(policyQualityFacts(db).readDescriptor({ targetId: 'hold-1', companyId: 'company', targetType: 'inventory_quality_spec' })).resolves.toBeNull();
-    expect(readFirst).not.toHaveBeenCalled();
-    readFirst.mockResolvedValue(null);
-    await expect(policyQualityFacts(db).readDescriptor({ targetId: 'missing', companyId: 'company', targetType: 'quality_hold' })).resolves.toBeNull();
-  });
-
-  test('malformed native descriptor rows fail closed', async () => {
-    for (const bad of [
-      { ...row, company_id: 1 },
-      { ...row, branch_id: 7 },
-      { ...row, department_id: 'unexpected' },
-      { ...row, version: '7' },
-      { ...row, version: 1.5 },
-    ]) {
-      readFirst.mockResolvedValue(bad);
-      await expect(policyQualityFacts(db).readDescriptor({ targetId: 'hold-1', companyId: 'company', targetType: 'quality_hold' }))
-        .rejects.toMatchObject({ code: 'QUALITY_NATIVE_DESCRIPTOR_RESPONSE_INVALID' });
-    }
+  test('the TS descriptor facts chain is retired; Rust owns the kind', () => {
+    expect(existsSync(resolve(srcRoot, 'adapters/attachments-policy-facts.ts'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'public/attachments-policy-facts.ts'))).toBe(false);
+    const filesPolicy = readFileSync(resolve(__dirname, '../../../modules/files/server/src/adapters/attachments/policy.ts'), 'utf8');
+    expect(filesPolicy).not.toContain('policyQualityFacts');
+    expect(filesPolicy).not.toContain('readQualityHold');
   });
 });
 

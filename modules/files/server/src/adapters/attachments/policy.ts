@@ -42,7 +42,6 @@ import { createAttachmentPolicy, type AttachmentPolicyUnit } from "@erpx/files-s
 import { policyProjectsFacts } from "@erpx/projects-server/public/attachments-policy-facts";
 import { policyFinanceFacts } from "@erpx/finance-server/public/attachments-policy-facts";
 import { policyCommerceFacts } from "@erpx/commerce-server/public/attachments-policy-facts";
-import { policyQualityFacts } from "@erpx/quality-server/public/attachments-policy-facts";
 import { policyProcurementFacts } from "@erpx/procurement-server/public/attachments-policy-facts";
 import { policyPlanningFacts } from "@erpx/planning-server/public/attachments-policy-facts";
 import { policyMaintenanceFacts } from "@erpx/maintenance-server/adapters/attachments-policy-facts";
@@ -67,8 +66,6 @@ function unit(db: SqlDatabase, cookie: string | null, actor: WorkContext): Attac
             case "inventory_transit": return policyInventoryFacts(db).readDescriptor(facts);
             case "product": return policyCommerceFacts(db).readDescriptor(facts);
             case "inventory_lot": return policyInventoryFacts(db).readDescriptor(facts);
-            case "quality_hold": return policyQualityFacts(db).readDescriptor(facts);
-            case "inventory_quality_hold": return policyQualityFacts(db).readDescriptor(facts);
             case "commerce_order": return policyCommerceFacts(db).readDescriptor(facts);
             case "commerce_order_delivery": return policyCommerceFacts(db).readDescriptor(facts);
             case "commerce_return": return policyCommerceFacts(db).readDescriptor(facts);
@@ -88,7 +85,6 @@ function unit(db: SqlDatabase, cookie: string | null, actor: WorkContext): Attac
         readPurchaseReceipt: facts => policyCommerceFacts(db).readPurchaseReceipt(facts),
         readFulfillment: facts => policyCommerceFacts(db).readFulfillment(facts),
         readPurchaseOrder: facts => policyCommerceFacts(db).readPurchaseOrder(facts),
-        readQualityHold: facts => policyQualityFacts(db).readQualityHold(facts),
         readTransit: facts => policyInventoryFacts(db).readTransit(facts),
         readProduct: facts => policyCommerceFacts(db).readProduct(facts),
         readProject: facts => policyProjectsFacts(db).readProject(facts),

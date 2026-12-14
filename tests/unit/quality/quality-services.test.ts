@@ -181,19 +181,16 @@ describe('quality attachment owner-scope reads are fully native',()=>{
  });
  test('owner adapters emit no SQL and delegate to the native scope transport',()=>{
   const migration=text('modules/quality/server/src/adapters/attachment-migration-owner.ts');
-  const policy=text('modules/quality/server/src/adapters/attachments-policy-facts.ts');
+  expect(()=>text('modules/quality/server/src/adapters/attachments-policy-facts.ts')).toThrow();
   const operational=text('modules/quality/server/src/adapters/attachments-operational-facts.ts');
   const scope=text('modules/quality/server/src/adapters/native-quality-scope.ts');
-  for(const value of [migration,policy,operational,scope]){
+  for(const value of [migration,operational,scope]){
    expect(value).not.toContain('SELECT ');
    expect(value).not.toContain('qualityAttachmentScopeReadSql');
   }
   expect(migration).toContain('quality_rd_legacy_attachment_scope');
   expect(operational).toContain('quality_rd_attachment_spec_scope');
   expect(scope).toContain('readNativeQualityScope');
-  expect(policy).toContain('readDescriptor');
-  expect(policy).toContain('readQualityHold');
-  expect(policy).toContain('quality_rd_attachment_descriptor');
   expect(operational).toContain('nativeQualityGuardAssertion');
  });
 });
