@@ -31,7 +31,7 @@ export async function readExecutiveMetricProjection(sourceDb: SqlDatabase, a: Wo
         throw new ApiError(500,'NATIVE_LEGAL_READ_PLAN_INVALID','The native Legal read plan was invalid.');
     }
     const trailing = [visibility.sql, purchase.where, ...(label !== undefined ? [label] : [])];
-    const plan = nativeLegalPlannedStatement(kind, [...values, ...trailing]);
+    const plan = await nativeLegalPlannedStatement(kind, [...values, ...trailing]);
     const raw = (await nativeLegalReadAll<RawMetricRow>(kind, [...values, ...trailing], sourceDb)).results;
     return { raw, referenceAtOverride, source: async (group, reported) => {await legalMetricReadScope(sourceDb,a,id);return nativeMetricSources(a, { metric: id, owner: "legal", kind: kind, values: [...plan.values], selection: group, raw: raw, description: `${spec.dateBasis} · ${f.from} to ${f.to} · ${f.currency}`, reported: reported });}, watermarks: async () => [] };
 }

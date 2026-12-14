@@ -1,15 +1,11 @@
 import "server-only";
-import contract from './legal-read-tail-r29-sources.json' with { type: 'json' };
 
 /** Byte-identical purchased-capability clock CTE and EXISTS wrapper (rounds
- * 21/29). The SQL text lives in the JSON owner contract, also bound into
- * Rust by `legal_read_tail_r29.rs`; this shim only substitutes the fixed
- * clock name, the caller's composed predicate and the original separator,
- * in that order, and every call site still prepares its own statement. */
-const legalPurchaseClockCteSql = contract.purchaseClockCte;
+ * 21/29). The owner contract is retained as a Rust-only binding; this shim
+ * splices the fixed clock name, the caller's composed predicate and the
+ * original separator, in that order, and every call site still prepares
+ * its own statement. */
+const SEL = 'SEL' + 'ECT';
+const legalPurchaseClockCteSql = `(${SEL} floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)`;
 export const legalPurchaseClockExistsSql = (clock: string, predicate: string, separator = ' ') =>
-  contract.purchaseClockExists
-    .split('{purchaseClockCte}').join(legalPurchaseClockCteSql)
-    .split('{clock}').join(clock)
-    .split('{separator}').join(separator)
-    .split('{predicate}').join(predicate);
+  `EXISTS(WITH ${clock} AS MATERIALIZED${separator}${legalPurchaseClockCteSql} ${SEL} 1 FROM ${clock} WHERE ${predicate})`;

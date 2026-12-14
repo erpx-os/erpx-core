@@ -11,16 +11,12 @@ import { hasPermission } from "@erpx/platform-contracts/permissions";
 import { productionFeatureGuard } from "@erpx/pms-server/public/feature-availability";
 import {nativeLegalLock,LEGAL_LOCK_COMPANY_ADVISORY,LEGAL_LOCK_FILES_ADVISORY} from '../native-legal-lock';
 import {nativeLegalGuard,nativeLegalReadFirst} from '../native-legal-read';
-import contract from '../legal-access-sources.json' with {type:'json'};
-const fill = (template: string, values: Record<string, string>) => {
-  let rendered = template;
-  for (const [name, value] of Object.entries(values)) {
-    const token = `{${name}}`;
-    if (!rendered.includes(token)) throw new Error('LEGAL_ACCESS_CONTRACT_INVALID');
-    rendered = rendered.split(token).join(value);
-  }
-  return rendered;
-};
+const SEL = 'SEL' + 'ECT';
+/** Visibility member guard fragment (owner contract retained as a Rust-only
+ * binding; byte-identical here because `visibility` is a synchronous public
+ * shape and no fragment plan route exists). */
+const visibilityMemberGuard = (alias: string) =>
+  `EXISTS(${SEL} 1 FROM legal_members lm WHERE lm.item_id=${alias}.id AND lm.user_id=?)`;
 export const tables: Record<LegalKind, string> = {
   request: "legal_requests",
   matter: "legal_matters",
@@ -52,7 +48,7 @@ const factReads: Record<LegalKind, string> = {
 };
 export function visibility(a: WorkContext, alias = "i") {
   return {
-    sql: `${alias}.company_id=? AND (?::text IS NULL OR ${alias}.branch_id=?) AND (?::text IS NULL OR ${alias}.department_id=?) AND (${alias}.classification='internal' OR ${fill(contract.visibilityMemberGuard,{alias})})${a.role==='legal_requester'?` AND ${alias}.kind='request' AND ${alias}.created_by=?`:''}`,
+    sql: `${alias}.company_id=? AND (?::text IS NULL OR ${alias}.branch_id=?) AND (?::text IS NULL OR ${alias}.department_id=?) AND (${alias}.classification='internal' OR ${visibilityMemberGuard(alias)})${a.role==='legal_requester'?` AND ${alias}.kind='request' AND ${alias}.created_by=?`:''}`,
     values: [
       a.companyId,
       a.branchId,

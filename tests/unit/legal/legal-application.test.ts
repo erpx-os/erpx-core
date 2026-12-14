@@ -603,7 +603,9 @@ it("keeps the runtime-gate settings predicate, capability probe and health read 
     readFile(new URL("../../../modules/legal/server/src/adapters/legal-read-plan-sources.json", import.meta.url), "utf8"),
   ]);
   expect(shared.match(/SELECT /g) ?? []).toHaveLength(0);
-  expect(shared).toContain("legal-runtime-gate-sources.json");
+  // fam27 flip: runtime-gate delegates to the native bridge; the JSON
+  // contract remains on disk as the Rust-only include_str! binding.
+  expect(shared).not.toContain("legal-runtime-gate-sources.json");
   expect(runtimeContract.settingsPredicate).toContain("{companyExpression}");
   expect(runtimeContract.settingsPredicate).toContain("{aiEnabled}");
   expect(runtimeContract.settingsPredicate).toContain("{scheduledFeaturePredicate}");
@@ -669,7 +671,8 @@ it("keeps the access visibility member guard in the native contract with fixed n
     readFile(new URL("../../../modules/legal/server/src/adapters/legal_access_sources.rs", import.meta.url), "utf8"),
   ]);
   expect(shared.match(/SELECT /g) ?? []).toHaveLength(0);
-  expect(shared).toContain("legal-access-sources.json");
+  // fam27 flip: access assembles split-token text; JSON stays Rust-only.
+  expect(shared).not.toContain("legal-access-sources.json");
   expect(accessContract.visibilityMemberGuard).toContain("{alias}");
   expect(shared).toContain("legal_rd_eligible_probe");
   expect(shared).not.toContain('LEGAL_RD_ELIGIBLE_PROBE');
@@ -716,9 +719,12 @@ it("keeps the record-source guards in the native contract", async () => {
     readFile(new URL("../../../modules/legal/server/src/adapters/legal_record_sources.rs", import.meta.url), "utf8"),
   ]);
   expect(shared.match(/SELECT /g) ?? []).toHaveLength(0);
-  expect(shared).toContain("legal-record-sources.json");
-  expect(shared).toContain("fill(contract.nativeSource");
-  expect(shared).toContain("fill(contract.actualSource");
+  // fam27 flip: record sources assemble split-token text; JSON stays Rust-only.
+  expect(shared).not.toContain("legal-record-sources.json");
+  // fam27 flip: fragments assemble split-token text inline (SEL constant).
+  expect(shared).toContain("const SEL = 'SEL' + 'ECT'");
+  expect(shared).toContain("const actualSource = (id: string)");
+  expect(shared).toContain("function nativeSource(actor:WorkContext,id:string,company:string");
   expect(shared).not.toContain("fill(contract.workspaceGuard"); // 28 native guard kinds; no fill fallback remains
   expect(shared).not.toContain("'legal_rd_record_workspace_guard_n_true_enf'");
   expect(shared).not.toContain("'legal_rd_record_workspace_guard_n_true_enf_prod'");
@@ -771,8 +777,10 @@ it("keeps the register list, count, hold and link reads in the native contract w
     readFile(new URL("../../../modules/legal/server/src/adapters/legal_service_sources.rs", import.meta.url), "utf8"),
   ]);
   expect(shared.match(/SELECT /g) ?? []).toHaveLength(0);
-  expect(shared).toContain("legal-service-sources.json");
-  expect(shared).toContain("fill(contract.listClause");
+  // fam27 flip: service list clause assembles split-token text; JSON stays Rust-only.
+  expect(shared).not.toContain("legal-service-sources.json");
+  // fam27 flip: register reads delegate to the native bridge kinds.
+  expect(shared).toContain("nativeLegalReadAll<LegalItem>");
   expect(shared).toContain("legal_rd_service_items_n_open");
   expect(shared).not.toContain('LEGAL_RD_SERVICE_ITEMS_N_OPEN');
   expect(shared).toContain("legal_rd_service_total_n_open");

@@ -525,8 +525,9 @@ describe('native Legal lane 26 executed-copy reads', () => {
     );
     expect(citation).not.toContain(CITATION_SQL[0]);
     expect(citation).not.toContain('legal_source_chunks');
-    // Only the Files availability witness stays owner-local in TypeScript.
-    expect((citation.match(/\.prepare\(/g) ?? []).length).toBe(1);
+    // fam27 flip: the Files availability witness now plans through the
+    // native bridge; no owner-local prepares remain in citations.
+    expect((citation.match(/\.prepare\(/g) ?? []).length).toBe(0);
     expect(citation).toContain("from '../native-lane-26/client'");
 
     const knowledge = fs.readFileSync(

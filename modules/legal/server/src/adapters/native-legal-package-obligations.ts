@@ -1,6 +1,6 @@
 import 'server-only';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
-import contract from './package-obligation-plan-sources.json' with { type: 'json' };
+import { nativeLegalPlannedStatement } from './native-legal-read';
 
 const MAX_SQL = 200_000;
 const PREFIX = 'WITH scope AS(';
@@ -13,10 +13,11 @@ type LegalPackageObligationPlan = Readonly<{
 
 /**
  * Native-owned plan for the company-wide retained Legal obligations. The
- * statement lives in the owner's JSON contract and is executed on the caller's
- * already-open unit, so the read observes the caller's uncommitted grants,
- * holds, shares and feature rows while the source locks stay held. No SQL
- * remains in the caller and there is no TypeScript fallback.
+ * owner plans the exact statement over the read-plan route and it is
+ * executed on the caller's already-open unit, so the read observes the
+ * caller's uncommitted grants, holds, shares and feature rows while the
+ * source locks stay held. No SQL remains in the caller and there is no
+ * TypeScript fallback.
  */
 export async function nativeLegalPackageObligationPlan(
   companyId: string,
@@ -28,7 +29,17 @@ export async function nativeLegalPackageObligationPlan(
       'LEGAL_PACKAGE_OBLIGATION_SCOPE_REQUIRED',
       'Use one bounded Legal package obligation scope.',
     );
-  const sql = contract.sql;
+  let planned: Readonly<{ sql: string; values: readonly (string | number | null)[] }>;
+  try {
+    planned = await nativeLegalPlannedStatement('legal_package_obligations', [companyId, now]);
+  } catch {
+    throw new ApiError(
+      502,
+      'NATIVE_LEGAL_PACKAGE_READ_RESPONSE_INVALID',
+      'The native Legal package read was invalid.',
+    );
+  }
+  const sql = planned.sql;
   if (
     typeof sql !== 'string' ||
     sql.length === 0 ||
@@ -36,7 +47,10 @@ export async function nativeLegalPackageObligationPlan(
     !sql.startsWith(PREFIX) ||
     !sql.endsWith(SUFFIX) ||
     !sql.includes('FROM legal_items i,scope') ||
-    !sql.includes("'retention-policy'")
+    !sql.includes("'retention-policy'") ||
+    planned.values.length !== 2 ||
+    planned.values[0] !== companyId ||
+    planned.values[1] !== now
   )
     throw new ApiError(
       502,

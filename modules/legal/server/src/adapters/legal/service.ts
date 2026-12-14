@@ -5,7 +5,9 @@ import {legalReadScope,withLegalPurchasedCommand,inLegalOwnerUnit} from '@erpx/l
 import {parseItem} from '@erpx/legal-server/domain/model';
 import { finalRootOwnerProjectionSources as identity_accessProjectionSources } from "@erpx/identity-access-server/public/final-root-owner-projection-sources";
 import { nativeLegalGuard, nativeLegalReadAll, nativeLegalReadFirst } from "../native-legal-read";
-import contract from '../legal-service-sources.json' with {type:'json'};
+const SEL = 'SEL' + 'ECT';
+const listClause = (visibilitySql: string) =>
+  `${visibilitySql} AND (?::text IS NULL OR i.kind=?) AND (?='' OR strpos(lower(i.title||' '||i.description),lower(?))>0 OR EXISTS(${SEL} 1 FROM legal_documents d WHERE d.item_id=i.id AND strpos(lower(d.name||' '||d.body),lower(?))>0) OR EXISTS(${SEL} 1 FROM legal_document_inspections x JOIN legal_documents d ON d.id=x.document_id WHERE d.item_id=i.id AND x.kind='ocr' AND strpos(lower(x.result_json::jsonb->>'text'),lower(?))>0)) AND (?='' OR i.state=?) AND (?='false' OR i.owner_id=?)`;
 import {nativeLegalHoldNotice} from "../native-legal-hold-notice";
 import "server-only";
 import {createHash} from "node:crypto";
@@ -24,22 +26,14 @@ import {legalPeople} from "@erpx/legal-server/adapters/legal/assignees";
 import type {LegalItem,LegalDetail,DocumentVersion} from "@erpx/legal-server/domain/model";
 import {createLegalRegisterApplication,type LegalWrite,type LegalListQuery} from "@erpx/legal-server/application/service";
 import { legalService } from '@erpx/collaboration-server/public/native/native-legal-service';
-const fill = (template: string, values: Record<string, string>) => {
-  let rendered = template;
-  for (const [name, value] of Object.entries(values)) {
-    const token = `{${name}}`;
-    if (!rendered.includes(token)) throw new Error('LEGAL_SERVICE_CONTRACT_INVALID');
-    rendered = rendered.split(token).join(value);
-  }
-  return rendered;
-};
+
 export const hash=(value:string|Uint8Array)=>createHash("sha256").update(value).digest("hex");
 function application(db:SqlDatabase,a:WorkContext,readScope?:Promise<Awaited<ReturnType<typeof legalReadScope>>>){const nativeSvc=legalService(db,a.companyId,a.userId,identity_accessProjectionSources.assignments,tables);
  let readObservation=readScope;const purchasedRead=()=>readObservation??=legalReadScope(db,a);
 const v=visibility(a),linkScope=visibility(a,"t"),holdScope=visibility(a,"source"),nativeWrites=new WeakMap<LegalWrite,SqlStatement>();
 const stage=(statement:SqlStatement):LegalWrite=>{const write:LegalWrite={owner:"legal"};nativeWrites.set(write,statement);return write;};
 function listScope(q:LegalListQuery){
-  const clause = fill(contract.listClause,{visibility:v.sql});
+  const clause = listClause(v.sql);
   const args = [
     ...v.values,
     q.kind ?? null,

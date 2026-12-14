@@ -1,613 +1,153 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
 import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { executeNativePlan, executeNativeRun } from '@erpx/platform-runtime-server/public/native-plan';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
-import contract from './legal-read-plan-sources.json' with { type: 'json' };
-import guards from './legal-guard-plan-sources.json' with { type: 'json' };
-import writes from './legal-write-plan-sources.json' with { type: 'json' };
 
 /**
- * Strict owner transport for the fixed Legal native read contract.
+ * Strict owner transport for the native Legal read-plan route.
  *
- * The allow-listed kind selects one complete read-only statement from the
- * owner's JSON contract; this bridge emits no SQL, accepts no SQL from a
- * caller, and executes the returned statement on the caller's already-open
- * unit. Reads keep observing uncommitted effects under the caller's
- * transaction and locks; there is no TypeScript fallback.
+ * The axum owner resolves one closed read, guard or write kind against its
+ * frozen registries and returns one exact statement. This bridge emits no
+ * query text, accepts none from a caller, and runs the returned statement on
+ * the caller's already-open unit so reads observe uncommitted effects in the
+ * caller's transaction. Missing configuration or any configured failure
+ * fails closed with no TypeScript fallback. Guards and writes keep the
+ * deferred-descriptor shape: planning happens at execution time, so a
+ * synchronous repository contract can stage the descriptor and hand it to
+ * its native effect runner on the caller's open unit.
  */
+type Holding = Readonly<{ origin: string; holdingSlug: string; holdingId?: string }>;
+type Settings = Readonly<{ base: string; timeoutMs: number; holdings: readonly Holding[] }>;
+type Planned = Readonly<{ sql: string; values: readonly (string | number | boolean | null)[] }>;
+type Route = 'read' | 'guard' | 'write';
 
-/** Caller-unit write kinds. Separate from the read/guard contracts: these are
- * the only statements planned through the write registry below (mirrors the
- * Projects separate-writes precedent); read kinds never resolve here. */
+const PATHS: Record<Route, string> = { read: 'read-plan', guard: 'guard-plan', write: 'write-plan' };
+const MAX_VALUES = 64;
+const MAX_KIND = 120;
+const MAX_SQL = 256 * 1024;
+const MAX_BIND = 1_100_000;
 
-const MAX_SQL = 20_000;
-const MAX_VALUE = 200;
-const WRITE = /INSERT\s+INTO|DELETE\s+FROM|UPDATE\s+\w+\s+SET|LOCK\s+TABLE|FOR\s+(?:UPDATE|SHARE)|pg_advisory/i;
-const KINDS: Readonly<Record<string, string>> = contract;
-const GUARDS: Readonly<Record<string, string>> = guards;
-const WRITE_SOURCES: Readonly<Record<string, string>> = writes;
-/** Engineering-context kinds: template + trailing [dim, scheduled] values,
- * assembled after structural validation (mirrors the Rust planner). */
-const ENG_KINDS = new Set([
-  'legal_rd_integrations_records_n_eng',
-  'legal_rd_integrations_records_r_eng',
-  'legal_rd_integrations_approvals_n_eng',
-  'legal_rd_integrations_approvals_r_eng',
-  'legal_rd_integrations_calendar_n_eng',
-  'legal_rd_integrations_calendar_r_eng',
-  'legal_rd_integrations_tasks_case_event_n_eng',
-  'legal_rd_integrations_tasks_case_event_r_eng',
-  'legal_rd_integrations_tasks_compliance_action_n_eng',
-  'legal_rd_integrations_tasks_compliance_action_r_eng',
-  'legal_rd_integrations_tasks_privacy_case_n_eng',
-  'legal_rd_integrations_tasks_privacy_case_r_eng',
-  'legal_rd_integrations_tasks_corporate_action_n_eng',
-  'legal_rd_integrations_tasks_corporate_action_r_eng',
-  'legal_rd_integrations_tasks_ip_action_n_eng',
-  'legal_rd_integrations_tasks_ip_action_r_eng',
-  'legal_rd_integrations_tasks_counsel_entry_n_eng',
-  'legal_rd_integrations_tasks_counsel_entry_r_eng',
-  'legal_rd_integrations_tasks_schedule_n_eng',
-  'legal_rd_integrations_tasks_schedule_r_eng',
-  'legal_rd_integrations_tasks_custody_n_eng',
-  'legal_rd_integrations_tasks_custody_r_eng',
-  'legal_rd_integrations_tasks_policy_ack_n_eng',
-  'legal_rd_integrations_tasks_policy_ack_r_eng',
-  'legal_rd_integrations_tasks_intake_n_eng',
-  'legal_rd_integrations_tasks_intake_r_eng',
-  'legal_rd_evidence_obligation_point_n_eng',
-  'legal_rd_evidence_obligation_point_r_eng',
-  'legal_rd_evidence_hold_point_n_eng',
-  'legal_rd_evidence_hold_point_r_eng',
-  'legal_rd_evidence_obligation_search_n_eng',
-  'legal_rd_evidence_obligation_search_n_eng_q',
-  'legal_rd_evidence_obligation_search_n_eng_c',
-  'legal_rd_evidence_obligation_search_n_eng_qc',
-  'legal_rd_evidence_obligation_search_r_eng',
-  'legal_rd_evidence_obligation_search_r_eng_q',
-  'legal_rd_evidence_obligation_search_r_eng_c',
-  'legal_rd_evidence_obligation_search_r_eng_qc',
-  'legal_rd_evidence_hold_search_n_eng',
-  'legal_rd_evidence_hold_search_n_eng_q',
-  'legal_rd_evidence_hold_search_n_eng_c',
-  'legal_rd_evidence_hold_search_n_eng_qc',
-  'legal_rd_evidence_hold_search_r_eng',
-  'legal_rd_evidence_hold_search_r_eng_q',
-  'legal_rd_evidence_hold_search_r_eng_c',
-  'legal_rd_evidence_hold_search_r_eng_qc',
-  'legal_rd_retention_source_access_n_eng',
-  'legal_rd_retention_source_access_r_eng',
-  'legal_rd_portal_original_image_eng',
-  'legal_rd_enrollment_share_eng',
-  'legal_rd_enrollment_continuation_eng',
-  'legal_rd_record_workspace_guard_n_true_eng',
-  'legal_rd_record_workspace_guard_n_false_eng',
-  'legal_rd_record_workspace_guard_r_true_eng',
-  'legal_rd_record_workspace_guard_r_false_eng',
-  'legal_rd_knowledge_document_available_n_eng',
-  'legal_rd_knowledge_document_available_r_eng',
-  'legal_rd_work_rows_n_eng',
-  'legal_rd_work_rows_r_eng',
-]);
-
-/** Record-workspace ENG kinds scope the scheduled fragment to
- * `legal_native.company_id` and release `legal_native.kind` when mgr. */
-const RECORD_ENG_KINDS = new Set([
-  'legal_rd_record_workspace_guard_n_true_eng',
-  'legal_rd_record_workspace_guard_n_false_eng',
-  'legal_rd_record_workspace_guard_r_true_eng',
-  'legal_rd_record_workspace_guard_r_false_eng',
-]);
-
-/** Built-artifact record kinds: prod templates with the scheduled segment
- * slotted, scoped to `legal_native.company_id`. */
-const RECORD_BUILT_KINDS = new Set([
-  'legal_rd_record_workspace_guard_n_true_enf_built',
-  'legal_rd_record_workspace_guard_n_true_mgr_built',
-  'legal_rd_record_workspace_guard_n_false_enf_built',
-  'legal_rd_record_workspace_guard_n_false_mgr_built',
-  'legal_rd_record_workspace_guard_r_true_enf_built',
-  'legal_rd_record_workspace_guard_r_true_mgr_built',
-  'legal_rd_record_workspace_guard_r_false_enf_built',
-  'legal_rd_record_workspace_guard_r_false_mgr_built',
-]);
-
-/** Built-artifact work kinds: prod ANY templates with the scheduled
- * segment slotted; the id-list slot bind stays at position 1. */
-const WORK_BUILT_KINDS = new Set([
-  'legal_rd_work_rows_n_enf_built',
-  'legal_rd_work_rows_n_mgr_built',
-  'legal_rd_work_rows_r_enf_built',
-  'legal_rd_work_rows_r_mgr_built',
-]);
-
-/** Built-artifact knowledge kinds: prod templates with the scheduled
- * segment slotted, scoped to `i.company_id`. */
-const KNOWLEDGE_BUILT_KINDS = new Set([
-  'legal_rd_knowledge_document_available_n_enf_built',
-  'legal_rd_knowledge_document_available_n_mgr_built',
-  'legal_rd_knowledge_document_available_r_enf_built',
-  'legal_rd_knowledge_document_available_r_mgr_built',
-]);
-
-/** Work ENG kinds keep the id-list slot bind at position 1 inside the
- * ENG trailing-bind shape; the ENG branch validates it token-wise. */
-const WORK_ENG_KINDS = new Set([
-  'legal_rd_work_rows_n_eng',
-  'legal_rd_work_rows_r_eng',
-]);
-
-/** Executive-metric fragment templates: visibility and purchase segments
- * are trailing binds, validated and stripped by the planner. */
-const METRIC_FRAGMENT_KINDS = new Set([
-  'legal_rd_metric_records',
-  'legal_rd_metric_contract_value',
-  'legal_rd_metric_exposure',
-  'legal_rd_metric_obligations',
-  'legal_rd_metric_holds',
-]);
-const METRIC_LABEL_KINDS = new Set(['legal_rd_metric_obligations', 'legal_rd_metric_holds']);
-
-/** Operations registerRows fragment templates (open + enf). */
-const OPS_FRAGMENT_KINDS = new Set([
-  'legal_rd_ops_register_rows_open',
-  'legal_rd_ops_register_rows_enf',
-]);
-const OPS_TABLES: readonly string[] = [
-  'legal_requests', 'legal_matters', 'legal_contracts', 'legal_obligations',
-  'legal_compliance', 'legal_licenses', 'legal_corporate', 'legal_ip_assets',
-  'legal_privacy', 'legal_counsel', 'legal_templates', 'legal_rules',
-];
-
-/** Work-purchases id-list slot (retire.legal.work-purchases-inlist): the
- * retired variable-length IN-list is ONE comma-joined text bind at
- * position 1 (`= ANY(string_to_array(?::text,','))`) in all 14 work kinds
- * (prod in WORK_KINDS below, TRUE-sched/built/eng in their own branches),
- * so the bind count stays
- * arity-invariant (n-vis 8, r-vis 9) for any n>=1. This ANY rewrite is
- * the slot design instead of a moduleCount-style IN expansion: records
- * caps its generated IN-list at 1..128 and regenerates the statement per
- * arity, while work ids are unbounded, so the only bounds here are
- * token-wise (non-empty, total <=1MiB, token 1..200; see
- * `validIdListText`), mirrored byte-for-byte by `valid_id_list_text` in
- * `native_read_plan.rs`. */
-const WORK_KINDS = new Set([
-  'legal_rd_work_rows_n_enf_prod',
-  'legal_rd_work_rows_n_mgr_prod',
-  'legal_rd_work_rows_r_enf_prod',
-  'legal_rd_work_rows_r_mgr_prod',
-]);
-
-/** Work-rows TRUE kinds (retire.legal.next-read-family-16) embed the
- * work register purchase tail: the METRIC_PROC purchase EXISTS plus the
- * scheduled segment scoped to `i.company_id` — or `(scheduled OR
- * i.kind IN ('rule','template'))` for the manager kinds. The fixed
- * templates hardcoded that segment as TRUE. They splice one trailing
- * validated scheduled bind (the id-list slot at position 1 keeps its
- * token-wise validation), so prod/built/eng scheduled forms splice
- * byte-exactly like the portal/released-item branches. */
-const WORK_ROWS_SCHED_KINDS = new Set([
-  'legal_rd_work_rows_n_enf',
-  'legal_rd_work_rows_n_mgr',
-  'legal_rd_work_rows_r_enf',
-  'legal_rd_work_rows_r_mgr',
-]);
-
+const unavailable = (): never => {
+  throw new ApiError(503, 'LEGAL_NATIVE_READ_UNAVAILABLE', 'The native Legal read service is unavailable.');
+};
+const misconfigured = (): never => {
+  throw new ApiError(503, 'LEGAL_NATIVE_READ_CONFIG_INVALID', 'The native Legal read transport is misconfigured.');
+};
 function invalid(): never {
-  throw new ApiError(
-    500,
-    'NATIVE_LEGAL_READ_PLAN_INVALID',
-    'The native Legal read plan was invalid.',
-  );
+  throw new ApiError(500, 'NATIVE_LEGAL_READ_PLAN_INVALID', 'The native Legal read plan was invalid.');
+}
+const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const reservedPorts = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
+
+function configuration(): Settings {
+  const raw = process.env.ERPX_NATIVE_LEGAL_READ_CONFIG ?? process.env.ERPX_NATIVE_LEGAL_CONFIG;
+  if (raw === undefined) return unavailable();
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return misconfigured(); }
+  if (!record(value) || typeof value.privateBaseUrl !== 'string' || !Array.isArray(value.holdings)) return misconfigured();
+  if (typeof value.timeoutMs !== 'number' || !Number.isSafeInteger(value.timeoutMs) || value.timeoutMs < 250 || value.timeoutMs > 30_000) return misconfigured();
+  let base: URL;
+  try { base = new URL(value.privateBaseUrl); } catch { return misconfigured(); }
+  const port = Number(base.port);
+  if (
+    base.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(base.hostname) || !base.port ||
+    reservedPorts.has(port) || (port >= 3200 && port <= 3299) || base.username || base.password ||
+    value.privateBaseUrl !== base.origin
+  ) return misconfigured();
+  const holdings = value.holdings.map((item: unknown): Holding => {
+    if (!record(item) || typeof item.origin !== 'string' || typeof item.holdingSlug !== 'string') return misconfigured();
+    if (item.holdingId !== undefined && typeof item.holdingId !== 'string') return misconfigured();
+    let origin: URL;
+    try { origin = new URL(item.origin); } catch { return misconfigured(); }
+    if (origin.protocol !== 'https:' || item.origin !== origin.origin || origin.username || origin.password ||
+        !/^[a-z0-9_-]{1,128}$/.test(item.holdingSlug)) return misconfigured();
+    return { origin: item.origin, holdingSlug: item.holdingSlug, holdingId: item.holdingId as string | undefined };
+  });
+  if (holdings.length < 1 || holdings.length > 64) return misconfigured();
+  return { base: base.origin, timeoutMs: value.timeoutMs, holdings };
 }
 
-function statement(source: Readonly<Record<string, string>>, kind: string): string {
-  if (!Object.hasOwn(source, kind)) invalid();
-  const sql = source[kind];
-  if (typeof sql !== 'string' || sql.length > MAX_SQL || WRITE.test(sql)) invalid();
-  return sql;
-}
-
-function planned(
-  source: Readonly<Record<string, string>>,
-  kind: string,
-  values: readonly (string | number | null)[],
-): string {
-  const sql = statement(source, kind);
-  if (values.length !== (sql.match(/\?/g) ?? []).length) invalid();
-  if (!bindsOk(values)) invalid();
-  return sql;
-}
-
-/** Positional bind bounds shared by every planner branch: null passes,
- * strings are 1..MAX_VALUE, numbers are safe non-negative integers.
- * `skip` exempts a slot under its own rule (the id-list slot). */
-function bindsOk(values: readonly (string | number | null)[], skip?: (index: number) => boolean): boolean {
-  for (const [index, value] of values.entries()) {
-    if (value === null || skip?.(index)) continue;
+function bindsValid(values: readonly (string | number | boolean | null)[]): boolean {
+  if (values.length > MAX_VALUES) return false;
+  for (const value of values) {
+    if (value === null || typeof value === 'boolean') continue;
     if (typeof value === 'string') {
-      if (!value.length || value.length > MAX_VALUE) return false;
+      if (value.length > MAX_BIND) return false;
     } else if (!Number.isSafeInteger(value) || value < 0) return false;
   }
   return true;
 }
 
-const SEL = 'SEL' + 'ECT';
-function engLiteral(scheduled: string, marker: string): string | null {
-  const i = scheduled.indexOf(marker);
-  if (i < 0) return null;
-  const rest = scheduled.slice(i + marker.length);
-  const j = rest.indexOf("'");
-  return j < 0 ? null : rest.slice(0, j);
-}
-const FENCE_MARKER = '/*erpx-native-engineering-fence*/';
-function validateRosterIdentity(identity: string): boolean {
-  const prefix = `${FENCE_MARKER} (current_user='erpx_test_admin' AND session_user='erpx_test_admin' AND floor(extract(epoch FROM pg_postmaster_start_time())*1000)::bigint=`;
-  if (!identity.startsWith(prefix)) return false;
-  const rest = identity.slice(prefix.length);
-  const msEndMarker = ` AND EXISTS(${SEL} 1 FROM pg_database d JOIN pg_roles role ON role.rolname=current_user WHERE d.datname=current_database() AND pg_get_userbyid(d.datdba)='erpx_test_admin' AND NOT role.rolsuper AND NOT role.rolcreaterole AND NOT role.rolreplication AND NOT role.rolbypassrls AND role.rolcanlogin AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','UPDATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','UPDATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','DELETE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','DELETE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','INSERT') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','INSERT') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','TRUNCATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','TRUNCATE') AND NOT EXISTS(${SEL} 1 FROM aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) acl WHERE acl.grantee=0 AND acl.privilege_type='CONNECT') AND (`;
-  const mi = rest.indexOf(msEndMarker);
-  if (mi < 0) return false;
-  const msStr = rest.slice(0, mi);
-  if (!/^[0-9]+$/.test(msStr)) return false;
-  const ms = Number(msStr);
-  if (!Number.isSafeInteger(ms) || ms <= 0 || String(ms) !== msStr) return false;
-  const seg = rest.slice(mi + msEndMarker.length);
-  if (!seg.endsWith(')))')) return false;
-  let entries = seg.slice(0, -3);
-  const tokens = new Set<string>();
-  const oids = new Set<number>();
-  let count = 0;
-  for (;;) {
-    if (!entries.startsWith("(d.datname='erpx_dev_rust_")) return false;
-    let r = entries.slice("(d.datname='erpx_dev_rust_".length);
-    const te = r.indexOf("' AND d.oid=");
-    if (te < 0) return false;
-    const token = r.slice(0, te);
-    if (!/^[0-9a-f]{32}$/.test(token) || tokens.has(token)) return false;
-    r = r.slice(te + "' AND d.oid=".length);
-    const oidMarker = "::oid AND shobj_description(d.oid,'pg_database')='erpx-rust-test:";
-    const oe = r.indexOf(oidMarker);
-    if (oe < 0) return false;
-    const oidStr = r.slice(0, oe);
-    if (!/^[0-9]+$/.test(oidStr)) return false;
-    const oid = Number(oidStr);
-    if (!Number.isSafeInteger(oid) || oid <= 0 || oid > 4294967295 || String(oid) !== oidStr || oids.has(oid)) return false;
-    r = r.slice(oe + oidMarker.length);
-    const tok2End = r.indexOf("')");
-    if (tok2End < 0 || r.slice(0, tok2End) !== token) return false;
-    tokens.add(token);
-    oids.add(oid);
-    count += 1;
-    const after = r.slice(tok2End + 2);
-    if (after === '') break;
-    if (!after.startsWith(' OR ')) return false;
-    entries = after.slice(4);
-  }
-  return count === 3;
-}
-function validateEngScheduled(scheduled: string, subject = 'i.company_id'): boolean {
-  if (!scheduled || scheduled.length > 32768) return false;
-  if (scheduled.split(FENCE_MARKER).length - 1 > 1) return false;
-  const banChecked = scheduled.split(FENCE_MARKER).join('');
-  if (banChecked.includes(';') || banChecked.includes('--') || banChecked.includes('/*') || banChecked.includes('*/')) return false;
-  if (!scheduled.startsWith(`(${SEL} (`)) return false;
-  if (!scheduled.endsWith(`${subject}::text company_id) engineering_subject)`)) return false;
-  const run = engLiteral(scheduled, "engineering.run_id='");
-  const fingerprint = engLiteral(scheduled, "engineering.source_fingerprint='");
-  const version = engLiteral(scheduled, "engineering.software_version='");
-  const manifest = engLiteral(scheduled, "engineering.release_manifest_sha256='");
-  if (!run || !/^[0-9a-f]{12}$/.test(run) || !fingerprint || !/^[0-9a-f]{64}$/.test(fingerprint) || !manifest || !/^[0-9a-f]{64}$/.test(manifest) || version !== `release-${fingerprint}`) return false;
-  const engMarker = ` AND EXISTS(${SEL} 1 FROM engineering_verification_contexts engineering WHERE `;
-  const engIdx = scheduled.indexOf(engMarker);
-  if (engIdx < 0) return false;
-  const dbMarker = ' OR (current_database() IN (';
-  const fenceMarker = ` OR (${FENCE_MARKER} (`;
-  const dbIdx = scheduled.indexOf(dbMarker);
-  const fenceIdx = scheduled.indexOf(fenceMarker);
-  let identity: string;
-  let orIdx: number;
-  if (dbIdx >= 0 && fenceIdx < 0 && dbIdx < engIdx) {
-    orIdx = dbIdx;
-    identity = scheduled.slice(dbIdx + ' OR ('.length, engIdx);
-    if (identity !== `current_database() IN ('erpx_browser_${run}_h001_db','erpx_browser_${run}_h002_db','erpx_browser_${run}_h003_db')`) return false;
-  } else if (fenceIdx >= 0 && dbIdx < 0 && fenceIdx < engIdx) {
-    orIdx = fenceIdx;
-    identity = scheduled.slice(fenceIdx + ' OR ('.length, engIdx);
-    if (!validateRosterIdentity(identity)) return false;
-  } else return false;
-  const accepted = scheduled.slice(`(${SEL} (`.length, orIdx);
-  if (!accepted.startsWith(`EXISTS(${SEL} 1 FROM company_feature_rollouts f WHERE f.company_id=engineering_subject.company_id AND f.module_id='legal' AND `)) return false;
-  const expected = `(${SEL} (${accepted} OR (${identity} AND EXISTS(${SEL} 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=engineering_subject.company_id AND engineering.run_id='${run}' AND engineering.source_fingerprint='${fingerprint}' AND engineering.software_version='${version}' AND engineering.release_manifest_sha256='${manifest}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (${SEL} ${subject}::text company_id) engineering_subject)`;
-  return expected === scheduled;
-}
-/** TS mirror of the Rust built-segment reconstruction: stamp format and
- * segment shape only; the Rust planner remains authoritative. */
-function validateBuiltScheduled(scheduled: string, subject: string): boolean {
-  if (!scheduled || scheduled.length > 32768) return false;
-  if (scheduled.includes(';') || scheduled.includes('--') || scheduled.includes('/*') || scheduled.includes('*/')) return false;
-  const prefix = `EXISTS(${SEL} 1 FROM company_feature_rollouts f WHERE f.company_id=${subject} AND f.module_id='legal' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND EXISTS(${SEL} 1 FROM company_release_acceptances release`;
-  if (!scheduled.startsWith(prefix) || !scheduled.endsWith('END))')) return false;
-  const stamps = [...scheduled.matchAll(/release\.software_version='([^']+)'/g)].map(m => m[1]);
-  if (stamps.length !== 2 || stamps[0] !== stamps[1] || !/^release-[0-9a-f]{64}$/.test(stamps[0] ?? '')) return false;
-  return scheduled.includes('company_legal_release_revisions')
-    && scheduled.includes('company_release_revisions')
-    && scheduled.includes(`release.scope_version='legal-th-operations-v1'`)
-    && scheduled.includes(`release.scope_version='thai-hotel-v1-crm-analytics'`);
-}
-
-
-/** Visibility and prod-scheduled validation (retire.legal.next-read-
- * family-22): callers pass already-rendered segments (the visibility
- * helper and the scheduled feature predicate); the closed forms are
- * rebuilt here from SEL-built pieces and compared byte-exact, mirroring
- * the Rust planner consts, which remain the byte authority. The metric
- * purchase segment left in family-21 (`validPurchaseSegment` below)
- * follows the same split. */
-function validVis(vis: unknown): boolean {
-  if (typeof vis !== 'string') return false;
-  const head = `i.company_id=? AND (?::text IS NULL OR i.branch_id=?) AND (?::text IS NULL OR i.department_id=?) AND (i.classification='internal' OR EXISTS(${SEL} 1 FROM legal_members lm WHERE lm.item_id=i.id AND lm.user_id=?))`;
-  return vis === head || vis === `${head} AND i.kind='request' AND i.created_by=?`;
-}
-function validProd(scheduled: string, subject: string): boolean {
-  return scheduled === `EXISTS(${SEL} 1 FROM company_feature_rollouts f WHERE f.company_id=${subject} AND f.module_id='legal' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))`;
-}
-/** Purchase-segment validation (retire.legal.next-read-family-21): the
- * segment is `TRUE` (metric open only) or the fixed purchase predicate
- * plus a validated scheduled tail, in enforced or manager form.
- * Shape-only here, mirroring `validateBuiltScheduled`; the Rust planner
- * remains authoritative and byte-validates against its METRIC_PROC. */
-const PURCHASE_HEAD_PREFIX = `EXISTS(WITH legal_purchase_clock AS MATERIALIZED (${SEL} floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) ${SEL} 1 FROM legal_purchase_clock WHERE ((`;
-function schedOk(scheduled: string, subject: string): boolean {
-  return scheduled === 'TRUE' || validProd(scheduled, subject) || validateBuiltScheduled(scheduled, subject) || validateEngScheduled(scheduled, subject);
-}
-function validFragmentScheduled(scheduled: string): boolean {
-  return schedOk(scheduled, 'i.company_id');
-}
-function validPurchaseSegment(segment: unknown, allowTrue: boolean): boolean {
-  if (typeof segment !== 'string' || !segment.length || segment.length > 32768) return false;
-  if (segment === 'TRUE') return allowTrue;
-  const head = (part: string): boolean => part.startsWith(PURCHASE_HEAD_PREFIX) && part.endsWith('))))))');
-  const mgrTail = " OR i.kind IN ('rule','template'))";
-  if (segment.endsWith(mgrTail)) {
-    for (let i = segment.lastIndexOf(' AND ('); i >= 0; i = segment.lastIndexOf(' AND (', i - 1)) {
-      if (head(segment.slice(0, i)) && validFragmentScheduled(segment.slice(i + 6, -mgrTail.length))) return true;
+async function planRoute(route: Route, kind: string, values: readonly (string | number | boolean | null)[]): Promise<Planned> {
+  if (typeof kind !== 'string' || !kind.length || kind.length > MAX_KIND || !bindsValid(values)) invalid();
+  const config = configuration();
+  const holding = config.holdings[0]!;
+  const key = `leg-${route}-` + createHash('sha256').update(kind).update('\u0000').update(JSON.stringify(values)).digest('hex').slice(0, 32);
+  const url = new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/legal/${PATHS[route]}`, config.base);
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        host: new URL(holding.origin).host,
+        origin: holding.origin,
+        'content-type': 'application/json',
+        accept: 'application/json',
+        'cache-control': 'no-cache',
+        'idempotency-key': key,
+      },
+      body: JSON.stringify({ kind, values }),
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(config.timeoutMs),
+    });
+  } catch { return unavailable(); }
+  if (response.status !== 200) {
+    const payload: unknown = await response.json().catch((): unknown => null);
+    const err = record(payload) && record(payload.error) ? payload.error : undefined;
+    if (response.status >= 400 && response.status < 500) {
+      throw new ApiError(
+        response.status,
+        typeof err?.code === 'string' ? err.code : 'LEGAL_NATIVE_READ_FAILED',
+        typeof err?.message === 'string' ? err.message : 'The native Legal read was rejected.',
+      );
     }
-    return false;
+    return unavailable();
   }
-  for (let i = segment.lastIndexOf(' AND '); i >= 0; i = segment.lastIndexOf(' AND ', i - 1)) {
-    if (head(segment.slice(0, i)) && validFragmentScheduled(segment.slice(i + 5))) return true;
-  }
-  return false;
-}
-/** Runtime-capability fragment templates (retire.legal.next-read-family-11):
- * the settings probe splices one validated scheduled segment scoped to
- * `runtime_legal_settings.company_id` (the segment the retired TS adapter
- * rendered into this slot; the fixed kinds had hardcoded TRUE). The prod
- * form is validated by subject (`validProd`), so no new statement
- * literal enters this bridge. */
-const RUNTIME_CAPABILITY_KINDS = new Set([
-  'legal_rd_runtime_capability',
-  'legal_rd_runtime_capability_ai',
-]);
-/** Invitation-share kinds (retire.legal.next-read-family-12) embed the same
- * runtime-settings predicate, so they share the scheduled-slot branch and
- * the prod const below; their head binds are [shareId, expiresAt]. */
-const INVITATION_SHARE_KINDS = new Set([
-  'legal_rd_invitation_share',
-  'legal_rd_invitation_share_enforced',
-]);
-/** Portal enforced kinds (retire.legal.next-read-family-13) embed the
- * portal purchase predicate (`legalPortalPurchasePredicate('i')`), whose
- * final segment is `scheduledFeaturePredicate('i.company_id','legal')`;
- * the fixed templates hardcoded that segment as TRUE. They splice the
- * same `__SCHED__` slot scoped to `i.company_id` (the prod-scheduled
- * subject), so prod/built/eng forms validate here exactly as in the
- * metric branch. Open kinds keep their fixed `TRUE` purchase tails. */
-const PORTAL_ENFORCED_SCHED_KINDS = new Set([
-  'legal_rd_portal_share_enforced',
-  'legal_rd_portal_shares_enforced',
-  'legal_rd_portal_snapshot_image_enforced',
-]);
-/** Read-scope enforced kinds (retire.legal.next-read-family-14) embed
- * `legalReadScope`'s where clause, whose final segment is
- * `legalReleasePredicate`: the scheduled segment scoped to
- * `i.company_id`, or `(scheduled OR i.kind IN ('rule','template'))` for a
- * branch/department-free manager. The fixed templates hardcoded that
- * segment as TRUE. They splice the same `__SCHED__` slot with trailing
- * `[dim, scheduled]` binds ('enf' | 'mgr'), rebuilt exactly like the
- * metric/ops fragment planners. Open kinds keep their fixed `TRUE`
- * where tails. */
-const READ_SCOPE_ENFORCED_SCHED_KINDS = new Set([
-  'legal_rd_service_items_n_enf',
-  'legal_rd_service_total_n_enf',
-  'legal_rd_service_counts_n_enf',
-  'legal_rd_service_items_r_enf',
-  'legal_rd_service_total_r_enf',
-  'legal_rd_service_counts_r_enf',
-  'legal_rd_ops_hold_preview_n_enf',
-  'legal_rd_ops_hold_preview_r_enf',
-]);
-/** Released-item kinds (retire.legal.next-read-family-17) embed
- * `legalReleasePredicate(actor,'i')`: the scheduled segment scoped to
- * `i.company_id`, or `(scheduled OR i.kind IN ('rule','template'))` for a
- * branch/department-free manager. The fixed templates hardcoded that
- * segment as TRUE, dropping the rollout segment in production. They
- * splice one trailing validated scheduled bind; the manager kind keeps
- * its fixed OR tail around the slot. */
-const RELEASED_ITEM_SCHED_KINDS = new Set([
-  'legal_rd_purchase_released_item',
-  'legal_rd_purchase_released_item_holding_manager',
-]);
-const METRIC_LABELS_OBLIGATIONS: readonly string[] = ['s.state', "coalesce(to_char(to_date(s.due_date,'YYYY-MM-DD'),'YYYY-MM'),'No due date')", 's.category'];
-const METRIC_LABELS_HOLDS: readonly string[] = ['h.state', 'i.kind'];
-
-/** Id-list slot validator: a non-empty comma-joined id list whose every
- * token is a non-empty bounded id (DB-generated ids never contain
- * commas), total <=1MiB. Mirrors `valid_id_list_text` in Rust. */
-function validIdListText(value: string | number | null): boolean {
-  if (typeof value !== 'string' || !value.length || value.length > 1_048_576) return false;
-  return value.split(',').every(token => token.length >= 1 && token.length <= MAX_VALUE);
+  const payload: unknown = await response.json().catch((): unknown => null);
+  const data = record(payload) && record(payload.data) ? payload.data : undefined;
+  const statement = data && record(data.statement) ? data.statement : undefined;
+  if (!data || data.kind !== kind || !statement || typeof statement.sql !== 'string') return unavailable();
+  const sql = statement.sql;
+  if (sql.length > MAX_SQL) return unavailable();
+  const valuesOut = statement.values;
+  if (!Array.isArray(valuesOut) || valuesOut.length !== sql.split('?').length - 1) return unavailable();
+  if (!valuesOut.every((v) => v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0))) return unavailable();
+  return { sql, values: valuesOut as readonly (string | number | boolean | null)[] };
 }
 
-/** One trailing validated scheduled slot spliced into a `__SCHED__`
- * template (runtime-capability, invitation-share, portal-enforced,
- * released-item and work-rows kinds). `idList` kinds keep the
- * comma-joined id-list slot at position 1 under its token-wise rule. */
-function schedPlan(
+/** Plan one allow-listed Legal statement on the owner and return its exact
+ * SQL + stripped binds (for callers that also hand the statement to a
+ * derived-source reader, e.g. the executive metric drilldown). */
+export async function nativeLegalPlannedStatement(
   kind: string,
   values: readonly (string | number | null)[],
-  subject: string,
-  idList = false,
-): Readonly<{ sql: string; values: readonly (string | number | null)[] }> {
-  const template = statement(KINDS, kind);
-  if ((template.match(/__SCHED__/g) ?? []).length !== 1) invalid();
-  const placeholders = (template.match(/\?/g) ?? []).length;
-  if (values.length !== placeholders + 1 || (idList && placeholders < 2)) invalid();
-  const scheduled = values[placeholders];
-  if (typeof scheduled !== 'string' || !schedOk(scheduled, subject)) invalid();
-  const binds = values.slice(0, placeholders);
-  if (idList && !validIdListText(binds[1])) invalid();
-  if (!bindsOk(binds, index => idList && index === 1)) invalid();
-  const sql = template.split('__SCHED__').join(scheduled);
-  if (sql.length > MAX_SQL) invalid();
-  return { sql, values: binds };
+): Promise<Readonly<{ sql: string; values: readonly (string | number | null)[] }>> {
+  const planned = await planRoute('read', kind, values);
+  return { sql: planned.sql, values: planned.values as readonly (string | number | null)[] };
 }
 
-function plannedStatement(
-  kind: string,
-  values: readonly (string | number | null)[],
-): Readonly<{ sql: string; values: readonly (string | number | null)[] }> {
-  if (OPS_FRAGMENT_KINDS.has(kind)) {
-    const template = statement(KINDS, kind);
-    const enf = kind === 'legal_rd_ops_register_rows_enf';
-    if ((template.match(/__TABLE__/g) ?? []).length !== 1 || (template.match(/__VISIBILITY__/g) ?? []).length !== 1 || (template.match(/__SCHED__/g) ?? []).length !== (enf ? 1 : 0)) invalid();
-    const trailing = enf ? 3 : 2;
-    if (values.length < trailing) invalid();
-    const totalBinds = values.length - trailing;
-    const table = values[totalBinds];
-    if (typeof table !== 'string' || !OPS_TABLES.includes(table)) invalid();
-    const vis = values[totalBinds + 1];
-    if (!validVis(vis)) invalid();
-    if ((vis as string).split('?').length - 1 + ((template.match(/\?/g) ?? []).length) !== totalBinds) invalid();
-    let purchase = '';
-    if (enf) {
-      const segment = values[totalBinds + 2];
-      if (!validPurchaseSegment(segment, false)) invalid();
-      purchase = segment as string;
-    }
-    const binds = values.slice(0, totalBinds);
-    if (!bindsOk(binds)) invalid();
-    let sql = template.split('__TABLE__').join(table).split('__VISIBILITY__').join(vis as string);
-    if (enf) sql = sql.split('__SCHED__').join(purchase);
-    if (sql.length > MAX_SQL) invalid();
-    return { sql, values: binds };
-  }
-  if (METRIC_FRAGMENT_KINDS.has(kind)) {
-    const template = statement(KINDS, kind);
-    const hasLabel = METRIC_LABEL_KINDS.has(kind);
-    if ((template.match(/__VISIBILITY__/g) ?? []).length !== 1 || (template.match(/__SCHED__/g) ?? []).length !== 1 || (template.match(/__LABEL__/g) ?? []).length !== (hasLabel ? 1 : 0)) invalid();
-    const placeholders = (template.match(/\?/g) ?? []).length;
-    const trailing = hasLabel ? 3 : 2;
-    if (values.length < trailing) invalid();
-    const totalBinds = values.length - trailing;
-    const vis = values[totalBinds];
-    if (!validVis(vis)) invalid();
-    if ((vis as string).split('?').length - 1 + placeholders !== totalBinds) invalid();
-    const segment = values[totalBinds + 1];
-    if (!validPurchaseSegment(segment, true)) invalid();
-    const purchase = segment as string;
-    let label: string | null = null;
-    if (hasLabel) {
-      label = values[totalBinds + 2] as string;
-      const allowed = kind === 'legal_rd_metric_obligations' ? METRIC_LABELS_OBLIGATIONS : METRIC_LABELS_HOLDS;
-      if (typeof label !== 'string' || !allowed.includes(label)) invalid();
-    }
-    const binds = values.slice(0, totalBinds);
-    if (!bindsOk(binds)) invalid();
-    let sql = template.split('__VISIBILITY__').join(vis as string).split('__SCHED__').join(purchase);
-    if (label !== null) sql = sql.split('__LABEL__').join(label);
-    if (sql.length > MAX_SQL) invalid();
-    return { sql, values: binds };
-  }
-  if (WORK_BUILT_KINDS.has(kind) || RECORD_BUILT_KINDS.has(kind) || KNOWLEDGE_BUILT_KINDS.has(kind)) {
-    const template = statement(KINDS, kind);
-    if ((template.match(/__BUILT_SCHEDULED__/g) ?? []).length !== 1) invalid();
-    const placeholders = (template.match(/\?/g) ?? []).length;
-    if (values.length !== placeholders + 1) invalid();
-    const scheduled = values[placeholders];
-    const workBuilt = WORK_BUILT_KINDS.has(kind);
-    if (typeof scheduled !== 'string' || !validateBuiltScheduled(scheduled, RECORD_BUILT_KINDS.has(kind) ? 'legal_native.company_id' : 'i.company_id')) invalid();
-    const binds = values.slice(0, placeholders);
-    if (workBuilt && !validIdListText(binds[1])) invalid();
-    if (!bindsOk(binds, index => workBuilt && index === 1)) invalid();
-    const sql = template.split('__BUILT_SCHEDULED__').join(scheduled);
-    if (sql.length > MAX_SQL) invalid();
-    return { sql, values: binds };
-  }
-  if (WORK_ROWS_SCHED_KINDS.has(kind)) return schedPlan(kind, values, 'i.company_id', true);
-  if (WORK_KINDS.has(kind)) {
-    const sql = statement(KINDS, kind);
-    if (values.length !== (sql.match(/\?/g) ?? []).length || values.length < 2) invalid();
-    if (!validIdListText(values[1])) invalid();
-    if (!bindsOk(values, index => index === 1)) invalid();
-    return { sql, values };
-  }
-  if (RUNTIME_CAPABILITY_KINDS.has(kind) || INVITATION_SHARE_KINDS.has(kind)) return schedPlan(kind, values, 'runtime_legal_settings.company_id');
-  if (PORTAL_ENFORCED_SCHED_KINDS.has(kind)) return schedPlan(kind, values, 'i.company_id');
-  if (READ_SCOPE_ENFORCED_SCHED_KINDS.has(kind)) {
-    const template = statement(KINDS, kind);
-    if ((template.match(/__SCHED__/g) ?? []).length !== 1) invalid();
-    const placeholders = (template.match(/\?/g) ?? []).length;
-    if (values.length !== placeholders + 2) invalid();
-    const dim = values[placeholders];
-    const scheduled = values[placeholders + 1];
-    if ((dim !== 'enf' && dim !== 'mgr') || typeof scheduled !== 'string' || !schedOk(scheduled, 'i.company_id')) invalid();
-    const binds = values.slice(0, placeholders);
-    if (!bindsOk(binds)) invalid();
-    const segment = dim === 'mgr' ? `(${scheduled} OR i.kind IN ('rule','template'))` : scheduled;
-    const sql = template.split('__SCHED__').join(segment);
-    if (sql.length > MAX_SQL) invalid();
-    return { sql, values: binds };
-  }
-  if (RELEASED_ITEM_SCHED_KINDS.has(kind)) return schedPlan(kind, values, 'i.company_id');
-  if (!ENG_KINDS.has(kind)) return { sql: planned(KINDS, kind, values), values };
-  const template = statement(KINDS, kind);
-  if ((template.match(/__ENG_SCHEDULED__/g) ?? []).length !== 1) invalid();
-  const placeholders = (template.match(/\?/g) ?? []).length;
-  if (values.length !== placeholders + 2) invalid();
-  const binds = values.slice(0, placeholders);
-  const workEng = WORK_ENG_KINDS.has(kind);
-  if (workEng && !validIdListText(binds[1])) invalid();
-  if (!bindsOk(binds, index => workEng && index === 1)) invalid();
-  const dim = values[placeholders];
-  const scheduled = values[placeholders + 1];
-  const recordEng = RECORD_ENG_KINDS.has(kind);
-  if ((dim !== 'enf' && dim !== 'mgr') || typeof scheduled !== 'string' || !validateEngScheduled(scheduled, recordEng ? 'legal_native.company_id' : 'i.company_id')) invalid();
-  const slot = dim === 'mgr' ? `(${scheduled} OR ${recordEng ? 'legal_native' : 'i'}.kind IN ('rule','template'))` : scheduled;
-  const sql = template.split('__ENG_SCHEDULED__').join(slot);
-  if (sql.length > MAX_SQL) invalid();
-  return { sql, values: binds };
-}
-
-/** Plan one allow-listed Legal statement and return its exact SQL + stripped
- * binds (for callers that also hand the statement to a derived-source reader,
- * e.g. the executive metric drilldown). */
-export function nativeLegalPlannedStatement(
-  kind: string,
-  values: readonly (string | number | null)[],
-): Readonly<{ sql: string; values: readonly (string | number | null)[] }> {
-  return plannedStatement(kind, values);
-}
-
-/** Execute one allow-listed fixed Legal read on the caller's open unit. */
+/** Plan on the owner, then execute one allow-listed fixed Legal read on the
+ * caller's open unit. */
 export async function nativeLegalReadAll<T>(
   kind: string,
   values: readonly (string | number | null)[],
   db: SqlDatabase,
 ): Promise<SqlResult<T>> {
-  const [result] = await executeNativePlan<T>(db, [plannedStatement(kind, values)]);
+  const planned = await planRoute('read', kind, values);
+  const [result] = await executeNativePlan<T>(db, [{ sql: planned.sql, values: planned.values as readonly (string | number | null)[] }]);
   return result ?? { results: [], success: true, meta: { changes: 0, duration: 0 } };
 }
 
@@ -620,9 +160,13 @@ export async function nativeLegalReadFirst<T>(
   return (await nativeLegalReadAll<T>(kind, values, db)).results[0] ?? null;
 }
 
+type GuardContext = Readonly<{ db?: SqlDatabase; key?: string; companyId?: string; now?: number; holdingId?: string }>;
+
 /** Plan one allow-listed caller-unit guard and hand it to the unchanged
  * Workflow assertion writer, which records the audit row and executes the
- * condition on the caller's open unit. */
+ * condition on the caller's open unit. Planning is deferred to execution
+ * (mirrors the Collaboration guard): the synchronous descriptor stages the
+ * kind and binds, and `run()` plans on the owner first. */
 export function nativeLegalGuard(
   kind: string,
   key: string,
@@ -630,47 +174,52 @@ export function nativeLegalGuard(
   values: readonly (string | number | null)[],
   db: SqlDatabase,
 ): SqlStatement {
-  return assertionPlan(db, key, step, { sql: planned(GUARDS, kind, values), values });
-}
-
-function plannedWrite(
-  kind: string,
-  values: readonly (string | number | null)[],
-): Readonly<{ sql: string; values: readonly (string | number | null)[] }> {
-  if (!/^legal_write_[a-z0-9_]{1,100}$/.test(kind)) invalid();
-  if (!Object.hasOwn(WRITE_SOURCES, kind)) invalid();
-  const sql = WRITE_SOURCES[kind];
-  if (typeof sql !== 'string' || sql.length > MAX_SQL || !sql.startsWith('UPDATE ')) invalid();
-  if (values.length !== (sql.match(/\?/g) ?? []).length) invalid();
-  for (const value of values) {
-    if (value === null) continue;
-    if (typeof value === 'string') {
-      if (!value.length || value.length > 4000) invalid();
-    } else if (!Number.isSafeInteger(value) || value < 0) invalid();
-  }
-  return { sql, values };
+  if (typeof kind !== 'string' || !kind.length || kind.length > MAX_KIND || !bindsValid(values)) invalid();
+  let context: GuardContext | undefined;
+  const bound: (string | number | boolean | null)[] = [...values];
+  const execute = async (): Promise<SqlResult<Record<string, unknown>>> => {
+    const planned = await planRoute('guard', kind, bound);
+    const guard = assertionPlan(context?.db ?? db, context?.key ?? key, step, {
+      sql: planned.sql,
+      values: planned.values as readonly unknown[],
+    }) as SqlStatement & { withContext?: (next: GuardContext) => SqlStatement };
+    if (!context) return guard.run();
+    return (guard.withContext ? guard.withContext({ ...context, db: context.db ?? db, key: context.key ?? key }) : guard).run();
+  };
+  const descriptor = {
+    __nativeGuard: true as const,
+    kind,
+    withContext(next: GuardContext) { context = { ...context, ...next }; return descriptor; },
+    bind(...extra: (string | number | boolean | null)[]) { bound.push(...extra); return descriptor; },
+    run() { return execute(); },
+    async first<T = Record<string, unknown>>(): Promise<T | null> { await execute(); return null; },
+    async all<T = Record<string, unknown>>(): Promise<SqlResult<T>> { return (await execute()) as unknown as SqlResult<T>; },
+    async raw<T = unknown[]>(): Promise<T[]> { return [] as T[]; },
+  };
+  return descriptor as unknown as SqlStatement;
 }
 
 /** One owner-planned caller-unit write descriptor (mirrors the Projects
- * separate-writes precedent, adapted to this bridge's local JSON contract).
- * Planning happens at execution time so a retained synchronous repository
- * contract can still hand the descriptor to its native effect runner on the
- * caller's open unit; no SQL is composed here, the descriptor carries no
- * `.sql` string, and row counts stay unchecked exactly as the retired
- * literal's batch semantics. */
+ * separate-writes precedent). Planning happens at execution time so a
+ * retained synchronous repository contract can still hand the descriptor to
+ * its native effect runner on the caller's open unit; no SQL is composed
+ * here, the descriptor carries no `.sql` string, and row counts stay
+ * unchecked exactly as the retired literal's batch semantics. */
 export function nativeLegalWriteStatement(
   db: SqlDatabase,
   kind: string,
   values: readonly (string | number | null)[],
 ): SqlStatement {
   if (!/^legal_write_[a-z0-9_]{1,100}$/.test(kind)) invalid();
-  const bound: (string | number | null)[] = [...values];
-  const execute = async (): Promise<SqlResult<Record<string, unknown>>> =>
-    executeNativeRun<Record<string, unknown>>(db, plannedWrite(kind, bound));
+  const bound: (string | number | boolean | null)[] = [...values];
+  const execute = async (): Promise<SqlResult<Record<string, unknown>>> => {
+    const planned = await planRoute('write', kind, bound);
+    return executeNativeRun<Record<string, unknown>>(db, { sql: planned.sql, values: planned.values as readonly (string | number | null)[] });
+  };
   const descriptor = {
     __nativeWrite: true as const,
     kind,
-    bind(...extra: (string | number | null)[]) { bound.push(...extra); return descriptor; },
+    bind(...extra: (string | number | boolean | null)[]) { bound.push(...extra); return descriptor; },
     run() { return execute(); },
     async first<T = Record<string, unknown>>(): Promise<T | null> {
       return ((await execute()).results[0] as T | undefined) ?? null;

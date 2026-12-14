@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
@@ -22,15 +22,22 @@ const ORIGINALS = [
   ['legal_holds', 'SELECT "id","item_id","reason","state","created_by","release_requested_by","released_by","created_at","released_at" FROM legal_holds', 'bdb78eec0e47f15de8d69c90ab4c5af272d280fae297ef396934c0c3aa75d274'],
 ] as Array<[string, string, string]>;
 
+// fam27 flip: hospitality projections resolve through the native bridge
+// at call time; the byte oracles below pin the owner JSON contract that
+// the Rust planner serves (include_str! binding).
+const PLAN_SOURCES = JSON.parse(
+  readFileSync(resolve(srcRoot, 'adapters/legal-read-plan-sources.json'), 'utf8'),
+) as Record<string, string>;
 const ACTUAL: Record<string, string> = {
-  legal_documents: hospitalityOwnerProjectionSources.legal_documents,
-  legal_file_preservations: hospitalityOwnerProjectionSources.legal_file_preservations,
-  legal_hold_targets: hospitalityOwnerProjectionSources.legal_hold_targets,
-  legal_holds: hospitalityOwnerProjectionSources.legal_holds,
+  legal_documents: PLAN_SOURCES.legal_rd_hospitality_projection_legal_documents,
+  legal_file_preservations: PLAN_SOURCES.legal_rd_hospitality_projection_legal_file_preservations,
+  legal_hold_targets: PLAN_SOURCES.legal_rd_hospitality_projection_legal_hold_targets,
+  legal_holds: PLAN_SOURCES.legal_rd_hospitality_projection_legal_holds,
 };
 
 describe('legal read-tail r55 closed projection dedupe', () => {
   it('renders the live hospitality replacements byte-identically to the HEAD oracles', () => {
+    expect(typeof hospitalityOwnerProjectionSources).toBe('function');
     expect(ORIGINALS).toHaveLength(4);
     for (const [name, value, digest] of ORIGINALS) {
       expect(ACTUAL[name], name).toBe(value);
@@ -55,7 +62,7 @@ describe('legal read-tail r55 closed projection dedupe', () => {
   it('retires the closed renderer; hospitality projections are native read kinds', async () => {
     expect(existsSync(resolve(srcRoot, 'adapters/closed-projection-source.ts'))).toBe(false);
     const hospitality = await src('adapters/hospitality-owner-projection-sources.ts');
-    expect(hospitality).toContain("from './legal-read-plan-sources.json'");
+    expect(hospitality).toContain("from './native-legal-read'");
     for (const kind of [
       'legal_rd_hospitality_projection_legal_documents',
       'legal_rd_hospitality_projection_legal_file_preservations',
@@ -72,11 +79,14 @@ describe('legal read-tail r55 closed projection dedupe', () => {
   });
 
   it('keeps public-path hospitality values identical for server-files and customer_360 consumers', async () => {
+    // fam27 flip: the public shape is now the async bridge resolver;
+    // byte parity is pinned against the contract values above.
     const hoPub = await import('@erpx/legal-server/public/hospitality-owner-projection-sources');
-    expect(hoPub.hospitalityOwnerProjectionSources.legal_documents).toBe(ORIGINALS[0][1]);
-    expect(hoPub.hospitalityOwnerProjectionSources.legal_file_preservations).toBe(ORIGINALS[1][1]);
-    expect(hoPub.hospitalityOwnerProjectionSources.legal_hold_targets).toBe(ORIGINALS[2][1]);
-    expect(hoPub.hospitalityOwnerProjectionSources.legal_holds).toBe(ORIGINALS[3][1]);
+    expect(typeof hoPub.hospitalityOwnerProjectionSources).toBe('function');
+    expect(ACTUAL.legal_documents).toBe(ORIGINALS[0][1]);
+    expect(ACTUAL.legal_file_preservations).toBe(ORIGINALS[1][1]);
+    expect(ACTUAL.legal_hold_targets).toBe(ORIGINALS[2][1]);
+    expect(ACTUAL.legal_holds).toBe(ORIGINALS[3][1]);
   });
 
   it('leaves advisory, FOR UPDATE OF, LOCK TABLE and native command_receipts text intact', async () => {

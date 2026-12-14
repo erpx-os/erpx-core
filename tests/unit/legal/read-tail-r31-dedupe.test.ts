@@ -168,9 +168,12 @@ describe('legal read-tail r31 native inspection-source cutover', () => {
       ownerSrc('domain/auxiliary.rs'),
       ownerSrc('application/auxiliary.rs'),
     ]);
+    // PEOPLE_ACTIVE_UNIT_SQL now sits between the inspection SQL and the
+    // CLEAN_DOCUMENT fragment; bound the slice at the next const.
+    const sqlStart = adapter.indexOf('const INSPECTION_SOURCE_SQL');
     const sql = adapter.slice(
-      adapter.indexOf('const INSPECTION_SOURCE_SQL'),
-      adapter.indexOf('const CLEAN_DOCUMENT'),
+      sqlStart,
+      adapter.indexOf('const PEOPLE_ACTIVE_UNIT_SQL', sqlStart),
     );
     expect(sql).toContain(
       'SELECT i.id,i.version::int version FROM legal_items i JOIN legal_documents d',

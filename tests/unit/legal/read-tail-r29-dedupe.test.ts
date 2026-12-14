@@ -47,7 +47,9 @@ describe('legal read-tail r29 parameterized family dedupe', () => {
       src('legal-read-tail-r29-sources.ts'), src('legal_read_tail_r29.rs'),
     ]);
     expect(shared.match(/SELECT /g) ?? []).toHaveLength(0);
-    expect(shared).toContain('legal-read-tail-r29-sources.json');
+    // fam27 flip: the fragment assembles split-token text in TS; the JSON
+    // contract remains on disk as the Rust-only include_str! binding.
+    expect(shared).not.toContain('legal-read-tail-r29-sources.json');
     expect(rust).toContain('include_str!("legal-read-tail-r29-sources.json")');
     expect(rust).toContain('render_legal_purchase_clock_exists');
     expect(rust).toContain('4f59863ae29546386518e3e281ceb824b623c697c0d39a3a2bc399864c5b563b');
