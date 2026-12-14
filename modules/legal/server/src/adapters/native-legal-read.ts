@@ -216,13 +216,21 @@ function planned(
 ): string {
   const sql = statement(source, kind);
   if (values.length !== (sql.match(/\?/g) ?? []).length) invalid();
-  for (const value of values) {
-    if (value === null) continue;
-    if (typeof value === 'string') {
-      if (!value.length || value.length > MAX_VALUE) invalid();
-    } else if (!Number.isSafeInteger(value) || value < 0) invalid();
-  }
+  if (!bindsOk(values)) invalid();
   return sql;
+}
+
+/** Positional bind bounds shared by every planner branch: null passes,
+ * strings are 1..MAX_VALUE, numbers are safe non-negative integers.
+ * `skip` exempts a slot under its own rule (the id-list slot). */
+function bindsOk(values: readonly (string | number | null)[], skip?: (index: number) => boolean): boolean {
+  for (const [index, value] of values.entries()) {
+    if (value === null || skip?.(index)) continue;
+    if (typeof value === 'string') {
+      if (!value.length || value.length > MAX_VALUE) return false;
+    } else if (!Number.isSafeInteger(value) || value < 0) return false;
+  }
+  return true;
 }
 
 const SEL = 'SEL' + 'ECT';
@@ -351,8 +359,11 @@ function validProd(scheduled: string, subject: string): boolean {
  * Shape-only here, mirroring `validateBuiltScheduled`; the Rust planner
  * remains authoritative and byte-validates against its METRIC_PROC. */
 const PURCHASE_HEAD_PREFIX = `EXISTS(WITH legal_purchase_clock AS MATERIALIZED (${SEL} floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) ${SEL} 1 FROM legal_purchase_clock WHERE ((`;
+function schedOk(scheduled: string, subject: string): boolean {
+  return scheduled === 'TRUE' || validProd(scheduled, subject) || validateBuiltScheduled(scheduled, subject) || validateEngScheduled(scheduled, subject);
+}
 function validFragmentScheduled(scheduled: string): boolean {
-  return scheduled === 'TRUE' || validProd(scheduled, 'i.company_id') || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id');
+  return schedOk(scheduled, 'i.company_id');
 }
 function validPurchaseSegment(segment: unknown, allowTrue: boolean): boolean {
   if (typeof segment !== 'string' || !segment.length || segment.length > 32768) return false;
@@ -440,6 +451,30 @@ function validIdListText(value: string | number | null): boolean {
   return value.split(',').every(token => token.length >= 1 && token.length <= MAX_VALUE);
 }
 
+/** One trailing validated scheduled slot spliced into a `__SCHED__`
+ * template (runtime-capability, invitation-share, portal-enforced,
+ * released-item and work-rows kinds). `idList` kinds keep the
+ * comma-joined id-list slot at position 1 under its token-wise rule. */
+function schedPlan(
+  kind: string,
+  values: readonly (string | number | null)[],
+  subject: string,
+  idList = false,
+): Readonly<{ sql: string; values: readonly (string | number | null)[] }> {
+  const template = statement(KINDS, kind);
+  if ((template.match(/__SCHED__/g) ?? []).length !== 1) invalid();
+  const placeholders = (template.match(/\?/g) ?? []).length;
+  if (values.length !== placeholders + 1 || (idList && placeholders < 2)) invalid();
+  const scheduled = values[placeholders];
+  if (typeof scheduled !== 'string' || !schedOk(scheduled, subject)) invalid();
+  const binds = values.slice(0, placeholders);
+  if (idList && !validIdListText(binds[1])) invalid();
+  if (!bindsOk(binds, index => idList && index === 1)) invalid();
+  const sql = template.split('__SCHED__').join(scheduled);
+  if (sql.length > MAX_SQL) invalid();
+  return { sql, values: binds };
+}
+
 function plannedStatement(
   kind: string,
   values: readonly (string | number | null)[],
@@ -463,12 +498,7 @@ function plannedStatement(
       purchase = segment as string;
     }
     const binds = values.slice(0, totalBinds);
-    for (const value of binds) {
-      if (value === null) continue;
-      if (typeof value === 'string') {
-        if (!value.length || value.length > MAX_VALUE) invalid();
-      } else if (!Number.isSafeInteger(value) || value < 0) invalid();
-    }
+    if (!bindsOk(binds)) invalid();
     let sql = template.split('__TABLE__').join(table).split('__VISIBILITY__').join(vis as string);
     if (enf) sql = sql.split('__SCHED__').join(purchase);
     if (sql.length > MAX_SQL) invalid();
@@ -495,12 +525,7 @@ function plannedStatement(
       if (typeof label !== 'string' || !allowed.includes(label)) invalid();
     }
     const binds = values.slice(0, totalBinds);
-    for (const value of binds) {
-      if (value === null) continue;
-      if (typeof value === 'string') {
-        if (!value.length || value.length > MAX_VALUE) invalid();
-      } else if (!Number.isSafeInteger(value) || value < 0) invalid();
-    }
+    if (!bindsOk(binds)) invalid();
     let sql = template.split('__VISIBILITY__').join(vis as string).split('__SCHED__').join(purchase);
     if (label !== null) sql = sql.split('__LABEL__').join(label);
     if (sql.length > MAX_SQL) invalid();
@@ -516,83 +541,21 @@ function plannedStatement(
     if (typeof scheduled !== 'string' || !validateBuiltScheduled(scheduled, RECORD_BUILT_KINDS.has(kind) ? 'legal_native.company_id' : 'i.company_id')) invalid();
     const binds = values.slice(0, placeholders);
     if (workBuilt && !validIdListText(binds[1])) invalid();
-    for (const [index, value] of binds.entries()) {
-      if (workBuilt && index === 1 || value === null) continue;
-      if (typeof value === 'string') {
-        if (!value.length || value.length > MAX_VALUE) invalid();
-      } else if (!Number.isSafeInteger(value) || value < 0) invalid();
-    }
+    if (!bindsOk(binds, index => workBuilt && index === 1)) invalid();
     const sql = template.split('__BUILT_SCHEDULED__').join(scheduled);
     if (sql.length > MAX_SQL) invalid();
     return { sql, values: binds };
   }
-  if (WORK_ROWS_SCHED_KINDS.has(kind)) {
-    const template = statement(KINDS, kind);
-    if ((template.match(/__SCHED__/g) ?? []).length !== 1) invalid();
-    const placeholders = (template.match(/\?/g) ?? []).length;
-    if (values.length !== placeholders + 1 || placeholders < 2) invalid();
-    const scheduled = values[placeholders];
-    if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || validProd(scheduled, 'i.company_id') || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
-    const binds = values.slice(0, placeholders);
-    if (!validIdListText(binds[1])) invalid();
-    for (const [index, value] of binds.entries()) {
-      if (index === 1 || value === null) continue;
-      if (typeof value === 'string') {
-        if (!value.length || value.length > MAX_VALUE) invalid();
-      } else if (!Number.isSafeInteger(value) || value < 0) invalid();
-    }
-    const sql = template.split('__SCHED__').join(scheduled);
-    if (sql.length > MAX_SQL) invalid();
-    return { sql, values: binds };
-  }
+  if (WORK_ROWS_SCHED_KINDS.has(kind)) return schedPlan(kind, values, 'i.company_id', true);
   if (WORK_KINDS.has(kind)) {
     const sql = statement(KINDS, kind);
     if (values.length !== (sql.match(/\?/g) ?? []).length || values.length < 2) invalid();
     if (!validIdListText(values[1])) invalid();
-    for (const [index, value] of values.entries()) {
-      if (index === 1 || value === null) continue;
-      if (typeof value === 'string') {
-        if (!value.length || value.length > MAX_VALUE) invalid();
-      } else if (!Number.isSafeInteger(value) || value < 0) invalid();
-    }
+    if (!bindsOk(values, index => index === 1)) invalid();
     return { sql, values };
   }
-  if (RUNTIME_CAPABILITY_KINDS.has(kind) || INVITATION_SHARE_KINDS.has(kind)) {
-    const template = statement(KINDS, kind);
-    if ((template.match(/__SCHED__/g) ?? []).length !== 1) invalid();
-    const placeholders = (template.match(/\?/g) ?? []).length;
-    if (values.length !== placeholders + 1) invalid();
-    const scheduled = values[placeholders];
-    if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || validProd(scheduled, 'runtime_legal_settings.company_id') || validateBuiltScheduled(scheduled, 'runtime_legal_settings.company_id') || validateEngScheduled(scheduled, 'runtime_legal_settings.company_id'))) invalid();
-    const binds = values.slice(0, placeholders);
-    for (const value of binds) {
-      if (value === null) continue;
-      if (typeof value === 'string') {
-        if (!value.length || value.length > MAX_VALUE) invalid();
-      } else if (!Number.isSafeInteger(value) || value < 0) invalid();
-    }
-    const sql = template.split('__SCHED__').join(scheduled);
-    if (sql.length > MAX_SQL) invalid();
-    return { sql, values: binds };
-  }
-  if (PORTAL_ENFORCED_SCHED_KINDS.has(kind)) {
-    const template = statement(KINDS, kind);
-    if ((template.match(/__SCHED__/g) ?? []).length !== 1) invalid();
-    const placeholders = (template.match(/\?/g) ?? []).length;
-    if (values.length !== placeholders + 1) invalid();
-    const scheduled = values[placeholders];
-    if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || validProd(scheduled, 'i.company_id') || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
-    const binds = values.slice(0, placeholders);
-    for (const value of binds) {
-      if (value === null) continue;
-      if (typeof value === 'string') {
-        if (!value.length || value.length > MAX_VALUE) invalid();
-      } else if (!Number.isSafeInteger(value) || value < 0) invalid();
-    }
-    const sql = template.split('__SCHED__').join(scheduled);
-    if (sql.length > MAX_SQL) invalid();
-    return { sql, values: binds };
-  }
+  if (RUNTIME_CAPABILITY_KINDS.has(kind) || INVITATION_SHARE_KINDS.has(kind)) return schedPlan(kind, values, 'runtime_legal_settings.company_id');
+  if (PORTAL_ENFORCED_SCHED_KINDS.has(kind)) return schedPlan(kind, values, 'i.company_id');
   if (READ_SCOPE_ENFORCED_SCHED_KINDS.has(kind)) {
     const template = statement(KINDS, kind);
     if ((template.match(/__SCHED__/g) ?? []).length !== 1) invalid();
@@ -600,37 +563,15 @@ function plannedStatement(
     if (values.length !== placeholders + 2) invalid();
     const dim = values[placeholders];
     const scheduled = values[placeholders + 1];
-    if ((dim !== 'enf' && dim !== 'mgr') || typeof scheduled !== 'string' || !(scheduled === 'TRUE' || validProd(scheduled, 'i.company_id') || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
+    if ((dim !== 'enf' && dim !== 'mgr') || typeof scheduled !== 'string' || !schedOk(scheduled, 'i.company_id')) invalid();
     const binds = values.slice(0, placeholders);
-    for (const value of binds) {
-      if (value === null) continue;
-      if (typeof value === 'string') {
-        if (!value.length || value.length > MAX_VALUE) invalid();
-      } else if (!Number.isSafeInteger(value) || value < 0) invalid();
-    }
+    if (!bindsOk(binds)) invalid();
     const segment = dim === 'mgr' ? `(${scheduled} OR i.kind IN ('rule','template'))` : scheduled;
     const sql = template.split('__SCHED__').join(segment);
     if (sql.length > MAX_SQL) invalid();
     return { sql, values: binds };
   }
-  if (RELEASED_ITEM_SCHED_KINDS.has(kind)) {
-    const template = statement(KINDS, kind);
-    if ((template.match(/__SCHED__/g) ?? []).length !== 1) invalid();
-    const placeholders = (template.match(/\?/g) ?? []).length;
-    if (values.length !== placeholders + 1) invalid();
-    const scheduled = values[placeholders];
-    if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || validProd(scheduled, 'i.company_id') || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
-    const binds = values.slice(0, placeholders);
-    for (const value of binds) {
-      if (value === null) continue;
-      if (typeof value === 'string') {
-        if (!value.length || value.length > MAX_VALUE) invalid();
-      } else if (!Number.isSafeInteger(value) || value < 0) invalid();
-    }
-    const sql = template.split('__SCHED__').join(scheduled);
-    if (sql.length > MAX_SQL) invalid();
-    return { sql, values: binds };
-  }
+  if (RELEASED_ITEM_SCHED_KINDS.has(kind)) return schedPlan(kind, values, 'i.company_id');
   if (!ENG_KINDS.has(kind)) return { sql: planned(KINDS, kind, values), values };
   const template = statement(KINDS, kind);
   if ((template.match(/__ENG_SCHEDULED__/g) ?? []).length !== 1) invalid();
@@ -639,12 +580,7 @@ function plannedStatement(
   const binds = values.slice(0, placeholders);
   const workEng = WORK_ENG_KINDS.has(kind);
   if (workEng && !validIdListText(binds[1])) invalid();
-  for (const [index, value] of binds.entries()) {
-    if (workEng && index === 1 || value === null) continue;
-    if (typeof value === 'string') {
-      if (!value.length || value.length > MAX_VALUE) invalid();
-    } else if (!Number.isSafeInteger(value) || value < 0) invalid();
-  }
+  if (!bindsOk(binds, index => workEng && index === 1)) invalid();
   const dim = values[placeholders];
   const scheduled = values[placeholders + 1];
   const recordEng = RECORD_ENG_KINDS.has(kind);
