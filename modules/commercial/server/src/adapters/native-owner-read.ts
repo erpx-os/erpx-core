@@ -248,7 +248,7 @@ export async function nativeCommercialOwnerDynamic(
  * `company`/`now` are code-owned identifier expressions (never request SQL);
  * the planner validates them and owns catalogue rendering, returning the
  * byte-exact fragment with no binds for the caller to interpolate. Unknown
- * capabilities plan `FALSE`, exactly as the retired builder rendered them.
+ * capabilities plan `FALSE`, exactly as the retained builder renders them.
  * Fail-closed: any other reply shape is rejected, with no local fallback. */
 export async function nativeCommercialCapabilityPredicate(
   company: string,

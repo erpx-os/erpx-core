@@ -6,7 +6,7 @@ import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/typ
 import type {WorkItem} from '@erpx/work-projection-ui/lib/work-item';
 import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-command-boundary';
 import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
-import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
+import {nativeCommercialCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import {marketingClockedReportFrameSql} from './marketing-clocked-report-frame';
 import {marketingPurchaseUnionSql} from './marketing-purchase-union-sql';
 import {marketingPurchaseAssetRows,marketingPurchaseCandidateRows} from '@erpx/marketing-server/adapters/purchases';
@@ -30,7 +30,7 @@ const rows=marketingPurchaseUnionSql([
 const fill = (template: string, values: Record<string, string>): string =>
   template.replace(/\{([A-Za-z]+)\}/g, (_match, key: string) => values[key] ?? _match);
 async function scope(actor:WorkContext,id:string,company:string){
- const history=purchasedCapabilityPredicate('marketing_source.company_id','sales.marketing','history','marketing_clock.now_ms');
+ const history=await nativeCommercialCapabilityPredicate('marketing_source.company_id','sales.marketing','history','marketing_clock.now_ms');
  return {where:fill(contract.recordScopeWhere,{frame:marketingClockedReportFrameSql('marketing_clock','', '1', rows, 'marketing_source'),id,company,visible:hasPermission(actor,'records.read')&&actor.modules.includes('marketing')?'TRUE':'FALSE',history,authority:await marketingRecordScopeAuthoritySql('marketing_source','marketing_authority'),member:marketingModuleMemberSql('selected')}),args:[actor.branchId,actor.branchId,actor.departmentId,actor.departmentId,actor.branchId,actor.departmentId,actor.assignmentId,actor.userId,actor.role,actor.assignmentId]};
 }
 export async function marketingSourceReadScope(database:SqlDatabase,actor:WorkContext,surface:'records'|'staff'|'inbox'){
