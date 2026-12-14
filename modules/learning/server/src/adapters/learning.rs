@@ -8,6 +8,9 @@
 //! by the retained Learning reader. No IAM, People, Commerce or Files row is
 //! mutated. The caller's serializable Holding transaction is required and no
 //! commit is performed here.
+use crate::adapters::native_plan_sql::{
+    LEARNING_RD_CURRENT_ASSIGNMENT_RECORDS_READ, bind_count, statement,
+};
 use crate::application::learning::{
     LearningCommandRepository, LearningEvidencePort, LearningFuture, LearningReadRepository,
 };
@@ -15,15 +18,77 @@ use crate::domain::learning::{
     AssignmentAction, AssignmentChangePlan, AssignmentCreatePlan, AssignmentRow,
     CertificateRevokePlan, CertificateRow, CourseChangePlan, CourseCreatePlan, CourseRow, EventRow,
     HandoffRow, LearningActor, LearningEvidenceRequest, LearningReceipt, PersonRow, PlacementRow,
-    PreparedLearningEvidence, ReceiptSnapshot, certificate_revoked, course_changed,
-    evidence_port_required, idempotency_conflict, readback_invalid,
+    PreparedLearningEvidence, ReceiptSnapshot, access_changed, certificate_revoked, course_changed,
+    evidence_port_required, idempotency_conflict, readback_invalid, source_invalid,
+};
+use crate::domain::purchase_controls::{
+    LEARNING_CAPABILITIES, LearningPurchaseControl, LearningPurchaseControls,
+};
+use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
+use erpx_commercial_server::public::purchases::{
+    PackageEnforcementMode, current_package_catalogue,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::BusinessError;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
+use std::collections::BTreeMap;
 
 type Error = PgTransactionError<BusinessError>;
+
+/// Retained TS `developmentPackageEnforcementMode` for Learning: unset or
+/// `disabled` is `None` (no probe, no purchase facts, omitted projection);
+/// any other value must be `shadow`/`enforced` in the local environment.
+fn package_mode_from(
+    raw: Option<&str>,
+    environment: Option<&str>,
+) -> Result<Option<PackageEnforcementMode>, BusinessError> {
+    let mode = match raw.unwrap_or("disabled") {
+        "disabled" => return Ok(None),
+        "shadow" => PackageEnforcementMode::Shadow,
+        "enforced" => PackageEnforcementMode::Enforced,
+        _ => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ));
+        }
+    };
+    if environment != Some("local") {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+            "Package enforcement is unavailable in this environment.",
+        ));
+    }
+    Ok(Some(mode))
+}
+
+fn package_mode() -> Result<Option<PackageEnforcementMode>, BusinessError> {
+    package_mode_from(
+        std::env::var("ERPX_LEARNING_PACKAGE_ENFORCEMENT")
+            .ok()
+            .as_deref(),
+        std::env::var("ERPX_ENVIRONMENT").ok().as_deref(),
+    )
+}
+
+/// Bridge plan SQL renumbering: sequential `?` placeholders become `$1..$n`.
+fn renumber(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 16);
+    let mut index = 0;
+    for ch in sql.chars() {
+        if ch == '?' {
+            index += 1;
+            out.push('$');
+            out.push_str(&index.to_string());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
 
 const ELIGIBLE: &str = "EXISTS(SELECT 1 FROM assignments x \
 JOIN hr_people eligible_person ON eligible_person.user_id=x.user_id AND eligible_person.company_id=x.company_id \
@@ -209,6 +274,86 @@ impl<'c> PgLearning<'c> {
             .execute(&mut *self.connection)
             .await?;
         Ok(())
+    }
+
+    /// Retained TS `current()` authority probe for `records.read`: the
+    /// bridge plan statement over the current assignment triple, bound in
+    /// TS order (assignment/user/role twice, then company/branch/department).
+    /// The TS guard/assertion writes around the probe stay with the
+    /// composition authorizer that owns this serializable unit; the probe
+    /// itself is the admission fact the retained reader revalidates.
+    async fn current_assignment(&mut self, actor: &LearningActor) -> Result<bool, Error> {
+        let Some(sql) = statement(LEARNING_RD_CURRENT_ASSIGNMENT_RECORDS_READ) else {
+            return Err(source_invalid().into());
+        };
+        if bind_count(sql) != 9 {
+            return Err(source_invalid().into());
+        }
+        let role = actor.role.as_deref();
+        let row = sqlx::query(AssertSqlSafe(renumber(sql)))
+            .bind(actor.assignment_id.as_str())
+            .bind(actor.user_id.as_str())
+            .bind(role)
+            .bind(actor.assignment_id.as_str())
+            .bind(actor.user_id.as_str())
+            .bind(role)
+            .bind(actor.company_id.as_str())
+            .bind(actor.branch_id.as_ref().map(|value| value.as_str()))
+            .bind(actor.department_id.as_ref().map(|value| value.as_str()))
+            .fetch_optional(&mut *self.connection)
+            .await?;
+        match row {
+            Some(row) => Ok(row.try_get("allowed")?),
+            None => Ok(false),
+        }
+    }
+
+    /// Retained TS `learningPurchaseControls`: disabled mode returns `None`
+    /// before any probe or fact read; shadow/enforced revalidate the current
+    /// assignment, then share one Commercial purchase snapshot across the
+    /// five capabilities (codes dropped, flags/revision kept).
+    async fn purchase_controls(
+        &mut self,
+        actor: &LearningActor,
+        now: i64,
+    ) -> Result<Option<LearningPurchaseControls>, Error> {
+        let Some(mode) = package_mode()? else {
+            return Ok(None);
+        };
+        if !self.current_assignment(actor).await? {
+            return Err(access_changed().into());
+        }
+        let catalogue = match current_package_catalogue() {
+            Ok(catalogue) => catalogue,
+            Err(_) => return Err(source_invalid().into()),
+        };
+        let capabilities: Vec<String> = LEARNING_CAPABILITIES
+            .iter()
+            .map(|code| (*code).to_owned())
+            .collect();
+        let accesses = PgCapabilityDecisionReader::new(
+            actor.company_id.clone(),
+            &mut *self.connection,
+            &catalogue,
+        )
+        .accesses(&capabilities, mode, TimestampMillis::new(now))
+        .await?;
+        let mut controls = BTreeMap::new();
+        for code in LEARNING_CAPABILITIES {
+            let Some(access) = accesses.get(code) else {
+                return Err(source_invalid().into());
+            };
+            controls.insert(
+                code.to_owned(),
+                LearningPurchaseControl {
+                    new_work: access.new_work,
+                    settle_existing: access.settle_existing,
+                    history: access.history,
+                    revision: access.revision.clone(),
+                },
+            );
+        }
+        Ok(Some(controls))
     }
 
     async fn row_course(
@@ -570,6 +715,21 @@ impl<'c> PgLearning<'c> {
 
 impl LearningCommandRepository for PgLearning<'_> {
     type Error = Error;
+
+    /// Same fused probe as the root reads: disabled mode returns `None`
+    /// before any probe; shadow/enforced revalidates the current
+    /// assignment and snapshots the five capabilities on this unit, so
+    /// POST command admission runs server-side in Rust.
+    fn purchases<'a>(
+        &'a mut self,
+        actor: &'a LearningActor,
+        now: i64,
+    ) -> LearningFuture<'a, Option<LearningPurchaseControls>, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            self.purchase_controls(actor, now).await
+        })
+    }
 
     fn digest<'a>(&'a mut self, value: &'a str) -> LearningFuture<'a, String, Self::Error> {
         Box::pin(async move {
@@ -1360,5 +1520,56 @@ impl LearningReadRepository for PgLearning<'_> {
             .await?;
             row.map(map_certificate).transpose().map_err(Into::into)
         })
+    }
+
+    fn purchases<'a>(
+        &'a mut self,
+        actor: &'a LearningActor,
+        now: i64,
+    ) -> LearningFuture<'a, Option<LearningPurchaseControls>, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            self.purchase_controls(actor, now).await
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_mode_matches_retained_development_gate() {
+        assert_eq!(package_mode_from(None, None).unwrap(), None);
+        assert_eq!(package_mode_from(Some("disabled"), None).unwrap(), None);
+        assert_eq!(
+            package_mode_from(Some("shadow"), Some("local")).unwrap(),
+            Some(PackageEnforcementMode::Shadow)
+        );
+        assert_eq!(
+            package_mode_from(Some("enforced"), Some("local")).unwrap(),
+            Some(PackageEnforcementMode::Enforced)
+        );
+        let error = package_mode_from(Some("bogus"), Some("local")).unwrap_err();
+        assert_eq!(error.code, "PACKAGE_ENFORCEMENT_CONFIGURATION");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        for raw in ["shadow", "enforced"] {
+            let error = package_mode_from(Some(raw), Some("production")).unwrap_err();
+            assert_eq!(error.code, "PACKAGE_ENFORCEMENT_ENVIRONMENT");
+            assert_eq!(error.kind, FailureKind::Unavailable);
+        }
+    }
+
+    #[test]
+    fn renumber_replaces_sequential_placeholders() {
+        assert_eq!(renumber("SELECT ?::text, ?"), "SELECT $1::text, $2");
+        assert_eq!(renumber("SELECT 1"), "SELECT 1");
+        let sql = statement(LEARNING_RD_CURRENT_ASSIGNMENT_RECORDS_READ).unwrap();
+        assert_eq!(bind_count(sql), 9);
+        let numbered = renumber(sql);
+        for index in 1..=9 {
+            assert!(numbered.contains(&format!("${index}")), "{numbered}");
+        }
+        assert!(!numbered.contains('?'), "{numbered}");
     }
 }

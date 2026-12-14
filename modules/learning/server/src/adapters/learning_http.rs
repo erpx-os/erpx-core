@@ -971,8 +971,10 @@ async fn consume_benefit(
 // `products/learn` route). GET mirrors its `?id=` detail / bare workspace
 // dispatch; POST mirrors the browser `entity` dispatch translated by the
 // retained native-learning-command bridge into the subpath commands above.
-// Purchase preflight stays with the composition backend, exactly as on the
-// subpath routes; no SQL is duplicated here.
+// Workspace/detail purchase preflight and projection are fused in the
+// owner reads (`learning_workspace`/`learning_detail`), and POST command
+// purchase admission is fused in the owner commands; no SQL is duplicated
+// here.
 // ---------------------------------------------------------------------------
 
 fn exact_query(request: &Request) -> Result<(Option<String>, bool), BusinessError> {

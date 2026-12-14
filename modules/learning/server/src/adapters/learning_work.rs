@@ -8,7 +8,7 @@
 //! and the same eligibility witness. Results-history columns are redacted here
 //! when the caller has not purchased `learn.results` history; no raw result
 //! leaves the owner without that admission. No commit is performed.
-use crate::application::learning::{LearningReadRepository, learning_workspace};
+use crate::application::learning::{LearningReadRepository, workspace_value};
 use crate::domain::learning::LearningActor;
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::{Value, json};
@@ -51,7 +51,9 @@ pub async fn learning_work<R: LearningReadRepository>(
 where
     R::Error: From<BusinessError>,
 {
-    let workspace = learning_workspace(repository, actor, false, now).await?;
+    // Caller-decided admission (`include_results`): read the unprojected
+    // workspace so the root-read purchase gate does not leak into this port.
+    let workspace = workspace_value(repository, actor, false, now).await?;
     let assignments = workspace
         .get("assignments")
         .cloned()

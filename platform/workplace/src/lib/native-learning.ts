@@ -2,18 +2,12 @@ import 'server-only';
 import { headers } from 'next/headers';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
-import { holdingResources } from '@erpx/platform-runtime-server/public/runtime';
-import {
-  learningPurchaseControls,
-  requireLearningPurchasedRead,
-} from '@erpx/learning-server/public/purchases';
 import type { LearningPurchaseControls } from '@erpx/learning-server/public/purchases';
 import {
   createNativeLearningClient,
   nativeLearningConfiguration,
   nativeLearningFailure,
   NativeLearningError,
-  type NativeLearningAssignment,
   type NativeLearningDetail,
   type NativeLearningPageContext,
   type NativeLearningReadInput,
@@ -94,12 +88,6 @@ function client() {
   }
 }
 
-async function purchasePreflight(actor: WorkContext) {
-  const write = (await holdingResources(actor.holdingId)).write;
-  await requireLearningPurchasedRead(write, actor, 'learn.assignments');
-  return learningPurchaseControls(write, actor);
-}
-
 function readInput(
   context: NativeLearningPageContext,
   personal = false,
@@ -112,59 +100,11 @@ function readInput(
   };
 }
 
-function redactAssignment(value: NativeLearningAssignment, purchases: LearningPurchaseControls | undefined) {
-  return !purchases || purchases['learn.results']?.history === true
-    ? value
-    : {
-        ...value,
-        attendance: null,
-        score_bps: null,
-        result_evidence: null,
-        completion_reason: null,
-      };
-}
-
-export function nativeLearningProjectWorkspace(
-  value: NativeLearningWorkspace,
-  purchases: LearningPurchaseControls | undefined,
-): NativeLearningPageWorkspace {
-  const courses =
-    !purchases || purchases['learn.courses']?.history === true ? value.courses : [];
-  const people =
-    !purchases || purchases['people.learner-reference']?.history === true
-      ? value.people
-      : [];
-  return {
-    ...value,
-    courses,
-    people,
-    assignments: value.assignments.map((row) => redactAssignment(row, purchases)),
-    ...(purchases ? { purchases } : {}),
-  };
-}
-
-export function nativeLearningProjectDetail(
-  value: NativeLearningDetail,
-  purchases: LearningPurchaseControls | undefined,
-): NativeLearningPageDetail {
-  const workspace = nativeLearningProjectWorkspace(value, purchases);
-  const history =
-    !purchases || purchases['learn.results']?.history === true ? value.history : [];
-  const certificates = !purchases || purchases['learn.certificates']?.history === true;
-  return {
-    ...workspace,
-    assignment: redactAssignment(value.assignment, purchases),
-    history,
-    handoff: certificates ? value.handoff : null,
-    certificate: certificates ? value.certificate : null,
-    benefitContinuation: value.benefitContinuation,
-  };
-}
-
 /**
- * Native Learning workspace read. Callers gate on nativeLearningAvailable();
- * an unset configuration is a bounded failure rather than an implicit
- * TypeScript fallback.
+ * Native Learning page reads. Purchase preflight and result redaction are
+ * fused into the native root reads, so the payload (including `purchases`
+ * when the native owner sends it) passes through unchanged. An unset
+ * configuration is a bounded failure rather than a TypeScript fallback.
  */
 export async function nativeLearningWorkspacePage(
   actor: WorkContext,
@@ -173,10 +113,8 @@ export async function nativeLearningWorkspacePage(
   const native = client();
   const context = pageContext(actor);
   const input = readInput(context, personal);
-  const purchases = await purchasePreflight(actor);
   try {
-    const value = await native.workspace(await headers(), context, input);
-    return nativeLearningProjectWorkspace(value, purchases);
+    return await native.workspace(await headers(), context, input);
   } catch (error) {
     const failure = nativeLearningFailure(error);
     if (failure) throw new ApiError(failure.status, failure.code, failure.message);
@@ -191,10 +129,8 @@ export async function nativeLearningDetailPage(
   const native = client();
   const context = pageContext(actor);
   const input = readInput(context);
-  const purchases = await purchasePreflight(actor);
   try {
-    const value = await native.detail(await headers(), context, id, input);
-    return nativeLearningProjectDetail(value, purchases);
+    return await native.detail(await headers(), context, id, input);
   } catch (error) {
     const failure = nativeLearningFailure(error);
     if (failure) throw new ApiError(failure.status, failure.code, failure.message);

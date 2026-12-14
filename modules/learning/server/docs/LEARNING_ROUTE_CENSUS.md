@@ -26,7 +26,18 @@ facts, package obligations, benefit-source facts, metric history/source) are
 not HTTP routes: their SQL statements are registered in `native_plan_sql`
 (`LEARNING_RD_*`/`LEARNING_LOCK_*`/`LEARNING_GUARD_*` kinds) and executed by
 callers on their own transaction. Composition still owns target registration,
-session/scope/purchase admission and mounting.
+session/scope and mounting; root-read purchase preflight is fused in the
+owner reads (below) and command purchase admission stays backend-side.
+
+Workspace/detail root reads now fuse the retained purchase controls
+owner-locally (`learning_workspace`/`learning_detail` over `PgLearning`):
+disabled mode omits `purchases` and redacts nothing; shadow/enforced run
+the `records.read` current-assignment probe (`LEARNING_ACCESS_CHANGED`),
+share one Commercial purchase snapshot across the five capabilities, refuse
+without `learn.assignments` history (`PACKAGE_REQUIRED`), and project
+exactly like the retained TS page readers (courses/people/history/result
+fields/handoff/certificate gated per capability, controls under
+`purchases`). Command-route purchase admission stays with composition.
 
 The exact POST dispatch id mirrors the retained bridge `optionalString`:
 only a JSON string counts as an id (absent/null/non-string ids take the
@@ -37,7 +48,7 @@ The exact-path gap was only the `GET|POST .../learning` dispatch itself.
 `learning_http_router` now owns it by translating the browser body into the
 existing `LearningHttpCommand` variants and delegating to the same backend,
 so no SQL was duplicated: workspace/detail still run `PgLearning`, commands
-still run the owner command repository, and purchase preflight stays backend
-admission exactly as on the subpath routes. Parity is pinned by
+still run the owner command repository, and workspace/detail purchase
+preflight is fused in those owner reads (see above). Parity is pinned by
 `modules/learning/server/tests/learning-route-compat.test.rs`
 (`learning_route_compat`) over real HTTP.

@@ -821,6 +821,7 @@ dependencies = [
  "erpx-inventory-server",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
+ "erpx-pos-server",
  "erpx-workflow-server",
  "serde",
  "serde_json",
@@ -1071,6 +1072,7 @@ name = "erpx-learning-server"
 version = "0.1.0"
 dependencies = [
  "erpx-benefits-server",
+ "erpx-commercial-server",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
  "erpx-workflow-server",

@@ -17,7 +17,7 @@ import {readFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {resolve} from 'node:path';
 import {nativeLearningCommandRoute} from '../../../products/learn/ui/src/lib/native-learning-command';
-import {nativeLearningDetailPage,nativeLearningProjectDetail,nativeLearningProjectWorkspace,nativeLearningWorkspacePage} from '../../../platform/workplace/src/lib/native-learning';
+import {nativeLearningDetailPage,nativeLearningWorkspacePage} from '../../../platform/workplace/src/lib/native-learning';
 import type {NativeLearningPageContext} from '../../../modules/learning/server/src/public/native-learning';
 
 const config=(overrides:Record<string,unknown>={})=>JSON.stringify({
@@ -282,29 +282,49 @@ describe('native Learning transport',()=>{
     .rejects.toMatchObject({code:'LEARNING_ELIGIBILITY_NOT_FOUND',status:404});
  });
 
- it('projects attendance, result and certificate read evidence behind purchase history',()=>{
-  const completed={...assignment,status:'completed',attendance:'attended',score_bps:9500,result_evidence:'Provider result and practical check',completion_reason:'Course and assessment completed',version:3};
-  const detail={courses:[course],assignments:[completed],people:[person],canWrite:true,canReview:true,actorId:'reviewer',assignment:completed,history:[event],handoff,certificate};
-  const hidden=nativeLearningProjectDetail(detail as never,{'learn.results':{history:false},'learn.certificates':{history:false}} as never);
-  expect(hidden.assignment.attendance).toBeNull();
-  expect(hidden.assignment.score_bps).toBeNull();
-  expect(hidden.assignment.result_evidence).toBeNull();
-  expect(hidden.assignment.completion_reason).toBeNull();
-  expect(hidden.assignments[0].attendance).toBeNull();
-  expect(hidden.history).toEqual([]);
-  expect(hidden.handoff).toBeNull();
-  expect(hidden.certificate).toBeNull();
-  const visible=nativeLearningProjectDetail(detail as never,undefined);
-  expect(visible.assignment.attendance).toBe('attended');
-  expect(visible.assignment.score_bps).toBe(9500);
-  expect(visible.assignment.result_evidence).toBe('Provider result and practical check');
-  expect(visible.history).toEqual([event]);
-  expect(visible.handoff).toEqual(handoff);
-  expect(visible.certificate).toEqual(certificate);
-  const workspace=nativeLearningProjectWorkspace({courses:[course],assignments:[assignment],people:[person],canWrite:true,canReview:true,actorId:'reviewer'},{'learn.results':{history:false},'learn.courses':{history:false},'people.learner-reference':{history:false}} as never);
-  expect(workspace.courses).toEqual([]);
-  expect(workspace.people).toEqual([]);
-  expect(workspace.assignments[0].attendance).toBeNull();
+ it('accepts fused purchase controls on workspace and detail reads and rejects malformed purchases',async()=>{
+  const purchases={'learn.courses':{newWork:true,settleExisting:true,history:false,revision:'rev-1'},'learn.assignments':{newWork:true,settleExisting:true,history:true,revision:'rev-1'},'learn.results':{newWork:false,settleExisting:true,history:false,revision:'rev-1'},'learn.certificates':{newWork:false,settleExisting:false,history:false,revision:'rev-1'},'people.learner-reference':{newWork:true,settleExisting:true,history:false,revision:'rev-1'}};
+  const workspaceData={courses:[course],assignments:[assignment],people:[person],canWrite:true,canReview:true,actorId:'reviewer',purchases};
+  const via=(data:unknown)=>createNativeLearningClient(nativeLearningConfiguration(config()),vi.fn().mockResolvedValue(ok({data,context})));
+  expect((await via(workspaceData).workspace(incoming(),actor,input)).purchases).toEqual(purchases);
+  expect((await via({...workspaceData,purchases:{'learn.courses':purchases['learn.courses']}}).workspace(incoming(),actor,input)).purchases).toEqual({'learn.courses':purchases['learn.courses']});
+  const detailData={courses:[course],assignments:[assignment],people:[person],canWrite:true,canReview:true,actorId:'reviewer',assignment,history:[event],handoff,certificate,benefitContinuation:null,purchases};
+  expect((await via(detailData).detail(incoming(),actor,'learning-assignment-1',input)).purchases).toEqual(purchases);
+  for(const invalid of [
+   {...workspaceData,purchases:null},
+   {...workspaceData,purchases:{'learn.unknown':purchases['learn.courses']}},
+   {...workspaceData,purchases:{'learn.courses':{newWork:true,settleExisting:true,history:true}}},
+   {...workspaceData,purchases:{'learn.courses':{newWork:true,settleExisting:true,history:'yes',revision:'rev-1'}}},
+   {...workspaceData,purchases:{'learn.courses':{...purchases['learn.courses'],extra:true}}},
+   {...workspaceData,purchases:{'learn.courses':{...purchases['learn.courses'],revision:7}}},
+  ]){
+   await expect(via(invalid).workspace(incoming(),actor,input)).rejects.toMatchObject({code:'NATIVE_LEARNING_RESPONSE_INVALID'});
+  }
+  await expect(via({...detailData,purchases:null}).detail(incoming(),actor,'learning-assignment-1',input)).rejects.toMatchObject({code:'NATIVE_LEARNING_RESPONSE_INVALID'});
+ });
+
+ it('passes fused native page reads through without a TypeScript purchase preflight',async()=>{
+  const purchases={'learn.courses':{newWork:true,settleExisting:true,history:false,revision:'rev-1'},'learn.assignments':{newWork:true,settleExisting:true,history:true,revision:'rev-1'},'learn.results':{newWork:false,settleExisting:true,history:false,revision:'rev-1'},'learn.certificates':{newWork:false,settleExisting:false,history:false,revision:'rev-1'},'people.learner-reference':{newWork:true,settleExisting:true,history:false,revision:'rev-1'}};
+  const redacted={...assignment,status:'completed',attendance:null,score_bps:null,result_evidence:null,completion_reason:null,version:3};
+  const server=createServer((req,res)=>{
+   const reply=(status:number,body:unknown)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(body));};
+   if(req.url?.includes('/learning/assignments/')){reply(403,{error:{code:'PACKAGE_REQUIRED',message:'This Learning work requires its purchased capability or retained history.'}});return;}
+   reply(200,{data:{courses:[],assignments:[redacted],people:[],canWrite:true,canReview:true,actorId:'reviewer',purchases},context});
+  });
+  await new Promise<void>((resolve)=>server.listen(44993,'127.0.0.1',resolve));
+  try{
+   process.env.ERPX_NATIVE_LEARNING_CONFIG=config();
+   nextHeaders.current=incoming();
+   controls.mockReset();
+   const page=await nativeLearningWorkspacePage(actor as never,false);
+   expect(page.purchases).toEqual(purchases);
+   expect(page.assignments[0].attendance).toBeNull();
+   expect(controls).not.toHaveBeenCalled();
+   await expect(nativeLearningDetailPage(actor as never,'learning-assignment-1')).rejects.toMatchObject({status:403,code:'PACKAGE_REQUIRED'});
+   expect(controls).not.toHaveBeenCalled();
+  }finally{
+   await new Promise<void>((resolve)=>server.close(()=>resolve()));
+  }
  });
 
  it('forwards exact course, assignment and certificate command bodies with keys',async()=>{

@@ -5,6 +5,10 @@ pub use crate::application::learning::{
     change_assignment, change_course, create_assignment, create_course, learning_detail,
     learning_workspace, revoke_certificate,
 };
+pub use crate::domain::purchase_controls::{
+    LEARNING_CAPABILITIES, LearningPurchaseControl, LearningPurchaseControls,
+    LearningPurchasePurpose, require_learning_purchase,
+};
 pub use crate::domain::learning::{
     ASSIGNMENT_EVIDENCE_BINDING_TYPE, ASSIGNMENT_EVIDENCE_COMPONENT_KIND,
     ASSIGNMENT_EVIDENCE_PURPOSE, ASSIGNMENT_EVIDENCE_TARGET_TYPE, AssignmentAction,
@@ -18,11 +22,11 @@ pub use crate::domain::learning::{
     ValidatedAssignmentChange, ValidatedCourse, ValidatedCourseChange, ValidatedRevocation,
     assignment_change_identity, assignment_change_plan, assignment_create_id,
     assignment_create_identity, assignment_create_plan, assignment_event_id,
-    assignment_evidence_request, assignment_not_found, certificate_dates_invalid, certificate_id,
+    access_changed, assignment_evidence_request, assignment_not_found, certificate_dates_invalid, certificate_id,
     certificate_not_found, certificate_revoke_plan, certificate_revoked, course_change_id,
     course_change_identity, course_change_plan, course_create_id, course_create_identity,
     course_create_plan, course_not_found, evidence_port_required, evidence_source_invalid,
     handoff_id, idempotency_conflict, learner_ineligible, learner_required, normalize_date,
-    normalize_reason, readback_invalid, request_invalid, review_required, revocation_id,
+    normalize_reason, package_required, readback_invalid, request_invalid, review_required, revocation_id,
     revocation_identity, source_changed, source_invalid, state_changed, utc_date, valid_date,
 };

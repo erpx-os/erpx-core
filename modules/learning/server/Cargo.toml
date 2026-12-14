@@ -17,6 +17,7 @@ serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 erpx-benefits-server.workspace = true
+erpx-commercial-server.workspace = true
 
 [dev-dependencies]
 erpx-workflow-server.workspace = true

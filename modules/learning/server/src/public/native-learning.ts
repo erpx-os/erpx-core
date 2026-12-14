@@ -204,6 +204,28 @@ export type NativeLearningEligibilityFacts = Readonly<{
   certificates: NativeLearningEligibilityCertificate[];
 }>;
 
+export type NativeLearningPurchaseControl = Readonly<{
+  newWork: boolean;
+  settleExisting: boolean;
+  history: boolean;
+  revision: string;
+}>;
+
+/** Fused native purchase controls; absent in disabled enforcement mode,
+ * exactly as the native root reads omit the `purchases` key there. */
+export type NativeLearningPurchases = Readonly<
+  Partial<
+    Record<
+      | 'learn.courses'
+      | 'learn.assignments'
+      | 'learn.results'
+      | 'learn.certificates'
+      | 'people.learner-reference',
+      NativeLearningPurchaseControl
+    >
+  >
+>;
+
 export type NativeLearningWorkspace = Readonly<{
   courses: NativeLearningCourse[];
   assignments: NativeLearningAssignment[];
@@ -211,6 +233,7 @@ export type NativeLearningWorkspace = Readonly<{
   canWrite: boolean;
   canReview: boolean;
   actorId: string;
+  purchases?: NativeLearningPurchases;
 }>;
 
 export type NativeLearningDetail = NativeLearningWorkspace &
@@ -606,13 +629,34 @@ const eligibilityFacts = (
   return value as unknown as NativeLearningEligibilityFacts;
 };
 
+const purchaseCapabilities = new Set([
+  'learn.courses',
+  'learn.assignments',
+  'learn.results',
+  'learn.certificates',
+  'people.learner-reference',
+]);
+const purchaseControl = (value: unknown): boolean =>
+  exact(value, ['newWork', 'settleExisting', 'history', 'revision']) &&
+  boolean(value.newWork) &&
+  boolean(value.settleExisting) &&
+  boolean(value.history) &&
+  text(value.revision, 200) &&
+  !/[\u0000-\u001f\u007f]/.test(value.revision as string);
+const purchaseControls = (value: unknown): value is NativeLearningPurchases =>
+  record(value) &&
+  Object.keys(value).every((key) => purchaseCapabilities.has(key)) &&
+  Object.values(value).every(purchaseControl);
+
 function workspace(
   value: unknown,
   actor: NativeLearningPageContext,
   personal = false,
 ): NativeLearningWorkspace {
   if (
-    !exact(value, ['courses', 'assignments', 'people', 'canWrite', 'canReview', 'actorId']) ||
+    !(exact(value, ['courses', 'assignments', 'people', 'canWrite', 'canReview', 'actorId']) ||
+      exact(value, ['courses', 'assignments', 'people', 'canWrite', 'canReview', 'actorId', 'purchases'])) ||
+    (value.purchases !== undefined && !purchaseControls(value.purchases)) ||
     !Array.isArray(value.courses) ||
     value.courses.length > 500 ||
     !value.courses.every(course) ||
@@ -665,7 +709,7 @@ function detail(
   id: string,
 ): NativeLearningDetail {
   if (
-    !exact(value, [
+    !(exact(value, [
       'courses',
       'assignments',
       'people',
@@ -677,7 +721,22 @@ function detail(
       'handoff',
       'certificate',
       'benefitContinuation',
-    ])
+    ]) ||
+      exact(value, [
+        'courses',
+        'assignments',
+        'people',
+        'canWrite',
+        'canReview',
+        'actorId',
+        'assignment',
+        'history',
+        'handoff',
+        'certificate',
+        'benefitContinuation',
+        'purchases',
+      ])) ||
+    (value.purchases !== undefined && !purchaseControls(value.purchases))
   )
     return failure('NATIVE_LEARNING_RESPONSE_INVALID');
   const base = workspace(

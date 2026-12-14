@@ -142,6 +142,18 @@ pub fn source_invalid() -> BusinessError {
         "The Learning source is not available.",
     )
 }
+pub fn access_changed() -> BusinessError {
+    forbidden(
+        "LEARNING_ACCESS_CHANGED",
+        "Choose a current Learning assignment.",
+    )
+}
+pub fn package_required() -> BusinessError {
+    forbidden(
+        "PACKAGE_REQUIRED",
+        "This Learning work requires its purchased capability or retained history.",
+    )
+}
 
 #[derive(Clone, Debug)]
 pub struct LearningActor {

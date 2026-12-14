@@ -2,7 +2,10 @@
 //!
 //! Ports supply the owning serializable transaction, current course/People/IAM
 //! facts, replay and committed readback. This layer never opens a transaction,
-//! reads HTTP, checks a package purchase or writes another owner's rows.
+//! reads HTTP or writes another owner's rows. Purchase admission is fused
+//! into the root reads and the POST commands here: each use case probes the
+//! repository purchase port on the same unit and gates before replay, row
+//! work or commit, mirroring the retained TS preflight/bridge checks.
 use crate::domain::eligibility_facts::learning_benefit_continuation;
 use crate::domain::learning::{
     AssignmentChange, AssignmentChangePlan, AssignmentCreatePlan, AssignmentRequest, AssignmentRow,
@@ -15,7 +18,12 @@ use crate::domain::learning::{
     assignment_not_found, certificate_not_found, certificate_revoke_plan, course_change_identity,
     course_change_plan, course_create_id, course_create_identity, course_create_plan,
     course_not_found, evidence_port_required, idempotency_conflict, learner_ineligible,
-    readback_invalid, revocation_identity, source_changed, source_invalid, state_changed,
+    package_required, readback_invalid, revocation_identity, source_changed, source_invalid,
+    state_changed,
+};
+use crate::domain::purchase_controls::{
+    LearningPurchaseControls, LearningPurchaseHistory, LearningPurchasePurpose,
+    LearningPurchaseWire, require_learning_purchase,
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, RecordId};
 use serde_json::Value;
@@ -259,6 +267,86 @@ fn workspace_json(actor: &LearningActor, rows: WorkspaceRows) -> Value {
     )
 }
 
+/// Retained TS `requireLearningPurchasedRead` gate for the root reads: a
+/// present control map without `learn.assignments` history refuses the read.
+fn require_purchases(purchases: &Option<LearningPurchaseControls>) -> Result<(), BusinessError> {
+    match purchases {
+        Some(controls) if !controls.history("learn.assignments") => Err(package_required()),
+        _ => Ok(()),
+    }
+}
+
+const RESULT_FIELDS: [&str; 4] = [
+    "attendance",
+    "score_bps",
+    "result_evidence",
+    "completion_reason",
+];
+
+fn redact_assignment(value: &mut Value) {
+    if let Some(object) = value.as_object_mut() {
+        for field in RESULT_FIELDS {
+            object.insert(field.to_owned(), Value::Null);
+        }
+    }
+}
+
+/// Byte port of the retained TS `redactAssignment` + workspace projection
+/// (`nativeLearningProjectWorkspace`): `None` purchases pass through
+/// untouched; otherwise courses/people hinge on their history flags, result
+/// fields hinge on `learn.results` history, and the controls ride along
+/// under `purchases`.
+pub(crate) fn project_workspace(
+    value: Value,
+    purchases: Option<&LearningPurchaseControls>,
+) -> Value {
+    let Some(purchases) = purchases else {
+        return value;
+    };
+    let mut value = value;
+    if let Some(object) = value.as_object_mut() {
+        if !purchases.history("learn.courses") {
+            object.insert("courses".to_owned(), Value::Array(Vec::new()));
+        }
+        if !purchases.history("people.learner-reference") {
+            object.insert("people".to_owned(), Value::Array(Vec::new()));
+        }
+        if !purchases.history("learn.results") {
+            if let Some(Value::Array(rows)) = object.get_mut("assignments") {
+                for row in rows {
+                    redact_assignment(row);
+                }
+            }
+        }
+        object.insert("purchases".to_owned(), purchases.to_value());
+    }
+    value
+}
+
+/// Byte port of the retained TS detail projection (`nativeLearningProjectDetail`):
+/// the workspace projection plus detail assignment redaction, gated event
+/// history and gated handoff/certificate. `benefitContinuation` is retained
+/// untouched, exactly as TS passes the native value through.
+pub(crate) fn project_detail(value: Value, purchases: Option<&LearningPurchaseControls>) -> Value {
+    let mut value = project_workspace(value, purchases);
+    let Some(purchases) = purchases else {
+        return value;
+    };
+    if let Some(object) = value.as_object_mut() {
+        if !purchases.history("learn.results") {
+            object.insert("history".to_owned(), Value::Array(Vec::new()));
+            if let Some(assignment) = object.get_mut("assignment") {
+                redact_assignment(assignment);
+            }
+        }
+        if !purchases.history("learn.certificates") {
+            object.insert("handoff".to_owned(), Value::Null);
+            object.insert("certificate".to_owned(), Value::Null);
+        }
+    }
+    value
+}
+
 pub trait LearningCommandRepository {
     type Error: From<BusinessError>;
 
@@ -335,6 +423,22 @@ pub trait LearningCommandRepository {
         plan: &'a CertificateRevokePlan,
         request_hash: &'a str,
     ) -> LearningFuture<'a, Value, Self::Error>;
+
+    /// Fused purchase admission for the POST commands, mirroring the
+    /// retained TS bridge `learningPurchaseControls` probe: disabled mode
+    /// is `None` (every command admits); any other mode revalidates the
+    /// current `records.read` assignment and returns the five-capability
+    /// controls on this same unit. Commands gate on the returned map
+    /// before idempotency replay, exactly as the TS bridge gated before
+    /// the native call. The default keeps repositories without a purchase
+    /// port on the disabled pass-through; `PgLearning` overrides it.
+    fn purchases<'a>(
+        &'a mut self,
+        _actor: &'a LearningActor,
+        _now: i64,
+    ) -> LearningFuture<'a, Option<LearningPurchaseControls>, Self::Error> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 pub trait LearningReadRepository {
@@ -367,6 +471,21 @@ pub trait LearningReadRepository {
         &'a mut self,
         id: &'a str,
     ) -> LearningFuture<'a, Option<CertificateRow>, Self::Error>;
+
+    /// Fused purchase preflight for the root reads, mirroring the retained
+    /// TS `purchasePreflight`: disabled mode is `None` (the whole
+    /// `purchases` projection is omitted and nothing is redacted); any
+    /// other mode revalidates the current `records.read` assignment and
+    /// returns the five-capability controls on this same unit. The default
+    /// keeps repositories without a purchase port on the disabled
+    /// pass-through; `PgLearning` overrides it.
+    fn purchases<'a>(
+        &'a mut self,
+        _actor: &'a LearningActor,
+        _now: i64,
+    ) -> LearningFuture<'a, Option<LearningPurchaseControls>, Self::Error> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 pub async fn create_course<R: LearningCommandRepository>(
@@ -377,6 +496,14 @@ pub async fn create_course<R: LearningCommandRepository>(
     now: i64,
 ) -> Result<Value, R::Error> {
     actor.require_write(now)?;
+    // Retained TS bridge: `learn.courses` newWork, before body validation
+    // and before the native call (hence before replay here).
+    let purchases = repository.purchases(actor, now).await?;
+    require_learning_purchase(
+        &purchases,
+        "learn.courses",
+        LearningPurchasePurpose::NewWork,
+    )?;
     let input = input.validate()?;
     let id = course_create_id(key.as_str())?;
     let identity = course_create_identity(actor, key.as_str(), &id, &input);
@@ -409,6 +536,17 @@ pub async fn change_course<R: LearningCommandRepository>(
 ) -> Result<Value, R::Error> {
     actor.require_write(now)?;
     actor.require_review(now)?;
+    // Retained TS bridge: publish is newWork, reject/retire settleExisting.
+    let purchases = repository.purchases(actor, now).await?;
+    require_learning_purchase(
+        &purchases,
+        "learn.courses",
+        if input.action == crate::domain::learning::CourseAction::Publish {
+            LearningPurchasePurpose::NewWork
+        } else {
+            LearningPurchasePurpose::SettleExisting
+        },
+    )?;
     let input = input.validate()?;
     if RecordId::new(id.to_owned()).is_err() {
         return Err(course_not_found().into());
@@ -447,6 +585,24 @@ pub async fn create_assignment<R: LearningCommandRepository>(
 ) -> Result<Value, R::Error> {
     actor.require_write(now)?;
     actor.require_review(now)?;
+    // Retained TS bridge, in order: assignments, courses and the learner
+    // reference must each grant newWork before any body validation/replay.
+    let purchases = repository.purchases(actor, now).await?;
+    require_learning_purchase(
+        &purchases,
+        "learn.assignments",
+        LearningPurchasePurpose::NewWork,
+    )?;
+    require_learning_purchase(
+        &purchases,
+        "learn.courses",
+        LearningPurchasePurpose::NewWork,
+    )?;
+    require_learning_purchase(
+        &purchases,
+        "people.learner-reference",
+        LearningPurchasePurpose::NewWork,
+    )?;
     let input = input.validate()?;
     let id = assignment_create_id(key.as_str())?;
     let identity = assignment_create_identity(actor, key.as_str(), &id, &input);
@@ -502,6 +658,36 @@ pub async fn change_assignment<R: LearningCommandRepository>(
     if input.action.is_reviewer_action() {
         actor.require_review(now)?;
     }
+    // Retained TS bridge admission, before replay: assignments
+    // settleExisting always; complete/waive also results settleExisting,
+    // and certificates settleExisting when the assignment requires a
+    // certificate (`required_for`). The TS bridge read the detail for
+    // `requiredFor`; here the locked row loaded below carries it, so the
+    // row load moves ahead of replay/evidence on this path.
+    let purchases = repository.purchases(actor, now).await?;
+    require_learning_purchase(
+        &purchases,
+        "learn.assignments",
+        LearningPurchasePurpose::SettleExisting,
+    )?;
+    if input.action.is_result() {
+        require_learning_purchase(
+            &purchases,
+            "learn.results",
+            LearningPurchasePurpose::SettleExisting,
+        )?;
+    }
+    let row = repository
+        .assignment_for_update(actor, id)
+        .await?
+        .ok_or_else(assignment_not_found)?;
+    if input.action.is_result() && row.required_for.is_some() {
+        require_learning_purchase(
+            &purchases,
+            "learn.certificates",
+            LearningPurchasePurpose::SettleExisting,
+        )?;
+    }
     if let Some(prior) = receipt_value(
         actor,
         id,
@@ -521,10 +707,6 @@ pub async fn change_assignment<R: LearningCommandRepository>(
         ),
         None => None,
     };
-    let row = repository
-        .assignment_for_update(actor, id)
-        .await?
-        .ok_or_else(assignment_not_found)?;
     if !input.action.allowed_from(&row.status) {
         return Err(state_changed().into());
     }
@@ -556,6 +738,13 @@ pub async fn revoke_certificate<R: LearningCommandRepository>(
 ) -> Result<Value, R::Error> {
     actor.require_write(now)?;
     actor.require_review(now)?;
+    // Retained TS bridge: `learn.certificates` settleExisting.
+    let purchases = repository.purchases(actor, now).await?;
+    require_learning_purchase(
+        &purchases,
+        "learn.certificates",
+        LearningPurchasePurpose::SettleExisting,
+    )?;
     let input = input.validate()?;
     if RecordId::new(id.to_owned()).is_err() {
         return Err(certificate_not_found().into());
@@ -609,7 +798,10 @@ async fn load_workspace<R: LearningReadRepository>(
     })
 }
 
-pub async fn learning_workspace<R: LearningReadRepository>(
+/// Unprojected workspace value for owner projections whose admission the
+/// caller already decided (the work read). Root reads use
+/// [`learning_workspace`], which fuses purchase preflight + projection.
+pub(crate) async fn workspace_value<R: LearningReadRepository>(
     repository: &mut R,
     actor: &LearningActor,
     personal: bool,
@@ -621,6 +813,19 @@ pub async fn learning_workspace<R: LearningReadRepository>(
     ))
 }
 
+pub async fn learning_workspace<R: LearningReadRepository>(
+    repository: &mut R,
+    actor: &LearningActor,
+    personal: bool,
+    now: i64,
+) -> Result<Value, R::Error> {
+    actor.require_read(now)?;
+    let purchases = repository.purchases(actor, now).await?;
+    require_purchases(&purchases)?;
+    let value = workspace_value(repository, actor, personal, now).await?;
+    Ok(project_workspace(value, purchases.as_ref()))
+}
+
 pub async fn learning_detail<R: LearningReadRepository>(
     repository: &mut R,
     actor: &LearningActor,
@@ -628,6 +833,8 @@ pub async fn learning_detail<R: LearningReadRepository>(
     now: i64,
 ) -> Result<Value, R::Error> {
     actor.require_read(now)?;
+    let purchases = repository.purchases(actor, now).await?;
+    require_purchases(&purchases)?;
     if RecordId::new(id.to_owned()).is_err() {
         return Err(assignment_not_found().into());
     }
@@ -673,5 +880,712 @@ pub async fn learning_detail<R: LearningReadRepository>(
         )
         .unwrap_or(Value::Null),
     );
-    Ok(Value::Object(object))
+    Ok(project_detail(Value::Object(object), purchases.as_ref()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::purchase_controls::{LEARNING_CAPABILITIES, LearningPurchaseControl};
+    use erpx_platform_shared_server::public::{
+        AssignmentId, CommandKey, CompanyId, FailureKind, HoldingId, UserId,
+    };
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    fn controls(history: &[(&str, bool)]) -> LearningPurchaseControls {
+        let mut map = BTreeMap::new();
+        for code in LEARNING_CAPABILITIES {
+            let granted = history
+                .iter()
+                .any(|(capability, flag)| *capability == code && *flag);
+            map.insert(
+                code.to_owned(),
+                LearningPurchaseControl {
+                    new_work: granted,
+                    settle_existing: granted,
+                    history: granted,
+                    revision: "rev-1".to_owned(),
+                },
+            );
+        }
+        map
+    }
+
+    fn all_history() -> LearningPurchaseControls {
+        controls(
+            &LEARNING_CAPABILITIES
+                .iter()
+                .map(|code| (*code, true))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn workspace() -> Value {
+        json!({
+            "courses": [{"id": "course-1"}],
+            "assignments": [{
+                "id": "assignment-1", "attendance": "attended", "score_bps": 9000,
+                "result_evidence": "evidence", "completion_reason": "done",
+            }],
+            "people": [{"id": "person-1"}],
+            "canWrite": true, "canReview": false, "actorId": "user-1",
+        })
+    }
+
+    fn detail() -> Value {
+        let mut value = workspace();
+        let object = value.as_object_mut().unwrap();
+        object.insert(
+            "assignment".to_owned(),
+            json!({
+                "id": "assignment-1", "attendance": "attended", "score_bps": 9000,
+                "result_evidence": "evidence", "completion_reason": "done",
+            }),
+        );
+        object.insert("history".to_owned(), json!([{"id": "event-1"}]));
+        object.insert("handoff".to_owned(), json!({"id": "handoff-1"}));
+        object.insert("certificate".to_owned(), json!({"id": "certificate-1"}));
+        object.insert(
+            "benefitContinuation".to_owned(),
+            json!({"eligibilityCode": "code-1"}),
+        );
+        value
+    }
+
+    struct Stub {
+        purchases: Option<LearningPurchaseControls>,
+    }
+
+    impl LearningReadRepository for Stub {
+        type Error = BusinessError;
+
+        fn courses<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+        ) -> LearningFuture<'a, Vec<CourseRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn assignments<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _personal: bool,
+        ) -> LearningFuture<'a, Vec<AssignmentRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn people<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+        ) -> LearningFuture<'a, Vec<PersonRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn assignment<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<AssignmentRow>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn events<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Vec<EventRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn handoff<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<HandoffRow>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn certificate<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<CertificateRow>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn purchases<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _now: i64,
+        ) -> LearningFuture<'a, Option<LearningPurchaseControls>, Self::Error> {
+            let purchases = self.purchases.clone();
+            Box::pin(async move { Ok(purchases) })
+        }
+    }
+
+    /// Per-capability `(newWork, settleExisting, history)` grants; every
+    /// capability stays present, unlisted ones grant nothing.
+    fn command_controls(
+        grants: &[(&str, bool, bool, bool)],
+    ) -> LearningPurchaseControls {
+        LEARNING_CAPABILITIES
+            .iter()
+            .map(|code| {
+                let (new_work, settle_existing, history) = grants
+                    .iter()
+                    .find(|(capability, ..)| *capability == *code)
+                    .map(|(_, new_work, settle_existing, history)| {
+                        (*new_work, *settle_existing, *history)
+                    })
+                    .unwrap_or((false, false, false));
+                (
+                    (*code).to_owned(),
+                    LearningPurchaseControl {
+                        new_work,
+                        settle_existing,
+                        history,
+                        revision: "rev-1".to_owned(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn command_actor() -> LearningActor {
+        LearningActor {
+            permissions: vec![
+                "records.read".to_owned(),
+                "records.write".to_owned(),
+                "records.review".to_owned(),
+            ],
+            ..actor()
+        }
+    }
+
+    fn assignment_row(status: &str, required_for: Option<&str>) -> AssignmentRow {
+        AssignmentRow {
+            id: "assignment-1".into(),
+            company_id: "company-1".into(),
+            branch_id: "branch-1".into(),
+            department_id: Some("department-1".into()),
+            course_id: "course-1".into(),
+            course_version: 2,
+            learner_id: "user-1".into(),
+            due_date: "2026-11-30".into(),
+            status: status.into(),
+            attendance: None,
+            score_bps: None,
+            result_evidence: None,
+            completion_reason: None,
+            created_by: "reviewer-1".into(),
+            version: if status == "assigned" { 1 } else { 2 },
+            created_at: NOW - 100,
+            updated_at: NOW - 10,
+            course_title: "Safe equipment operation".into(),
+            required_for: required_for.map(str::to_owned),
+            person_id: Some("person-1".into()),
+            learner_name: Some("Learner".into()),
+            learner_eligible: true,
+        }
+    }
+
+    struct CommandStub {
+        purchases: Option<LearningPurchaseControls>,
+        assignment: Option<AssignmentRow>,
+        committed: bool,
+    }
+
+    impl LearningCommandRepository for CommandStub {
+        type Error = BusinessError;
+
+        fn digest<'a>(
+            &'a mut self,
+            _value: &'a str,
+        ) -> LearningFuture<'a, String, Self::Error> {
+            Box::pin(async { Ok("a".repeat(64)) })
+        }
+
+        fn receipt<'a>(
+            &'a mut self,
+            _key: &'a str,
+        ) -> LearningFuture<'a, Option<ReceiptSnapshot>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn course_for_update<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<CourseRow>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn course_source<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<CourseRow>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn placement<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _learner_id: &'a str,
+        ) -> LearningFuture<'a, Option<PlacementRow>, Self::Error> {
+            Box::pin(async {
+                Ok(Some(PlacementRow {
+                    person_id: "person-1".into(),
+                    company_id: "company-1".into(),
+                    branch_id: Some("branch-1".into()),
+                    department_id: Some("department-1".into()),
+                    eligible: true,
+                }))
+            })
+        }
+
+        fn assignment_for_update<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<AssignmentRow>, Self::Error> {
+            let assignment = self.assignment.clone();
+            Box::pin(async move { Ok(assignment) })
+        }
+
+        fn certificate_for_update<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<CertificateRow>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn prepare_evidence<'a>(
+            &'a mut self,
+            _request: LearningEvidenceRequest,
+        ) -> LearningFuture<'a, Option<PreparedLearningEvidence>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn require_evidence_current<'a>(
+            &'a mut self,
+            _prepared: &'a PreparedLearningEvidence,
+        ) -> LearningFuture<'a, (), Self::Error> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn commit_course_create<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _key: &'a str,
+            _plan: &'a CourseCreatePlan,
+            _request_hash: &'a str,
+        ) -> LearningFuture<'a, Value, Self::Error> {
+            self.committed = true;
+            Box::pin(async { Ok(json!({"id": "course-1", "status": "draft"})) })
+        }
+
+        fn commit_course_change<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _key: &'a str,
+            _plan: &'a CourseChangePlan,
+            _request_hash: &'a str,
+        ) -> LearningFuture<'a, Value, Self::Error> {
+            self.committed = true;
+            Box::pin(async { Ok(json!({"id": "course-1"})) })
+        }
+
+        fn commit_assignment_create<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _key: &'a str,
+            _plan: &'a AssignmentCreatePlan,
+            _request_hash: &'a str,
+        ) -> LearningFuture<'a, Value, Self::Error> {
+            self.committed = true;
+            Box::pin(async { Ok(json!({"id": "assignment-1"})) })
+        }
+
+        fn commit_assignment_change<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _key: &'a str,
+            _plan: &'a AssignmentChangePlan,
+            _request_hash: &'a str,
+        ) -> LearningFuture<'a, Value, Self::Error> {
+            self.committed = true;
+            Box::pin(async { Ok(json!({"id": "assignment-1"})) })
+        }
+
+        fn commit_certificate_revoke<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _key: &'a str,
+            _plan: &'a CertificateRevokePlan,
+            _request_hash: &'a str,
+        ) -> LearningFuture<'a, Value, Self::Error> {
+            self.committed = true;
+            Box::pin(async { Ok(json!({"id": "certificate-1"})) })
+        }
+
+        fn purchases<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _now: i64,
+        ) -> LearningFuture<'a, Option<LearningPurchaseControls>, Self::Error> {
+            let purchases = self.purchases.clone();
+            Box::pin(async move { Ok(purchases) })
+        }
+    }
+
+    fn actor() -> LearningActor {
+        LearningActor {
+            user_id: UserId::new("user-1").unwrap(),
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: None,
+            department_id: None,
+            assignment_id: AssignmentId::new("assignment-1").unwrap(),
+            role: Some("employee".to_owned()),
+            authority_revision: Some(3),
+            assignment_version: Some(1),
+            permissions: vec!["records.read".to_owned()],
+            modules: vec!["learning".to_owned()],
+            expires_at: NOW + 60_000,
+        }
+    }
+
+    #[test]
+    fn workspace_projection_mirrors_ts_redaction() {
+        let denied = controls(&[("people.learner-reference", true)]);
+        let value = project_workspace(workspace(), Some(&denied));
+        assert_eq!(value["courses"], json!([]));
+        assert_eq!(value["people"], json!([{"id": "person-1"}]));
+        let row = &value["assignments"][0];
+        assert_eq!(row["attendance"], Value::Null);
+        assert_eq!(row["score_bps"], Value::Null);
+        assert_eq!(row["result_evidence"], Value::Null);
+        assert_eq!(row["completion_reason"], Value::Null);
+        assert_eq!(row["id"], json!("assignment-1"));
+        assert_eq!(value["purchases"], denied.to_value());
+
+        let granted = project_workspace(workspace(), Some(&all_history()));
+        assert_eq!(granted["courses"], json!([{"id": "course-1"}]));
+        assert_eq!(granted["assignments"][0]["score_bps"], json!(9000));
+        assert_eq!(granted["purchases"], all_history().to_value());
+    }
+
+    #[test]
+    fn workspace_projection_disabled_is_passthrough() {
+        assert_eq!(project_workspace(workspace(), None), workspace());
+    }
+
+    #[test]
+    fn detail_projection_mirrors_ts_redaction() {
+        let denied = controls(&[("learn.assignments", true)]);
+        let value = project_detail(detail(), Some(&denied));
+        assert_eq!(value["courses"], json!([]));
+        assert_eq!(value["people"], json!([]));
+        assert_eq!(value["history"], json!([]));
+        assert_eq!(value["assignment"]["attendance"], Value::Null);
+        assert_eq!(value["assignment"]["score_bps"], Value::Null);
+        assert_eq!(value["handoff"], Value::Null);
+        assert_eq!(value["certificate"], Value::Null);
+        assert_eq!(
+            value["benefitContinuation"],
+            json!({"eligibilityCode": "code-1"})
+        );
+        assert_eq!(value["purchases"], denied.to_value());
+
+        let granted = project_detail(detail(), Some(&all_history()));
+        assert_eq!(granted["history"], json!([{"id": "event-1"}]));
+        assert_eq!(granted["handoff"], json!({"id": "handoff-1"}));
+        assert_eq!(granted["certificate"], json!({"id": "certificate-1"}));
+        assert_eq!(granted["assignment"]["score_bps"], json!(9000));
+    }
+
+    #[test]
+    fn detail_projection_disabled_is_passthrough() {
+        assert_eq!(project_detail(detail(), None), detail());
+    }
+
+    #[tokio::test]
+    async fn workspace_gate_refuses_without_assignments_history() {
+        let mut stub = Stub {
+            purchases: Some(controls(&[])),
+        };
+        let error = learning_workspace(&mut stub, &actor(), false, NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PACKAGE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn detail_gate_precedes_not_found() {
+        let mut stub = Stub {
+            purchases: Some(controls(&[])),
+        };
+        let error = learning_detail(&mut stub, &actor(), "assignment-1", NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PACKAGE_REQUIRED");
+    }
+
+    #[tokio::test]
+    async fn workspace_fused_passthrough_when_disabled() {
+        let mut stub = Stub { purchases: None };
+        let value = learning_workspace(&mut stub, &actor(), false, NOW)
+            .await
+            .unwrap();
+        assert!(value.get("purchases").is_none());
+        assert_eq!(value["courses"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn workspace_fused_carries_purchases_when_present() {
+        let mut stub = Stub {
+            purchases: Some(all_history()),
+        };
+        let value = learning_workspace(&mut stub, &actor(), false, NOW)
+            .await
+            .unwrap();
+        assert_eq!(value["purchases"], all_history().to_value());
+    }
+
+    fn course_request() -> CourseRequest {
+        CourseRequest {
+            title: "Safe equipment operation".into(),
+            description: "Practical operating and emergency-stop procedure.".into(),
+            provider: "Internal academy".into(),
+            duration_minutes: 90,
+            required_for: None,
+        }
+    }
+
+    fn key() -> CommandKey {
+        CommandKey::new("command-1").unwrap()
+    }
+
+    #[tokio::test]
+    async fn create_course_gate_refuses_without_courses_new_work() {
+        let mut stub = CommandStub {
+            purchases: Some(command_controls(&[])),
+            assignment: None,
+            committed: false,
+        };
+        let error = create_course(&mut stub, &command_actor(), &key(), &course_request(), NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "LEARNING_PURCHASE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert!(!stub.committed);
+    }
+
+    #[tokio::test]
+    async fn create_course_disabled_mode_commits_without_probe_grant() {
+        let mut stub = CommandStub {
+            purchases: None,
+            assignment: None,
+            committed: false,
+        };
+        let value = create_course(&mut stub, &command_actor(), &key(), &course_request(), NOW)
+            .await
+            .unwrap();
+        assert_eq!(value["status"], json!("draft"));
+        assert!(stub.committed);
+    }
+
+    #[tokio::test]
+    async fn change_course_publish_needs_new_work_reject_settles() {
+        let controls = command_controls(&[("learn.courses", false, true, true)]);
+        let publish = CourseChange {
+            action: crate::domain::learning::CourseAction::Publish,
+            expected_version: 1,
+            reason: "Independent review completed".into(),
+        };
+        let mut stub = CommandStub {
+            purchases: Some(controls.clone()),
+            assignment: None,
+            committed: false,
+        };
+        let error = change_course(
+            &mut stub,
+            &command_actor(),
+            &key(),
+            "course-1",
+            &publish,
+            NOW,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "LEARNING_PURCHASE_REQUIRED");
+        // Reject only needs settleExisting: admission passes and the
+        // command reaches the row load (stub has no course).
+        let reject = CourseChange {
+            action: crate::domain::learning::CourseAction::Reject,
+            expected_version: 1,
+            reason: "Description needs revision".into(),
+        };
+        let mut stub = CommandStub {
+            purchases: Some(controls),
+            assignment: None,
+            committed: false,
+        };
+        let error = change_course(
+            &mut stub,
+            &command_actor(),
+            &key(),
+            "course-1",
+            &reject,
+            NOW,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "LEARNING_COURSE_NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn create_assignment_gate_needs_all_three_new_work() {
+        let request = AssignmentRequest {
+            course_id: "course-1".into(),
+            course_version: 2,
+            learner_id: "user-1".into(),
+            due_date: "2026-11-30".into(),
+            reason: "Required equipment operation".into(),
+        };
+        // Assignments + courses granted, learner reference denied.
+        let mut stub = CommandStub {
+            purchases: Some(command_controls(&[
+                ("learn.assignments", true, true, true),
+                ("learn.courses", true, true, true),
+            ])),
+            assignment: None,
+            committed: false,
+        };
+        let error = create_assignment(
+            &mut stub,
+            &command_actor(),
+            &key(),
+            &request,
+            NOW,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "LEARNING_PURCHASE_REQUIRED");
+        assert!(!stub.committed);
+    }
+
+    #[tokio::test]
+    async fn change_assignment_complete_gate_needs_certificates_when_required() {
+        let complete = AssignmentChange {
+            action: crate::domain::learning::AssignmentAction::Complete,
+            expected_version: 2,
+            reason: "Course and assessment completed".into(),
+            attendance: Some(crate::domain::learning::Attendance::Attended),
+            score_bps: Some(9_500),
+            evidence: Some("Provider result and observed practical check".into()),
+            certificate_valid_from: Some("2026-11-04".into()),
+            certificate_expires_on: Some("2028-11-04".into()),
+            attachment_set_ids: Vec::new(),
+        };
+        // Assignments + results settle, certificates settle denied.
+        let mut stub = CommandStub {
+            purchases: Some(command_controls(&[
+                ("learn.assignments", false, true, true),
+                ("learn.results", false, true, true),
+            ])),
+            assignment: Some(assignment_row(
+                "in_progress",
+                Some("equipment_operator"),
+            )),
+            committed: false,
+        };
+        let error = change_assignment(
+            &mut stub,
+            &command_actor(),
+            &key(),
+            "assignment-1",
+            &complete,
+            NOW,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "LEARNING_PURCHASE_REQUIRED");
+        assert!(!stub.committed);
+    }
+
+    #[tokio::test]
+    async fn change_assignment_start_ignores_result_and_certificate_gates() {
+        let start = AssignmentChange {
+            action: crate::domain::learning::AssignmentAction::Start,
+            expected_version: 1,
+            reason: "Learner starts the course".into(),
+            attendance: None,
+            score_bps: None,
+            evidence: None,
+            certificate_valid_from: None,
+            certificate_expires_on: None,
+            attachment_set_ids: Vec::new(),
+        };
+        // Only assignments settleExisting is granted; start must still
+        // commit on the stub.
+        let mut stub = CommandStub {
+            purchases: Some(command_controls(&[(
+                "learn.assignments",
+                false,
+                true,
+                true,
+            )])),
+            assignment: Some(assignment_row(
+                "assigned",
+                Some("equipment_operator"),
+            )),
+            committed: false,
+        };
+        let value = change_assignment(
+            &mut stub,
+            &command_actor(),
+            &key(),
+            "assignment-1",
+            &start,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(value["id"], json!("assignment-1"));
+        assert!(stub.committed);
+    }
+
+    #[tokio::test]
+    async fn revoke_certificate_gate_needs_certificates_settle() {
+        let revocation = CertificateRevocation {
+            expected_assignment_version: 3,
+            reason: "Issued against the wrong assignment".into(),
+        };
+        let mut stub = CommandStub {
+            purchases: Some(command_controls(&[(
+                "learn.certificates",
+                true,
+                false,
+                true,
+            )])),
+            assignment: None,
+            committed: false,
+        };
+        let error = revoke_certificate(
+            &mut stub,
+            &command_actor(),
+            &key(),
+            "certificate-1",
+            &revocation,
+            NOW,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "LEARNING_PURCHASE_REQUIRED");
+        assert!(!stub.committed);
+    }
 }
