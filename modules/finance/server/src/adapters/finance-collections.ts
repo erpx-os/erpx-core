@@ -1,5 +1,5 @@
 import {withFinancePurchasedCommand,withFinancePurchasedRead,requireFinancePurchasedRead} from "@erpx/finance-server/adapters/purchase-boundary";
-import {nativeFinanceReadFirst,nativeFinanceReadAll,nativeFinanceReadScalarFirst,nativeFinanceGuard} from './native-finance-read';
+import {nativeFinanceReadFirst,nativeFinanceReadAll,nativeFinanceReadScalarFirst,nativeFinanceGuard,nativeFinanceReadStatement} from './native-finance-read';
 import {financeCommandReceipts} from "@erpx/workflow-server/public/finance-command-receipts";
 import type { z } from "zod";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
@@ -66,12 +66,16 @@ decisionCommit:async(facts)=>{const {actor,id,input,action,key,op,row,invoice,st
   effects.push(nativeFinanceGuard('finance_guard_collection_case_version',key,"case-version",[id,actor.companyId,input.expectedVersion,row.status]));
   const deliver = action === "test-deliver";
   return nativeFinanceCommit(write, actor, key, op, input, id, row.version + 1, { id, status, version: row.version + 1, adapter: deliver ? "test" : null }, deliver ? 'collab_finance_collection_deliver' : 'collab_finance_collection_decide', deliver ? [id, actor.companyId, actor.userId, payloadHash, now, status, status, actor.userId, status, input.reason, status, now, id] : [status, status, actor.userId, status, input.reason, status, now, id], effects);},
-picker:async(actor,asOf,query,search)=>{  const [invoices, cases] = await Promise.all([
+picker:async(actor,asOf,query,search)=>{  const [invoicePlan, casePlan] = await Promise.all([
+    nativeFinanceReadStatement('finance_rd_collection_invoices_paged', [actor.companyId, asOf, search, search]),
+    nativeFinanceReadStatement('finance_rd_collection_cases_paged', [actor.companyId, search, search]),
+  ]);
+  const [invoices, cases] = await Promise.all([
     readListPage<Record<string, unknown> & { id: string; page_key: string }>(
       write,
       {
-        sql: "SELECT i.id,i.invoice_number,i.due_date,i.currency,i.outstanding_minor,i.version,p.name party_name,i.due_date page_key FROM finance_invoices i JOIN finance_parties p ON p.id=i.party_id AND p.company_id=i.company_id WHERE i.company_id=? AND i.kind='receivable' AND i.status IN ('posted','partially_paid') AND i.outstanding_minor>0 AND i.due_date<? AND (?='' OR strpos(lower(i.invoice_number||' '||p.name),lower(?))>0)",
-        args: [actor.companyId, asOf, search, search],
+        sql: invoicePlan.sql,
+        args: [...invoicePlan.values],
         cursor: query.invoiceCursor,
         scope: [actor.companyId, "finance-collection-invoices", asOf, search],
       },
@@ -79,8 +83,8 @@ picker:async(actor,asOf,query,search)=>{  const [invoices, cases] = await Promis
     readListPage<Record<string, unknown> & { id: string; page_key: string }>(
       write,
       {
-        sql: "SELECT c.*,i.version current_invoice_version,CASE WHEN EXISTS(SELECT 1 FROM finance_collection_cases child WHERE child.parent_case_id=c.id) THEN 0 ELSE 1 END is_current,lpad(c.created_at::text,20,'0') page_key FROM finance_collection_cases c JOIN finance_invoices i ON i.id=c.invoice_id AND i.company_id=c.company_id JOIN finance_parties p ON p.id=i.party_id AND p.company_id=c.company_id WHERE c.company_id=? AND (?='' OR strpos(lower(c.message||' '||i.invoice_number||' '||p.name),lower(?))>0)",
-        args: [actor.companyId, search, search],
+        sql: casePlan.sql,
+        args: [...casePlan.values],
         cursor: query.caseCursor,
         descending: true,
         scope: [actor.companyId, "finance-collection-cases", search],

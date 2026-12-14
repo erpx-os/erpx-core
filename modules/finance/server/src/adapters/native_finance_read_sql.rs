@@ -4354,6 +4354,21 @@ const READ_WORKSPACE_GENERIC_PAYMENTS: NativeReadStatement = NativeReadStatement
     scope: "holding",
 };
 
+/// Native successor of the retired workspace payment-records list. The
+/// optional search and status clauses are guarded by empty-string binds, so
+/// one kind serves all four former renders. Caller binds `[companyId,
+/// searchOrEmpty, pattern, pattern, statusOrEmpty, statusOrEmpty]`; the
+/// caller keeps the `finance-payment-records` scope, cursor, limit and
+/// descending order.
+pub const RD_WORKSPACE_PAYMENT_RECORDS_PAGED: &str = "finance_rd_workspace_payment_records_paged";
+const SQL_RD_WORKSPACE_PAYMENT_RECORDS_PAGED: &str = "SELECT p.id,p.payment_number,p.kind,p.payment_date,p.currency,p.amount_minor,p.outstanding_minor,p.status,f.name AS party_name,CAST(p.payment_date AS text)||':'||p.payment_number AS page_key FROM finance_payments p LEFT JOIN finance_parties f ON f.id=p.party_id WHERE p.company_id=? AND (?='' OR (p.payment_number ILIKE ? OR COALESCE(f.name,'') ILIKE ?)) AND (?='' OR p.status=?)";
+const READ_WORKSPACE_PAYMENT_RECORDS_PAGED: NativeReadStatement = NativeReadStatement {
+    kind: RD_WORKSPACE_PAYMENT_RECORDS_PAGED,
+    sql: SQL_RD_WORKSPACE_PAYMENT_RECORDS_PAGED,
+    bind_count: 6,
+    scope: "holding",
+};
+
 /// Native successor of the retired workspace supplier-batch list. Caller binds `[companyId]`.
 pub const RD_WORKSPACE_SUPPLIER_BATCHES: &str = "finance_rd_workspace_supplier_batches";
 const SQL_RD_WORKSPACE_SUPPLIER_BATCHES: &str = "SELECT b.id,b.planned_date due_date,b.currency,b.status,\n      COALESCE(SUM(CASE WHEN i.status IN ('reserved','exported','unknown','failed') THEN i.amount_minor ELSE 0 END),0) amount_minor\n      FROM finance_supplier_batches b LEFT JOIN finance_supplier_instructions i ON i.batch_id=b.id\n      WHERE b.company_id=? AND b.status IN ('draft','approved','exported')\n        AND (b.status IN ('draft','approved') OR EXISTS (SELECT 1 FROM finance_supplier_instructions pending WHERE pending.batch_id=b.id AND pending.status IN ('exported','unknown','failed')))\n      GROUP BY b.id ORDER BY b.planned_date,b.id";
@@ -5117,6 +5132,30 @@ const READ_COLLECTION_CASE_DELIVERY: NativeReadStatement = NativeReadStatement {
     kind: RD_COLLECTION_CASE_DELIVERY,
     sql: SQL_RD_COLLECTION_CASE_DELIVERY,
     bind_count: 1,
+    scope: "holding",
+};
+
+/// Native successor of the TypeScript `finance-collections` invoice picker
+/// list. Caller binds `[companyId, asOf, search, search]`; the caller keeps
+/// the `finance-collection-invoices` page scope, cursor and limit.
+pub const RD_COLLECTION_INVOICES_PAGED: &str = "finance_rd_collection_invoices_paged";
+const SQL_RD_COLLECTION_INVOICES_PAGED: &str = "SELECT i.id,i.invoice_number,i.due_date,i.currency,i.outstanding_minor,i.version,p.name party_name,i.due_date page_key FROM finance_invoices i JOIN finance_parties p ON p.id=i.party_id AND p.company_id=i.company_id WHERE i.company_id=? AND i.kind='receivable' AND i.status IN ('posted','partially_paid') AND i.outstanding_minor>0 AND i.due_date<? AND (?='' OR strpos(lower(i.invoice_number||' '||p.name),lower(?))>0)";
+const READ_COLLECTION_INVOICES_PAGED: NativeReadStatement = NativeReadStatement {
+    kind: RD_COLLECTION_INVOICES_PAGED,
+    sql: SQL_RD_COLLECTION_INVOICES_PAGED,
+    bind_count: 4,
+    scope: "holding",
+};
+
+/// Native successor of the TypeScript `finance-collections` case picker
+/// list. Caller binds `[companyId, search, search]`; the caller keeps the
+/// descending `finance-collection-cases` page scope and cursor.
+pub const RD_COLLECTION_CASES_PAGED: &str = "finance_rd_collection_cases_paged";
+const SQL_RD_COLLECTION_CASES_PAGED: &str = "SELECT c.*,i.version current_invoice_version,CASE WHEN EXISTS(SELECT 1 FROM finance_collection_cases child WHERE child.parent_case_id=c.id) THEN 0 ELSE 1 END is_current,lpad(c.created_at::text,20,'0') page_key FROM finance_collection_cases c JOIN finance_invoices i ON i.id=c.invoice_id AND i.company_id=c.company_id JOIN finance_parties p ON p.id=i.party_id AND p.company_id=c.company_id WHERE c.company_id=? AND (?='' OR strpos(lower(c.message||' '||i.invoice_number||' '||p.name),lower(?))>0)";
+const READ_COLLECTION_CASES_PAGED: NativeReadStatement = NativeReadStatement {
+    kind: RD_COLLECTION_CASES_PAGED,
+    sql: SQL_RD_COLLECTION_CASES_PAGED,
+    bind_count: 3,
     scope: "holding",
 };
 
@@ -14928,6 +14967,8 @@ const READS: &[NativeReadStatement] = &[
     READ_INSTRUMENT_EDITION,
     READ_INSTRUMENT_RUNS,
     READ_COLLECTION_CASE_ROW,
+    READ_COLLECTION_INVOICES_PAGED,
+    READ_COLLECTION_CASES_PAGED,
     READ_BUSINESS_BILL_ROW,
     READ_PERIOD_END_DATES,
     READ_ALL_PERIODS,
@@ -15145,6 +15186,7 @@ const READS: &[NativeReadStatement] = &[
     READ_PROFILE_EVENTS,
     READ_WORKSPACE_DUE_AMOUNTS,
     READ_WORKSPACE_GENERIC_PAYMENTS,
+    READ_WORKSPACE_PAYMENT_RECORDS_PAGED,
     READ_WORKSPACE_SUPPLIER_BATCHES,
     READ_WORKSPACE_PARTIES,
     READ_WORKSPACE_PROFILE_COUNT,
@@ -17488,7 +17530,7 @@ mod tests {
             assert_eq!(read.sql.matches('?').count(), read.bind_count, "{kind}");
             assert_eq!(read.scope, "holding", "{kind}");
         }
-        assert_eq!(READS.len(), 1107);
+        assert_eq!(READS.len(), 1110);
         assert!(!is_read("finance_stmt_1"));
         assert!(read_statement("finance_stmt_1").is_none());
     }
@@ -19794,5 +19836,30 @@ mod tests {
             SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS_JOIN,
             format!("JOIN ({}) j", SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS)
         );
+    }
+
+    /// Parity witness for the workspace-queries slice: the collection picker
+    /// lists keep their retired byte texts, and the payment-records kind is
+    /// the single guarded form of the four former renders.
+    #[test]
+    fn workspace_query_read_plans_match_retired_literals() {
+        let invoices = read_statement(RD_COLLECTION_INVOICES_PAGED).expect("read kind");
+        assert_eq!(invoices.bind_count, 4);
+        assert_eq!(invoices.sql, SQL_RD_COLLECTION_INVOICES_PAGED);
+        assert!(invoices.sql.contains("i.outstanding_minor>0 AND i.due_date<?"));
+        assert!(invoices.sql.contains("strpos(lower(i.invoice_number||' '||p.name),lower(?))>0"));
+
+        let cases = read_statement(RD_COLLECTION_CASES_PAGED).expect("read kind");
+        assert_eq!(cases.bind_count, 3);
+        assert_eq!(cases.sql, SQL_RD_COLLECTION_CASES_PAGED);
+        assert!(cases.sql.contains("EXISTS(SELECT 1 FROM finance_collection_cases child WHERE child.parent_case_id=c.id)"));
+        assert!(cases.sql.contains("lpad(c.created_at::text,20,'0') page_key"));
+
+        let records = read_statement(RD_WORKSPACE_PAYMENT_RECORDS_PAGED).expect("read kind");
+        assert_eq!(records.bind_count, 6);
+        assert_eq!(records.sql, SQL_RD_WORKSPACE_PAYMENT_RECORDS_PAGED);
+        assert!(records.sql.contains("(?='' OR (p.payment_number ILIKE ? OR COALESCE(f.name,'') ILIKE ?))"));
+        assert!(records.sql.contains("(?='' OR p.status=?)"));
+        assert!(records.sql.contains("CAST(p.payment_date AS text)||':'||p.payment_number AS page_key"));
     }
 }

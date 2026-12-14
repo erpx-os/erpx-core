@@ -20,7 +20,7 @@ import {financeWorkspacePeoplePayments} from '@erpx/people-payroll-server/public
 import {headers as nextHeaders} from 'next/headers';
 import {nativePeriodCloseWorkspace} from '@erpx/finance-ui/public/server';
 import {nativeSetupCounts, type SetupCounts} from './native-lane-3/setup-client';
-import {nativeFinanceReadAll,nativeFinanceReadFirst,nativeFinanceReadScalarFirst} from './native-finance-read';
+import {nativeFinanceReadAll,nativeFinanceReadFirst,nativeFinanceReadScalarFirst,nativeFinanceReadStatement} from './native-finance-read';
 export type {FinanceAttention,PaymentObligation,PaymentObligationFilters,ClosePeriodRow} from '@erpx/finance-server/domain/workspace';
 const readinessUnavailable=(status=503,code='NATIVE_FINANCE_PERIOD_CLOSE_UNAVAILABLE'):never=>{throw new ApiError(status,code,'The native Finance period-close readiness is unavailable.');};
 /** Exact native readiness projection. The native owner computes the count; a
@@ -48,17 +48,15 @@ function nativeFinanceWorkspace(provided?:SqlDatabase){let write:SqlDatabase;
     if (!pending) { pending = nativeSetupCounts(actor); setup.set(key, pending); }
     return pending;
   };
-  return createFinanceWorkspace({error:(...args)=>new ApiError(...args),permission:requirePermission,hasPermission,ready:async actor=>{write=provided??(await holdingResources(actor.holdingId)).write;await requireFinancePurchasedRead(write,actor)},today:()=>new Date().toISOString().slice(0,10),businessDate:()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Bangkok',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()),reconciliation:(actor,period)=>calculateCloseReconciliations(write,actor,period),expansionPending:(actor,start,end)=>financeExpansionClosePending(write,actor.companyId,start,end),closeReadiness:(actor,periodId)=>nativePeriodCloseReadiness(actor,periodId),consolidation:consolidationRunWorkspace,intercompany:intercompanyWorkspace,setupAuthority:actor=>financeSetupAuthority(write,actor.companyId),paymentRecords:async(actor,query)=>{  const clauses = ["p.company_id=?"], args: unknown[] = [actor.companyId];
-  const search = query.search;
-  if (search) { clauses.push("(p.payment_number ILIKE ? OR COALESCE(f.name,'') ILIKE ?)"); args.push(`%${search}%`,`%${search}%`); }
-  if (query.status) { clauses.push("p.status=?"); args.push(query.status); }
+  return createFinanceWorkspace({error:(...args)=>new ApiError(...args),permission:requirePermission,hasPermission,ready:async actor=>{write=provided??(await holdingResources(actor.holdingId)).write;await requireFinancePurchasedRead(write,actor)},today:()=>new Date().toISOString().slice(0,10),businessDate:()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Bangkok',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()),reconciliation:(actor,period)=>calculateCloseReconciliations(write,actor,period),expansionPending:(actor,start,end)=>financeExpansionClosePending(write,actor.companyId,start,end),closeReadiness:(actor,periodId)=>nativePeriodCloseReadiness(actor,periodId),consolidation:consolidationRunWorkspace,intercompany:intercompanyWorkspace,setupAuthority:actor=>financeSetupAuthority(write,actor.companyId),paymentRecords:async(actor,query)=>{  const search = query.search;
+  const searchText = search ?? '';
+  const statusText = query.status ?? '';
+  const statement = await nativeFinanceReadStatement('finance_rd_workspace_payment_records_paged', [actor.companyId, searchText, `%${searchText}%`, `%${searchText}%`, statusText, statusText]);
   return readListPage<PaymentRecord>(write, {
-    sql: `SELECT p.id,p.payment_number,p.kind,p.payment_date,p.currency,p.amount_minor,p.outstanding_minor,p.status,f.name AS party_name,
-      CAST(p.payment_date AS text)||':'||p.payment_number AS page_key FROM finance_payments p LEFT JOIN finance_parties f ON f.id=p.party_id
-      WHERE ${clauses.join(" AND ")}`,
-    args, scope: [actor.holdingId,actor.companyId,"finance-payment-records",search,query.status], cursor: query.cursor, limit:query.limit, descending: true,
+    sql: statement.sql,
+    args: [...statement.values], scope: [actor.holdingId,actor.companyId,"finance-payment-records",search,query.status], cursor: query.cursor, limit:query.limit, descending: true,
   });
-},peoplePayments:actor=>financeWorkspacePeoplePayments(write,actor.companyId,actor),workbenchCounters:async(actor,today)=>nativeFinanceReadFirst<CountRow>('finance_rd_workspace_workbench_counters',[actor.companyId,today,actor.companyId,today,actor.companyId,today,actor.companyId,today,actor.companyId,actor.companyId,actor.companyId,actor.companyId,actor.companyId,actor.companyId,actor.companyId,actor.companyId,actor.companyId,today],write),
+},peoplePayments:actor=>financeWorkspacePeoplePayments(write,actor.companyId,actor),workbenchCounters:async(actor,today)=>nativeFinanceReadFirst<CountRow>('finance_rd_workspace_workbench_counters',[actor.companyId,today,actor.companyId,today,actor.companyId,today,actor.companyId,today,actor.companyId,today,actor.companyId,actor.companyId,actor.companyId,actor.companyId,actor.companyId,actor.companyId,today],write),
 firstCurrency:async(actor)=>{const currency=(await setupFacts(actor)).firstCurrency;return currency===null?null:{base_currency:currency};},
 dueAmounts:async(actor,today)=>(await nativeFinanceReadAll<{kind:string;currency:string;amount_minor:number}>('finance_rd_workspace_due_amounts',[actor.companyId,today,today],write)).results,
 genericPayments:async(actor)=>(await nativeFinanceReadAll<Record<string,string|number|null>>('finance_rd_workspace_generic_payments',[actor.companyId],write)).results,
