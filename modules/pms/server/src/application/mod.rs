@@ -5,6 +5,7 @@ pub mod home_metrics;
 pub mod import_batches;
 pub mod import_opening;
 pub(crate) mod initial_count_modules;
+pub mod feature_catalogue;
 pub mod money_capture;
 pub mod native_documents;
 pub mod payment_status;

@@ -1710,11 +1710,19 @@ pub fn parse_create_stripe_payment_command(
         .map_err(|_| stripe_payment_malformed())?;
     let canonical = value.get("guestAccountId");
     let legacy = value.get("folioId");
+    let legacy_snake = value.get("folio_id");
     if canonical.is_some() && legacy.is_some() && canonical != legacy {
+        return Err(stripe_payment_malformed());
+    }
+    if canonical.is_some() && legacy_snake.is_some() && canonical != legacy_snake {
+        return Err(stripe_payment_malformed());
+    }
+    if legacy.is_some() && legacy_snake.is_some() && legacy != legacy_snake {
         return Err(stripe_payment_malformed());
     }
     let guest_account_id = canonical
         .or(legacy)
+        .or(legacy_snake)
         .and_then(serde_json::Value::as_str)
         .ok_or_else(stripe_payment_malformed)?;
     let guest_account_id = id(guest_account_id, "PMS_STRIPE_PAYMENT_REQUEST_INVALID")
@@ -3938,6 +3946,12 @@ mod tests {
         assert_eq!(command.guest_account_id, "guest-1");
         assert_eq!(command.payer_email, "");
         assert_eq!(command.amount_minor, 500);
+        let command = parse_create_stripe_payment_command(
+            br#"{"propertyId":"prop-1","folio_id":"guest-2","kind":"receipt","amountMinor":700}"#,
+            Some("key-1"),
+        )
+        .expect("snake folio spelling canonicalized");
+        assert_eq!(command.guest_account_id, "guest-2");
         let command = parse_create_stripe_payment_command(
             br#"{"propertyId":"prop-1","guestAccountId":"guest-1","kind":"receipt","amountMinor":99999999999,"payerEmail":"a@b.co"}"#,
             Some("key-1"),
