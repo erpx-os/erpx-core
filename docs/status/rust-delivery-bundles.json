@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43288,
+    "revision": 43302,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:40:10.336Z",
-      "expiresAt": "2026-12-14T10:10:10.336Z",
+      "heartbeatAt": "2026-12-14T09:46:43.680Z",
+      "expiresAt": "2026-12-14T10:16:43.680Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -277648,22 +277648,31 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:40:03.387Z",
-          "heartbeatAt": "2026-12-14T09:40:10.336Z",
-          "expiresAt": "2026-12-14T10:10:10.336Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "25655f035837873e1d0f30705f39a6ed3acc7dda",
+        "lastPushedSha": "25655f035837873e1d0f30705f39a6ed3acc7dda",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-commerce-server --lib native_commerce_read (60 passed) + bun commerce/inventory suites (114 passed)",
+            "result": "passed",
+            "sourceSha": "25655f035837873e1d0f30705f39a6ed3acc7dda",
+            "note": "New zero-bind fragment commerce_rd_landed_cost_receipt_sources byte-identical to deleted TS template (len 1232); standalone receipt unchanged 4 binds."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/landed-cost-purchase-sources.ts SELECT",
+            "result": "passed",
+            "sourceSha": "25655f035837873e1d0f30705f39a6ed3acc7dda",
+            "before": 4,
+            "after": 0,
+            "residual": [],
+            "note": "SELECT tokens in landed-cost-purchase-sources.ts: 4 at 9c4e4814cb, 0 at 25655f0358; template deleted, consumers plan Rust fragment."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -277692,7 +277701,7 @@
         "resources": [
           "lane:retire-commerce-next-read-family-4"
         ],
-        "nextAction": "rewire landed-cost fragment + inventory consumers onto commerce_rd_landed_cost_receipt/inventory_rd_landed_source, delete TS template, flip retaining pin"
+        "nextAction": "done"
       },
       {
         "goalId": "G4",
@@ -424814,7 +424823,7 @@
         "owner": "sales",
         "title": "sales calendar followups plan-only reads to native execute",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -424831,21 +424840,30 @@
         "resources": [
           "owner:sales"
         ],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:35:02.915Z",
-          "heartbeatAt": "2026-12-14T09:40:10.336Z",
-          "expiresAt": "2026-12-14T10:10:10.336Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "9c4e4814cb4afc4c1d445a8374c5c4ea09ce49fb",
+        "lastPushedSha": "9c4e4814cb4afc4c1d445a8374c5c4ea09ce49fb",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-sales-server --lib sales3+read_execute filters (55 passed) + bun literals/execute/calendar-members/r33/calendar-packet-bound passed",
+            "result": "passed",
+            "sourceSha": "9c4e4814cb4afc4c1d445a8374c5c4ea09ce49fb",
+            "note": "Calendar followups packet pages at 500 on (due_date,id) cursor; READ_EXECUTE_KINDS 43 to 46. Part 1 application take stays caller-unit (db.layer port has no offset). r31 6 failures pre-exist at HEAD."
+          },
+          {
+            "command": "retirement:ts-statements modules/sales/server/src/adapters/calendar-customer-followups-facts.ts nativeSalesReadAll",
+            "result": "passed",
+            "sourceSha": "9c4e4814cb4afc4c1d445a8374c5c4ea09ce49fb",
+            "before": 2,
+            "after": 0,
+            "residual": [],
+            "note": "nativeSalesReadAll occurrences (import+call) in calendar facts TS: 2 at 9571a056fa, 0 at 9c4e4814cb; replaced by nativeSalesReadRows paging loop."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Land packet bound first: work-projection calendar packet loops native read pages of 500 (or caps take <=500 per execute with internal paging) so legal cursor 10000 + limit 200 never exceeds 500-row transport cap, with bound pin test; then sales switch: add 3 calendar kinds to READ_EXECUTE_KINDS (43->46), nativeSalesReadRows in calendar-customer-followups-facts.ts, flip literals pin.",
+        "nextAction": "done; fam11 chain unblocked next",
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
@@ -438326,19 +438344,28 @@
         "resources": [
           "lane:crm-fam25"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:37:05.609Z",
-          "heartbeatAt": "2026-12-14T09:40:10.336Z",
-          "expiresAt": "2026-12-14T10:10:10.336Z",
-          "generation": 357
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "9571a056fa395de1e95ed10c549c013e2a007275",
+        "lastPushedSha": "9c4e4814cb4afc4c1d445a8374c5c4ea09ce49fb",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-crm-server --lib (213 passed) + 5 bun suites baseline-identical",
+            "result": "passed",
+            "sourceSha": "9571a056fa395de1e95ed10c549c013e2a007275",
+            "note": "Planner-side enforcement-mode selection; per-mode SQL byte-equal; executed binds unchanged."
+          },
+          {
+            "command": "retirement:ts-statements modules/crm/server/src _filtered kind selection",
+            "result": "passed",
+            "sourceSha": "9571a056fa395de1e95ed10c549c013e2a007275",
+            "before": 2,
+            "after": 0,
+            "residual": [],
+            "note": "Files with _filtered kind tokens in TS: leads.ts + identities.ts at a15536d0b9 (2), zero at 9571a056fa. Mode selection planner-side via leading plan value stripped in Rust."
+          }
+        ],
         "retainedLegacy": [
           {
             "path": "modules/crm/server/src/adapters/leads.ts",
@@ -438354,7 +438381,7 @@
         "blocker": null,
         "handoff": null,
         "scopeRefinementRequired": false,
-        "nextAction": "scope confirmed at HEAD census; proceed implementation",
+        "nextAction": "done",
         "scope": "Only the enforcement-mode read-variant selection in the two workspace read ports: adapters/leads.ts records (line 25, plus its line 4 mode import if the frozen grain drops it) and adapters/identities.ts identities() read span (lines 25-31), plus the Rust planner homes that register the variant pairs and dispatch them (native_read_sql.rs, native_read_records_sql.rs, native_read_identity_sql.rs, native_command_http.rs planned_statement), and the pinned suites. Excluded in the same files: the fam24 commit bodies (leads.ts lines 33-61, identities.ts lines 34-48), the fam23 work span (leads.ts line 7 and lines 72-157), leads evidence read (line 29) and opportunity-lead read (line 65) which have no filtered variant, identities guest-link permission and history gating (line 30 condition), and the active-customer-parties read (line 28). No analytics-scope, args-only residue, guard-composition, transport-parser, commit-sequencing, obligation, or purchase-orchestration surface is claimed. Public barrels public/crm.ts, public/crm-identities.ts, and public/lead-handoff.ts stay out while export shapes hold.",
         "deliverables": [
           "Lead records read plans its filtered or unfiltered variant owner-side; leads.ts names no _filtered kind and holds no kind-selecting ternary",
@@ -444318,20 +444345,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3538,
+      "migratedPackets": 3541,
       "statusCounts": {
         "pending": 17,
-        "in_progress": 3,
+        "in_progress": 0,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3538,
+        "migrated": 3541,
         "blocked": 99,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:40:10.347Z",
+    "updatedAt": "2026-12-14T09:51:09.312Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
