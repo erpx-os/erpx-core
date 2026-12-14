@@ -4,7 +4,7 @@ import type {StaffActor} from '@erpx/operations-server/public/staff-policy';
 import {currentAssignmentReadScope} from '@erpx/identity-access-server/public/record-source-authority';
 import {readPurchasedAccess, checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-command-boundary';
 import {projectsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
-import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
+import {nativeCommercialCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import {hasPermission} from '@erpx/platform-contracts/permissions';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
@@ -90,7 +90,7 @@ export async function socialProjectAudienceReadPredicate(){
         nativeProjectFragment('projects_rd_fragment_audience_head'),
         nativeProjectFragment('projects_rd_fragment_audience_tail'),
     ]);
-    return `${head}${purchasedCapabilityPredicate('p.company_id','projects.wbs','history','social_purchase_actor.now_ms')}\n      AND ${scheduledFeaturePredicate('p.company_id','projects')}${tail}`;
+    return `${head}${await nativeCommercialCapabilityPredicate('p.company_id','projects.wbs','history','social_purchase_actor.now_ms')}\n      AND ${scheduledFeaturePredicate('p.company_id','projects')}${tail}`;
 }
 
 export function collaborationHomeSources(db: SqlDatabase) {

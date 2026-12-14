@@ -1,4 +1,14 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
+// FU-C3 projects cutover: live audience predicate now plans through
+// the async native client; answer it with the frozen sync builder so
+// this suite keeps asserting byte-identical composition (r72 precedent).
+vi.mock('@erpx/commercial-server/adapters/native-owner-read', async () => {
+  const builder = await import('@erpx/commercial-server/adapters/purchased-capability-sql');
+  return {
+    nativeCommercialCapabilityPredicate: async (company: string, capability: string, purpose: Parameters<typeof builder.purchasedCapabilityPredicate>[2], now: string) =>
+      builder.purchasedCapabilityPredicate(company, capability, purpose, now),
+  };
+});
 import { readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { resolve } from 'node:path';
 import { projectOwnerOrMemberColumnSql, socialProjectAudienceSql } from '../../../modules/projects/server/src/adapters/project-read-projections';
