@@ -2062,12 +2062,10 @@ mod tests {
     }
     #[test]
     fn workflow_assertion_clear_contract_matches_native_sql() {
-        let contract = include_str!(
-            "../../../../workflow/server/src/adapters/native-command-assertion-sql.json"
+        assert_eq!(
+            WORKFLOW_ASSERTION_CLEAR_SQL,
+            "DELETE FROM command_assertions WHERE command_id=?"
         );
-        let parsed: serde_json::Value =
-            serde_json::from_str(contract).expect("invalid command-assertion SQL contract");
-        assert_eq!(parsed["sql"].as_str(), Some(WORKFLOW_ASSERTION_CLEAR_SQL));
     }
 
     fn read_input(kind: &str, values: &[&str]) -> NotificationStatementInput {
@@ -8171,8 +8169,7 @@ pub async fn people_attachment_owner_version_statement(
 }
 
 /// Native-owned constant SQL for the workflow command-assertion cleanup.
-/// A checked-in JSON contract mirrors this for synchronous TS statement preparation;
-/// the test in this module enforces the contract matches this constant.
+/// The test in this module pins these bytes (the JSON contract was deleted in workflow fam4).
 pub const WORKFLOW_ASSERTION_CLEAR_SQL: &str = "DELETE FROM command_assertions WHERE command_id=?";
 
 /// Workflow: clear the assertion rows retained for a command.
