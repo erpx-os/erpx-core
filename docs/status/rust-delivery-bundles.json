@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41094,
+    "revision": 41097,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -425004,24 +425004,41 @@
         "resources": [
           "owner:crm"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T00:53:47.745Z",
-          "heartbeatAt": "2026-12-14T01:26:31.248Z",
-          "expiresAt": "2026-12-14T01:56:31.248Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "status": "migrated",
+        "claim": null,
+        "baseSha": "4c2c5a1c2f2481e214eafa2a42feb282769fd9af",
+        "implementedCommit": "ac7fab007bea570f7a5e78ab3cfc057004e7a2ee",
+        "lastPushedSha": "ac7fab007bea570f7a5e78ab3cfc057004e7a2ee",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/crm",
+            "result": "passed",
+            "sourceSha": "ac7fab007bea570f7a5e78ab3cfc057004e7a2ee"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "ac7fab007bea570f7a5e78ab3cfc057004e7a2ee"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "ac7fab007bea570f7a5e78ab3cfc057004e7a2ee"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/crm/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "ac7fab007bea570f7a5e78ab3cfc057004e7a2ee",
+            "before": 1,
+            "after": 0,
+            "flatZero": true
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
         "scopeRefinementRequired": false,
-        "nextAction": "Census R8W601 at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 1 SELECT occurrence on 1 line in 1 file (split ruler, owner total 1). read-tail-r46-sql.ts:17 defines crmSelectBodySql as SELECT ${body} and lines 21-22 delegate crmProjectionFromSql to it; production call occurrences: purchases.ts 13 on lines 57,60,65,70,71,72,78,79,84,86,90,91 and record-purchases.ts 12 select-body calls plus 1 projection-from call at line 13 (crmNativeIdSql, invoked for six tables at line 14). Rendered purchase rows and record scopes feed crmSourceReadScope to collaboration inbox/staff consumers via public/record-purchases.ts, while analytics.ts and filterCRMPurchasedWork consume only bind args and select scoped crm_rd_* kinds in Rust. Rust successors exist: purchase_row_projection.rs:26 select_body_sql, native_read_sql.rs:514 materialized-scope test, scoped kinds in native_read_analytics_sql.rs. Held for lead: confirm fragment-kind versus whole-kind cutover for the collaboration predicate path, and revive repointed held retire.crm.next-read-family-16 or supersede it with this task. Proposed guard at claim: retirement:ts-statements -- ':(glob)modules/crm/server/src/**/*.ts' (owner total 1 occurrence; this family removes 1). Lead adds claim/baseSha before editing; no composition or register edits by worker."
+        "nextAction": "Migrated Train R8-194"
       },
       {
         "id": "retire.assets.next-read-family-1",
@@ -426884,20 +426901,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3500,
-      "migratedPackets": 3266,
+      "migratedPackets": 3267,
       "statusCounts": {
         "pending": 78,
-        "in_progress": 10,
+        "in_progress": 9,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3266,
+        "migrated": 3267,
         "blocked": 143,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:26:51.454Z",
+    "updatedAt": "2026-12-14T01:27:15.785Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
