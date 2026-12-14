@@ -10,7 +10,6 @@ import {requireExpensePortUnit} from "@erpx/people-payroll-server/adapters/expen
 import {withExpensePurchasedCommand, withExpensePurchasedRead} from "@erpx/people-payroll-server/adapters/expense-purchases";
 import { workflowDecisionEffects } from "@erpx/workflow-server/public/decision-effects";
 import { hospitalityOwnerProjectionSources as commerceProjectionSources } from "@erpx/commerce-server/public/hospitality-owner-projection-sources";
-import { hospitalityOwnerProjectionSources as financeProjectionSources } from "@erpx/finance-server/public/hospitality-owner-projection-sources";
 import { hospitalityOwnerProjectionSources as identity_accessProjectionSources } from "@erpx/identity-access-server/public/hospitality-owner-projection-sources";
 import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
 import { hospitalityOwnerProjectionSources as workflowProjectionSources } from "@erpx/workflow-server/public/hospitality-owner-projection-sources";

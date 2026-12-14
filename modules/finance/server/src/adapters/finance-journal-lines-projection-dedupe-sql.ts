@@ -1,3 +1,10 @@
-/** Byte-identical finance_journal_lines projection text shared by the Finance owner-projection sources.
- * Text only: no query is prepared or executed here and no result is cached. */
-export const FINANCE_JOURNAL_LINES_PROJECTION_SQL = "SELECT \"id\",\"journal_id\",\"account_id\",\"description\",\"debit_minor\",\"credit_minor\",\"base_debit_minor\",\"base_credit_minor\",\"dimension_json\",\"ordinal\" FROM finance_journal_lines";
+import { nativeFinanceReadStatement } from "./native-finance-read";
+/** Native-planned finance_journal_lines projection fragment shared by the
+ * Finance owner-projection sources. Zero-bind kind; planned once and cached. */
+const cache = new Map<string, Promise<string>>();
+function plan(kind: string): Promise<string> {
+  let sql = cache.get(kind);
+  if (!sql) { sql = nativeFinanceReadStatement(kind, []).then(s => s.sql); sql.catch(() => cache.delete(kind)); cache.set(kind, sql); }
+  return sql;
+}
+export function FINANCE_JOURNAL_LINES_PROJECTION_SQL(): Promise<string> { return plan("finance_rd_owner_projection_finance_journal_lines"); }

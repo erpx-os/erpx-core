@@ -11616,6 +11616,73 @@ const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_JOURNAL_INVENTORY_RETAINED_SOURCE: &s
 const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_JOURNAL_INVENTORY_RETAINED_SOURCE: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_JOURNAL_INVENTORY_RETAINED_SOURCE, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_JOURNAL_INVENTORY_RETAINED_SOURCE, bind_count: 0, scope: "holding" };
 
 
+/// Owner-projection source fragments (retire.finance.projection-sources-sql):
+/// the closed explicit-column SELECT text formerly held as TypeScript string
+/// constants in the finance dedupe and owner-projection source files. Each
+/// kind is a zero-bind fragment planned for the Finance consumer to splice
+/// into its owner-projection maps; bytes are identical to the retired
+/// TypeScript literals.
+pub const FINANCE_RD_OWNER_PROJECTION_FINANCE_CHARTS: &str = "finance_rd_owner_projection_finance_charts";
+const SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_CHARTS: &str = r#"SELECT "id","company_id","name","base_currency","accounting_basis","status","version","created_by","created_at","updated_at" FROM finance_charts"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_CHARTS: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_FINANCE_CHARTS, sql: SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_CHARTS, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNAL_LINES: &str = "finance_rd_owner_projection_finance_journal_lines";
+const SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNAL_LINES: &str = r#"SELECT "id","journal_id","account_id","description","debit_minor","credit_minor","base_debit_minor","base_credit_minor","dimension_json","ordinal" FROM finance_journal_lines"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNAL_LINES: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNAL_LINES, sql: SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNAL_LINES, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS: &str = "finance_rd_owner_projection_finance_journals";
+const SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS: &str = r#"SELECT "id","company_id","chart_id","period_id","journal_number","entry_date","currency","fx_rate_micros","source_type","source_id","memo","status","is_opening","version","created_by","posted_by","posted_at","reversed_by","reversed_at","created_at","updated_at" FROM finance_journals"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS, sql: SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS_JOIN: &str = "finance_rd_owner_projection_finance_journals_join";
+const SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS_JOIN: &str = r#"JOIN (SELECT "id","company_id","chart_id","period_id","journal_number","entry_date","currency","fx_rate_micros","source_type","source_id","memo","status","is_opening","version","created_by","posted_by","posted_at","reversed_by","reversed_at","created_at","updated_at" FROM finance_journals) j"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS_JOIN: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS_JOIN, sql: SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS_JOIN, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_FINANCE_PAYMENTS: &str = "finance_rd_owner_projection_finance_payments";
+const SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_PAYMENTS: &str = r#"SELECT "id","company_id","party_id","kind","payment_number","payment_date","currency","amount_minor","outstanding_minor","bank_account","status","journal_id","version","created_by","approved_by","released_by","created_at","updated_at","payment_slip_id","fx_rate_micros","base_amount_minor","fx_journal_id","withholding_assessment_id","withheld_minor" FROM finance_payments"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_PAYMENTS: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_FINANCE_PAYMENTS, sql: SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_PAYMENTS, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_FINANCE_REFUND_OBLIGATIONS: &str = "finance_rd_owner_projection_finance_refund_obligations";
+const SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_REFUND_OBLIGATIONS: &str = r#"SELECT "id","company_id","branch_id","department_id","return_id","invoice_id","party_id","direction","currency","chart_id","balance_account_id","amount_minor","outstanding_minor","status","beneficiary_name","beneficiary_account","approval_reason","created_by","approved_by","approved_at","version","created_at","updated_at","base_amount_minor","base_outstanding_minor","source_credit_journal_id","billing_correction_id" FROM finance_refund_obligations"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_REFUND_OBLIGATIONS: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_FINANCE_REFUND_OBLIGATIONS, sql: SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_REFUND_OBLIGATIONS, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_FINANCE_ALLOCATIONS: &str = "finance_rd_owner_projection_finance_allocations";
+const SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_ALLOCATIONS: &str = r#"SELECT "id","company_id","payment_id","invoice_id","amount_minor","created_by","created_at","base_invoice_minor","base_payment_minor","realized_fx_minor" FROM finance_allocations"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_ALLOCATIONS: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_FINANCE_ALLOCATIONS, sql: SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_ALLOCATIONS, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_FINANCE_INVOICES: &str = "finance_rd_owner_projection_finance_invoices";
+const SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_INVOICES: &str = r#"SELECT "id","company_id","party_id","kind","invoice_number","invoice_date","due_date","currency","subtotal_minor","tax_minor","total_minor","outstanding_minor","tax_code","debit_account_id","credit_account_id","source_type","source_id","status","journal_id","version","created_by","approved_by","posted_at","created_at","updated_at","tax_account_id","fx_rate_micros","base_total_minor","base_outstanding_minor","line_mode","line_revision" FROM finance_invoices"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_INVOICES: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_FINANCE_INVOICES, sql: SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_INVOICES, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_FINANCE_PARTIES: &str = "finance_rd_owner_projection_finance_parties";
+const SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_PARTIES: &str = r#"SELECT "id","company_id","kind","code","name","currency","tax_registration","payment_terms_days","credit_limit_minor","status","version","created_at","updated_at","person_id","notification_email","notification_consent","merged_into_id","merged_at","merged_by","phone","address_json" FROM finance_parties"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_PARTIES: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_FINANCE_PARTIES, sql: SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_PARTIES, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_FINANCE_ACCOUNTS: &str = "finance_rd_owner_projection_finance_accounts";
+const SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_ACCOUNTS: &str = r#"SELECT "id","chart_id","company_id","code","name","category","parent_id","currency","is_control","status","version","created_at","updated_at","control_kind" FROM finance_accounts"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_ACCOUNTS: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_FINANCE_ACCOUNTS, sql: SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_ACCOUNTS, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_COMPANY_CURRENCY_SCALES: &str = "finance_rd_owner_projection_company_currency_scales";
+const SQL_FINANCE_RD_OWNER_PROJECTION_COMPANY_CURRENCY_SCALES: &str = r#"SELECT "company_id","currency","scale","configured_by","configured_at" FROM company_currency_scales"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_COMPANY_CURRENCY_SCALES: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_COMPANY_CURRENCY_SCALES, sql: SQL_FINANCE_RD_OWNER_PROJECTION_COMPANY_CURRENCY_SCALES, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_FINANCE_ASSET_DISPOSALS: &str = "finance_rd_owner_projection_finance_asset_disposals";
+const SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_ASSET_DISPOSALS: &str = r#"SELECT "id","asset_id","company_id","asset_version","period_id","entry_date","proceeds_minor","proceeds_account_id","gain_account_id","loss_account_id","evidence_ref","status","journal_id","created_by","decided_by","version","created_at","updated_at","policy_source_hash" FROM finance_asset_disposals"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_ASSET_DISPOSALS: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_FINANCE_ASSET_DISPOSALS, sql: SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_ASSET_DISPOSALS, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_FINANCE_ASSETS: &str = "finance_rd_owner_projection_finance_assets";
+const SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_ASSETS: &str = r#"SELECT "id","company_id","asset_number","name","account_id","cost_minor","residual_minor","useful_life_months","in_service_date","status","accumulated_depreciation_minor","version","depreciation_account_id","currency","depreciation_expense_account_id","activation_journal_id","activated_by","created_by","created_at","updated_at","depreciation_convention" FROM finance_assets"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_ASSETS: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_FINANCE_ASSETS, sql: SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_ASSETS, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_FINANCE_AI_POLICIES: &str = "finance_rd_owner_projection_finance_ai_policies";
+const SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_AI_POLICIES: &str = r#"SELECT "company_id","enabled","version","kinds_json","timezone","daily_limit","monthly_limit","owner_actor_json","reason","changed_by","changed_at","next_scan_at","last_error" FROM finance_ai_policies"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_AI_POLICIES: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_FINANCE_AI_POLICIES, sql: SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_AI_POLICIES, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_FINANCE_AI_USAGE: &str = "finance_rd_owner_projection_finance_ai_usage";
+const SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_AI_USAGE: &str = r#"SELECT "id","proposal_id","company_id","actor_id","month","business_date","state","input_tokens","output_tokens","lease_until","created_at" FROM finance_ai_usage"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_AI_USAGE: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_FINANCE_AI_USAGE, sql: SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_AI_USAGE, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_FINANCE_PERIODS: &str = "finance_rd_owner_projection_finance_periods";
+const SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_PERIODS: &str = r#"SELECT "id","company_id","name","start_date","end_date","state","close_version","closed_by","closed_at","created_at","close_started_by","reconciliation_hash" FROM finance_periods"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_PERIODS: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_FINANCE_PERIODS, sql: SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_PERIODS, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_COMPANY_FX_RATES: &str = "finance_rd_owner_projection_company_fx_rates";
+const SQL_FINANCE_RD_OWNER_PROJECTION_COMPANY_FX_RATES: &str = r#"SELECT "id","company_id","currency","effective_date","currency_per_usd","confirmed_by","confirmed_at","note" FROM company_fx_rates"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_COMPANY_FX_RATES: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_COMPANY_FX_RATES, sql: SQL_FINANCE_RD_OWNER_PROJECTION_COMPANY_FX_RATES, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_MONEY_TRANSACTION_SNAPSHOTS: &str = "finance_rd_owner_projection_money_transaction_snapshots";
+const SQL_FINANCE_RD_OWNER_PROJECTION_MONEY_TRANSACTION_SNAPSHOTS: &str = r#"SELECT "company_id","source_type","source_id","amount_kind","transaction_date","currency","currency_scale","amount_units","usd_units","fx_rate_id","used_latest_fallback","captured_at","original_source_type","original_source_id","original_amount_kind","carried_source_type","carried_source_id","carried_amount_kind","carried_allocation_offset_units" FROM money_transaction_snapshots"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_MONEY_TRANSACTION_SNAPSHOTS: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_MONEY_TRANSACTION_SNAPSHOTS, sql: SQL_FINANCE_RD_OWNER_PROJECTION_MONEY_TRANSACTION_SNAPSHOTS, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_FINANCE_SUPPLIER_BATCHES: &str = "finance_rd_owner_projection_finance_supplier_batches";
+const SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_SUPPLIER_BATCHES: &str = r#"SELECT "id","company_id","currency","bank_account_id","planned_date","status","created_by","approved_by","approval_reason","exported_by","export_command_id","export_hash","version","created_at","updated_at" FROM finance_supplier_batches"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_SUPPLIER_BATCHES: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_FINANCE_SUPPLIER_BATCHES, sql: SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_SUPPLIER_BATCHES, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_OWNER_PROJECTION_FINANCE_SUPPLIER_INSTRUCTIONS: &str = "finance_rd_owner_projection_finance_supplier_instructions";
+const SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_SUPPLIER_INSTRUCTIONS: &str = r#"SELECT "id","batch_id","invoice_id","invoice_version","amount_minor","beneficiary_name","beneficiary_account","status","evidence","resolved_by","bank_reference","payment_id","bank_transaction_id","version","created_at","updated_at" FROM finance_supplier_instructions"#;
+const READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_SUPPLIER_INSTRUCTIONS: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_OWNER_PROJECTION_FINANCE_SUPPLIER_INSTRUCTIONS, sql: SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_SUPPLIER_INSTRUCTIONS, bind_count: 0, scope: "holding" };
+
 /// Native successor of the document-purchases history foundation probe (journal).
 pub const FINANCE_RD_DOCUMENT_HISTORY_JOURNAL_SERVICE: &str = "finance_rd_document_history_journal_service";
 const SQL_FINANCE_RD_DOCUMENT_HISTORY_JOURNAL_SERVICE: &str = r#"SELECT 1 FROM finance_journals d WHERE d.id=? AND d.company_id=? AND (EXISTS(SELECT 1 FROM (SELECT d.id,d.company_id UNION SELECT p.id,p.company_id FROM finance_book_postings b JOIN finance_journals p ON p.id=b.primary_journal_id AND p.company_id=d.company_id WHERE b.secondary_journal_id=d.id) root JOIN (SELECT service.company_id,journal.id
@@ -15754,6 +15821,26 @@ const READS: &[NativeReadStatement] = &[
     READ_FINANCE_RD_DOCUMENT_NOTIFICATION_JOURNAL_PRODUCTION_COSTING,
     READ_FINANCE_RD_DOCUMENT_NOTIFICATION_JOURNAL_SALES_RETAINED_SOURCE,
     READ_FINANCE_RD_DOCUMENT_NOTIFICATION_JOURNAL_INVENTORY_RETAINED_SOURCE,
+    READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_CHARTS,
+    READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNAL_LINES,
+    READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS,
+    READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS_JOIN,
+    READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_PAYMENTS,
+    READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_REFUND_OBLIGATIONS,
+    READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_ALLOCATIONS,
+    READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_INVOICES,
+    READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_PARTIES,
+    READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_ACCOUNTS,
+    READ_FINANCE_RD_OWNER_PROJECTION_COMPANY_CURRENCY_SCALES,
+    READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_ASSET_DISPOSALS,
+    READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_ASSETS,
+    READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_AI_POLICIES,
+    READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_AI_USAGE,
+    READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_PERIODS,
+    READ_FINANCE_RD_OWNER_PROJECTION_COMPANY_FX_RATES,
+    READ_FINANCE_RD_OWNER_PROJECTION_MONEY_TRANSACTION_SNAPSHOTS,
+    READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_SUPPLIER_BATCHES,
+    READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_SUPPLIER_INSTRUCTIONS,
     READ_FINANCE_RD_DOCUMENT_HISTORY_JOURNAL_SERVICE,
     READ_FINANCE_RD_DOCUMENT_HISTORY_PAYMENT_POS,
     READ_FINANCE_RD_DOCUMENT_HISTORY_PAYMENT_HOTEL,
@@ -17382,7 +17469,7 @@ mod tests {
             assert_eq!(read.sql.matches('?').count(), read.bind_count, "{kind}");
             assert_eq!(read.scope, "holding", "{kind}");
         }
-        assert_eq!(READS.len(), 1084);
+        assert_eq!(READS.len(), 1104);
         assert!(!is_read("finance_stmt_1"));
         assert!(read_statement("finance_stmt_1").is_none());
     }
@@ -19599,5 +19686,48 @@ mod tests {
         let start = citizen.find(") root JOIN (").expect("root join") + ") root JOIN (".len();
         let end = citizen[start..].find(") owner_source ON owner_source.id=root.id").expect("owner end") + start;
         assert_eq!(inventory.sql, &citizen[start..end]);
+    }
+
+    /// Owner-projection source fragments: zero-bind plans carrying the
+    /// retired TypeScript projection literals byte-identically. The charts
+    /// projection bytes were already registry-resident inside the legal
+    /// setup entry kind; the fragment exposes them standalone.
+    #[test]
+    fn owner_projection_source_fragments_are_zero_bind_and_match_registry_bytes() {
+        for (kind, sql) in [
+            (FINANCE_RD_OWNER_PROJECTION_FINANCE_CHARTS, SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_CHARTS),
+            (FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNAL_LINES, SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNAL_LINES),
+            (FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS, SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS),
+            (FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS_JOIN, SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS_JOIN),
+            (FINANCE_RD_OWNER_PROJECTION_FINANCE_PAYMENTS, SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_PAYMENTS),
+            (FINANCE_RD_OWNER_PROJECTION_FINANCE_REFUND_OBLIGATIONS, SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_REFUND_OBLIGATIONS),
+            (FINANCE_RD_OWNER_PROJECTION_FINANCE_ALLOCATIONS, SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_ALLOCATIONS),
+            (FINANCE_RD_OWNER_PROJECTION_FINANCE_INVOICES, SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_INVOICES),
+            (FINANCE_RD_OWNER_PROJECTION_FINANCE_PARTIES, SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_PARTIES),
+            (FINANCE_RD_OWNER_PROJECTION_FINANCE_ACCOUNTS, SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_ACCOUNTS),
+            (FINANCE_RD_OWNER_PROJECTION_COMPANY_CURRENCY_SCALES, SQL_FINANCE_RD_OWNER_PROJECTION_COMPANY_CURRENCY_SCALES),
+            (FINANCE_RD_OWNER_PROJECTION_FINANCE_ASSET_DISPOSALS, SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_ASSET_DISPOSALS),
+            (FINANCE_RD_OWNER_PROJECTION_FINANCE_ASSETS, SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_ASSETS),
+            (FINANCE_RD_OWNER_PROJECTION_FINANCE_AI_POLICIES, SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_AI_POLICIES),
+            (FINANCE_RD_OWNER_PROJECTION_FINANCE_AI_USAGE, SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_AI_USAGE),
+            (FINANCE_RD_OWNER_PROJECTION_FINANCE_PERIODS, SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_PERIODS),
+            (FINANCE_RD_OWNER_PROJECTION_COMPANY_FX_RATES, SQL_FINANCE_RD_OWNER_PROJECTION_COMPANY_FX_RATES),
+            (FINANCE_RD_OWNER_PROJECTION_MONEY_TRANSACTION_SNAPSHOTS, SQL_FINANCE_RD_OWNER_PROJECTION_MONEY_TRANSACTION_SNAPSHOTS),
+            (FINANCE_RD_OWNER_PROJECTION_FINANCE_SUPPLIER_BATCHES, SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_SUPPLIER_BATCHES),
+            (FINANCE_RD_OWNER_PROJECTION_FINANCE_SUPPLIER_INSTRUCTIONS, SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_SUPPLIER_INSTRUCTIONS),
+        ] {
+            let row = read_statement(kind).expect("read kind");
+            assert!(is_read(kind), "{kind}");
+            assert_eq!(row.bind_count, 0, "{kind}");
+            assert_eq!(row.sql, sql, "{kind}");
+            assert_eq!(row.scope, "holding", "{kind}");
+        }
+        assert!(LEGAL_SETUP_ACCEPTED_PROD.contains(SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_CHARTS));
+        assert!(SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS_JOIN.starts_with("JOIN (SELECT "));
+        assert!(SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS_JOIN.ends_with(" FROM finance_journals) j"));
+        assert_eq!(
+            SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS_JOIN,
+            format!("JOIN ({}) j", SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS)
+        );
     }
 }

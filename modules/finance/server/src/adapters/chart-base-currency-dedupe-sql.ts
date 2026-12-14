@@ -1,4 +1,8 @@
-/** Byte-identical active-chart base-currency read text shared by Finance adapters.
- * Text only: every call site still prepares and executes its own statement.
- * The native share-locking variant is intentionally not adopted here. */
-export const ACTIVE_CHART_BASE_CURRENCY_SQL = "SELECT base_currency FROM finance_charts WHERE id=? AND company_id=? AND status='active'";
+import { nativeFinanceReadStatement } from "./native-finance-read";
+/** Active-chart base-currency fragment, planned by the native refund
+ * active-chart kind (registry-resident bytes). The former string constant
+ * is retained as an async accessor for the pending dead-import removal in
+ * finance-planning.ts (held for lead). */
+export async function ACTIVE_CHART_BASE_CURRENCY_SQL(id: string, companyId: string): Promise<string> {
+  return (await nativeFinanceReadStatement("finance_rd_refund_active_chart_currency", [id, companyId])).sql;
+}

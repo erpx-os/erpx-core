@@ -1,4 +1,3 @@
-import { commercialOwnerProjectionSources as financeProjectionSources } from "@erpx/finance-server/public/commercial-owner-projection-sources";
 import 'server-only';
 import {nativeCommerceReadAll,nativeCommerceReadFirst} from './native-commerce-read';
 import type { SqlDatabase, SqlResult } from '@erpx/platform-runtime-server/public/runtime/types';

@@ -1,5 +1,13 @@
-/** Byte-identical Finance read-tail SQL shared by owner projections and posting prerequisites.
- * Text only: every call site keeps its own binds, filters and transaction. */
-export const FINANCE_INVOICES_PROJECTION_SQL = "SELECT \"id\",\"company_id\",\"party_id\",\"kind\",\"invoice_number\",\"invoice_date\",\"due_date\",\"currency\",\"subtotal_minor\",\"tax_minor\",\"total_minor\",\"outstanding_minor\",\"tax_code\",\"debit_account_id\",\"credit_account_id\",\"source_type\",\"source_id\",\"status\",\"journal_id\",\"version\",\"created_by\",\"approved_by\",\"posted_at\",\"created_at\",\"updated_at\",\"tax_account_id\",\"fx_rate_micros\",\"base_total_minor\",\"base_outstanding_minor\",\"line_mode\",\"line_revision\" FROM finance_invoices";
-export const FINANCE_PARTIES_PROJECTION_SQL = "SELECT \"id\",\"company_id\",\"kind\",\"code\",\"name\",\"currency\",\"tax_registration\",\"payment_terms_days\",\"credit_limit_minor\",\"status\",\"version\",\"created_at\",\"updated_at\",\"person_id\",\"notification_email\",\"notification_consent\",\"merged_into_id\",\"merged_at\",\"merged_by\",\"phone\",\"address_json\" FROM finance_parties";
-export const FINANCE_ACCOUNTS_PROJECTION_SQL = "SELECT \"id\",\"chart_id\",\"company_id\",\"code\",\"name\",\"category\",\"parent_id\",\"currency\",\"is_control\",\"status\",\"version\",\"created_at\",\"updated_at\",\"control_kind\" FROM finance_accounts";
+import { nativeFinanceReadStatement } from "./native-finance-read";
+/** Native-planned invoice, party and account projection fragments shared by
+ * owner projections and posting prerequisites. Zero-bind kinds; each
+ * planned once and cached. Call sites keep their own binds and filters. */
+const cache = new Map<string, Promise<string>>();
+function plan(kind: string): Promise<string> {
+  let sql = cache.get(kind);
+  if (!sql) { sql = nativeFinanceReadStatement(kind, []).then(s => s.sql); sql.catch(() => cache.delete(kind)); cache.set(kind, sql); }
+  return sql;
+}
+export function FINANCE_INVOICES_PROJECTION_SQL(): Promise<string> { return plan("finance_rd_owner_projection_finance_invoices"); }
+export function FINANCE_PARTIES_PROJECTION_SQL(): Promise<string> { return plan("finance_rd_owner_projection_finance_parties"); }
+export function FINANCE_ACCOUNTS_PROJECTION_SQL(): Promise<string> { return plan("finance_rd_owner_projection_finance_accounts"); }

@@ -1,3 +1,10 @@
-/** Byte-identical Finance read-tail SQL shared across point reads and owner projections.
- * Text only: every call site still prepares and executes with its own binds and order. */
-export const FINANCE_JOURNALS_JOIN_SQL = "JOIN (SELECT \"id\",\"company_id\",\"chart_id\",\"period_id\",\"journal_number\",\"entry_date\",\"currency\",\"fx_rate_micros\",\"source_type\",\"source_id\",\"memo\",\"status\",\"is_opening\",\"version\",\"created_by\",\"posted_by\",\"posted_at\",\"reversed_by\",\"reversed_at\",\"created_at\",\"updated_at\" FROM finance_journals) j";
+import { nativeFinanceReadStatement } from "./native-finance-read";
+/** Native-planned finance_journals JOIN projection fragment shared across
+ * point reads and owner projections. Zero-bind kind; planned once and cached. */
+const cache = new Map<string, Promise<string>>();
+function plan(kind: string): Promise<string> {
+  let sql = cache.get(kind);
+  if (!sql) { sql = nativeFinanceReadStatement(kind, []).then(s => s.sql); sql.catch(() => cache.delete(kind)); cache.set(kind, sql); }
+  return sql;
+}
+export function FINANCE_JOURNALS_JOIN_SQL(): Promise<string> { return plan("finance_rd_owner_projection_finance_journals_join"); }

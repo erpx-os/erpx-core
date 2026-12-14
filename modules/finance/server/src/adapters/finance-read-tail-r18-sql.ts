@@ -1,6 +1,14 @@
-/** Byte-identical Finance read-tail SQL shared across point reads and owner projections.
- * Text only: every call site still prepares and executes with its own binds and order.
- * Lock-taking (FOR UPDATE / FOR SHARE / FOR SHARE OF) variants stay inline. */
-export const PAYMENT_PROJECTION_SQL = 'SELECT "id","company_id","party_id","kind","payment_number","payment_date","currency","amount_minor","outstanding_minor","bank_account","status","journal_id","version","created_by","approved_by","released_by","created_at","updated_at","payment_slip_id","fx_rate_micros","base_amount_minor","fx_journal_id","withholding_assessment_id","withheld_minor" FROM finance_payments';
-export const REFUND_OBLIGATION_PROJECTION_SQL = 'SELECT "id","company_id","branch_id","department_id","return_id","invoice_id","party_id","direction","currency","chart_id","balance_account_id","amount_minor","outstanding_minor","status","beneficiary_name","beneficiary_account","approval_reason","created_by","approved_by","approved_at","version","created_at","updated_at","base_amount_minor","base_outstanding_minor","source_credit_journal_id","billing_correction_id" FROM finance_refund_obligations';
-export const ALLOCATION_PROJECTION_SQL = 'SELECT "id","company_id","payment_id","invoice_id","amount_minor","created_by","created_at","base_invoice_minor","base_payment_minor","realized_fx_minor" FROM finance_allocations';
+import { nativeFinanceReadStatement } from "./native-finance-read";
+/** Native-planned payment, refund-obligation and allocation projection
+ * fragments shared across point reads and owner projections. Zero-bind
+ * kinds; each planned once and cached. Lock-taking variants stay inline
+ * at their call sites. */
+const cache = new Map<string, Promise<string>>();
+function plan(kind: string): Promise<string> {
+  let sql = cache.get(kind);
+  if (!sql) { sql = nativeFinanceReadStatement(kind, []).then(s => s.sql); sql.catch(() => cache.delete(kind)); cache.set(kind, sql); }
+  return sql;
+}
+export function PAYMENT_PROJECTION_SQL(): Promise<string> { return plan("finance_rd_owner_projection_finance_payments"); }
+export function REFUND_OBLIGATION_PROJECTION_SQL(): Promise<string> { return plan("finance_rd_owner_projection_finance_refund_obligations"); }
+export function ALLOCATION_PROJECTION_SQL(): Promise<string> { return plan("finance_rd_owner_projection_finance_allocations"); }

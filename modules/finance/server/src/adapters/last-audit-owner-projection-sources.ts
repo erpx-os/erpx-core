@@ -1,6 +1,15 @@
 import "server-only";
-/** Closed owner read projections; consumers retain original filters, aliases and binds in their supplied statement/transaction. */
-export const lastAuditOwnerProjectionSources = {
-  company_fx_rates: "SELECT \"id\",\"company_id\",\"currency\",\"effective_date\",\"currency_per_usd\",\"confirmed_by\",\"confirmed_at\",\"note\" FROM company_fx_rates",
-  money_transaction_snapshots: "SELECT \"company_id\",\"source_type\",\"source_id\",\"amount_kind\",\"transaction_date\",\"currency\",\"currency_scale\",\"amount_units\",\"usd_units\",\"fx_rate_id\",\"used_latest_fallback\",\"captured_at\",\"original_source_type\",\"original_source_id\",\"original_amount_kind\",\"carried_source_type\",\"carried_source_id\",\"carried_amount_kind\",\"carried_allocation_offset_units\" FROM money_transaction_snapshots",
-} as const;
+import { nativeFinanceReadStatement } from "./native-finance-read";
+const cache = new Map<string, Promise<string>>();
+function plan(kind: string): Promise<string> {
+  let sql = cache.get(kind);
+  if (!sql) { sql = nativeFinanceReadStatement(kind, []).then(s => s.sql); sql.catch(() => cache.delete(kind)); cache.set(kind, sql); }
+  return sql;
+}
+/** Closed owner read projections; consumers retain original filters, aliases and binds in their supplied statement/transaction. Each fragment is planned by its native zero-bind kind. */
+export async function lastAuditOwnerProjectionSources() {
+  const [company_fx_rates, money_transaction_snapshots] = await Promise.all([
+    plan("finance_rd_owner_projection_company_fx_rates"), plan("finance_rd_owner_projection_money_transaction_snapshots"),
+  ]);
+  return { company_fx_rates, money_transaction_snapshots } as const;
+}

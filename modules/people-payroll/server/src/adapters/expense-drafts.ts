@@ -2,7 +2,6 @@ import { expenseDrafts } from '@erpx/collaboration-server/public/native/native-e
 
 import {withExpensePurchasedCommand} from "@erpx/people-payroll-server/adapters/expense-purchases";
 
-import { hospitalityOwnerProjectionSources as financeProjectionSources } from "@erpx/finance-server/public/hospitality-owner-projection-sources";
 import { hospitalityOwnerProjectionSources as identity_accessProjectionSources } from "@erpx/identity-access-server/public/hospitality-owner-projection-sources";
 
 import { createSaveExpenseDraft } from "@erpx/people-payroll-server/application/expense-commands";
