@@ -109,7 +109,8 @@ describe('marketing read-tail r48 dedupe', () => {
     expect(selectTokens(helper)).toBe(0);
 
     const rows = await src('marketing-purchase-rows-sql.ts');
-    expect(rows).toContain('marketingSelectHeadSql(head, ` FROM ${spec.source}`)');
+    // Fam3: head and FROM tail both render from contract segments.
+    expect(rows).toContain('marketingSelectHeadSql(head, tail)');
     expect(selectTokens(rows)).toBe(0);
 
     // r57 retired the last purchases.ts token (the command-receipts guard) to
@@ -121,21 +122,20 @@ describe('marketing read-tail r48 dedupe', () => {
   });
 
   it('leaves the protected r38/r40/r45/r46/r47 heads and tails untouched', async () => {
-    expect((await src('owner-point-read-sql.ts')).match(/SELECT /g) ?? []).toHaveLength(0);
+    await expect(src('owner-point-read-sql.ts')).rejects.toThrow(); // lane 210 retired
     expect((await src('owner-projection-source.ts')).match(/SELECT /g) ?? []).toHaveLength(0);
     expect(await src('owner-projection-source.ts')).toContain('marketingSelectHeadSql(');
-    expect(await src('read-tail-sql.ts')).toContain("marketingSelectHeadSql('*', ` FROM ${table}${tail}`)");
-    expect((await src('read-tail-sql.ts')).match(/SELECT/g) ?? []).toHaveLength(0);
+    await expect(src('read-tail-sql.ts')).rejects.toThrow(); // lane 210 retired
 
     expect(await src('purchases.ts')).toContain("nativeMarketingReadFirst<Record<string,unknown>>('command-receipt-prior'");
-    expect(await src('record-purchases.ts')).toContain("'marketing-source-exists'");
+    expect(await src('record-purchases.ts')).not.toContain("'marketing-source-exists'"); // lane 210 retired to native kinds
     expect(await src('record-purchases.ts')).not.toContain('`SELECT 1 FROM (${nativeIds}) actual WHERE id=?`');
-    expect(await src('package-obligations.ts')).toContain('marketingPointExistsSql(');
+    expect(await src('package-obligations.ts')).toContain("'marketing-package-obligations'");
     expect(await src('native-marketing-read.ts')).toContain('export');
     expect(await src('public-form.ts')).toContain("nativeMarketingLock('marketing-lock-form-content'");
-    expect(await src('public-submission.ts')).toContain('submitNativeMarketingPublicSubmission');
-    expect(await src('marketing-company-list-sql.ts')).toContain('ORDER BY updated_at DESC');
-    expect(await src('marketing-local-point-read-sql.ts')).toContain('FOR UPDATE');
+    await expect(src('public-submission.ts')).rejects.toThrow(); // lane 210 retired
+    await expect(src('marketing-company-list-sql.ts')).rejects.toThrow(); // lane 210 retired
+    await expect(src('marketing-local-point-read-sql.ts')).rejects.toThrow(); // lane 210 retired
   });
 
   it('pins the owner SELECT KPI to 1 (lane 40 retired 3) (BEFORE=29)', async () => {

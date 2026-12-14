@@ -101,7 +101,15 @@ describe('marketing read-tail r43 dedupe', () => {
     for (const g of sourceRowGuards) {
       const current = await src(g.file);
       expect(current).not.toContain(g.headOracle);            // inline retired
-      expect(current).toContain(g.call);                      // exact composition
+      // Lane 210 reconciliation: analytics guards retired to CRM native
+      // kinds; record-purchases (held) keeps the exact compositions.
+      if (g.file === 'analytics-sources.ts') {
+        expect(current).not.toContain(g.call);
+        expect(current).not.toContain('marketingSourceRowGuardSql(');
+        expect(current).toContain('commercePackageEnforcementMode');
+      } else {
+        expect(current).toContain(g.call);                    // exact composition
+      }
       expect(marketingSourceRowGuardSql(g.source, g.tail)).toBe(sub(g.headOracle, g.values));
     }
   });

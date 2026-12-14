@@ -43,7 +43,10 @@ describe("marketing module-membership probe dedupe (r37)", () => {
     expect(helper).toContain("marketingSelectHeadSql(head, tail)");
     const head = await readFile(adapter("select-head-sql.ts"), "utf8");
     expect(head.match(/SELECT /g) ?? []).toHaveLength(0);
-    expect(helper.match(/jsonb_build_array\('marketing'::text\)/g)).toHaveLength(1);
+    // Fam3: the closed predicate lives once in the native contract, not inline.
+    const contract = await readFile(adapter("marketing-select-head.json"), "utf8");
+    expect(helper.match(/jsonb_build_array\('marketing'::text\)/g) ?? []).toHaveLength(0);
+    expect(contract.match(/jsonb_build_array\('marketing'::text\)/g)).toHaveLength(1);
   });
 
   it("routes the ALLOWED probe through the native owner read and keeps its bind", async () => {
@@ -53,16 +56,21 @@ describe("marketing module-membership probe dedupe (r37)", () => {
     expect(purchases).toContain('{assignmentId:actor.assignmentId}');
   });
 
-  it("keeps the three composed EXISTS consumers and their aliases", async () => {
+  it("keeps the composed EXISTS consumer and its alias", async () => {
+    // Lane 210 reconciliation: analytics and metric retired to native kinds;
+    // record-purchases (held, H1) still composes the member probe.
     for (const name of [
       "analytics-sources.ts",
       "metric-purchases.ts",
-      "record-purchases.ts",
     ]) {
-      const source = await readFile(adapter(name), "utf8");
-      expect(source).toContain("marketingModuleMemberSql(");
-      expect(source).not.toContain(allowed);
+      const retired = await readFile(adapter(name), "utf8");
+      expect(retired).not.toContain("marketingModuleMemberSql(");
+      expect(retired).not.toContain(allowed);
     }
+    expect(await readFile(adapter("metric-purchases.ts"), "utf8")).toContain("'marketing-metric-scope'");
+    const record = await readFile(adapter("record-purchases.ts"), "utf8");
+    expect(record).toContain("marketingModuleMemberSql('selected')");
+    expect(record).not.toContain(allowed);
   });
 
   it("retirement:ts-statements KPI stays strictly below BEFORE=65", async () => {

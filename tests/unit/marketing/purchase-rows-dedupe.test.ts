@@ -19,7 +19,8 @@ describe('marketing purchase witness-row family', () => {
     // The witness head now renders through marketingSelectHeadSql; neither the
     // renderer body nor its comment may smuggle a token into the owner KPI.
     expect(helper.match(/SELECT/g) ?? []).toHaveLength(0);
-    expect(helper).toContain('marketingSelectHeadSql(head, ` FROM ${spec.source}`)');
+    // Fam3: head and FROM tail both render from contract segments.
+    expect(helper).toContain('marketingSelectHeadSql(head, tail)');
     expect(purchases).not.toContain('`SELECT id,company_id,branch_id,department_id,witness::text witness FROM (');
     for (const sql of Object.values(expected)) expect(purchases).not.toContain(sql);
     expect(purchases).toContain("marketingPurchaseRowsSql('asset')");

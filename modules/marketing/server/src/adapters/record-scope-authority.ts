@@ -1,3 +1,4 @@
+import contract from './marketing-select-head.json' with {type:'json'};
 import {assignmentReadSql} from '@erpx/identity-access-server/public/record-source-authority';
 import {marketingSourceRowGuardSql} from './attachment-owner-version-guard';
 import {marketingSelectHeadSql} from './select-head-sql';
@@ -7,8 +8,12 @@ import {marketingSelectHeadSql} from './select-head-sql';
  * two COALESCE placeholders keep each caller's bind order. The one remaining
  * statement token is the owner-owned scope tuple; no caller SQL crosses this
  * boundary. FOR SHARE locks, command_receipts settlement and native read ports
- * stay untouched. */
+ * stay untouched. Fam3: the scope tuple and wrapper frame live in the native
+ * owner contract; this module fills source/authority slots only. */
+const fill = (template: string, values: Record<string, string>): string =>
+  template.replace(/\{([A-Za-z]+)\}/g, (_match, key: string) => values[key] ?? _match);
+
 export const marketingRecordScopeAuthoritySql=(source:string,authority:string)=>marketingSourceRowGuardSql(
-  `(${marketingSelectHeadSql(`${source}.company_id,COALESCE(${source}.branch_id,?::text) branch_id,COALESCE(${source}.department_id,?::text) department_id`)}) ${authority}`,
+  fill(contract.recordScopeAuthority,{scope:marketingSelectHeadSql(fill(contract.recordScopeTuple,{source})),authority}),
   assignmentReadSql(authority,'records.read'),
 );

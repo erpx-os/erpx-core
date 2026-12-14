@@ -8,7 +8,15 @@
 //! lock tails stay at the call sites. The render is a single-pass split
 //! around the two tokens, so fragment bytes are never rescanned and every
 //! admitted pair emits its original statement byte for byte.
+//!
+//! Fam3 appends the fixed fragment segments formerly authored inline in
+//! seven TypeScript modules (CRM candidate source head, module-membership
+//! predicate variants, quoted projection frame, record-scope tuple,
+//! purchase-rows variant spec, and the two fixed owner projections) beside
+//! `selectHead` in the same contract. TypeScript modules read segments
+//! under their existing exported names, so every render stays byte-identical.
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 /// Native-owned Marketing selection-head contract.
@@ -18,6 +26,52 @@ pub const MARKETING_SELECT_HEAD_JSON: &str = include_str!("marketing-select-head
 pub struct MarketingSelectHead {
     #[serde(rename = "selectHead")]
     pub select_head: String,
+    #[serde(rename = "crmCandidateSourceHead")]
+    pub crm_candidate_source_head: String,
+    #[serde(rename = "moduleMembershipMember")]
+    pub module_membership_member: String,
+    #[serde(rename = "moduleMembershipExistsHead")]
+    pub module_membership_exists_head: String,
+    #[serde(rename = "moduleMembershipAllowedHead")]
+    pub module_membership_allowed_head: String,
+    #[serde(rename = "moduleMembershipAllowedTail")]
+    pub module_membership_allowed_tail: String,
+    #[serde(rename = "moduleMembershipAliasPrefix")]
+    pub module_membership_alias_prefix: String,
+    #[serde(rename = "moduleMembershipAliasFrom")]
+    pub module_membership_alias_from: String,
+    #[serde(rename = "quotedColumn")]
+    pub quoted_column: String,
+    #[serde(rename = "columnSeparator")]
+    pub column_separator: String,
+    #[serde(rename = "projectionFrom")]
+    pub projection_from: String,
+    #[serde(rename = "recordScopeTuple")]
+    pub record_scope_tuple: String,
+    #[serde(rename = "recordScopeAuthority")]
+    pub record_scope_authority: String,
+    #[serde(rename = "purchaseRows")]
+    pub purchase_rows: BTreeMap<String, PurchaseRowsSpec>,
+    #[serde(rename = "purchaseRowsHead")]
+    pub purchase_rows_head: String,
+    #[serde(rename = "purchaseRowsFrom")]
+    pub purchase_rows_from: String,
+    #[serde(rename = "hospitalityCampaignColumns")]
+    pub hospitality_campaign_columns: Vec<String>,
+    #[serde(rename = "hospitalityCampaignTable")]
+    pub hospitality_campaign_table: String,
+    #[serde(rename = "lastAuditCampaignCostColumns")]
+    pub last_audit_campaign_cost_columns: Vec<String>,
+    #[serde(rename = "lastAuditCampaignCostTable")]
+    pub last_audit_campaign_cost_table: String,
+}
+
+/// One closed purchase-rows variant spec held in the shared contract.
+#[derive(Clone, Debug, Deserialize)]
+pub struct PurchaseRowsSpec {
+    pub scope: String,
+    pub witness: String,
+    pub source: String,
 }
 
 static HEAD: OnceLock<MarketingSelectHead> = OnceLock::new();
@@ -58,13 +112,19 @@ pub fn render_marketing_select_head(head: &str, tail: &str) -> String {
     fill(&marketing_select_head().select_head, head, tail)
 }
 
+/// Segment accessor for one closed purchase-rows variant (`asset`,
+/// `candidate`, `campaign`, or `campaign-cost`).
+pub fn marketing_purchase_rows(variant: &str) -> Option<&'static PurchaseRowsSpec> {
+    marketing_select_head().purchase_rows.get(variant)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn contract_is_byte_exact_and_read_only() {
-        assert_eq!(MARKETING_SELECT_HEAD_JSON.len(), 42);
+        assert_eq!(MARKETING_SELECT_HEAD_JSON.len(), 2873);
         assert_eq!(marketing_select_head().select_head, "SELECT {head}{tail}");
         let template = &marketing_select_head().select_head;
         for write in [
@@ -136,5 +196,86 @@ mod tests {
             assert!(!sql.contains('}'), "{sql}");
             assert!(sql.starts_with("SELECT "));
         }
+    }
+
+    /// Fam3 segments: every fixed fragment formerly authored inline in the
+    /// seven TypeScript modules is pinned byte for byte in the contract.
+    #[test]
+    fn fam3_segments_are_byte_exact() {
+        let c = marketing_select_head();
+        assert_eq!(
+            c.crm_candidate_source_head,
+            "candidate.* FROM marketing_lead_candidates candidate\n JOIN marketing_assets form ON form.id=candidate.form_id AND form.company_id=candidate.company_id AND form.kind='form' AND form.version>=candidate.form_version\n JOIN marketing_asset_events captured ON captured.asset_id=form.id AND captured.version=candidate.form_version AND captured.action='activate' AND captured.status='active'\n JOIN marketing_engagement_events submission ON submission.candidate_id=candidate.id AND submission.version=1 AND submission.event_type='form_submit'\n WHERE length(trim(candidate.consent_evidence))>=3"
+        );
+        assert_eq!(
+            c.module_membership_member,
+            "(jsonb_array_length({prefix}modules_json::jsonb)=0 OR {prefix}modules_json::jsonb @> jsonb_build_array('marketing'::text))"
+        );
+        assert_eq!(
+            c.module_membership_exists_head,
+            "1 FROM assignments{from} WHERE {prefix}id=? AND {member}"
+        );
+        assert_eq!(c.module_membership_allowed_head, "{member} allowed ");
+        assert_eq!(
+            c.module_membership_allowed_tail,
+            "FROM assignments WHERE id=?"
+        );
+        assert_eq!(c.module_membership_alias_prefix, "{alias}.");
+        assert_eq!(c.module_membership_alias_from, " {alias}");
+        assert_eq!(c.quoted_column, "\"{column}\"");
+        assert_eq!(c.column_separator, ",");
+        assert_eq!(c.projection_from, " FROM {table}");
+        assert_eq!(
+            c.record_scope_tuple,
+            "{source}.company_id,COALESCE({source}.branch_id,?::text) branch_id,COALESCE({source}.department_id,?::text) department_id"
+        );
+        assert_eq!(c.record_scope_authority, "({scope}) {authority}");
+        assert_eq!(
+            c.purchase_rows_head,
+            "{id}.id,{id}.company_id,{scope},{witness} witness"
+        );
+        assert_eq!(c.purchase_rows_from, " FROM {source}");
+        let asset = marketing_purchase_rows("asset").expect("asset spec");
+        assert_eq!(asset.scope, "NULL::text branch_id,NULL::text department_id");
+        assert_eq!(
+            asset.witness,
+            "(to_jsonb(asset)-'status'-'reviewed_by'-'version'-'updated_at')"
+        );
+        assert_eq!(asset.source, "marketing_assets asset");
+        let candidate = marketing_purchase_rows("candidate").expect("candidate spec");
+        assert_eq!(
+            candidate.scope,
+            "candidate.branch_id,candidate.department_id"
+        );
+        assert_eq!(
+            candidate.witness,
+            "(to_jsonb(candidate)-'status'-'crm_lead_id'-'reviewed_by'-'version'-'updated_at')"
+        );
+        assert_eq!(candidate.source, "({candidateSources}) candidate");
+        let campaign = marketing_purchase_rows("campaign").expect("campaign spec");
+        assert_eq!(
+            campaign.scope,
+            "NULL::text branch_id,NULL::text department_id"
+        );
+        assert_eq!(campaign.witness, "to_jsonb(campaign)");
+        assert_eq!(campaign.source, "marketing_campaigns campaign");
+        let cost = marketing_purchase_rows("campaign-cost").expect("cost spec");
+        assert_eq!(cost.scope, "NULL::text branch_id,NULL::text department_id");
+        assert_eq!(cost.witness, "to_jsonb(cost)");
+        assert_eq!(
+            cost.source,
+            "marketing_campaign_costs cost JOIN marketing_campaigns campaign ON campaign.id=cost.campaign_id AND campaign.company_id=cost.company_id"
+        );
+        assert!(marketing_purchase_rows("unknown").is_none());
+        assert_eq!(
+            c.hospitality_campaign_columns.join(","),
+            "id,company_id,code,name,created_by,created_at,version"
+        );
+        assert_eq!(c.hospitality_campaign_table, "marketing_campaigns");
+        assert_eq!(
+            c.last_audit_campaign_cost_columns.join(","),
+            "id,company_id,campaign_id,journal_line_id,evidence,reviewed_by,created_at"
+        );
+        assert_eq!(c.last_audit_campaign_cost_table, "marketing_campaign_costs");
     }
 }

@@ -34,13 +34,14 @@ describe('marketing read-tail r59 owner-projection head cutover', () => {
     const head = await src('owner-projection-source.ts');
     expect(head.match(/SELECT /g)).toBeNull();
     expect(head).toContain("import { marketingSelectHeadSql } from './select-head-sql';");
-    expect(head).toContain("marketingSelectHeadSql(columns.map((column) => `\"${column}\"`).join(','), ` FROM ${table}`)");
+    // Fam3: quoted-column frame and FROM frame render from contract segments.
+    expect(head).toContain("marketingSelectHeadSql(columns.map((column) => fill(contract.quotedColumn, {column})).join(contract.columnSeparator), fill(contract.projectionFrom, {table}))");
     for (const name of [
       'hospitality-owner-projection-sources.ts',
       'last-audit-owner-projection-sources.ts',
     ])
       expect(await src(name)).toContain('marketingProjectionSourceSql(');
-    expect(await src('commercial-owner-projection-sources.ts')).not.toContain('marketingCampaignProjection');
+    await expect(src('commercial-owner-projection-sources.ts')).rejects.toThrow(); // lane 210 retired
   });
 
   it('retirement:ts-statements stays strictly below BEFORE=11 at 9 after r60', async () => {

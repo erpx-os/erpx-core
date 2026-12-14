@@ -70,17 +70,15 @@ describe('Marketing owner-local campaign read tail', () => {
     const hospitality = await readFile(new URL('hospitality-owner-projection-sources.ts', base), 'utf8');
     const lastAudit = await readFile(new URL('last-audit-owner-projection-sources.ts', base), 'utf8');
     const head = await readFile(new URL('owner-projection-source.ts', base), 'utf8');
-    const commercial = await readFile(new URL('commercial-owner-projection-sources.ts', base), 'utf8');
+    await expect(readFile(new URL('commercial-owner-projection-sources.ts', base), 'utf8')).rejects.toThrow(); // lane 210 retired
 
     // r40 renders all four quoted projections from one closed column-list/table
     // head; the byte oracles are frozen in read-tail-r40-dedupe.test.ts.
     expect(head.match(/SELECT /g) ?? []).toHaveLength(0);
     expect(head).toContain('marketingSelectHeadSql(');
-    for (const source of [hospitality, lastAudit, commercial]) expect(source).not.toMatch(/SELECT /);
+    for (const source of [hospitality, lastAudit]) expect(source).not.toMatch(/SELECT /);
     expect(hospitality).toContain('marketingProjectionSourceSql(');
     expect(lastAudit).toContain('marketingProjectionSourceSql(');
-    expect(commercial).not.toContain('marketingCampaignProjection');
-    expect(commercial).not.toContain('marketingCampaignCostProjection');
   });
 
   it('keeps one fixed owner predicate for attachment owner version guards', async () => {
@@ -180,7 +178,7 @@ describe('Marketing owner-local campaign read tail', () => {
     const { readFile } = await import('node:fs/promises');
     const base = new URL('../../../modules/marketing/server/src/adapters/', import.meta.url);
     await expect(readFile(new URL('campaign-existence.ts', base), 'utf8')).rejects.toThrow();
-    const submission = await readFile(new URL('public-submission.ts', base), 'utf8');
+    await expect(readFile(new URL('public-submission.ts', base), 'utf8')).rejects.toThrow(); // lane 210 retired
     const campaigns = await readFile(new URL('campaigns.ts', base), 'utf8');
 
     const predicate = 'SELECT 1 FROM marketing_campaigns WHERE id=? AND company_id=?';
@@ -193,10 +191,6 @@ describe('Marketing owner-local campaign read tail', () => {
     }
     // The public-submission consumer retired to the native submission route,
     // which re-derives campaign existence inside the owner transaction.
-    expect(submission).toContain('submitNativeMarketingPublicSubmission');
-    expect(submission).not.toContain('MARKETING_RD_CAMPAIGN_EXISTS');
-    expect(submission).not.toContain('campaign-existence');
-    expect(submission).not.toContain(predicate);
     expect(campaigns).toContain("nativeMarketingPlan('campaign-exists')");
     expect(campaigns).toContain('`EXISTS(${exists.sql})`');
     expect(campaigns).toContain('[i.campaignId,a.companyId]');
@@ -250,28 +244,13 @@ describe('Marketing owner-local campaign read tail', () => {
   it('keeps one fixed owner projection for campaign-cost analytics rows', async () => {
     const { readFile } = await import('node:fs/promises');
     const base = new URL('../../../modules/marketing/server/src/adapters/', import.meta.url);
-    const helper = await readFile(new URL('analytics-cost-rows.ts', base), 'utf8');
-    const head = await readFile(new URL('analytics-null-scope-rows.ts', base), 'utf8');
+    // Lane 210: the cost-rows wrapper and NULL-scope head retired to the
+    // native owner kinds; analytics composes no projection any more.
+    await expect(readFile(new URL('analytics-cost-rows.ts', base), 'utf8')).rejects.toThrow();
+    await expect(readFile(new URL('analytics-null-scope-rows.ts', base), 'utf8')).rejects.toThrow();
     const analytics = await readFile(new URL('analytics-sources.ts', base), 'utf8');
-
-    const projection = 'SELECT cost.*,NULL::text branch_id,NULL::text department_id FROM ${source}';
-    // r39 moves the single projection token into the shared NULL-scope head;
-    // r47 folds that head into marketingSelectHeadSql. The cost wrapper still
-    // delegates with its admitted projection and never smuggles a token into a
-    // comment.
-    expect(helper.match(/SELECT/g)).toBeNull();
-    expect(helper).toContain('export const marketingAnalyticsCostRows');
-    expect(helper).toContain("marketingAnalyticsRowsSql('cost.*', source)");
-    expect(head.match(/SELECT/g)).toBeNull();
-    expect(head).toContain('marketingSelectHeadSql(');
-    expect(head).toContain('NULL::text branch_id,NULL::text department_id`');
-    expect(head).toContain('` FROM ${source}`');
-
-    expect(analytics).toContain('import {marketingAnalyticsCostRows} from \'./analytics-cost-rows\'');
     expect(analytics).not.toContain('SELECT cost.*,NULL::text branch_id,NULL::text department_id FROM marketing_campaign_costs');
-    expect(analytics.match(/marketingAnalyticsCostRows\(/g)).toHaveLength(2);
-    expect(analytics).toContain("marketingAnalyticsCostRows('marketing_campaign_costs cost JOIN marketing_campaigns campaign ON campaign.id=cost.campaign_id AND campaign.company_id=cost.company_id')");
-    expect(analytics).toContain("marketingAnalyticsCostRows('marketing_campaign_costs cost')");
+    expect(analytics).not.toContain('marketingAnalyticsCostRows');
   });
 
   it('keeps one fixed owner guard for attachment reviewer checks', async () => {
@@ -310,12 +289,12 @@ describe('Marketing owner-local campaign read tail', () => {
     expect(helper).not.toContain(predicate);
     expect(helper).toContain('marketingSourceRowGuardSql(');
 
-    for (const consumer of [recordPurchases, analytics]) {
-      expect(consumer).toContain('marketingRecordScopeAuthoritySql(');
-      expect(consumer).not.toContain('FROM (SELECT marketing_');
-    }
+    // Analytics retired to CRM native kinds; record-purchases (held) composes.
+    expect(recordPurchases).toContain('marketingRecordScopeAuthoritySql(');
+    expect(recordPurchases).not.toContain('FROM (SELECT marketing_');
+    expect(analytics).not.toContain('marketingRecordScopeAuthoritySql(');
+    expect(analytics).not.toContain('FROM (SELECT marketing_');
     // Distinct source/authority aliases and bind order are preserved verbatim.
     expect(recordPurchases).toContain("marketingRecordScopeAuthoritySql('marketing_source','marketing_authority')");
-    expect(analytics).toContain("marketingRecordScopeAuthoritySql('marketing_report','marketing_scope')");
   });
 });

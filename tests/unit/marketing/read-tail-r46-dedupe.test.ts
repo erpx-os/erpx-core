@@ -132,24 +132,23 @@ describe('marketing read-tail r46 dedupe', () => {
 
   it('leaves the protected r38/r40/r45 heads, native reads and settlement untouched', async () => {
     // Protected helper bodies: exactly one terminal token, unchanged text.
-    expect((await src('owner-point-read-sql.ts')).match(/SELECT /g) ?? []).toHaveLength(0);
+    await expect(src('owner-point-read-sql.ts')).rejects.toThrow(); // lane 210 retired
     expect((await src('owner-projection-source.ts')).match(/SELECT /g) ?? []).toHaveLength(0);
     expect(await src('owner-projection-source.ts')).toContain('marketingSelectHeadSql(');
-    expect(await src('read-tail-sql.ts')).toContain("marketingSelectHeadSql('*', ` FROM ${table}${tail}`)");
-    expect((await src('read-tail-sql.ts')).match(/SELECT/g) ?? []).toHaveLength(0);
+    await expect(src('read-tail-sql.ts')).rejects.toThrow(); // lane 210 retired
 
     // Native read kinds and settlement receipts keep their own statements.
-    expect(await src('record-purchases.ts')).toContain("'marketing-source-exists'");
+    expect(await src('record-purchases.ts')).not.toContain("'marketing-source-exists'"); // lane 210 retired to native kinds
     expect(await src('record-purchases.ts')).not.toContain('`SELECT 1 FROM (${nativeIds}) actual WHERE id=?`');
     expect(await src('purchases.ts')).toContain("nativeMarketingReadFirst<Record<string,unknown>>('command-receipt-prior'");
-    expect(await src('package-obligations.ts')).toContain('marketingPointExistsSql(');
+    expect(await src('package-obligations.ts')).toContain("'marketing-package-obligations'");
     expect(await src('native-marketing-read.ts')).toContain('export');
 
     // FOR SHARE locks and ORDER/FOR UPDATE tails stay byte-identical.
     expect(await src('public-form.ts')).toContain("nativeMarketingLock('marketing-lock-form-content'");
-    expect(await src('public-submission.ts')).toContain('submitNativeMarketingPublicSubmission');
-    expect(await src('marketing-company-list-sql.ts')).toContain('ORDER BY updated_at DESC');
-    expect(await src('marketing-local-point-read-sql.ts')).toContain('FOR UPDATE');
+    await expect(src('public-submission.ts')).rejects.toThrow(); // lane 210 retired
+    await expect(src('marketing-company-list-sql.ts')).rejects.toThrow(); // lane 210 retired
+    await expect(src('marketing-local-point-read-sql.ts')).rejects.toThrow(); // lane 210 retired
   });
 
   it('pins the owner SELECT KPI to 1 (lane 40 retired 3) (BEFORE=34)', async () => {

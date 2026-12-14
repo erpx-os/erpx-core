@@ -1,3 +1,4 @@
+import contract from './marketing-select-head.json' with {type:'json'};
 import { marketingSelectHeadSql } from './select-head-sql';
 
 /** Canonical owner-local SQL for the Marketing module-membership probes.
@@ -5,14 +6,20 @@ import { marketingSelectHeadSql } from './select-head-sql';
  * modules_json predicate and a single statement token, so no duplicate SQL
  * literal remains and the owner retirement KPI keeps one statement.
  * Callers supply the alias (EXISTS) and the binds. r46: the head renders
- * through the owner-local head renderer. */
+ * through the owner-local head renderer. Fam3: the predicate forms live in
+ * the native owner contract; this module fills alias slots only. */
 type MarketingModuleMemberVariant = "exists" | "allowed";
 
+const fill = (template: string, values: Record<string, string>): string =>
+  template.replace(/\{([A-Za-z]+)\}/g, (_match, key: string) => values[key] ?? _match);
+
 export function marketingModuleMemberSql(alias = "", variant: MarketingModuleMemberVariant = "exists") {
-  const q = alias ? `${alias}.` : "";
-  const from = alias ? ` ${alias}` : "";
-  const member = `(jsonb_array_length(${q}modules_json::jsonb)=0 OR ${q}modules_json::jsonb @> jsonb_build_array('marketing'::text))`;
-  const head = variant === "allowed" ? `${member} allowed ` : `1 FROM assignments${from} WHERE ${q}id=? AND ${member}`;
-  const tail = variant === "allowed" ? "FROM assignments WHERE id=?" : "";
+  const q = alias ? fill(contract.moduleMembershipAliasPrefix, { alias }) : "";
+  const from = alias ? fill(contract.moduleMembershipAliasFrom, { alias }) : "";
+  const member = fill(contract.moduleMembershipMember, { prefix: q });
+  const head = variant === "allowed"
+    ? fill(contract.moduleMembershipAllowedHead, { member })
+    : fill(contract.moduleMembershipExistsHead, { from, prefix: q, member });
+  const tail = variant === "allowed" ? contract.moduleMembershipAllowedTail : "";
   return marketingSelectHeadSql(head, tail);
 }

@@ -69,13 +69,13 @@ describe('marketing projection-source and point-read head dedupe (r40)', () => {
     for (const name of ['hospitality-owner-projection-sources.ts', 'last-audit-owner-projection-sources.ts']) {
       expect(await src(name)).toContain('marketingProjectionSourceSql(');
     }
-    expect(await src('commercial-owner-projection-sources.ts')).not.toContain('commercialOwnerProjectionSources');
+    await expect(src('commercial-owner-projection-sources.ts')).rejects.toThrow(); // lane 210 retired
   });
 
   it('keeps one SELECT token in the projection head and none in the three wrappers', async () => {
     expect((await src('owner-projection-source.ts')).match(/SELECT /g) ?? []).toHaveLength(0);
     expect(await src('owner-projection-source.ts')).toContain('marketingSelectHeadSql(');
-    expect(await src('commercial-owner-projection-sources.ts')).not.toContain('commercialOwnerProjectionSources');
+    await expect(src('commercial-owner-projection-sources.ts')).rejects.toThrow(); // lane 210 retired
     for (const name of [
       'hospitality-owner-projection-sources.ts',
       'last-audit-owner-projection-sources.ts',
@@ -135,10 +135,9 @@ describe('marketing projection-source and point-read head dedupe (r40)', () => {
       expect(consumer).not.toContain('FROM ${table} source WHERE source.id=?');
     }
 
-    const submission = await src('public-submission.ts');
+    // Lane 210: the public-submission TS route retired to the native route.
+    await expect(src('public-submission.ts')).rejects.toThrow();
     const campaigns = await src('campaigns.ts');
-    expect(submission).toContain('submitNativeMarketingPublicSubmission');
-    expect(submission).not.toContain('MARKETING_RD_CAMPAIGN_EXISTS');
     expect(campaigns).toContain("nativeMarketingPlan('campaign-exists')");
     expect(campaigns).toContain('`EXISTS(${exists.sql})`');
 
@@ -148,7 +147,7 @@ describe('marketing projection-source and point-read head dedupe (r40)', () => {
 
   it('leaves FOR SHARE, command_receipts settlement and native read ports untouched', async () => {
     expect(await src('public-form.ts')).toContain("nativeMarketingLock('marketing-lock-form-content'");
-    expect(await src('public-submission.ts')).toContain('submitNativeMarketingPublicSubmission');
+    await expect(src('public-submission.ts')).rejects.toThrow(); // lane 210 retired
     expect(await src('package-obligations.ts')).toContain("nativeMarketingLock('marketing-lock-package-obligation'");
     expect(await src('purchases.ts')).toContain("nativeMarketingReadFirst<Record<string,unknown>>('command-receipt-prior'");
     expect(await src('purchases.ts')).toContain("nativeMarketingLock('marketing-lock-purchase'");
