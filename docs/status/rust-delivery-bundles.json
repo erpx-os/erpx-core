@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43254,
+    "revision": 43256,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:36:10.607Z",
-      "expiresAt": "2026-12-14T10:06:10.607Z",
+      "heartbeatAt": "2026-12-14T09:36:46.266Z",
+      "expiresAt": "2026-12-14T10:06:46.266Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -424760,8 +424760,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:35:02.915Z",
-          "heartbeatAt": "2026-12-14T09:36:10.607Z",
-          "expiresAt": "2026-12-14T10:06:10.607Z",
+          "heartbeatAt": "2026-12-14T09:36:46.266Z",
+          "expiresAt": "2026-12-14T10:06:46.266Z",
           "generation": 357
         },
         "baseSha": null,
@@ -429885,7 +429885,7 @@
         "resources": [
           "lane:retire-commerce-next-read-family-23"
         ],
-        "nextAction": "Widened stamp (W109): 3 zero-bind fragment kinds, async cached planners, inventory cascade awaits, pin re-pins."
+        "nextAction": "scope confirmed at HEAD census; proceed implementation"
       },
       {
         "goalId": "G4",
@@ -444197,7 +444197,7 @@
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:36:24.936Z",
+    "updatedAt": "2026-12-14T09:36:47.849Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
