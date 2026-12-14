@@ -8,7 +8,6 @@
     "./adapters/native-owner-write": "./src/adapters/native-owner-write.ts",
     "./adapters/usage": "./src/adapters/usage.ts",
     "./adapters/package-locks": "./src/adapters/package-locks.ts",
-    "./adapters/legacy-grant-migration": "./src/adapters/legacy-grant-migration.ts",
     "./adapters/package-settlement-sources": "./src/adapters/package-settlement-sources.ts",
     "./adapters/projection": "./src/adapters/projection.ts",
     "./adapters/package-grants": "./src/adapters/package-grants.ts",
