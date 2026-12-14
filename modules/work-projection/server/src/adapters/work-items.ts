@@ -107,8 +107,8 @@ function workSnapshotPorts(write: SqlDatabase): WorkSnapshotPorts {
                 case "incidentWork": return (await import("@erpx/support-server/public/support-incidents")).incidentWork(actor);
                 case "supportPolicyWork": return (await import("@erpx/support-server/public/support-sla")).supportPolicyWork(actor);
                 case "supportWork": return (await import("@erpx/support-server/public/support")).supportWork(actor);
-                case "maintenanceWork": return (await import("@erpx/maintenance-server/public/asset-maintenance")).maintenanceWork(actor);
-                case "preventivePlanWork": return (await import("../../../../maintenance/server/src/public/native-preventive-read")).preventivePlanWork(actor);
+                case "maintenanceWork": return (await import("@erpx/maintenance-server/adapters/work")).maintenanceWork(actor);
+                case "preventivePlanWork": return (await import("../../../../maintenance/server/src/adapters/native-preventive-read")).preventivePlanWork(actor);
                 case "projectHandoffWork": return (await import("@erpx/projects-server/public/project-structure")).projectHandoffWork(actor);
                 case "fieldServiceWork": return []; // Rust work_snapshot owns Field work; no TS fallback (see retired-source note below).
                 case "collaborationActionWork": return (await import("@erpx/collaboration-server/public/collaboration-work")).collaborationActionWork(actor);

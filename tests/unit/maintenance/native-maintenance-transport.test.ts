@@ -8,6 +8,7 @@ import {
 } from '../../../modules/assets/ui/src/adapters/server/native-maintenance';
 vi.mock('server-only',()=>({}));
 vi.mock('next/headers',()=>({headers:async()=>new Headers({host:'acme.example.com',cookie:'__Host-erpx-product=session'})}));
+vi.mock('@erpx/platform-runtime-server/public/native-http',()=>({nativeRequest:(url:URL,init:{method?:string;headers:Record<string,string>})=>fetch(url,init)}));
 vi.mock('@erpx/identity-access-server/public/iam-permissions',()=>({requirePermission:()=>{}}));
 vi.mock('../../../platform/runtime/server/src/public/runtime',()=>({holdingResources:async()=>({write:{prepare:()=>{throw Error('Legacy Maintenance source SQL must not execute');}}})}));
 vi.mock('@erpx/platform-runtime-server/public/http',()=>({
@@ -261,7 +262,7 @@ describe('native preventive-plan read transport',()=>{
  const cancelled={...plan,id:'cancelled',status:'cancelled',version:3,owner_id:'user',owner_eligible:1};
  const detailPayload={plan:duePlan,actorId:'user',canWrite:true,canReview:true,assetVersion:1,people:[{id:'user',name:'Owner'}],history:[],occurrences:[]};
  const okJson=(data:unknown)=>new Response(JSON.stringify({data,context}),{status:200,headers:{'content-type':'application/json'}});
- const load=()=>import('../../../modules/maintenance/server/src/public/native-preventive-read');
+ const load=()=>import('../../../modules/maintenance/server/src/adapters/native-preventive-read');
  let spy:ReturnType<typeof vi.spyOn>;
  beforeEach(()=>{vi.stubEnv(key,cfg());});
  afterEach(()=>{vi.unstubAllEnvs();vi.restoreAllMocks();});
@@ -305,22 +306,26 @@ describe('native preventive-plan read transport',()=>{
   const root='../../../';
   const native=[
    'modules/maintenance/server/src/adapters/native-preventive-read.ts',
-   'modules/maintenance/server/src/public/native-preventive-read.ts',
-   'modules/maintenance/server/src/public/maintenance-preventive.ts',
   ];
   for(const path of native){
    expect(readFileSync(new URL(`${root}${path}`,import.meta.url),'utf8')).not.toMatch(/\b(?:SELECT|INSERT|UPDATE|DELETE)\b/i);
+  }
+  for(const path of [
+   'modules/maintenance/server/src/public/native-preventive-read.ts',
+   'modules/maintenance/server/src/public/maintenance-preventive.ts',
+  ]){
+   expect(()=>readFileSync(new URL(`${root}${path}`,import.meta.url))).toThrow();
   }
   expect(()=>readFileSync(new URL(`${root}modules/maintenance/server/src/adapters/preventive-plan.ts`,import.meta.url))).toThrow();
   expect(()=>readFileSync(new URL(`${root}modules/maintenance/server/src/application/preventive-plan.ts`,import.meta.url))).toThrow();
   expect(()=>readFileSync(new URL(`${root}modules/maintenance/server/src/domain/preventive-plan.ts`,import.meta.url))).toThrow();
   expect(()=>readFileSync(new URL(`${root}modules/maintenance/server/src/domain/recurrence.ts`,import.meta.url))).toThrow();
   const workItems=readFileSync(new URL(`${root}modules/work-projection/server/src/adapters/work-items.ts`,import.meta.url),'utf8');
-  expect(workItems).toContain('public/native-preventive-read');
+  expect(workItems).toContain('adapters/native-preventive-read');
   expect(workItems).toContain('preventivePlanWork(actor)');
   const staff=readFileSync(new URL(`${root}modules/collaboration/server/src/adapters/staff-notifications.ts`,import.meta.url),'utf8');
   expect(staff).toContain('preventivePlanDetail:');
-  expect(staff).toContain('public/native-preventive-read');
+  expect(staff).toContain('adapters/native-preventive-read');
  });
 });
 

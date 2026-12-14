@@ -91,15 +91,13 @@ describe('native Maintenance owner-option read parity', () => {
  * Rust route above is the sole read authority, so the TS adapter is retired
  * and its public barrel no longer re-exports it. */
 describe('retired TS Maintenance owner-option transport', () => {
-  it('has no TS adapter module and no barrel re-export', async () => {
+  it('has no TS adapter module and no public barrel', async () => {
     const { access } = await import('node:fs/promises');
     await expect(access(new URL(
       '../../../modules/maintenance/server/src/adapters/native-owner-options-read.ts', import.meta.url,
     ))).rejects.toMatchObject({ code: 'ENOENT' });
-    const pub = await readFile(new URL(
+    await expect(readFile(new URL(
       '../../../modules/maintenance/server/src/public/asset-maintenance.ts', import.meta.url,
-    ), 'utf8');
-    expect(pub).not.toContain('maintenanceOwnerOptions');
-    expect(pub).not.toContain('native-owner-options-read');
+    ), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });

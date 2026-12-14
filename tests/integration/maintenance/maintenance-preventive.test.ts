@@ -7,7 +7,7 @@ async function recordsPage(actor:WorkContext,moduleId:string,sectionId:string,qu
 import {beforeAll,beforeEach,expect,it,vi} from 'vitest';
 import {applyMigrations,env} from "../../support/runtime-env";
 import {expenseDb as db,expenseFixture,key} from "../../support/helpers/expense-fixture";
-import {maintenanceDetail} from "@erpx/maintenance-server/public/asset-maintenance";
+import {maintenanceDetail} from "@erpx/maintenance-server/adapters/work";
 import {readSourceRecord} from "@erpx/records-server/public/source-record-policy";
 import {calendarData} from "@erpx/work-projection-server/public/calendar/index";
 import {collaborationActionDetail,collaborationWorkspace} from "@erpx/collaboration-server/public/collaboration-work";

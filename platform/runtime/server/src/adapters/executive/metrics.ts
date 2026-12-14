@@ -36,7 +36,7 @@ import { nativeSupportReadPlan } from "@erpx/support-server/public/native-suppor
 import { supportTicketSourceIdSets } from "@erpx/support-server/public/ticket-source-read-policy";
 import { nativeMetricSources } from './native-reads';
 import { readExecutiveMetricProjection as owner13 } from '@erpx/assets-server/public/executive-metric-projections';
-import { readExecutiveMetricProjection as owner14 } from '@erpx/maintenance-server/public/executive-metric-projections';
+import { readExecutiveMetricProjection as owner14 } from '@erpx/maintenance-server/adapters/executive-metric-projections';
 import { readExecutiveMetricProjection as owner15 } from '@erpx/quality-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner16 } from '@erpx/crm-server/public/executive-metric-projections';
 import { executeBrandMetric } from "@erpx/brand-server/public/native-brand-read-ports";

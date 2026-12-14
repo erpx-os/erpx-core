@@ -3,7 +3,7 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { applyMigrations, env } from "../../support/runtime-env";
 import { expenseFixture, expenseDb as db, key } from "../../support/helpers/expense-fixture";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
-import { maintenanceDetail } from "@erpx/maintenance-server/public/asset-maintenance";
+import { maintenanceDetail } from "@erpx/maintenance-server/adapters/work";
 import { prepareInventoryConsumption } from "../../support/inventory/consumption-writer";
 import {saveMaster} from '@erpx/commerce-server/public/commerce';
 import {assignFlowPrimary,resolveFlow} from '@erpx/workflow-server/public/flow-routing';

@@ -13,7 +13,7 @@ vi.mock("@erpx/identity-access-server/public/authorization", () => ({ requireWor
 // maintenance.rust-maintenance-read-postgres.integration and the browser journey.
 vi.mock("@erpx/assets-ui/public/native-assets", async importOriginal => {
   const actual = await importOriginal<typeof import("@erpx/assets-ui/public/native-assets")>();
-  const { maintenanceDetail } = await import("@erpx/maintenance-server/public/asset-maintenance");
+  const { maintenanceDetail } = await import("@erpx/maintenance-server/adapters/work");
   return { ...actual, ownedMaintenanceDetail: (actor: WorkContext, _holdingSlug: string, id: string) => maintenanceDetail(actor, id) };
 });
 vi.mock("@erpx/work-projection-server/public/page-error", () => ({ pageError: (error: unknown) => { throw error; } }));

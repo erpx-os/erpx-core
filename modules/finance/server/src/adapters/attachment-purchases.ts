@@ -9,7 +9,7 @@ import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packa
 import {readPurchasedAccesses, checkPurchasedCapability, purchaseCommandBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {commerceFinanceSourceReadLocks} from "@erpx/commerce-server/public/finance-record-sources";
-import {maintenanceFinanceSourceReadLocks} from "@erpx/maintenance-server/public/finance-record-sources";
+import {maintenanceFinanceSourceReadLocks} from "@erpx/maintenance-server/adapters/finance-record-sources";
 import {inventoryFinanceSourceReadLocks} from "@erpx/inventory-server/public/finance-record-sources";
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {assertionPlan} from "@erpx/workflow-server/public/command-assertions";

@@ -5,7 +5,7 @@ import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/typ
 import {packageSettlementSource,type PackageSettlementSourceLock} from "@erpx/commercial-server/public/package-settlement-sources";
 import {talentSettlementPlacementReadLocks as placementLocks} from "@erpx/organization-server/public/talent-settlement-sources";
 import {assetsSettlementFinancialAssetReadLocks} from "@erpx/finance-server/public/assets-settlement-sources";
-import {maintenanceAssetSettlementRefReadLocks} from "@erpx/maintenance-server/public/asset-settlement-refs";
+import {maintenanceAssetSettlementRefReadLocks} from "@erpx/maintenance-server/adapters/asset-settlement-refs";
 import {maintenanceSettlementInventoryReadLocks} from "@erpx/inventory-server/public/maintenance-settlement-sources";
 import {executeWithNativeEffects} from "@erpx/workflow-server/public/native-workflow-evidence";
 import {nativeAssetsLock,nativeAssetsReadAll} from "./native-assets-read";

@@ -4,7 +4,7 @@ import type { Row } from "@erpx/commerce-server/public/commerce";
 // Local mirror of the retired assets domain Asset (lane 243): native owner
 // owns the register; this shape keeps the historical command pins intact.
 type Asset = Row & { finance_asset_id: string | null; finance_asset_version: number | null; id: string; version: number; lifecycle_status: string; condition: string; placement: string | null; custodian_id: string | null; retirement_reason: string | null; created_by: string; updated_at: number };
-import { createMaintenanceApplication, type MaintenanceRepository } from "@erpx/maintenance-server/application/work";
+import { createMaintenanceApplication, type MaintenanceRepository } from "@erpx/maintenance-server/adapters/work";
 
 function repository<Repository extends object>(operations: Partial<Repository>): Repository {
   return new Proxy(operations as Repository, { get(target, property) {

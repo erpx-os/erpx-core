@@ -8,8 +8,8 @@ import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {assetsSettlementFinancialAssetReadLocks} from '@erpx/finance-server/public/assets-settlement-sources';
-import {maintenancePurchaseSourceReadLocks} from '@erpx/maintenance-server/public/purchase-sources';
-import {maintenanceAttachmentReadSourceImage} from '@erpx/maintenance-server/public/attachment-read-sources';
+import {maintenancePurchaseSourceReadLocks} from '@erpx/maintenance-server/adapters/purchase-sources';
+import {maintenanceAttachmentReadSourceImage} from '@erpx/maintenance-server/adapters/attachment-read-sources';
 import {isTransactionalSqlDatabase,type SqlDatabase,type StoredFile} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {attachmentDeniedReadAudits} from '@erpx/files-server/public/attachment-denied-read-audits';

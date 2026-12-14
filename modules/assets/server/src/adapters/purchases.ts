@@ -12,7 +12,7 @@ import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {checkPurchasedCapability, readPurchasedAccesses, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {assetsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 
-import {maintenancePurchaseSourceReadLocks} from "@erpx/maintenance-server/public/purchase-sources";
+import {maintenancePurchaseSourceReadLocks} from "@erpx/maintenance-server/adapters/purchase-sources";
 import {nativeAssetsGuard,nativeAssetsLock,nativeAssetsReadFirst} from "./native-assets-read";
 
 type Capability="assets.register"|"assets.custody"|"assets.maintenance"|"assets.downtime"|"assets.preventive"|"assets.parts-costs";
