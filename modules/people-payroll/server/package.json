@@ -378,7 +378,6 @@
     "./application/people-evaluation": "./src/application/people-evaluation.ts",
     "./application/expense-ai-status": "./src/application/expense-ai-status.ts",
     "./application/expense-posting-preview": "./src/application/expense-posting-preview.ts",
-    "./application/expense-preview": "./src/application/expense-preview.ts",
     "./application/people-access": "./src/application/people-access.ts",
     "./application/expense-projections": "./src/application/expense-projections.ts",
     "./application/leave-self-service": "./src/application/leave-self-service.ts",

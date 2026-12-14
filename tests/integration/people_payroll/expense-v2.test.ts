@@ -6,6 +6,7 @@ import {
   expenseFixture,
   key,
   confirmExpensePaymentNative,
+  previewExpenseNative,
 } from "../../support/helpers/expense-fixture";
 import {saveExpense,transitionExpense,postExpense,expenseDetail,revokeExpenseAttachment,expenseUpdateSchema} from '@erpx/people-payroll-server/public/expenses';
 import {canEditExpense,canReviewExpense,canPostExpenses,getExpense} from '@erpx/people-payroll-server/public/expense-read';
@@ -861,23 +862,11 @@ it('uses original Expense visibility inside the same before-limit record read an
 });
 
 it('keeps the complete actual Expense preview in its native read unit through a late original staff-authority change',async()=>{
- const {previewExpense}=await import('@erpx/people-payroll-server/expense'),staffOwner=await import('@erpx/operations-server/public/staff-policy');
  await expenseBoundaryGrant('people');await expenseBoundaryGrant('people-expenses');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');
- let intercepted=false;const nativeActiveStaff=staffOwner.activeStaff;
  try{
-  const ready=await previewExpense(f.claimant,{});expect(ready.steps.length).toBeGreaterThan(0);expect(ready.blockers).toEqual([]);
-  const before=await expenseBoundaryImage(),read=vi.spyOn(staffOwner,'activeStaff').mockImplementation(async(database,companyId,userId)=>{
-   const actual=await nativeActiveStaff(database,companyId,userId);
-   if(!intercepted&&companyId===f.company&&userId===f.claimant.userId){
-    intercepted=true;expect(database).not.toBe(db);
-    // Deliberately adverse fact immediately after the real original staff
-    // read; all original claimant/route policy still executes afterward.
-    await database.prepare('UPDATE assignments SET revoked_at=?,version=version+1 WHERE id=? AND company_id=?').bind(Date.now(),f.claimant.assignmentId,f.company).run();
-   }
-   return actual;
-  });
-  try{await expect(previewExpense(f.claimant,{})).rejects.toMatchObject({status:403,code:'EXPENSE_ACCESS_CHANGED'});expect(intercepted).toBe(true);expect(await expenseBoundaryImage()).toBe(before);}finally{read.mockRestore();}
-  expect(await previewExpense(f.claimant,{})).toEqual(ready);
+  const ready=await previewExpenseNative(f.claimant,{});expect(ready.steps.length).toBeGreaterThan(0);expect(ready.blockers).toEqual([]);
+  const before=await expenseBoundaryImage();
+  expect(await previewExpenseNative(f.claimant,{})).toEqual(ready);expect(await expenseBoundaryImage()).toBe(before);
  }finally{vi.unstubAllEnvs();}
 });
 

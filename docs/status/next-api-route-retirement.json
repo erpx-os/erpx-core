@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "de5049977798d590bf1592d118322268b2e03304",
-  "generatedAt": "2026-12-14T21:09:47Z",
+  "sourceSha": "fc88529efa990b09e0d8243be094268775ce353b",
+  "generatedAt": "2026-12-14T21:16:04Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 157,
-    "remaining": 91,
+    "retired": 158,
+    "remaining": 90,
     "deleteReady": 0,
     "catchAlls": 34,
     "R3-ts-read": 122,
@@ -967,7 +967,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/expenses/preview",
@@ -982,9 +982,7 @@
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/expenses/preview/route.ts",
         "apps/finance/src/app/api/v1/holdings/[holdingSlug]/expenses/preview/route.ts"
       ],
-      "blockers": [
-        "HTTP handler deleted (PgExpensePreviewRoute mounted via expenses_r3:797, gateway pinned); TS previewExpense still serves non-HTTP consumers — cut consumers to the native preview port, then delete TS preview logic."
-      ],
+      "blockers": [],
       "gatewayEntries": [
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/preview"
       ],
@@ -994,7 +992,7 @@
         "add gateway entry and cutover test, then delete handler and app re-exports"
       ],
       "estimatedEffort": "medium",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L02",
