@@ -58,39 +58,46 @@ const CONTRACT_KEYS: Record<string, Record<string, string>> = {
 };
 
 describe('POS read-tail r47 addon settlement sources native contract', () => {
-  test('the live TS exports render byte-identically for both addons', () => {
+  test('hotel TS export renders byte-identically; restaurant bytes stay pinned in the held contract', () => {
     const contract = JSON.parse(read('owner-projection-fragments.json')) as Record<string, string>;
-    for (const [pkg, fields] of Object.entries(ORACLES)) {
-      const sources = posAddonPackageSettlementSources(pkg);
-      expect(Object.keys(sources)).toEqual(Object.keys(fields));
-      for (const [field, [len, hash]] of Object.entries(fields)) {
-        const sql = sources[field as keyof typeof sources];
-        expect(sql).toHaveLength(len);
-        expect(sha(sql)).toBe(hash);
-        expect(sql).toBe(contract[CONTRACT_KEYS[pkg]![field]!]);
-        expect(sql.startsWith('SELECT ')).toBe(true);
-        expect(sql.match(/\?/g)?.length ?? 0).toBe(0);
-        expect(sql).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|LOCK TABLE|FOR UPDATE|FOR SHARE|pg_advisory/);
-      }
+    const hotel = ORACLES['pos-hotel-charge']!;
+    const sources = posAddonPackageSettlementSources('pos-hotel-charge');
+    expect(Object.keys(sources)).toEqual(Object.keys(hotel));
+    for (const [field, [len, hash]] of Object.entries(hotel)) {
+      const sql = sources[field as keyof typeof sources];
+      expect(sql).toHaveLength(len);
+      expect(sha(sql)).toBe(hash);
+      expect(sql).toBe(contract[CONTRACT_KEYS['pos-hotel-charge']![field]!]);
+      expect(sql.startsWith('SELECT ')).toBe(true);
+      expect(sql.match(/\?/g)?.length ?? 0).toBe(0);
+      expect(sql).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|LOCK TABLE|FOR UPDATE|FOR SHARE|pg_advisory/);
     }
-  });
-
-  test('hotel sources inline the live PMS fragments; restaurant sources do not', () => {
-    const hotel = posAddonPackageSettlementSources('pos-hotel-charge');
-    const restaurant = posAddonPackageSettlementSources('pos-restaurant');
-    for (const sql of Object.values(hotel)) {
-      expect(occurrences(sql, `(${pmsPackageSettlementSources.roomCharges})`)).toBeGreaterThanOrEqual(1);
-      expect(occurrences(sql, `(${pmsPackageSettlementSources.properties})`)).toBeGreaterThanOrEqual(1);
-    }
-    for (const sql of Object.values(restaurant)) {
+    // Fam9 TS subset: the restaurant branch is deleted from the adapter, so
+    // the package fails closed. Its contract bytes remain pinned here until
+    // the held contract deletion (JSON keys + Rust fields) lands.
+    expect(() => posAddonPackageSettlementSources('pos-restaurant'))
+      .toThrowError(new Error('POS_ADDON_PACKAGE_OBLIGATION_SCOPE_REQUIRED'));
+    for (const [field, [len, hash]] of Object.entries(ORACLES['pos-restaurant']!)) {
+      const sql = contract[CONTRACT_KEYS['pos-restaurant']![field]!];
+      expect(sql).toHaveLength(len);
+      expect(sha(sql)).toBe(hash);
+      expect(sql.startsWith('SELECT ')).toBe(true);
       expect(sql).not.toContain(pmsPackageSettlementSources.roomCharges);
       expect(sql).not.toContain('pms_properties');
       expect(sql).not.toContain('pms_sources');
     }
   });
 
+  test('hotel sources inline the live PMS fragments', () => {
+    const hotel = posAddonPackageSettlementSources('pos-hotel-charge');
+    for (const sql of Object.values(hotel)) {
+      expect(occurrences(sql, `(${pmsPackageSettlementSources.roomCharges})`)).toBeGreaterThanOrEqual(1);
+      expect(occurrences(sql, `(${pmsPackageSettlementSources.properties})`)).toBeGreaterThanOrEqual(1);
+    }
+  });
+
   test('unregistered packages fail closed with the retired scope error', () => {
-    for (const bad of ['', 'pos', 'pms', 'pos-restaurant ', "pos-restaurant'; DROP TABLE pos_sales; --"]) {
+    for (const bad of ['', 'pos', 'pms', 'pos-restaurant', 'pos-restaurant ', "pos-restaurant'; DROP TABLE pos_sales; --"]) {
       expect(() => posAddonPackageSettlementSources(bad))
         .toThrowError(new Error('POS_ADDON_PACKAGE_OBLIGATION_SCOPE_REQUIRED'));
     }

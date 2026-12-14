@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import type { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { packageSettlementSource,type PackageSettlementSourceLock } from "@erpx/commercial-server/public/package-settlement-sources";
-import { assertPosAddonPackageObligationSources,posAddonPackageSettlementSources } from "@erpx/pos-server/public/addon-package-obligations";
+import { assertPosAddonPackageObligationSources } from "@erpx/pos-server/public/addon-package-obligations";
 import { assertPmsAddonPackageObligationSources,pmsAddonPackageSettlementSources } from "@erpx/pms-server/public/addon-package-obligations";
 import {nativeInventoryLock,nativeInventoryReadAll} from './native-inventory-read';
 

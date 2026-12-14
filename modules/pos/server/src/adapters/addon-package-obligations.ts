@@ -8,33 +8,25 @@ import { nativePosAddonObligationsStatement } from "./native-pos-obligation-stat
 import contract from "./owner-projection-fragments.json" with { type: "json" };
 
 type Input = { companyId: string; packageId: string; packageVersion: number; moduleId: string; now: number };
-/** Closed source SQL for the two included owners. No base product collections
+/** Closed source SQL for the included owners. No base product collections
  * or global Stripe connection/payout balances are attributed to an addon.
  *
- * The exact rendered bytes for both registered addons now live in the
- * Rust-owned `owner-projection-fragments.json` contract
- * (`owner_projection_fragments`), pinned byte-identically against the Rust
+ * The exact rendered hotel bytes live in the Rust-owned
+ * `owner-projection-fragments.json` contract (`owner_projection_fragments`),
+ * pinned byte-identically against the Rust
  * `obligation_reads::settlement_sources` registry; this port carries no
- * statement token and selects by validated package id only.
+ * statement token and selects by validated package id only. The restaurant
+ * settlement text has no production caller and is no longer served here;
+ * restaurant facts still run through the native obligation bridge below.
  *
  * CROSS-OWNER CONSUMERS (retained TypeScript, removal documented): the
  * PMS addon (`modules/pms/server/src/adapters/addon-package-obligations.ts`)
  * embeds `posAddonPackageSettlementSources('pos-hotel-charge').sales` as SQL
  * text in its own settlement reader, so it cannot use the row-returning
  * native obligation bridge yet. It needs its own owner-side settlement
- * source port before this projection is retired. The Inventory hospitality
- * addon imports this export without calling it (dead import, lead sweep);
- * Finance imports only the source assertion below. */
+ * source port before this projection is retired. Finance imports only the
+ * source assertion below. */
 export function posAddonPackageSettlementSources(packageId: string) {
-  if (packageId === 'pos-restaurant') return {
-    sales: contract.addonRestaurantSalesSource,
-    payments: contract.addonRestaurantPaymentsSource,
-    fulfillments: contract.addonRestaurantFulfillmentsSource,
-    reservations: contract.addonRestaurantReservationsSource,
-    stockMoves: contract.addonRestaurantStockMovesSource,
-    requiredPostings: contract.addonRestaurantRequiredPostingsSource,
-    postings: contract.addonRestaurantPostingsSource,
-  } as const;
   if (packageId === 'pos-hotel-charge') return {
     sales: contract.addonHotelSalesSource,
     payments: contract.addonHotelPaymentsSource,
