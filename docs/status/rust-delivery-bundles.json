@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43302,
+    "revision": 43307,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -424965,7 +424965,7 @@
         "owner": "sales",
         "title": "sales followup recipients and events plan-only reads",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -424985,13 +424985,20 @@
           "lane:retire-sales-plan-followup-history",
           "lane:sales-repin"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:51:54.029Z",
+          "heartbeatAt": "2026-12-14T09:51:54.029Z",
+          "expiresAt": "2026-12-14T10:21:54.029Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "nextAction": "W218 repin landed (28/29 pass, committed): recipients oracle tail binds11 len2829, events 123/e407e3a8 binds4. Remaining 1 failure pre-existing: recipients oracle interpolates retired identity/commerce sync projections (now async/native-transport only) expected 2829 got 2187 — no hermetic in-stamp fix; follow-up claim must replace oracle with native HTTP transport assertion or owner-approved retirement of that oracle case.",
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
@@ -442696,17 +442703,33 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "25655f035837873e1d0f30705f39a6ed3acc7dda",
+        "lastPushedSha": "7f6a0b9be09ca895cbdb0ace534de1ada2dafad9",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-commerce-server --lib native_commerce_read (60 passed) + bun commerce/inventory suites (114 passed)",
+            "result": "passed",
+            "sourceSha": "25655f035837873e1d0f30705f39a6ed3acc7dda",
+            "note": "New zero-bind fragment commerce_rd_landed_cost_receipt_sources byte-identical to deleted TS template (len 1232); standalone receipt unchanged 4 binds."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/landed-cost-purchase-sources.ts SELECT",
+            "result": "passed",
+            "sourceSha": "25655f035837873e1d0f30705f39a6ed3acc7dda",
+            "before": 4,
+            "after": 0,
+            "residual": [],
+            "note": "SELECT tokens in landed-cost-purchase-sources.ts: 4 at 9c4e4814cb, 0 at 25655f0358; template deleted, consumers plan Rust fragment."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
@@ -442725,7 +442748,7 @@
         "resources": [
           "lane:zverify-retire-commerce-next-read-family-4"
         ],
-        "nextAction": "ZV verdict zero-edit partial: transit guards landed; landed-cost TS fragment remains (landed-cost-purchase-sources.ts 4 SELECT). Lead refines retire.commerce.next-read-family-4 with landed-cost-purchase-sources.ts + inventory consumers (landed-cost-purchases.ts, finance-record-sources.ts, landed-cost-record-purchases.ts) to rewire onto commerce_rd_landed_cost_receipt/inventory_rd_landed_source.",
+        "nextAction": "done",
         "deliverables": "Zero-edit verification verdict for retire.commerce.next-read-family-4: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Landed-cost pair 383->381; next transit exists guards 381->379",
         "scope": "Zero-edit verification verdict for retire.commerce.next-read-family-4: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Landed-cost pair 383->381; next transit exists guards 381->379"
       },
@@ -444345,20 +444368,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3541,
+      "migratedPackets": 3542,
       "statusCounts": {
         "pending": 17,
-        "in_progress": 0,
+        "in_progress": 1,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3541,
-        "blocked": 99,
+        "migrated": 3542,
+        "blocked": 97,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:51:09.312Z",
+    "updatedAt": "2026-12-14T09:51:54.038Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
