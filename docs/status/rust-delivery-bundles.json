@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40940,
+    "revision": 40969,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T00:49:55.515Z",
-      "expiresAt": "2026-12-14T01:19:55.515Z",
+      "heartbeatAt": "2026-12-14T00:53:44.967Z",
+      "expiresAt": "2026-12-14T01:23:44.967Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52293,8 +52293,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-14T00:49:55.515Z",
-          "expiresAt": "2026-12-14T01:19:55.515Z",
+          "heartbeatAt": "2026-12-14T00:53:44.967Z",
+          "expiresAt": "2026-12-14T01:23:44.967Z",
           "generation": 356
         },
         "baseSha": null,
@@ -259276,8 +259276,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-14T00:49:55.515Z",
-          "expiresAt": "2026-12-14T01:19:55.515Z",
+          "heartbeatAt": "2026-12-14T00:53:44.967Z",
+          "expiresAt": "2026-12-14T01:23:44.967Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289533,8 +289533,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T00:49:55.515Z",
-          "expiresAt": "2026-12-14T01:19:55.515Z",
+          "heartbeatAt": "2026-12-14T00:53:44.967Z",
+          "expiresAt": "2026-12-14T01:23:44.967Z",
           "generation": 356
         },
         "baseSha": null,
@@ -421030,8 +421030,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-14T00:49:55.515Z",
-          "expiresAt": "2026-12-14T01:19:55.515Z",
+          "heartbeatAt": "2026-12-14T00:53:44.967Z",
+          "expiresAt": "2026-12-14T01:23:44.967Z",
           "generation": 356
         },
         "baseSha": null,
@@ -422467,24 +422467,48 @@
       {
         "goalId": "G4",
         "owner": "collaboration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.collaboration.next-read-family-15"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T23:55:39.722Z",
-          "heartbeatAt": "2026-12-14T00:49:55.515Z",
-          "expiresAt": "2026-12-14T01:19:55.515Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "7853ca0149fdc2bc9be86e7d7832e380a6106329",
+        "implementedCommit": "9a26c5e93497297aa4ae537696bf63ebc4ca0ccf",
+        "lastPushedSha": "9a26c5e93497297aa4ae537696bf63ebc4ca0ccf",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-collaboration-server lib (760 passed per W578) + swept collab pins 219 passed",
+            "result": "passed",
+            "sourceSha": "9a26c5e93497297aa4ae537696bf63ebc4ca0ccf"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "9a26c5e93497297aa4ae537696bf63ebc4ca0ccf"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "9a26c5e93497297aa4ae537696bf63ebc4ca0ccf"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/collaboration/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "9a26c5e93497297aa4ae537696bf63ebc4ca0ccf",
+            "before": 19,
+            "after": 1,
+            "residual": [
+              {
+                "path": "modules/collaboration/server/src/adapters/final-root-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.next-read-family-17",
+                "removalCondition": "Canonical-read-heads contract (W652) removes held literal."
+              }
+            ]
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -422500,7 +422524,7 @@
         "resources": [
           "owner:collaboration"
         ],
-        "nextAction": "Residual 9 after fam15: final-root-owner-projection-sources (5) + field-outbox-predicate.generated (4); spec census at claim time."
+        "nextAction": "Migrated Train R8-178"
       },
       {
         "goalId": "G4",
@@ -422865,22 +422889,39 @@
       {
         "goalId": "G4",
         "owner": "procurement",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T00:42:14.849Z",
-          "heartbeatAt": "2026-12-14T00:49:55.515Z",
-          "expiresAt": "2026-12-14T01:19:55.515Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "7853ca0149fdc2bc9be86e7d7832e380a6106329",
+        "implementedCommit": "002f930a52a3ab2b672afefc68f70c4579ea8264",
+        "lastPushedSha": "002f930a52a3ab2b672afefc68f70c4579ea8264",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/procurement/read-tail-r23..r55 swept pins (18 files, 87 passed)",
+            "result": "passed",
+            "sourceSha": "002f930a52a3ab2b672afefc68f70c4579ea8264"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "002f930a52a3ab2b672afefc68f70c4579ea8264"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "002f930a52a3ab2b672afefc68f70c4579ea8264"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/procurement/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "002f930a52a3ab2b672afefc68f70c4579ea8264",
+            "before": 2,
+            "after": 0,
+            "residual": []
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -422898,7 +422939,7 @@
         "resources": [
           "owner:procurement"
         ],
-        "nextAction": "Census bound at HEAD bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 2 true-executed SELECTs (split ruler 3 uppercase SELECT occurrences incl. 1 comment at adapters/commerce-source-locks.ts:5; 6 case-insensitive word hits incl. 3 English 'Select...' error strings) across modules/procurement/server/src/**/*.ts (74 files). Sole executed fragment: adapters/record-purchases.ts:25 purchase-clock EXISTS/WITH fragment inside private sourcePredicate, shared by procurementSourcePredicate (commerce.read) and supplierBillSourcePredicate (finance.read), emitted only when enforcement mode is enforced and purchased is true, otherwise 'TRUE'. Plan a native procurement_frag_* kind served from native_read_sql.rs via nativeProcurementFragment in native-procurement-read.ts, following the source-visible fragments already used in this file, then delete the TypeScript fragment. Held: the interpolated commercial helpers packageClockSql and purchasedCapabilityPredicate (modules/commercial/server/src/adapters/purchased-capability-sql.ts) are commercial-owned, so repointing versus a native-owned reimplementation is a lead resource decision at claim time. Re-derive at claim HEAD."
+        "nextAction": "Migrated Train R8-178"
       },
       {
         "goalId": "G4",
@@ -422944,8 +422985,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:42:16.181Z",
-          "heartbeatAt": "2026-12-14T00:49:55.515Z",
-          "expiresAt": "2026-12-14T01:19:55.515Z",
+          "heartbeatAt": "2026-12-14T00:53:44.967Z",
+          "expiresAt": "2026-12-14T01:23:44.967Z",
           "generation": 356
         },
         "baseSha": null,
@@ -422981,8 +423022,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:42:13.593Z",
-          "heartbeatAt": "2026-12-14T00:49:55.515Z",
-          "expiresAt": "2026-12-14T01:19:55.515Z",
+          "heartbeatAt": "2026-12-14T00:53:44.967Z",
+          "expiresAt": "2026-12-14T01:23:44.967Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423046,22 +423087,39 @@
       {
         "goalId": "G4",
         "owner": "talent",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T00:42:00.800Z",
-          "heartbeatAt": "2026-12-14T00:49:55.515Z",
-          "expiresAt": "2026-12-14T01:19:55.515Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "7853ca0149fdc2bc9be86e7d7832e380a6106329",
+        "implementedCommit": "97197ada3e59d582a04e4fa563822180ac46aef3",
+        "lastPushedSha": "97197ada3e59d582a04e4fa563822180ac46aef3",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/talent swept pins r21,r23,r25,r38,r42,r43 (6 files passed)",
+            "result": "passed",
+            "sourceSha": "97197ada3e59d582a04e4fa563822180ac46aef3"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "97197ada3e59d582a04e4fa563822180ac46aef3"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "97197ada3e59d582a04e4fa563822180ac46aef3"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/talent/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "97197ada3e59d582a04e4fa563822180ac46aef3",
+            "before": 0,
+            "after": 0,
+            "residual": []
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -423095,7 +423153,7 @@
         "resources": [
           "owner:talent"
         ],
-        "nextAction": "Next-read family 1 of R8W594 talent census at bc3e0a99e448: 0 SELECT literals on split and word rulers in all 29 talent TS files (true executed 0); this family tracks the 9 adapter files that execute owner-planned statements on the caller unit (nativeTalentReadFirst/All/Statement/Guard/WriteStatement, 23 invocation sites excl. imports) plus attachment-read orchestration and barrels. Every literal kind verified present in HEAD native_talent_read_sql.rs/native_talent_write_sql.rs, incl. dynamic talent_rd/gd *_source_image[_file] kinds. Retire per consumer only after the caller cuts to a composition-owned native unit and the TS wrapper/barrel deletes; keep exported shapes. Re-derive counts at claim HEAD."
+        "nextAction": "Migrated Train R8-178"
       },
       {
         "goalId": "G4",
@@ -423203,24 +423261,41 @@
       {
         "goalId": "G4",
         "owner": "customer_authority",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.customer_authority.next-read-family-1"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T00:42:17.527Z",
-          "heartbeatAt": "2026-12-14T00:49:55.515Z",
-          "expiresAt": "2026-12-14T01:19:55.515Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "7853ca0149fdc2bc9be86e7d7832e380a6106329",
+        "implementedCommit": "aa625668268e32f3ac98c4cd28606963b6877781",
+        "lastPushedSha": "aa625668268e32f3ac98c4cd28606963b6877781",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/customer_authority/read-tail-r25,r31,r32,r38,r40,r43,r46,r47 (8 files, 32 passed)",
+            "result": "passed",
+            "sourceSha": "aa625668268e32f3ac98c4cd28606963b6877781"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "aa625668268e32f3ac98c4cd28606963b6877781"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "aa625668268e32f3ac98c4cd28606963b6877781"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/customer-authority/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "aa625668268e32f3ac98c4cd28606963b6877781",
+            "before": 0,
+            "after": 0,
+            "residual": []
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -423240,16 +423315,23 @@
         "resources": [
           "owner:customer_authority"
         ],
-        "nextAction": "Decomposes the customer-authority SELECT residual at HEAD bc3e0a99e448d98f8287c15e3c446b2be59d0c76 (R8W597 census): 0 literal SELECTs on both rulers in 39 TS files; the sole rendered residual is 2 SELECT statements assembled in adapters/last-audit-owner-projection-sources.ts:9 from the read-head-sources.json head (SELECT {projection}{tail}) plus a TS-side FROM tail (customer_access_bindings 14 columns, customer_access_identities 4 columns). No production TS consumer exists at HEAD (public barrel re-export and dedupe pins only), so at claim first re-prove consumer absence tree-wide, then delete the TS renderer, barrel and its pins, or convert the two values to Rust-rendered fragment kinds via read_head.rs render_select if a consumer surfaces. Keep the JSON head contract for Rust unless its last Rust caller retires in the same change. Re-derive counts at claim HEAD."
+        "nextAction": "Migrated Train R8-178"
       },
       {
         "goalId": "G4",
         "owner": "ecommerce",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T00:53:46.418Z",
+          "heartbeatAt": "2026-12-14T00:53:46.418Z",
+          "expiresAt": "2026-12-14T01:23:46.418Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -423257,7 +423339,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.ecommerce.next-read-family-2",
         "title": "Retire ecommerce terminal scalar head and native order roots",
         "kind": "migration",
@@ -423412,22 +423494,39 @@
       {
         "goalId": "G4",
         "owner": "workflow",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T00:42:12.354Z",
-          "heartbeatAt": "2026-12-14T00:49:55.515Z",
-          "expiresAt": "2026-12-14T01:19:55.515Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "7853ca0149fdc2bc9be86e7d7832e380a6106329",
+        "implementedCommit": "cfb7d27ec056186b5ee7a4cdf91fb64d23875681",
+        "lastPushedSha": "cfb7d27ec056186b5ee7a4cdf91fb64d23875681",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/workflow/read-tail-r55-fragment-contract.test.ts (10 passed)",
+            "result": "passed",
+            "sourceSha": "cfb7d27ec056186b5ee7a4cdf91fb64d23875681"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "cfb7d27ec056186b5ee7a4cdf91fb64d23875681"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "cfb7d27ec056186b5ee7a4cdf91fb64d23875681"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/workflow/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "cfb7d27ec056186b5ee7a4cdf91fb64d23875681",
+            "before": 0,
+            "after": 0,
+            "residual": []
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -423441,7 +423540,7 @@
         "resources": [
           "owner:workflow"
         ],
-        "nextAction": "Async-ify top-level finance projection splice in flow-planning-ports.ts (W587 held item 2): lazy/async init so import fires no native plan; await through callers; update workflow pins."
+        "nextAction": "Migrated Train R8-178"
       },
       {
         "goalId": "G4",
@@ -423709,8 +423808,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:46:22.891Z",
-          "heartbeatAt": "2026-12-14T00:49:55.515Z",
-          "expiresAt": "2026-12-14T01:19:55.515Z",
+          "heartbeatAt": "2026-12-14T00:53:44.967Z",
+          "expiresAt": "2026-12-14T01:23:44.967Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424028,8 +424127,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:46:25.323Z",
-          "heartbeatAt": "2026-12-14T00:49:55.515Z",
-          "expiresAt": "2026-12-14T01:19:55.515Z",
+          "heartbeatAt": "2026-12-14T00:53:44.967Z",
+          "expiresAt": "2026-12-14T01:23:44.967Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424444,6 +424543,108 @@
           "owner:learning"
         ],
         "nextAction": "Next-read family 4 of R8W602 learning census at bc3e0a99e448: 0 SELECT literals (split, word and true rulers all 0); this family tracks the HTTP transports that emit no SQL and the pure composition over them: public/native-learning.ts (1453 lines, createNativeLearningClient), adapters/native-lane-31/client.ts (354 lines, evidence search and row transports), executive-evidence-sources.ts and executive-metric-projections.ts over them, adapters/learning.ts evidence and work delegations, benefit-continuation navigation through the benefits purchase reader, and the application/domain work helpers (7 transport call or definition sites excl. imports). Retire only after composition/runtime calls the mounted axum owner directly and every TS caller cuts over; fail-closed codes and exported shapes must be preserved. Depends on retire.learning.next-read-family-3 because executive-evidence-sources calls learningMetricSource and adapters/learning.ts calls requireLearningPurchasedRead from the family-3 purchases adapter. Held: benefit-continuation reads through the benefits-owned purchase reader and may stay as navigation policy; lead decides at stamp time. Re-derive counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "collaboration",
+        "status": "pending",
+        "dependsOn": [
+          "retire.collaboration.next-read-family-16"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.collaboration.next-read-family-17",
+        "title": "collaboration canonical read-heads contract for final-root held literal",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/collaboration/server/src/adapters/final-root-owner-projection-sources.ts",
+          "modules/collaboration/server/src/public/field-outbox-predicate.generated.ts",
+          "tests/unit/collaboration/**",
+          "modules/collaboration/server/src/adapters/canonical-read-heads.json"
+        ],
+        "resources": [
+          "owner:collaboration"
+        ],
+        "nextAction": "Claim after fam16 checkpoint; implement canonical-read-heads.json contract (W652 prep), remove held literal, checkpoint zero."
+      },
+      {
+        "id": "retire.crm.next-read-family-17",
+        "goalId": "G4",
+        "owner": "crm",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "crm canonical select-body renderer (read-tail-r46) purchase and record scopes",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/crm/server/src/adapters/read-tail-r46-sql.ts",
+          "modules/crm/server/src/adapters/purchases.ts",
+          "modules/crm/server/src/adapters/record-purchases.ts",
+          "modules/crm/server/src/adapters/analytics.ts",
+          "modules/crm/server/src/adapters/purchase_row_projection.rs",
+          "modules/crm/server/src/adapters/native_read_sql.rs",
+          "modules/crm/server/src/adapters/native_read_analytics_sql.rs",
+          "modules/crm/server/src/public/record-purchases.ts",
+          "tests/unit/crm/**"
+        ],
+        "resources": [
+          "owner:crm"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T00:53:47.745Z",
+          "heartbeatAt": "2026-12-14T00:53:47.745Z",
+          "expiresAt": "2026-12-14T01:23:47.745Z",
+          "generation": 356
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "nextAction": "Census R8W601 at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 1 SELECT occurrence on 1 line in 1 file (split ruler, owner total 1). read-tail-r46-sql.ts:17 defines crmSelectBodySql as SELECT ${body} and lines 21-22 delegate crmProjectionFromSql to it; production call occurrences: purchases.ts 13 on lines 57,60,65,70,71,72,78,79,84,86,90,91 and record-purchases.ts 12 select-body calls plus 1 projection-from call at line 13 (crmNativeIdSql, invoked for six tables at line 14). Rendered purchase rows and record scopes feed crmSourceReadScope to collaboration inbox/staff consumers via public/record-purchases.ts, while analytics.ts and filterCRMPurchasedWork consume only bind args and select scoped crm_rd_* kinds in Rust. Rust successors exist: purchase_row_projection.rs:26 select_body_sql, native_read_sql.rs:514 materialized-scope test, scoped kinds in native_read_analytics_sql.rs. Held for lead: confirm fragment-kind versus whole-kind cutover for the collaboration predicate path, and revive repointed held retire.crm.next-read-family-16 or supersede it with this task. Proposed guard at claim: retirement:ts-statements -- ':(glob)modules/crm/server/src/**/*.ts' (owner total 1 occurrence; this family removes 1). Lead adds claim/baseSha before editing; no composition or register edits by worker."
+      },
+      {
+        "id": "retire.assets.next-read-family-1",
+        "goalId": "G4",
+        "owner": "assets",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "assets native-read ROUTES SQL-shape validators",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/assets/server/src/adapters/native-assets-read.ts",
+          "tests/unit/assets/**"
+        ],
+        "resources": [
+          "owner:assets"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "nextAction": "Census R8W606 at 9a26c5e93497297aa4ae537696bf63ebc4ca0ccf: 3 SELECT occurrences on 3 lines in 1 file(s). native-assets-read.ts lines 215 (read route), 217 (lock route) and 220 (predicate route) are RegExp SQL-shape validators in the ROUTES table, applied at line 289 to the Rust-planned statement before executeNativeBatch/nativeStatement; no assets TS prepares SQL text from these literals and the strict audit reports 0 executed under modules/assets/. Retire by re-homing shape proof to the owner plan response (lead decides the home at claim); do not delete the validators without a replacement check. Imported by 10 sibling adapters. Proposed guard at claim: retirement:ts-statements -- ':(glob)modules/assets/server/src/**/*.ts' (owner total 3 occurrences; this family removes 3). Lead adds claim/baseSha before editing; no composition or register edits by worker."
       }
     ],
     "migrationProgress": {
@@ -424452,21 +424653,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3451,
-      "migratedPackets": 3250,
+      "totalPackets": 3454,
+      "migratedPackets": 3255,
       "statusCounts": {
-        "pending": 42,
-        "in_progress": 13,
+        "pending": 43,
+        "in_progress": 10,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3250,
+        "migrated": 3255,
         "blocked": 143,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T00:49:57.673Z",
+    "updatedAt": "2026-12-14T00:53:48.416Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
