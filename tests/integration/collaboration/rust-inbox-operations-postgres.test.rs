@@ -667,7 +667,7 @@ async fn enforced_authority_denies_before_the_purchase_gate() {
             ),
             (
                 "WORK_TASK_AUTHORITY_CHANGED",
-                "Choose the current task account and Company role."
+                "Choose the current original task account and Company role."
             )
         );
     })

@@ -468,29 +468,36 @@ async fn missing_rows_keep_their_oracle_codes_and_messages() {
 }
 
 #[tokio::test]
-async fn unpurchased_company_is_denied_with_the_decision_code() {
+async fn talent_application_stays_visible_without_purchase_gate() {
     fixture::with_database(2, |pool| async move {
         seed(&pool).await;
-        // Empty purchase facts in enforced mode: each oracle's exact
-        // refusal surfaces for its own capability.
-        assert_eq!(
-            denied(
-                &composed_target(
-                    pool.clone(),
-                    "co",
-                    "user-1",
-                    "talent_application",
-                    "app-1",
-                    None,
-                    Some(PackageEnforcementMode::Enforced),
-                )
-                .await
-            ),
-            (
-                "PACKAGE_REQUIRED",
-                "This package does not permit the requested work."
-            )
-        );
+        // Decision A (r11w13 s5.1): the talent delegate has no purchase
+        // gate (inbox_talent.rs:534) -- an unpurchased enforced company
+        // still resolves a visible application. Marketing and
+        // manufacturing keep their exact PACKAGE_REQUIRED refusals in
+        // the split tests below.
+        let target = composed_target(
+            pool.clone(),
+            "co",
+            "user-1",
+            "talent_application",
+            "app-1",
+            None,
+            Some(PackageEnforcementMode::Enforced),
+        )
+        .await
+        .unwrap()
+        .expect("talent application must resolve without a purchase gate");
+        assert_eq!(target.href.as_deref(), Some("/talent/app-1"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn unpurchased_marketing_company_is_denied_with_the_decision_code() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        // Empty purchase facts in enforced mode: the exact oracle refusal.
         assert_eq!(
             denied(
                 &composed_target(
@@ -509,6 +516,14 @@ async fn unpurchased_company_is_denied_with_the_decision_code() {
                 "The Marketing addon or retained history is required."
             )
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn unpurchased_manufacturing_company_is_denied_with_the_decision_code() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
         assert_eq!(
             denied(
                 &composed_target(
