@@ -123,6 +123,9 @@ async function OasisSalesDocument({
       {!printing && order.source_id && <Link href={canonicalUiHref(`${base}/customers-sales/sales/documents/quote/${encodeURIComponent(order.source_id)}`)}>
         Source quotation
       </Link>}
+      {!printing && (order.kind === "quote" || order.kind === "sales") && permissions.sales && <Link href={followupCreationHref(base, order.id)}>
+        Assign customer follow-up
+      </Link>}
       {!printing && isQuote && permissions.sales && <OrderActions base={base} order={order} canApprove={independentApprover} canCancel={independentApprover} />}
       {options && purchase?.newWork !== false && <OrderEditor base={base} options={options} kind={order.kind} order={order} lines={lines} />}
     </FeaturePage>

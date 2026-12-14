@@ -100,6 +100,9 @@ it('wires the quoted-order CTA to a scoped, hydrated follow-up creation drawer',
  expect(presenter).toContain('const canAssignFollowup = !printing && (order.kind === "quote" || order.kind === "sales") && hasPermission(actor, "commerce.sales");');
  expect(presenter).toContain('{canAssignFollowup && (');
  expect(presenter).toContain('followupCreationHref(base, id)');
+ const oasis=presenter.slice(presenter.indexOf('async function OasisSalesDocument'),presenter.indexOf('export default async function OrderPage'));
+ expect(oasis).toContain('followupCreationHref(base, order.id)');
+ expect(oasis).toContain('Assign customer follow-up');
  expect(presenter).not.toMatch(/canAssignFollowup[^\n]*purchase\?\.newWork/);
  const view=readFileSync('modules/sales/ui/src/components/customers/sales-views.tsx','utf8');
  expect(view).toContain('linkedSource ? { ...query, kind: "all" } : query');
