@@ -10,7 +10,8 @@ import {workOrderRows} from '@erpx/commerce-server/public/commerce';
 import {enrichFlowWork,otherFlowWork} from "@erpx/workflow-server/public/flow-work";
 import {commerceSourceReadScope} from "@erpx/commerce-server/public/record-purchases";
 import {listStaffNotifications} from "@erpx/collaboration-server/public/staff-notifications";
-import {publishInboxEvent,inboxPage} from "@erpx/collaboration-server/public/inbox";
+import {publishInboxEvent} from "@erpx/collaboration-server/public/inbox";
+import {inboxPageNative} from "../../support/helpers/inbox-fixture";
 import {nativeInboxSummarySSR} from "@erpx/collaboration-server/public/native-inbox-page";
 import {committedSourceVisibility} from "../../support/helpers/source-writer-visibility";
 import {measureReads} from "@erpx/platform-runtime-server/public/runtime/read-metrics";
@@ -101,10 +102,10 @@ it('filters actual Commerce notifications and Records before limits without chan
  // a non-order Sales reference remains its original owner's responsibility.
  for(const [id,module,title] of [[purchaseId,'procurement','Owner source'],[salesId,'sales','Owner source'],[key(),'sales','Shared owner reference']])await db.prepare("INSERT INTO workspace_records(module_id,id,section_id,title,description,status,fields_json,company_id,created_by,updated_by,created_at,updated_at) VALUES(?,?, 'overview',?,'','draft','{}',?,?,?,?,?)").bind(module,id,title,fixture.company,fixture.owner.userId,fixture.owner.userId,now,now).run();
  vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');await purchased('supply');
- const notices=await listStaffNotifications(db,fixture.owner);expect(notices.map(row=>row.message)).toEqual(['Visible Supply source']);const inbox=await inboxPage(db,fixture.owner,{view:'all',category:'work'});expect(inbox.items.map(row=>row.message)).toEqual(['Visible Supply source','Visible Supply source']);expect((await nativeInboxSummarySSR(fixture.owner)).categories.work).toBe(2);
+ const notices=await listStaffNotifications(db,fixture.owner);expect(notices.map(row=>row.message)).toEqual(['Visible Supply source']);const inbox=await inboxPageNative(fixture.owner,{view:'all',category:'work'});expect(inbox.items.map(row=>row.message)).toEqual(['Visible Supply source','Visible Supply source']);expect((await nativeInboxSummarySSR(fixture.owner)).categories.work).toBe(2);
  const scope=await commerceSourceReadScope(db,fixture.owner,'records'),rows=(await db.prepare(`SELECT id,title FROM workspace_records WHERE company_id=? AND ${scope.where} ORDER BY id LIMIT 12`).bind(fixture.company,...scope.args).all<{id:string;title:string}>()).results;expect(rows.map(row=>row.id)).toContain(purchaseId);expect(rows.map(row=>row.id)).not.toContain(salesId);expect(rows.some(row=>row.title==='Shared owner reference')).toBe(true);
  expect(await db.prepare('SELECT COUNT(*) n FROM staff_notifications WHERE company_id=?').bind(fixture.company).first('n')).toBe(106);expect(await db.prepare('SELECT COUNT(*) n FROM inbox_events WHERE company_id=?').bind(fixture.company).first('n')).toBe(212);
- await db.prepare('UPDATE assignments SET revoked_at=?,version=version+1 WHERE id=?').bind(Date.now(),fixture.owner.assignmentId).run();expect(await listStaffNotifications(db,fixture.owner)).toEqual([]);expect((await inboxPage(db,fixture.owner,{view:'all'})).items).toEqual([]);
+ await db.prepare('UPDATE assignments SET revoked_at=?,version=version+1 WHERE id=?').bind(Date.now(),fixture.owner.assignmentId).run();expect(await listStaffNotifications(db,fixture.owner)).toEqual([]);await expect(inboxPageNative(fixture.owner,{view:'all'})).rejects.toMatchObject({status:403});
 });
 
 it('guards direct Commerce Flow history and assignment with actual purchases, current authority and exact draining replay',async()=>{

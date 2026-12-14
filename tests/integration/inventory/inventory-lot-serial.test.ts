@@ -22,7 +22,8 @@ import {getDomainWork} from "@erpx/work-projection-server/adapters/domain-work";
 import {enrichFlowWork} from "@erpx/workflow-server/public/flow-work";
 import {countSourceReadScope} from "@erpx/inventory-server/public/count-record-purchases";
 import {listStaffNotifications} from "@erpx/collaboration-server/public/staff-notifications";
-import {publishInboxEvent,inboxPage} from "@erpx/collaboration-server/public/inbox";
+import {publishInboxEvent} from "@erpx/collaboration-server/public/inbox";
+import {inboxPageNative} from "../../support/helpers/inbox-fixture";
 import {postInvoice} from '@erpx/finance-server/public/finance';
 import {markFinanceJournalPosted} from '../../support/helpers/finance-journal-seed';
 import {journalDetail} from "@erpx/finance-server/public/ledger";
@@ -128,11 +129,11 @@ it('filters physical Count source projections before limits and retains stored n
  await publishInboxEvent(db,{key:key(),companyId:f.company,sourceType:'stock_count',sourceId:ids[0],sourceVersion:107,category:'work',preview:'Review actual physical count',recipientIds:[f.owner.userId]});
  vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');
  const scope=await countSourceReadScope(db,f.owner,'records'),rows=(await db.prepare(`SELECT id FROM workspace_records WHERE company_id=? AND ${scope.where} ORDER BY updated_at DESC LIMIT 1`).bind(f.company,...scope.args).all<{id:string}>()).results;
- expect(rows).toEqual([{id:shared}]);expect(await listStaffNotifications(db,f.owner)).toEqual([]);expect((await inboxPage(db,f.owner,{view:'all'})).items).toEqual([]);
+ expect(rows).toEqual([{id:shared}]);expect(await listStaffNotifications(db,f.owner)).toEqual([]);expect((await inboxPageNative(f.owner,{view:'all'})).items).toEqual([]);
  await supplyGrant();await supplyGrant('draining');
- expect((await listStaffNotifications(db,f.owner)).length).toBeGreaterThan(0);expect((await inboxPage(db,f.owner,{view:'all'})).items.length).toBeGreaterThan(0);
+ expect((await listStaffNotifications(db,f.owner)).length).toBeGreaterThan(0);expect((await inboxPageNative(f.owner,{view:'all'})).items.length).toBeGreaterThan(0);
  await db.prepare('UPDATE assignments SET revoked_at=?,version=version+1 WHERE id=?').bind(Date.now(),f.owner.assignmentId).run();
- expect(await listStaffNotifications(db,f.owner)).toEqual([]);expect((await inboxPage(db,f.owner,{view:'all'})).items).toEqual([]);
+ expect(await listStaffNotifications(db,f.owner)).toEqual([]);await expect(inboxPageNative(f.owner,{view:'all'})).rejects.toMatchObject({status:403});
  expect(await db.prepare('SELECT count(*) n FROM staff_notifications WHERE company_id=?').bind(f.company).first('n')).toBe(106);expect(await db.prepare('SELECT count(*) n FROM inbox_events WHERE company_id=?').bind(f.company).first('n')).toBe(107);
 });
 

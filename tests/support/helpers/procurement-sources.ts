@@ -10,7 +10,8 @@ async function getRecordTitle(actor:WorkContext,moduleId:string,id:string,_cooki
 async function searchReferences(actor:WorkContext,query:string,_cookie?:string|null){if(!query)return nativeSearchReferences(actor,query,null);publishRecordsConfig(actor);const rich=await richRecordsActor(actor);return nativeSearchReferences(rich.actor,query,rich.cookie);}
 async function recordsPage(actor:WorkContext,moduleId:string,sectionId:string,query:Readonly<{q?:string;cursor?:string}>,_cookie?:string|null){publishRecordsConfig(actor);const rich=await richRecordsActor(actor);return nativeRecordsPage(rich.actor,moduleId,sectionId,query,rich.cookie);}
 import {listStaffNotifications,notificationsPage} from "@erpx/collaboration-server/public/staff-notifications";
-import {publishInboxEvent,inboxPage} from "@erpx/collaboration-server/public/inbox";
+import {publishInboxEvent} from "@erpx/collaboration-server/public/inbox";
+import {inboxPageNative} from "./inbox-fixture";
 import {calendarData} from "@erpx/work-projection-server/public/calendar/index";
 import {attachmentBindingState,seedAttachmentSet} from "./attachment-v2";
 import {attachmentContent,bindRecordAttachmentSet,createAttachmentSet} from "@erpx/files-server/public/attachments/service";
@@ -31,12 +32,12 @@ export async function verifyProcurementProjections(f:Fixture,rfqId:string,orderI
  const calendar=()=>calendarData(db,f.owner,{view:"month",date:"2026-10-01",mode:"team",layers:"procurement_rfqs,supplier_promises",timezone:"Asia/Bangkok"});
  vi.stubEnv("ERPX_COMMERCE_PACKAGE_ENFORCEMENT","enforced");
  expect((await recordsPage(recordsActor,"procurement","purchase-requests",{},null)).items.map(row=>row.id)).toEqual([shared]);expect((await searchReferences(recordsActor,"Private original RFQ",null)).some(row=>"id" in row&&row.id===rfqId)).toBe(false);await expect(getRecordTitle(recordsActor,"procurement",rfqId,null)).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});
- expect(await listStaffNotifications(db,f.owner)).toEqual([]);expect((await inboxPage(db,f.owner,{view:"all"})).items).toEqual([]);expect((await calendar()).items).toEqual([]);
+ expect(await listStaffNotifications(db,f.owner)).toEqual([]);expect((await inboxPageNative(f.owner,{view:"all"})).items).toEqual([]);expect((await calendar()).items).toEqual([]);
  await store.apply({expectedVersion:0,idempotencyKey:key(),grant});await store.apply({expectedVersion:1,idempotencyKey:key(),grant:{...grant,state:"draining",version:2}});
  expect(await getRecordTitle(recordsActor,"procurement",rfqId,null)).toEqual(expect.any(String));expect((await searchReferences(recordsActor,"Private original RFQ",null)).flatMap(row=>"id" in row?[row.id]:[])).toContain(rfqId);
  const notices=await listStaffNotifications(db,f.owner);expect(notices.some(row=>row.record_type==="procurement_rfq"&&row.record_id===rfqId)).toBe(true);expect(notices.some(row=>row.record_type==="supplier_promise"&&row.record_id===orderId)).toBe(true);expect(notices.some(row=>row.message.includes("Missing RFQ"))).toBe(false);expect((await notificationsPage(db,f.owner,{view:"all"})).items.some(row=>row.record_id===rfqId)).toBe(true);
- const inbox=await inboxPage(db,f.owner,{view:"all"});expect(inbox.items.some(row=>row.sourceId===rfqId)).toBe(true);expect(inbox.items.some(row=>row.sourceId===orderId)).toBe(true);expect(inbox.items.some(row=>row.message.includes("Missing RFQ"))).toBe(false);expect((await calendar()).items.map(row=>row.sourceId)).toEqual(expect.arrayContaining([rfqId,orderId]));
- await db.prepare("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?").bind(f.owner.assignmentId).run();expect(await listStaffNotifications(db,f.owner)).toEqual([]);expect((await inboxPage(db,f.owner,{view:"all"})).items).toEqual([]);await expect(getRecordTitle(recordsActor,"procurement",rfqId,null)).rejects.toMatchObject({status:404});
+ const inbox=await inboxPageNative(f.owner,{view:"all"});expect(inbox.items.some(row=>row.sourceId===rfqId)).toBe(true);expect(inbox.items.some(row=>row.sourceId===orderId)).toBe(true);expect(inbox.items.some(row=>row.message.includes("Missing RFQ"))).toBe(false);expect((await calendar()).items.map(row=>row.sourceId)).toEqual(expect.arrayContaining([rfqId,orderId]));
+ await db.prepare("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?").bind(f.owner.assignmentId).run();expect(await listStaffNotifications(db,f.owner)).toEqual([]);await expect(inboxPageNative(f.owner,{view:"all"})).rejects.toMatchObject({status:403});await expect(getRecordTitle(recordsActor,"procurement",rfqId,null)).rejects.toMatchObject({status:404});
 }
 export async function verifyRfqFiles(f:Fixture,rfqId:string){
  const {store,grant}=purchase(f),files=await seedAttachmentSet(db,f.owner,{targetType:"procurement_rfq",targetId:rfqId,purposeKey:"supplier_quotation",componentKind:"record",expectedTargetVersion:1}),objectKey=String(await db.prepare("SELECT object_key FROM attachments WHERE id=?").bind(files.sourceId).first("object_key")),bytes="%PDF-1.7 retained supplier quotation";
@@ -71,10 +72,10 @@ export async function verifySupplierBankProjections(f:Fixture,billId:string,batc
   await publishInboxEvent(db,{key:key(),companyId:f.company,sourceType:type,sourceId:id,sourceVersion:index+100,category:"work",preview:message,recipientIds:[actor.userId]});
  }
  const notices=await listStaffNotifications(db,actor);expect(notices.some(row=>row.record_id===billId)).toBe(true);expect(notices.some(row=>row.record_id===batchId)).toBe(true);expect(notices.some(row=>row.message.includes("Missing supplier"))).toBe(false);
- const inbox=await inboxPage(db,actor,{view:"all"});expect(inbox.items.some(row=>row.sourceId===billId)).toBe(true);expect(inbox.items.some(row=>row.sourceId===batchId)).toBe(true);expect(inbox.items.some(row=>row.message.includes("Missing supplier"))).toBe(false);
+ const inbox=await inboxPageNative(actor,{view:"all"});expect(inbox.items.some(row=>row.sourceId===billId)).toBe(true);expect(inbox.items.some(row=>row.sourceId===batchId)).toBe(true);expect(inbox.items.some(row=>row.message.includes("Missing supplier"))).toBe(false);
  expect((await calendarData(db,actor,{view:"month",date:"2026-11-01",mode:"team",layers:"supplier_batches",timezone:"Asia/Bangkok"})).items.map(row=>row.sourceId)).toContain(batchId);
  await db.prepare("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?").bind(actor.assignmentId).run();
- expect((await listStaffNotifications(db,actor)).some(row=>[billId,batchId].includes(row.record_id))).toBe(false);expect((await inboxPage(db,actor,{view:"all"})).items.some(row=>[billId,batchId].includes(row.sourceId))).toBe(false);
+ expect((await listStaffNotifications(db,actor)).some(row=>[billId,batchId].includes(row.record_id))).toBe(false);await expect(inboxPageNative(actor,{view:"all"})).rejects.toMatchObject({status:403});
  await expect(getRecordTitle({...actor,modules:["procurement"]},"procurement",billId,null)).rejects.toMatchObject({status:404});
 }
 export async function verifySupplierBillFiles(f:Fixture,billId:string){
