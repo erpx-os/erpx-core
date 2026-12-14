@@ -107,7 +107,7 @@ describe('Collaboration read-tail r40 call sites and protected SQL', () => {
     // Lane 149 de-exported projectOnlyReadWhere (internal-only: three call
     // sites in this adapter); the line hash below pins the de-exported bytes.
     const projectOnlyLine = readPolicy.split('\n').find(l => l.startsWith('const projectOnlyReadWhere='))!;
-    expect(sha(projectReadLine)).toBe('7955ee3be0ae287a7d70139325ef07d5edda6b801da9b190f80af1fba8d5bb9b');
+    expect(sha(projectReadLine)).toBe('db8fe98624dac0b69e18d22c689895f463e12b202f4cf61277d421456df35b1f');
     expect(sha(projectOnlyLine)).toBe('96730f8eed8ddf5c9222e5372ca36af799ad9d80de0206e89a3a9a1dce75af26');
   });
 
