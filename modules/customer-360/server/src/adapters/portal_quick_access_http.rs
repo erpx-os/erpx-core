@@ -306,7 +306,7 @@ pub fn customer_portal_quick_access_http_router(
 /// `context_key` every quick-access target and verified request is scoped
 /// to (the same row the portal session proof resolves).
 pub const BINDING_ID_SQL: &str =
-    "SELECT id FROM holding_bindings WHERE holding_id=$1 AND slug=$2 AND status='active'";
+    "SELECT holding_id FROM holding_bindings WHERE holding_id=$1 AND slug=$2 AND status='active'";
 
 /// Resolve the active binding id for one registered Holding. A missing or
 /// malformed Holding is a configuration error, never a silent re-scope.
@@ -470,7 +470,7 @@ mod tests {
     fn target_resolution_fails_closed_on_malformed_facts() {
         assert_eq!(
             BINDING_ID_SQL,
-            "SELECT id FROM holding_bindings WHERE holding_id=$1 AND slug=$2 AND status='active'"
+            "SELECT holding_id FROM holding_bindings WHERE holding_id=$1 AND slug=$2 AND status='active'"
         );
         let resolved = resolve_target(
             HOST.into(),
