@@ -211,7 +211,7 @@ describe('Identity access read-tail r36 wiring', () => {
       ['adapters/project-worker-startup-subject.ts', '6a4f6ed18e64a978eb5c0d2f22644eb29fe751a81682cf30d384cd743d338303'],
       ['adapters/queued-command-authority.ts', '7e049cb9c137e8376a686b128870b990866a6fcf7b7e1f4cffdab3ddd48fa2ce'],
       ['adapters/queued-social-source-authority.ts', '64dff9636bc601e1a0c02e298560b43bd1019f080f3837088cf8f5d49ccae389'],
-      ['adapters/collaboration-push-session.ts', '486ba36b3f88e4dac02eed3e2c416d649767b3c1a777d5b117afe56716adfe78'],
+      ['adapters/collaboration-push-session.ts', '66908929c97a8921bba548bec9b7932f7c2e1ed471a0f00d795576015bcf8447'],
     ];
     for (const [rel, sha] of pins) (existsSync(resolve(srcRoot, rel)) ? expect(hash(rel), rel).toBe(sha) : expect(existsSync(resolve(srcRoot, rel)), rel).toBe(false));
   });

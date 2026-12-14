@@ -17,8 +17,6 @@ type InboxPorts<T> = Parameters<typeof createInboxApplication<T>>[0];
 type MessagingPorts<T> = Parameters<typeof createMessagingApplication<T>>[0];
 type SocialTaskPorts<T> = Parameters<typeof createSocialTaskApplication<T>>[0];
 type SocialAgentPorts<T> = Parameters<typeof createSocialAgentApplication<T>>[0];
-type CurrentPushSessionCleanupPorts = Parameters<typeof createCurrentPushSessionCleanup>[0];
-type WebPushPorts = Parameters<typeof createWebPushApplication>[0];
 import {notificationChunkedRead,type NotificationScope} from "../../../modules/collaboration/server/src/adapters/notification-chunks";
 import type {PostRow} from "@erpx/collaboration-server/domain/social-source";
 import type {Mention} from "@erpx/collaboration-server/domain/social-text";
@@ -67,7 +65,6 @@ import {createSocialAiApplication,type SocialAiRepository} from "@erpx/collabora
 import {createMessagingFileApplication,type MessagingFilePorts} from "@erpx/collaboration-server/application/messaging-files";
 import {createInboxApplication,type InboxRepository} from "@erpx/collaboration-server/application/inbox";
 import type {Candidate} from "@erpx/collaboration-server/domain/inbox";
-import {pushOriginAllowed,quietDelayMs,validatePushSubscription,preferenceInput} from "@erpx/collaboration-server/domain/web-push";
 const draft:PostDraft={id:'draft',author_id:actor.userId,company_id:actor.companyId,branch_id:null,audience_kind:'company',audience_id:null,participants_json:'[]',sources_json:'[]',purpose:'update',body:'Draft text',department_id:null,version:1,published_post_id:null,mentions_json:'[]',content_json:null,rich_content_json:null,comment_parent_post_id:null,published_comment_id:null,cancelled_at:null,edit_post_id:null,edit_post_version:null,edit_saved_version:null};
 function home(facts:Partial<SocialHomeRepository<string>>={}){const calls:string[]=[],ports=repository<SocialHomePorts<string>>({repository:repository<SocialHomeRepository<string>>({draft:async()=>({...draft}),commentDraftExists:async()=>null,richDraftExists:async()=>null,publishDraft:async()=>({...draft}),...facts},calls),clock:{now:()=>42},identifiers:{next:()=> 'id'},readablePost:async()=>({...post}),sourceGuard:()=> 'source',validateMentions:async()=>[],commands:{async replay<Result>():Promise<Result|null>{calls.push('replay');return null;},async commit<Result>(_actor:Pick<WorkContext,"userId"|"assignmentId"|"role"|"companyId"|"branchId"|"departmentId"|"iam"|"authority">,_key:string,operation:string,_input:unknown,_id:string,_version:number,result:Result,effects:string[]){calls.push('commit:'+operation+':'+effects.join(','));return result;}}},calls);return {calls,ports,app:createSocialHomeApplication<string>(ports)};}
 const aiResult={summary:'Reviewed source',title:null,description:null,assigneeUserId:null,reviewerUserId:null,dueAt:null,missing:[],citations:['post']};
@@ -88,12 +85,10 @@ describe('Social provider reservations and authoritative completion',()=>{
  test('source changes during provider work reject completion',async()=>{const f=ai();await expect(f.app.createAiDraft(actor,'post',{kind:'summary',commentIds:[]},{},async()=>{f.ports.sourceSnapshot=async()=>({post:{...post},sources:[],hash:'changed',commentIds:[]});return {result:aiResult,inputTokens:1,outputTokens:1};})).rejects.toMatchObject({code:'AI_UNAVAILABLE'});expect(f.calls.at(-1)).toBe('batch:fail-draft,fail-usage');});
  test('failed reservation prevents the provider from being called',async()=>{const f=ai();f.ports.batch=async()=>{throw Error('Quota guard failed');};let calls=0;await expect(f.app.createAiDraft(actor,'post',{kind:'summary',commentIds:[]},{},async()=>{calls++;return {result:aiResult,inputTokens:0,outputTokens:0};})).rejects.toMatchObject({code:'AI_LIMIT'});expect(calls).toBe(0);});
 });
-describe('Push policies remain independent of the machine clock and configuration',()=>{
- test('quiet hours spanning midnight use the explicit Thai local time and exact boundary',()=>{expect(quietDelayMs(Date.parse('2026-10-01T16:15:30.250Z'),22*60,7*60)).toBe((7*60+45)*60_000-30_250);expect(quietDelayMs(Date.parse('2026-10-02T00:00:00Z'),22*60,7*60)).toBe(0);});
- test('unknown and credential-bearing delivery endpoints are never accepted',()=>{const keys={p256dh:Buffer.alloc(65).toString('base64url'),auth:Buffer.alloc(16).toString('base64url')};expect(()=>validatePushSubscription({endpoint:'https://unrelated.example/path',keys})).toThrowError(BusinessRuleError);expect(()=>validatePushSubscription({endpoint:'https://user:password@fcm.googleapis.com/path',keys})).toThrowError(BusinessRuleError);});
- test('development loopback exceptions are conditional and forbidden ports stay excluded',()=>{expect(pushOriginAllowed('http://127.0.0.1:3100',[],false)).toBe(true);expect(pushOriginAllowed('http://127.0.0.1:3000',[],false)).toBe(false);expect(pushOriginAllowed('http://127.0.0.1:3100',[],true)).toBe(false);});
- test('one-sided and equal quiet windows reject before persistence',()=>{const base={work:true,mention:true,system:true,calendar:false,notice:false};expect(preferenceInput.safeParse({...base,quietStartMinute:5,quietEndMinute:null}).success).toBe(false);expect(preferenceInput.safeParse({...base,quietStartMinute:5,quietEndMinute:5}).success).toBe(false);});
-});
+// Push policies migrated to Rust (web-push TS deletion): quiet hours,
+// endpoint validation, origin rules and preference windows are owned by
+// domain/push_session.rs + domain/web_push.rs unit tests and
+// rust-collaboration-work.test.rs (native_push_policy_*).
 const candidate:Candidate={id:'delivery',event_id:'event',company_id:'company',user_id:'owner',delivered_at:1,read_at:null,archived_at:null,source_type:'post',source_id:'post',source_version:3,category:'mention',preview:'Private source'};
 function inbox(facts:Partial<InboxRepository>={}){const calls:string[]=[],ports=repository<InboxPorts<string>>({repository:repository<InboxRepository>({candidate:async()=>({...candidate}),...facts},calls),clock:{now:()=>42},identifiers:{next:()=> 'id'},candidates:async()=>({results:[candidate]}),visibleNotifications:async()=>[]},calls);return {calls,ports,app:createInboxApplication<string>(ports)};}
 describe('Inbox read and mutation share current source privacy',()=>{
@@ -111,7 +106,6 @@ describe('Private message intake guards precede owner file creation',()=>{
 
 import {createSocialTaskApplication} from "@erpx/collaboration-server/application/social-task";
 import {createSocialAgentApplication} from "@erpx/collaboration-server/application/social-agent";
-import {createCurrentPushSessionCleanup,createWebPushApplication} from "@erpx/collaboration-server/application/web-push";
 import {createMessagingApplication,type MessagingRepository} from "@erpx/collaboration-server/application/messaging";
 const emptyCalls:string[]=[];
 function linkedTask(){const calls:string[]=[],ports:SocialTaskPorts<string>={clock:{now:()=>42},repository:{taskOrigin:async()=>null,aiProvider:async()=>null,guardAiDraft:()=> 'draft',bindTaskOrigin:async()=> 'origin'},sources:{read:async()=>({...post}),snapshot:async()=>({post:{...post},hash:'digest'}),guard:(_key,_post,user)=>{calls.push(user);return 'guard:'+user;}},providerGuard:()=> 'provider'};return {calls,ports,app:createSocialTaskApplication<string>(ports)};}
@@ -125,52 +119,11 @@ describe('Delegated assistant lease and explicit retry authority',()=>{
  test('missing requester-owned replies cannot be retried',async()=>{const ports=repository<SocialAgentPorts<string>>({repository:repository<SocialAgentPorts<string>['repository']>({requestReply:async()=>null},emptyCalls)},emptyCalls);await expect(createSocialAgentApplication<string>(ports).retryAgentReply(actor,'reply','key')).rejects.toMatchObject({code:'REPLY_UNAVAILABLE'});});
  test('an empty lease queue returns without calling any external provider',async()=>{const calls:string[]=[],ports=repository<SocialAgentPorts<string>>({repository:repository<SocialAgentPorts<string>['repository']>({expireLeases:async(now,second)=>{calls.push(`${now}:${second}`);},claimReply:async()=>null},calls),clock:{now:()=>42},identifiers:{next:()=> 'lease'}},calls);expect(await createSocialAgentApplication<string>(ports).drainSocialAgent({})).toBe(false);expect(calls).toEqual(['42:42']);});
 });
-describe('Push application configuration and endpoint ownership guards',()=>{
- test('disabled provider configuration returns available=false without touching user state',async()=>{const ports=repository<WebPushPorts>({configuration:()=>null},emptyCalls);expect(await createWebPushApplication(ports).pushSettings(actor)).toMatchObject({available:false,deviceCount:0});});
- test('an unapproved origin cannot touch subscriptions or validate its payload',async()=>{const ports=repository<WebPushPorts>({configuration:()=>({publicKey:'public',privateKey:'private',subject:'mailto:owner@example.test',dataKey:new Uint8Array(32)}),allowedOrigin:()=>false},emptyCalls);await expect(createWebPushApplication(ports).registerPush(actor,'https://unknown.example','/inbox',{})).rejects.toMatchObject({code:'PUSH_ORIGIN_FORBIDDEN'});});
-});
-function sessionCleanupFixture() {
- const calls:string[]=[];
- const ports:CurrentPushSessionCleanupPorts={
-  session:vi.fn(async()=>{calls.push('session');return {userId:'current-user',sessionId:'current-session'};}),
-  holdingId:vi.fn(async(slug)=>{calls.push('holding:'+slug);return 'h001';}),
-  remove:vi.fn(async(holding,user,session)=>{calls.push(`remove:${holding}:${user}:${session}`);return {removed:true};}),
- };
- return {ports,calls,run:createCurrentPushSessionCleanup(ports)};
-}
-describe('Push cleanup authenticates its own session before selecting a business workspace',()=>{
- test.each([null,'https://unrelated.example'])('rejects origin %s before authentication or owner access',async origin=>{
-  const f=sessionCleanupFixture();
-  await expect(f.run({holdingSlug:'acme',origin,expectedOrigin:'https://console.example'})).rejects.toMatchObject({status:403,code:'ORIGIN_FORBIDDEN'});
-  expect(f.calls).toEqual([]);
-  expect(f.ports.session).not.toHaveBeenCalled();expect(f.ports.holdingId).not.toHaveBeenCalled();expect(f.ports.remove).not.toHaveBeenCalled();
- });
- test('a missing normal session returns 401 before Holding lookup or cleanup',async()=>{
-  const f=sessionCleanupFixture();f.ports.session=vi.fn(async()=>null);
-  await expect(f.run({holdingSlug:'acme',origin:'https://console.example',expectedOrigin:'https://console.example'})).rejects.toMatchObject({status:401,code:'UNAUTHENTICATED'});
-  expect(f.ports.holdingId).not.toHaveBeenCalled();expect(f.ports.remove).not.toHaveBeenCalled();
- });
- test('unexpected authentication failures propagate without owner lookup or cleanup',async()=>{
-  const f=sessionCleanupFixture(),failure=Error('authentication store unavailable');f.ports.session=vi.fn(async()=>{throw failure;});
-  await expect(f.run({holdingSlug:'acme',origin:'https://console.example',expectedOrigin:'https://console.example'})).rejects.toBe(failure);
-  expect(f.ports.holdingId).not.toHaveBeenCalled();expect(f.ports.remove).not.toHaveBeenCalled();
- });
- test('an unavailable Holding cannot invoke session cleanup',async()=>{
-  const f=sessionCleanupFixture(),failure=Error('HOLDING_NOT_FOUND');f.ports.holdingId=vi.fn(async()=>{throw failure;});
-  await expect(f.run({holdingSlug:'missing',origin:'https://console.example',expectedOrigin:'https://console.example'})).rejects.toBe(failure);
-  expect(f.calls).toEqual(['session']);expect(f.ports.remove).not.toHaveBeenCalled();
- });
- test('uses only authenticated user and session IDs without Company selection',async()=>{
-  const f=sessionCleanupFixture();
-  await expect(f.run({holdingSlug:'acme',origin:'https://console.example',expectedOrigin:'https://console.example'})).resolves.toEqual({removed:true});
-  expect(f.calls).toEqual(['session','holding:acme','remove:h001:current-user:current-session']);
-  expect(f.ports.remove).toHaveBeenCalledExactlyOnceWith('h001','current-user','current-session');
- });
- test('does not turn a native cleanup failure into a successful response',async()=>{
-  const f=sessionCleanupFixture(),failure=Error('subscription store unavailable');f.ports.remove=vi.fn(async()=>{throw failure;});
-  await expect(f.run({holdingSlug:'acme',origin:'https://console.example',expectedOrigin:'https://console.example'})).rejects.toBe(failure);
- });
-});
+// Push application guards and current-session cleanup migrated to Rust
+// (web-push TS deletion): disabled/origin precedence and cleanup ordering
+// are owned by application/push_session.rs
+// (register_error_precedence_disabled_then_origin_then_validation_then_session,
+// current_session_checks_origin_before_auth) and push_session_http.rs tests.
 function messaging(facts:Partial<MessagingRepository<string>>={}){const calls:string[]=[],ports=repository<MessagingPorts<string>>({repository:repository<MessagingRepository<string>>({room:async()=>null,...facts},calls)},calls);return {calls,ports,app:createMessagingApplication<string>(ports)};}
 describe('Message command source and recipient boundaries',()=>{
  test('a direct conversation requires exactly one other person before any owner read',async()=>{const f=messaging();await expect(f.app.createMessagingRoom(actor,{kind:'direct',name:'',members:['owner']},'key')).rejects.toMatchObject({code:'RECIPIENT_REQUIRED'});expect(f.calls).toEqual([]);});

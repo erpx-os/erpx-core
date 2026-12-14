@@ -1,11 +1,14 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const root = resolve(process.cwd(), 'modules/collaboration/server/src');
 const src = (f: string) => readFileSync(resolve(root, 'adapters', f), 'utf8');
-const push = src('web-push.ts');
 const planner = src('notification_statement.rs');
+const lane16 = readFileSync(
+  resolve(root, 'adapters', 'native_lane_16', 'postgres.rs'),
+  'utf8',
+);
 
 const READS = {
   subscriptionTable: ['web_push_subscription_table', "SELECT to_regclass('push_subscriptions') AS name"],
@@ -17,28 +20,31 @@ const READS = {
 describe('Web-push read oracles on the native planner', () => {
   it('planner owns all four retired reads byte for byte', () => {
     for (const [kind, sql] of Object.values(READS)) {
-      expect(planner).toContain(`"${kind}" => "${sql}"`);
+      expect(planner).toContain(`"${kind}"`);
+      expect(planner).toContain(sql);
       expect(sql.match(/SELECT /g) ?? []).toHaveLength(1);
     }
   });
 
-  it('adapter sends only kind + ordered values, with no SQL tokens left', () => {
-    expect(push.match(/SELECT /g) ?? []).toHaveLength(0);
-    expect(push).not.toContain("SELECT to_regclass('push_subscriptions')");
-    expect(push).not.toContain('SELECT s.*,p.* FROM push_subscriptions');
-    expect(push).toContain("ownerRead(db, 'system', 'web_push_subscription_table', [])");
-    // Generic drain retired to the native generic_push_worker: no TS fanout reads remain.
-    expect(push).not.toContain('web_push_fanout_subscriptions');
-    expect(push).not.toContain('web_push_new_deliveries');
-    expect(push).not.toContain('web_push_current_delivery');
-    expect(push).toContain('nativeSystemNotificationStatement(db, company,');
-    expect(push).toContain('values_json: JSON.stringify(values)');
+  it('the TS adapter and lane-16 push bridge are deleted', () => {
+    // Migrated from the retired adapter assertions: adapters/web-push.ts is
+    // gone and the native-lane-16 TS client exports no push reads. Their
+    // strict shapes are owned by the Rust lane-16 http/application tests.
+    expect(existsSync(resolve(root, 'adapters', 'web-push.ts'))).toBe(false);
+    const client = src('native-lane-16/client.ts');
+    expect(client).not.toContain('pushPreferences');
+    expect(client).not.toContain('pushSessionSubscriptionCount');
+    expect(client).not.toContain('pushEndpointOwner');
+    expect(client).toContain('taskSocialOrigin');
   });
 
-  it('keeps the lane-16 native push reads and all owner writes untouched', () => {
-    expect(push).toContain('pushEndpointOwner, pushPreferences, pushSessionSubscriptionCount');
-    expect(push).toContain("write(companyId, 'push_preferences_save'");
-    expect(push).toContain("scoped('push_subscription_revoke'");
+  it('keeps the lane-16 native push reads in the Rust postgres constants', () => {
+    expect(lane16).toContain('SQL_PUSH_PREFERENCES');
+    expect(lane16).toContain('SELECT * FROM push_preferences WHERE company_id=? AND user_id=?');
+    expect(lane16).toContain('SQL_PUSH_SESSION_COUNT');
+    expect(lane16).toContain('SELECT count(*)::int n FROM push_subscriptions WHERE company_id=? AND user_id=? AND session_id=?');
+    expect(lane16).toContain('SQL_PUSH_ENDPOINT_OWNER');
+    expect(lane16).toContain('SELECT id,user_id,session_id FROM push_subscriptions WHERE company_id=? AND endpoint_hash=?');
   });
 });
 

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { planSql } from '../../support/collaboration/native-plan';
@@ -85,22 +85,24 @@ describe('Collaboration read-tail r51 per-site byte oracles', () => {
 });
 
 describe('Collaboration read-tail r51 renderer fold', () => {
-  test('the TS renderer is absent and both call sites route through native clients', () => {
+  test('the TS renderer is absent; call sites route through native clients and the Rust lane-16 owner', () => {
     expect(shared.match(/countIntNFrom/g) ?? []).toHaveLength(0);
     expect(shared).not.toContain('SELECT count(*)::int n FROM ${from}');
 
     const people = src('people-app-entrypoint-facts.ts');
-    const push = src('web-push.ts');
     expect(people).not.toContain('sentNoticeDeliveryCount');
     expect(people).toContain("taskSocialOrigin as nativeTaskOrigin");
-    expect(push).toContain("pushSessionSubscriptionCount } from './native-lane-16/client'");
     expect(people).not.toContain('nativeDeliveryCount(');
     expect(people).not.toContain('.bind(companyId,eventKey).first<{n:number}>()');
-    expect(push).toContain('pushSessionSubscriptionCount(db, companyId, userId, String(value), actor)');
     expect((people.match(/countIntNFrom\(/g) ?? []).length).toBe(0);
-    expect((push.match(/countIntNFrom\(/g) ?? []).length).toBe(0);
     expect(people).not.toContain('`SELECT count(*)::int n FROM inbox_deliveries');
-    expect(push).not.toContain('"SELECT count(*)::int n FROM push_subscriptions');
+
+    // Web-push TS adapter deleted (webpush-tsdel): the push-session count is
+    // owned solely by SQL_PUSH_SESSION_COUNT in native_lane_16/postgres.rs,
+    // pinned byte-for-byte in the per-site oracle above. No TS renderer or
+    // lane-16 client bridge remains to route through.
+    expect(existsSync(resolve(adapters, 'web-push.ts'))).toBe(false);
+    expect(lane16Postgres).toContain(`SQL_PUSH_SESSION_COUNT: &str = "${SITES[1].sql}"`);
   });
 });
 

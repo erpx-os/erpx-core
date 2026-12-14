@@ -18,8 +18,9 @@
 mod fixture;
 
 use erpx_collaboration_server::public::push_session::{
-    PgPushSessionUnit, PushActor, PushSessionPorts, PushSessionUnit, endpoint_hash, push_disabled,
-    register_push, remove_current_push_session, remove_push_device, remove_push_session,
+    JsString, PgPushSessionUnit, PushActor, PushSessionPorts, PushSessionUnit, RawJson,
+    endpoint_hash, push_disabled, register_push, remove_current_push_session, remove_push_device,
+    remove_push_session,
 };
 use erpx_collaboration_server::public::web_push::{
     CurrentPushPreferenceAuthority, PushPreferenceInput, lock_push_preference_sources,
@@ -151,14 +152,14 @@ fn actor(company: &str, user: &str, session: Option<&str>) -> PushActor {
     }
 }
 
-fn raw(endpoint: &str) -> serde_json::Value {
-    json!({
+fn raw(endpoint: &str) -> RawJson {
+    RawJson::from_value(&json!({
         "endpoint": endpoint,
         "keys": {
             "p256dh": format!("{}AQE", "AQEB".repeat(21)),
             "auth": format!("{}Ag", "AgIC".repeat(5))
         }
-    })
+    }))
 }
 
 async fn seed(pool: &DatabasePool) {
@@ -457,7 +458,7 @@ async fn pg_remove_device_disables_only_when_last_device_goes() {
                     &mut unit,
                     &ports,
                     &actor(C1, U1, Some("session-1")),
-                    Some(EP_A),
+                    Some(&JsString::from_str(EP_A)),
                     11,
                 )
                 .await
@@ -512,7 +513,7 @@ async fn pg_remove_device_disables_only_when_last_device_goes() {
                     &mut unit,
                     &ports,
                     &actor(C1, U1, Some("session-2")),
-                    Some(EP_C),
+                    Some(&JsString::from_str(EP_C)),
                     13,
                 )
                 .await

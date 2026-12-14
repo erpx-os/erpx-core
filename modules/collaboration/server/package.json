@@ -24,7 +24,6 @@
     "./adapters/social-ai": "./src/adapters/social-ai.ts",
     "./adapters/inbox": "./src/adapters/inbox.ts",
     "./adapters/work-package-obligations": "./src/adapters/work-package-obligations.ts",
-    "./adapters/web-push": "./src/adapters/web-push.ts",
     "./adapters/messaging-attachment-purchases": "./src/adapters/messaging-attachment-purchases.ts",
     "./adapters/staff-notifications": "./src/adapters/staff-notifications.ts",
     "./adapters/beta-management-facts": "./src/adapters/beta-management-facts.ts",
@@ -73,7 +72,6 @@
     "./public/social-ai": "./src/public/social-ai.ts",
     "./public/inbox": "./src/public/inbox.ts",
     "./public/work-package-obligations": "./src/public/work-package-obligations.ts",
-    "./public/web-push": "./src/public/web-push.ts",
     "./public/messaging-attachment-purchases": "./src/public/messaging-attachment-purchases.ts",
     "./public/staff-notifications": "./src/public/staff-notifications.ts",
     "./public/beta-management-facts": "./src/public/beta-management-facts.ts",
@@ -111,7 +109,6 @@
     "./application/social-source": "./src/application/social-source.ts",
     "./application/social-ai": "./src/application/social-ai.ts",
     "./application/inbox": "./src/application/inbox.ts",
-    "./application/web-push": "./src/application/web-push.ts",
     "./application/staff-notifications": "./src/application/staff-notifications.ts",
     "./application/social-agent": "./src/application/social-agent.ts",
     "./application/social-text": "./src/application/social-text.ts",
@@ -128,7 +125,6 @@
     "./domain/ai-policy": "./src/domain/ai-policy.ts",
     "./domain/social-ai": "./src/domain/social-ai.ts",
     "./domain/inbox": "./src/domain/inbox.ts",
-    "./domain/web-push": "./src/domain/web-push.ts",
     "./domain/staff-notifications": "./src/domain/staff-notifications.ts",
     "./domain/social-agent": "./src/domain/social-agent.ts",
     "./domain/social-text": "./src/domain/social-text.ts",
@@ -234,7 +230,6 @@
     "./adapters/native-finance-wh-remittance": "./src/adapters/native-finance-wh-remittance.ts",
     "./adapters/native-finance-bank-automation": "./src/adapters/native-finance-bank-automation.ts",
     "./adapters/native-finance-tax-register": "./src/adapters/native-finance-tax-register.ts",
-    "./public/native-push-settings": "./src/public/native-push-settings.ts",
     "./public/native/native-command-assertions": "./src/public/native/native-command-assertions.ts",
     "./public/native/native-notification-statement": "./src/public/native/native-notification-statement.ts",
     "./public/native/handbook": "./src/public/native/handbook.ts",
@@ -369,7 +364,6 @@
     "@erpx/workflow-server": "workspace:*",
     "server-only": "0.0.1",
     "sharp": "0.35.5",
-    "web-push": "3.6.7",
     "zod": "4.6.7"
   }
 }

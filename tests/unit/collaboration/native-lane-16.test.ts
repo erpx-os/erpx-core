@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 vi.mock('server-only', () => ({}));
 const incoming = { value: { host: 'acme.jesadakorn.com', company: 'company-1' } as { host: string | null; company: string | null } };
 vi.mock('next/headers', () => ({
@@ -10,9 +10,6 @@ vi.mock('next/headers', () => ({
   }),
 }));
 import {
-  pushEndpointOwner,
-  pushPreferences,
-  pushSessionSubscriptionCount,
   taskSocialOrigin,
   type Lane16Actor,
 } from '../../../modules/collaboration/server/src/adapters/native-lane-16/client';
@@ -44,7 +41,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('native Collaboration lane 16 retained task and push facts', () => {
+describe('native Collaboration lane 16 retained task facts', () => {
   it('transports the task-origin projection on the exact registered route', async () => {
     const calls: { url: URL; headers: Record<string, string>; body: Record<string, unknown> }[] = [];
     const fn = vi.fn(async (url: URL, headers: Record<string, string>, raw: string) => {
@@ -104,46 +101,11 @@ describe('native Collaboration lane 16 retained task and push facts', () => {
     }
   });
 
-  it('transports the three push registration reads with strict shapes', async () => {
-    const calls: { url: URL; headers: Record<string, string>; body: Record<string, unknown> }[] = [];
-    const prefs = {
-      enabled: true, work_enabled: true, mention_enabled: true, system_enabled: true,
-      calendar_enabled: false, notice_enabled: false, quiet_start_minute: null, quiet_end_minute: null,
-    };
-    const fn = vi.fn(async (url: URL, headers: Record<string, string>, raw: string) => {
-      calls.push({ url, headers, body: JSON.parse(raw) as Record<string, unknown> });
-      const kind = calls[calls.length - 1]!.body.kind;
-      return ok(kind === 'push-preferences'
-        ? { kind, row: prefs }
-        : kind === 'push-session-count'
-          ? { kind, n: 2 }
-          : { kind, row: null });
-    });
-    expect(await pushPreferences(db, 'company-1', 'user-1', actor, fn)).toEqual(prefs);
-    expect(await pushSessionSubscriptionCount(db, 'company-1', 'user-1', 'session-1', actor, fn)).toEqual({ n: 2 });
-    expect(await pushEndpointOwner(db, 'company-1', 'hash-1', actor, fn)).toBeNull();
-    expect(calls.map(c => c.body)).toEqual([
-      { kind: 'push-preferences', companyId: 'company-1', userId: 'user-1' },
-      { kind: 'push-session-count', companyId: 'company-1', userId: 'user-1', sessionId: 'session-1' },
-      { kind: 'push-endpoint-owner', companyId: 'company-1', endpointHash: 'hash-1' },
-    ]);
-    for (const call of calls) {
-      expect(call.url.toString()).toContain('/collaboration/native-lane-16/push-settings');
-      expect(call.headers['x-erpx-context-company']).toBe('company-1');
-      expect(call.headers['x-erpx-context-holding']).toBe('h001');
-    }
-  });
-
-  it('fails closed on malformed push projections', async () => {
-    for (const payload of [
-      { data: { kind: 'push-preferences', row: { enabled: 'true' } } },
-      { data: { kind: 'push-session-count', n: '2' } },
-      { data: { kind: 'push-endpoint-owner', row: { id: 'sub-1' } } },
-    ]) {
-      await expect(pushPreferences(db, 'company-1', 'user-1', actor, transport(payload)))
-        .rejects.toMatchObject({ status: 503 });
-    }
-  });
+  // Push registration reads migrated to the Rust surface (web-push TS
+  // deletion): the TS lane-16 client bridge (pushPreferences,
+  // pushSessionSubscriptionCount, pushEndpointOwner) is deleted, and the
+  // strict request/response shapes are owned by native_lane_16/http.rs +
+  // application.rs tests. The SQL byte oracles are pinned in the next test.
 
   it('pins the SQL and result oracles shared with the Rust lane', () => {
     const src = readFileSync(
@@ -156,6 +118,11 @@ describe('native Collaboration lane 16 retained task and push facts', () => {
       return match![1]!.replace(/\\n/g, '\n');
     };
     expect(sha(needle('SQL_TASK_ORIGIN'))).toBe('908c925016c228ff04f3934739a7da0877bccda710e3107bc8588642034d6f14');
+    // Migrated push-read oracles: the deleted TS client bridge tests pinned
+    // these shapes; the Rust constants keep the retired literals byte-exact.
+    expect(needle('SQL_PUSH_PREFERENCES')).toBe('SELECT * FROM push_preferences WHERE company_id=? AND user_id=?');
+    expect(needle('SQL_PUSH_SESSION_COUNT')).toBe('SELECT count(*)::int n FROM push_subscriptions WHERE company_id=? AND user_id=? AND session_id=?');
+    expect(needle('SQL_PUSH_ENDPOINT_OWNER')).toBe('SELECT id,user_id,session_id FROM push_subscriptions WHERE company_id=? AND endpoint_hash=?');
     const http = readFileSync(
       'modules/collaboration/server/src/adapters/native_lane_16/http.rs', 'utf8',
     );
@@ -180,10 +147,9 @@ describe('native Collaboration lane 16 retained task and push facts', () => {
       expect(facts).not.toContain(legacy);
       expect(client).not.toContain(legacy);
     }
-    const push = readFileSync('modules/collaboration/server/src/adapters/web-push.ts', 'utf8');
-    expect(push).not.toContain('SELECT * FROM push_preferences');
-    expect(push).not.toContain('SELECT id,user_id,session_id FROM push_subscriptions');
-    expect(push).not.toContain("countIntNFrom('push_subscriptions WHERE company_id=? AND user_id=? AND session_id=?')");
+    // The TS web-push adapter is deleted; its SQL literals live only in the
+    // Rust lane-16 constants pinned above.
+    expect(existsSync('modules/collaboration/server/src/adapters/web-push.ts')).toBe(false);
   });
 
   it('fails closed on missing config, 5xx and malformed payloads', async () => {
