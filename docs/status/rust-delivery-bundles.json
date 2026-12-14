@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41306,
+    "revision": 41314,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T02:31:53.628Z",
-      "expiresAt": "2026-12-14T03:01:53.628Z",
+      "heartbeatAt": "2026-12-14T02:32:31.707Z",
+      "expiresAt": "2026-12-14T03:02:31.707Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52314,8 +52314,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:28:47.222Z",
-          "heartbeatAt": "2026-12-14T02:31:53.628Z",
-          "expiresAt": "2026-12-14T03:01:53.628Z",
+          "heartbeatAt": "2026-12-14T02:32:31.707Z",
+          "expiresAt": "2026-12-14T03:02:31.707Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289763,8 +289763,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T02:31:53.628Z",
-          "expiresAt": "2026-12-14T03:01:53.628Z",
+          "heartbeatAt": "2026-12-14T02:32:31.707Z",
+          "expiresAt": "2026-12-14T03:02:31.707Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423290,8 +423290,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:31.450Z",
-          "heartbeatAt": "2026-12-14T02:31:53.628Z",
-          "expiresAt": "2026-12-14T03:01:53.628Z",
+          "heartbeatAt": "2026-12-14T02:32:31.707Z",
+          "expiresAt": "2026-12-14T03:02:31.707Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424352,8 +424352,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:34.213Z",
-          "heartbeatAt": "2026-12-14T02:31:53.628Z",
-          "expiresAt": "2026-12-14T03:01:53.628Z",
+          "heartbeatAt": "2026-12-14T02:32:31.707Z",
+          "expiresAt": "2026-12-14T03:02:31.707Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424515,11 +424515,18 @@
       {
         "goalId": "G4",
         "owner": "operations",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:33:01.958Z",
+          "heartbeatAt": "2026-12-14T02:33:01.958Z",
+          "expiresAt": "2026-12-14T03:03:01.958Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -424527,27 +424534,44 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.operations.staff-cohort-reads-sql",
         "title": "Retire operations staff-select and cohort head SQL",
         "kind": "migration",
         "allowedPaths": [
           "modules/operations/server/src/adapters/staff-policy.ts",
+          "modules/operations/server/src/public/staff-policy.ts",
           "modules/operations/server/src/adapters/read-tail-r58-sources.ts",
           "modules/operations/server/src/adapters/executive-task-cohort.ts",
-          "modules/operations/server/src/public/staff-policy.ts",
-          "modules/people-payroll/server/src/adapters/roster-notification-purchases.ts",
-          "modules/operations/server/src/adapters/native_operations_read_sql.rs",
+          "modules/operations/server/src/adapters/operations-caller-unit-plans.json",
+          "modules/operations/server/src/adapters/native-operations-plan.ts",
           "modules/operations/server/src/adapters/native_operations_plan_sql.rs",
           "tests/unit/operations/operations-services.test.ts",
+          "tests/unit/operations/native-operations-package-obligations.test.ts",
+          "tests/unit/operations/read-tail-r10-retirement.test.ts",
+          "tests/unit/operations/read-tail-r11-native.test.ts",
+          "tests/unit/operations/read-tail-r11b-native.test.ts",
+          "tests/unit/operations/read-tail-r47-dedupe.test.ts",
+          "tests/unit/operations/read-tail-r49-dedupe.test.ts",
+          "tests/unit/operations/read-tail-r50-dedupe.test.ts",
+          "tests/unit/operations/read-tail-r51-native.test.ts",
+          "tests/unit/operations/read-tail-r53-dedupe.test.ts",
+          "tests/unit/operations/read-tail-r54-dedupe.test.ts",
+          "tests/unit/operations/read-tail-r55-dedupe.test.ts",
+          "tests/unit/operations/read-tail-r56-dedupe.test.ts",
+          "tests/unit/operations/read-tail-r57-dedupe.test.ts",
           "tests/unit/operations/read-tail-r58-dedupe.test.ts",
-          "tests/unit/operations/read-tail-r59-dedupe.test.ts"
+          "tests/unit/operations/read-tail-r59-dedupe.test.ts",
+          "tests/unit/operations/read-tail-r60-dedupe.test.ts",
+          "tests/unit/operations/read-tail-r61-dedupe.test.ts",
+          "tests/unit/operations/read-tail-r62-native.test.ts",
+          "tests/unit/people_payroll/read-tail-r21-dedupe.test.ts"
         ],
         "resources": [
           "owner:operations",
           "owner:people-payroll"
         ],
-        "nextAction": "R8W595 census at bc3e0a99e4: 2 true SELECTs (staff-policy.ts line 25 staffSelect behind activeStaffSelect; read-tail-r58-sources.ts line 12 OPERATIONS_PROJECTION_FROM_SOURCE head renderer). Consumers at HEAD: people-payroll roster-notification-purchases.ts line 14 splices activeStaffSelect as a CTE body with placeholder replacement, and operations executive-task-cohort.ts line 22 renders the r58 head inside operationsOverdueAlertSql. Reuse candidates: operations_rd_staff_people and operations_rd_roster_staff_people kinds exist in native_operations_read_sql.rs (lines 389-410); byte-check the people-payroll and organization projection expansion plus the assignments EXISTS against the TS statement at claim before deleting the literal. The r58 head is parameterized by whole projection and source strings, so plan per-consumer whole kinds (the cohort already uses nativeOperationsFragment kinds for its delegation and approver pieces) and delete the renderer last. Re-derive at claim HEAD."
+        "nextAction": "Refreshed R8W935 at HEAD 855526c1ac2ff69fc23f85d7cb686a2ff391211c (ledger HEAD revision 41278, WT final read 41276, generation 356; scoped source and test trees match HEAD): retire.operations.staff-cohort-reads-sql is pending and unclaimed at index 3941, immediately after migrated retire.operations.handover-access-fragments-sql (index 3940, b51b3d9d99a38c296b5ca1ee7423650973105d81, fragments 24 to 43). retire.operations.field-outbox-predicate-sql (index 3939) stays held behind in-progress retire.finance.workspace-queries-sql, which holds owner:operations and the shared generator. Census modules/operations/server/src (117 TS files) split by retirement KPI SELECT-space ruler: total 4 in 3 files (staff-policy.ts:25 x1, read-tail-r58-sources.ts:12 x1 slice-owned; public/field-outbox-predicate.generated.ts:2 x2 held); audit TS_SQL_EXECUTION_AUDIT:0 before and expected after; raw word census 13 in 10 files (6 comments, 3 identifier uses). Part A: delete staffSelect (adapters/staff-policy.ts:25-33) plus activeStaffSelect (:34) and its public/staff-policy.ts:2 re-export; production readers already dispatch operations_rd_staff_people (:50) and operations_rd_roster_staff_people (:53); orphaned imports identity_accessProjectionSources and operationsProjectSourceExists go with lint proof (D5); sole remaining importer is tests/unit/people_payroll/read-tail-r21-dedupe.test.ts:9,139, repoint the oracle per D4 (Rust SQL_STAFF_PEOPLE prefix extraction from native_operations_read_sql.rs:389 recommended; byte-check the TS-rendered head against RD_STAFF_PEOPLE once before deletion). The roster-notification adapter no longer consumes the literal at HEAD (renders roster-notification-sources.json), so its path drops from the current row (D2). Part B: append one fragment kind operations_fragment_executive_cohort_overdue_alert_t (binds 1) to operations-caller-unit-plans.json (fragments 43 to 44, FNV recomputed from final bytes) holding the byte-exact cohort overdue inner SELECT with alias t baked; add the bridge const in native-operations-plan.ts; the cohort escalations branch (executive-task-cohort.ts:94) splices nativeOperationsFragment inside EXISTS(...); delete operationsOverdueAlertSql (:16-22) and the r58 import (:11); delete read-tail-r58-sources.ts last. Rendered cohort.sql must stay byte-identical because executive-metric-projections.ts:295 and executive-main-evidence-sources.ts:191,217 use it as the native kind match key; non-t alias guard per D3; values stay [referenceAt, actor.userId]. Flip the KPI total 4 to 2 at 24 sites in 19 suites (REPORT section 5 lists every line), r55 sorted fragment keys 43 to 44, the r59 r58-contains pin to the deletion pattern, and the Rust plan_sql FNV, length, and byte-pin asserts; obligations READ_ count 283 unchanged. Stamp proposal in REPORT section 7: baseSha claim HEAD, implemented and pushed SHAs actual at checkpoint, retainedLegacy empty, retirement before 4 after 2 with sole residual field-outbox generated writes 2 bound to retire.operations.field-outbox-predicate-sql, audit 0, cargo native_operations_plan_sql plus flipped vitest suites plus r21 pass. Held decisions D1-D9 in REPORT section 8 stay with lead (slice order, people-payroll holder park vs resource drop, fragment name and alias guard, r21 oracle source, orphaned imports, read registry path drop, KPI flip breadth, stamp freshness, held field-outbox refresh). Re-derive spans and pin lines at claim HEAD if HEAD moved."
       },
       {
         "goalId": "G4",
@@ -426327,6 +426351,9 @@
         "dependsOn": [],
         "requiredPorts": [],
         "allowedPaths": [
+          "modules/pms/server/src/adapters/read-tail-fragments.json",
+          "modules/pms/server/src/adapters/read_tail_fragments.rs",
+          "modules/pms/server/src/public/read_tail_fragments.rs",
           "modules/pms/server/src/adapters/pms-read-tail-r44-sql.ts",
           "modules/pms/server/src/adapters/pms-read-tail-r45-sql.ts",
           "modules/pms/server/src/adapters/pms-read-tail-r49-sql.ts",
@@ -426346,8 +426373,19 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": false,
-        "nextAction": "Census R8W600 at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 8 SELECT occurrences on 6 lines in 5 file(s). Text-only exported heads (payment union, record-property join heads, settlement source key, settled projection head, pms_postings head); variants from closed unions owned by each module. Census: r44 3 occ on 1 line, r45 2/2, r49 1/1, r50 1/1, r53 1/1. Proposed guard at claim: retirement:ts-statements -- ':(glob)modules/pms/server/src/**/*.ts' (owner total 53 occurrences; this family removes 8). Lead adds claim/baseSha before editing; no composition or register edits by worker."
+        "scopeRefinementRequired": true,
+        "nextAction": "Refine-ready payload for retire.pms.next-read-family-16 (ledger index 3971, pending, unclaimed), measured in R8W920 at HEAD ce75d0336db99a579d06e598873ccd4d22c49691 (ledger revision 41258; 168 TS files under modules/pms/server/src; bare 18, spaced 17, 10 files). Fam15 migrated at 109275c5d0 into the 8-key read-tail-fragments.json contract; this family appends 10 keys (18 total) and rewrites the five TS modules r44 (3 occ on line 31), r45 (2 occ on lines 11 and 21), r49 (1 occ on line 16), r50 (1 occ on line 10), r53 (1 occ on line 11) to read the contract, exported names and renders byte-identical, with the r58 and r60 interpolations staying live. Guard stamp proposal: before 18, after 10 (spaced 17 to 9); residual fam17 4 (source.ts 2, source-query.ts 2) and fam18 6 bare / 5 spaced (finance-record-sources.ts 1, hospitality-owner-projection-sources.ts 1, native-pms-read.ts 4). Lead widens allowedPaths to the payload list (the contract trio was created by fam15 and already has its mod lines), sets claim and baseSha, re-censuses at base, sweeps the 36 exact KPI suites (bare form to 10, spaced form to 9), and re-points residual rows at fam17 and fam18. Segment byte counts and hashes cross-check against the r44, r45, r49, r50 and r53 suite HEAD_SHA oracles in the R8W920 packet; six held decisions for the lead are listed there.",
+        "scope": "Append the ten fam16 fragment segments (payment-union heads and tails, record-property join head, CRM guest join render, settlement source-key head, settled projection head, postings projection) to the Rust-owned read-tail-fragments.json contract from fam15, extend read_tail_fragments.rs and its public port, and rewrite the five TypeScript modules to read the contract under their existing exported names.",
+        "deliverables": [
+          "Contract carries 18 keys (8 from fam15 plus 10 fam16); the five TS modules carry zero bare token occurrences and each reads read-tail-fragments.json.",
+          "All fam16 renders byte-identical (r44, r45, r49, r50, r53 suite HEAD_SHA oracles unchanged; r58, r59 and r60 equality suites green without rewrite).",
+          "Guard retirement:ts-statements over modules/pms/server/src records before 18 and after 10, with residual rows bound to fam17 (4) and fam18 (6 bare)."
+        ],
+        "cutover": {
+          "clientParity": false,
+          "routeAuthority": false,
+          "presenterParity": false
+        }
       },
       {
         "id": "retire.pms.next-read-family-17",
@@ -426512,8 +426550,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:36.450Z",
-          "heartbeatAt": "2026-12-14T02:31:53.628Z",
-          "expiresAt": "2026-12-14T03:01:53.628Z",
+          "heartbeatAt": "2026-12-14T02:32:31.707Z",
+          "expiresAt": "2026-12-14T03:02:31.707Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426935,8 +426973,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:25:46.528Z",
-          "heartbeatAt": "2026-12-14T02:31:53.628Z",
-          "expiresAt": "2026-12-14T03:01:53.628Z",
+          "heartbeatAt": "2026-12-14T02:32:31.707Z",
+          "expiresAt": "2026-12-14T03:02:31.707Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427296,8 +427334,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:32:26.285Z",
-          "heartbeatAt": "2026-12-14T02:32:26.285Z",
-          "expiresAt": "2026-12-14T03:02:26.285Z",
+          "heartbeatAt": "2026-12-14T02:32:31.707Z",
+          "expiresAt": "2026-12-14T03:02:31.707Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427563,8 +427601,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:32:18.911Z",
-          "heartbeatAt": "2026-12-14T02:32:18.911Z",
-          "expiresAt": "2026-12-14T03:02:18.911Z",
+          "heartbeatAt": "2026-12-14T02:32:31.707Z",
+          "expiresAt": "2026-12-14T03:02:31.707Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427853,8 +427891,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:32.856Z",
-          "heartbeatAt": "2026-12-14T02:31:53.628Z",
-          "expiresAt": "2026-12-14T03:01:53.628Z",
+          "heartbeatAt": "2026-12-14T02:32:31.707Z",
+          "expiresAt": "2026-12-14T03:02:31.707Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428241,8 +428279,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:25:45.036Z",
-          "heartbeatAt": "2026-12-14T02:31:53.628Z",
-          "expiresAt": "2026-12-14T03:01:53.628Z",
+          "heartbeatAt": "2026-12-14T02:32:31.707Z",
+          "expiresAt": "2026-12-14T03:02:31.707Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428644,8 +428682,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:34.925Z",
-          "heartbeatAt": "2026-12-14T02:31:53.628Z",
-          "expiresAt": "2026-12-14T03:01:53.628Z",
+          "heartbeatAt": "2026-12-14T02:32:31.707Z",
+          "expiresAt": "2026-12-14T03:02:31.707Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428706,8 +428744,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:31:48.386Z",
-          "heartbeatAt": "2026-12-14T02:31:53.628Z",
-          "expiresAt": "2026-12-14T03:01:53.628Z",
+          "heartbeatAt": "2026-12-14T02:32:31.707Z",
+          "expiresAt": "2026-12-14T03:02:31.707Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428740,6 +428778,105 @@
           "Named marketing dedupe suites stay green with byte oracles unchanged; only source-containment pins flip. Census over modules/marketing/server/src stays split 0, word 0, substring 0, executeCommand 0 true."
         ],
         "nextAction": "Lead stamped fam3 paths as-is from W933 add payload; impl per packet (bridge segments to marketing-select-head contract, byte-identical renders)."
+      },
+      {
+        "goalId": "G4",
+        "owner": "ecommerce",
+        "status": "in_progress",
+        "dependsOn": [
+          "retire.ecommerce.next-read-family-2"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:33:00.562Z",
+          "heartbeatAt": "2026-12-14T02:33:00.562Z",
+          "expiresAt": "2026-12-14T03:03:00.562Z",
+          "generation": 356
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.ecommerce.next-read-family-3",
+        "title": "Ecommerce next read family 3: r16 listing-evidence and r32 version-step bridge retirement",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.ts",
+          "modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.json",
+          "modules/ecommerce/server/src/adapters/ecommerce-read-tail-r32-sources.ts",
+          "modules/ecommerce/server/src/adapters/ecommerce-read-tail-r32-sources.json",
+          "modules/ecommerce/server/src/adapters/attachment-purchases.ts",
+          "modules/ecommerce/server/src/adapters/attachment-read.ts",
+          "modules/ecommerce/server/src/adapters/attachments-operational-facts.ts",
+          "modules/ecommerce/server/src/adapters/ecommerce_read_tail_r16.rs",
+          "modules/ecommerce/server/src/adapters/ecommerce_read_tail_r32.rs",
+          "tests/unit/ecommerce/read-tail-r16-dedupe.test.ts",
+          "tests/unit/ecommerce/read-tail-r25-dedupe.test.ts",
+          "tests/unit/ecommerce/read-tail-r31-dedupe.test.ts",
+          "tests/unit/ecommerce/read-tail-r30-dedupe.test.ts",
+          "tests/unit/ecommerce/ecommerce-read-tail-r14-dedupe.test.ts",
+          "tests/unit/ecommerce/ecommerce-read-tail-r15-dedupe.test.ts",
+          "tests/unit/ecommerce/ecommerce-read-tail-r18-dedupe.test.ts",
+          "tests/unit/ecommerce/ecommerce-read-tail-r9-dedupe.test.ts",
+          "tests/unit/ecommerce/native-ecommerce-plan.test.ts",
+          "tests/unit/ecommerce/ecommerce-read-tail-r12-dedupe.test.ts",
+          "tests/unit/ecommerce/read-tail-r20-dedupe.test.ts"
+        ],
+        "resources": [
+          "owner:ecommerce"
+        ],
+        "nextAction": "Stamp-ready ADD payload from R8W928 at HEAD a07b5eb21ae19f4fdcbf52b7a6717b3b5fa0ff07 (ledger read read-only in prep; revision 41270, 4018 tasks at final read, moving during prep; retire.ecommerce.next-read-family-3 absent, 0 rows; dependsOn entry retire.ecommerce.next-read-family-2 migrated, implemented and pushed 47a20b9a78baa5472bc469a44ace1076c7bfcc3f, deletion commit 82653a8479b217080f546a9c866dbd906723f6ab; fam1 index 2406 migrated 7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0; ecommerce owner 42 tasks, 40 migrated, 1 done, 1 not migrated, no owner:ecommerce claim holder). Census at HEAD over modules/ecommerce/server/src/**/*.ts: 27 files, 2294 lines, SELECT-space (split) 0, word SELECT 0, substring SELECT 2 (SELECTs in comments only, native-detail-links/client.ts:7 and native-lane-39/client.ts:7), executeCommand 0, INSERT INTO 0, DELETE FROM 0, UPDATE-set 0, .prepare( 0, audit substring 5 in attachment-read.ts only, TS_SQL_EXECUTION_AUDIT 0. This family retires the listing-evidence sync bridges beside the zero census: ecommerce-read-tail-r16-sources.ts (64 lines; RD_LISTING_WITNESS/RD_LISTING_IMAGE/RD_LISTING_CHANNEL_ROW/GD_LISTING_VERSION kinds, binds 2/2/2/3; ecommerceNativeListingRead at :45, ecommerceNativeListingGuard at :56) plus its JSON contract (4 entries) and ecommerce-read-tail-r32-sources.ts (12 lines; ecommerceAttachmentVersionStep at :11, JSON import :2) plus its JSON contract (1 entry, 3 binds). Internal calls: r16 read at attachment-purchases.ts:26, attachment-read.ts:18, attachments-operational-facts.ts:41; r16 guard at attachment-purchases.ts:46 and attachments-operational-facts.ts:19-23; r32 step at attachments-operational-facts.ts:36. External production callers of the three exports and four kind consts: 0 files outside the three consumer files, their definitions and tests (HEAD sweep); neither bridge has a package.json export entry. Rust successors already exist: ecommerce_read_tail_r16::plan/is_read/is_guard (adapters consts from line 55, plan at :62) with public re-export, and ecommerce_read_tail_r32::attachment_version_step with public re-export, already production-called Rust-side at the platform composition generic_bind_family_versions ecommerce_listing arm. Removal condition: sweep for ecommerceNativeListingRead/ecommerceNativeListingGuard/ecommerceAttachmentVersionStep and the four kind const names returns 0 production hits outside deletions; no TS file imports either sources JSON; reads served through the seam the lead stamps (held item 1: no ecommerce command-plan route is mounted at HEAD, unlike benefits) with binds, lock order and transaction scope unchanged; guard and version-step descriptors keep byte-identical SQL and binds under held item 2. Pin flips: read-tail-r16 direct suite, read-tail-r25, read-tail-r31 (in native-ecommerce-catalog-transport suite), read-tail-r30 contract lines, ecommerce-read-tail-r14/r15/r18/r9, native-ecommerce-plan versionStep call, plus conditional kind-token suites r12/r20 if const names leave call sites. Census guard at claim: SELECT rulers stay 0/0/2-comment-only, executeCommand 0, sync bridge exports 3-to-0, TS readers of either JSON 1-to-0 each. Widening if producer shapes change instead of being retained: modules/files/server/src/adapters/attachments/remaining-operational-policy.ts (sync chain at line 21) and modules/files/server/src/public/contracts/attachments-operational.ts plus owner:files; widening if a composition plan route is stamped: the route file the lead names, lead-side. Async native clients (native-wave2, native-detail-links/client, native-exec-metric/client, native-lane-39/client) and the r3/r33 bridges stay out of this family. Re-derive all counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [
+          "retire.commercial.next-read-family-1"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.commercial.next-read-family-2",
+        "owner": "commercial",
+        "title": "commercial next read family 2: retained package-source heads and capability predicate to native owner-read kind",
+        "allowedPaths": [
+          "modules/commercial/server/src/adapters/commercial-read-tail-r10-sources.ts",
+          "modules/commercial/server/src/adapters/commercial-read-tail-r27-sources.ts",
+          "modules/commercial/server/src/adapters/commercial-read-tail-r11-sources.ts",
+          "modules/commercial/server/src/adapters/purchased-capability-sql.ts",
+          "modules/commercial/server/src/public/purchased-capability-sql.ts",
+          "modules/commercial/server/package.json",
+          "modules/commercial/server/src/adapters/native-owner-read.ts",
+          "modules/commercial/server/src/adapters/native-lane-37/client.ts",
+          "modules/commercial/server/src/domain/owner_read.rs",
+          "modules/commercial/server/src/adapters/purchased_capability_sql.rs",
+          "modules/commercial/server/src/public/owner_read.rs",
+          "tests/unit/commercial/read-tail-r10-dedupe.test.ts",
+          "tests/unit/commercial/read-tail-r11-dedupe.test.ts",
+          "tests/unit/commercial/read-tail-r27-dedupe.test.ts",
+          "tests/unit/commercial/native-owner-read.test.ts",
+          "tests/unit/commercial/native-lane-37.test.ts"
+        ],
+        "resources": [
+          "owner:commercial"
+        ],
+        "nextAction": "Stamp-ready ADD payload from R8W938 at HEAD 19e4f2d2e212f8aa15898d840d0f29cc2bf9393f (ledger read read-only in prep; revision 41302, 4020 tasks, updatedAt 2026-12-14T02:32:18.922Z at final read, moving during prep; retire.commercial.next-read-family-2 absent, 0 rows; dependsOn entry retire.commercial.next-read-family-1 migrated, implemented and pushed c4e1d32c3d4eaca8f1a10aafbba6173276826ef7). Census at HEAD over modules/commercial/server/src/**/*.ts: 56 files, 3724 lines, split SELECT-space 2, word SELECT 5, substring SELECT 7, executeCommand 0, nativeExecuteCommand 0, INSERT INTO 0, DELETE FROM 0, prepare 0; commercial scope clean in the worktree and identical across the prep pins, re-derive at claim. Residual chain after fam1 (fam1 ruler 7 to 7, residual bound to retire.commercial.purchase-boundary): commercial-read-tail-r10-sources.ts (11 lines, packageSourceProbe at :9, code hits split 1 word 1 at :10 EXISTS(SELECT 1 FROM ...) 4 calls from purchased-capability-sql.ts:21,23,29,31) -> commercial-read-tail-r27-sources.ts (13 lines, packageSourceSelect at :11, split 1 code at :12 plus word 1 comment at :5, sole caller commercial-read-tail-r11-sources.ts:14 packageSourceProjection) -> commercial-read-tail-r11-sources.ts (15 lines, packageSourceProjection at :13, 2 calls from purchased-capability-sql.ts history branch) -> adapters/purchased-capability-sql.ts (33 lines, purchasedCapabilityPredicate sync renderer at :13 and packageClockSql const at :8, public barrel src/public/purchased-capability-sql.ts, package.json exports ./adapters/purchased-capability-sql and ./public/purchased-capability-sql; r10/r11/r27 have no package.json export). External reach at HEAD: 31 importer files use the purchased-capability-sql specifier from 11 non-commercial owners (finance 7, inventory 5, legal 3, projects 3, pms 3, people-payroll 3, commerce 2, marketing 2, manufacturing 1, operations 1, collaboration 1) and 29 prod files mention purchasedCapabilityPredicate; all are sync callers. The async native client nativeCommercialCapabilityPredicate (adapters/native-owner-read.ts:253, kind purchase.capability-predicate-eval at :134) has 0 prod callers at HEAD, only tests/unit/commercial/native-owner-read.test.ts:140,162,169,173. Rust successors already exist: domain/owner_read.rs source_probe and source_projection helpers, render_capability_predicate and plan_capability_predicate with PURCHASE_CAPABILITY_PREDICATE_EVAL const at :178 dispatched in plan_dynamic at :186-187 and byte-pin test capability_predicate_eval_matches_typescript_renders at :660, public re-export in public/owner_read.rs:6, and adapters/purchased_capability_sql.rs push_capability_predicate for native-side composition. Remaining substring hits outside the chain: adapters/native-owner-read.ts (298 lines) word 2 at :193 and :240 startsWith response validators, and adapters/native-lane-37/client.ts (503 lines) substring 2 in doc comments at :7 and :417 (bridge already native, no code SELECT). Removal condition: split SELECT 2 to 0 and substring SELECT 7 to 0 for modules/commercial/server/src/**/*.ts; packageSourceProbe, packageSourceSelect, packageSourceProjection and the sync purchasedCapabilityPredicate renderer leave no prod hits in the commercial scope; predicate fragments byte-identical to the Rust renders for every purpose (history, new-work, settle-existing) with identifier validation unchanged; public barrel and package.json entries deleted only after the lead stamps the cross-owner sync-to-async conversion for the 31 importer files (held item 1) or retains packageClockSql alone under held item 2. Suite pins in allowedPaths: tests/unit/commercial/read-tail-r10-dedupe.test.ts, read-tail-r11-dedupe.test.ts, read-tail-r27-dedupe.test.ts, native-owner-read.test.ts, native-lane-37.test.ts. Guard at claim: re-derive census at claim HEAD, cargo test -p erpx-commercial-server owner_read capability_predicate, bunx vitest run tests/unit/commercial/read-tail-r10-dedupe.test.ts tests/unit/commercial/read-tail-r11-dedupe.test.ts tests/unit/commercial/read-tail-r27-dedupe.test.ts tests/unit/commercial/native-owner-read.test.ts tests/unit/commercial/native-lane-37.test.ts, and retirement:ts-statements for the commercial scope moving 7 to 0 with sourceSha set to the implementing commit. Widening only if the lead stamps external conversion in this entry: the 31 importer files above plus owner resources for their owners; otherwise external files stay lead-side and this entry lands only the owner-local chain. Held rows overlapping this roster at snapshot: retire.commercial.purchase-command-boundary (exact purchased-capability-sql.ts), retire.commercial.purchase-boundary (public/**), retire.commercial.read-tail-r2 and retire.commercial.read-tail-r10 (src/**); lead supersedes or repoints them at stamp time. No composition, catalogue or register edits by the worker."
       }
     ],
     "migrationProgress": {
@@ -428748,11 +428885,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3509,
+      "totalPackets": 3511,
       "migratedPackets": 3301,
       "statusCounts": {
         "pending": 51,
-        "in_progress": 12,
+        "in_progress": 14,
         "ready_for_integration": 3,
         "integrating": 0,
         "migrated": 3301,
@@ -428762,7 +428899,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:32:26.297Z",
+    "updatedAt": "2026-12-14T02:33:50.861Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
