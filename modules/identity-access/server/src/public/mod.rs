@@ -1,4 +1,5 @@
 pub mod account_contracts;
+pub mod account_entry_http;
 pub mod account_mail;
 pub mod account_profile_read;
 pub mod native_r3_l15_preferences;
@@ -21,6 +22,9 @@ pub use crate::adapters::account_http::account_auth_router;
 #[cfg(feature = "contracts")]
 pub use crate::adapters::account_http::account_openapi;
 pub use crate::adapters::account_postgres::PostgresAccountRepository;
+#[cfg(feature = "contracts")]
+pub use crate::adapters::account_self_http::account_self_openapi;
+pub use crate::adapters::account_self_http::account_self_router;
 pub use crate::application::account_auth::{
     AccountAuthentication, InitializedDevice, PresentedSecrets, SelectedAccount, SignedIn,
 };

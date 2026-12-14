@@ -319,6 +319,10 @@ name = "rfq_request_membership_postgres"
 path = "../../../tests/integration/identity_access/rust-rfq-request-membership-postgres.test.rs"
 
 [[test]]
+name = "account_entry_http"
+path = "../../../tests/unit/identity_access/rust-account-entry-http.test.rs"
+
+[[test]]
 name = "iam_console"
 path = "tests/iam_console.rs"
 
