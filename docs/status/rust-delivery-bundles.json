@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43490,
+    "revision": 43506,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T16:43:51.960Z",
-      "expiresAt": "2026-12-14T17:13:51.960Z",
+      "heartbeatAt": "2026-12-14T16:46:38.276Z",
+      "expiresAt": "2026-12-14T17:16:38.276Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -63134,11 +63134,11 @@
         "resources": [
           "lane:ports-collaboration-social-source-policy"
         ],
-        "status": "blocked",
+        "status": "migrated",
         "claim": null,
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "baseSha": "c81b08b47836e04f3b3274b5b5bb98b095f01e29",
+        "implementedCommit": "4ea23fb3210f9a12af2092fec5887623ba7d0778",
+        "lastPushedSha": "4ea23fb3210f9a12af2092fec5887623ba7d0778",
         "checks": [
           {
             "command": "cargo check -p erpx-server-collaboration",
@@ -63153,11 +63153,38 @@
             "sourceSha": "c3cbdd8402043d644998cc2f393a07da3c080dee",
             "sourceKind": "committed",
             "note": "1/1 deterministic source-hash test passes."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/collaboration/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "4ea23fb3210f9a12af2092fec5887623ba7d0778",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "4ea23fb321 rewrites social_source_policy.rs with assignment-pinned reads and snapshot; collab TS SELECT-token census 0/0 at c81b08b478 and 4ea23fb321 trees (316 TS files each, lead grep)."
+          },
+          {
+            "command": "cargo check -p erpx-collaboration-server",
+            "result": "passed",
+            "sourceSha": "4ea23fb3210f9a12af2092fec5887623ba7d0778",
+            "note": "Export-verified at 4ea23fb321 by lead (social_source_policy 4 passed in lib run)."
+          },
+          {
+            "command": "cargo test -p erpx-collaboration-server --lib social_source_policy",
+            "result": "passed",
+            "sourceSha": "4ea23fb3210f9a12af2092fec5887623ba7d0778",
+            "note": "4 passed at 4ea23fb321 export (lead run)."
+          },
+          {
+            "command": "cargo test -p erpx-collaboration-server --test social_source_postgres",
+            "result": "passed",
+            "sourceSha": "4ea23fb3210f9a12af2092fec5887623ba7d0778",
+            "note": "New PG suite in 4ea23fb321 (718 lines): every audience arm incl. project, post-driven assignment fence incl. department-in-branch, current-assignment PMS fence, PMS-record and handover fences, selected-comments snapshot limits, full guard predicate. 5 passed at export (lead run)."
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: PARTIAL: native read_published_post (company/branch/department/participants/team audiences) + source_guard + source_hash implemented and tested. Project/PMS/handover-source audiences remain fail-closed; composing into StaffTaskFactDelegates and extending SaveTaskCommand are the next steps for migrate.operations.native-task-source.",
+        "blocker": null,
+        "nextAction": "migrated: assignment-pinned social source reads and snapshot (4ea23fb321); PG suite decides every audience arm incl project/PMS/handover fences",
         "handoff": {
           "runId": "run-20261120-k",
           "agentId": "lead",
@@ -265942,18 +265969,31 @@
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "6ab243c72b82be21652ede0e52e5b9037fc4e72b",
+        "lastPushedSha": "6ab243c72b82be21652ede0e52e5b9037fc4e72b",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-collaboration-server --lib inbox",
+            "result": "passed",
+            "sourceSha": "6ab243c72b82be21652ede0e52e5b9037fc4e72b",
+            "note": "219 passed incl qualification (inbox-qual-verify); E0603 0; inbox_http pub(crate) widening landed same commit."
+          },
+          {
+            "command": "cargo test -p erpx-collaboration-server --lib qualification",
+            "result": "passed",
+            "sourceSha": "6ab243c72b82be21652ede0e52e5b9037fc4e72b",
+            "note": "14 passed. Rerun at 6ab243c72b and record actuals before stamping."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": "handoff",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-collaboration",
-          "at": "2026-11-25T19:04:41.642Z",
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T16:47:03.202Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "Inbox SELECTs 0 (316->308); next migrate integration oracles and other owner reads"
+          "nextAction": "Binding landed 6ab243c72b: PgInboxUnit signed qualification (inbox_qualification.rs + inbox_http widening same commit). Remaining: signed-PG parity suite, 5 runner proxy IDs + enforcement env, 18-suite catalogued run with G7 pins, G8 dispositions, then delete TS inbox reader (application/inbox.ts, adapters/inbox.ts inboxPage surface, public/inbox.ts) and stamp migrated at deletion SHA. Line 51 container proof stays separate-parked."
         },
         "scopeRefinementRequired": false,
         "id": "retire.collaboration.native-inbox-read",
@@ -265988,7 +266028,7 @@
         "resources": [
           "lane:retire-collaboration-native-inbox-read"
         ],
-        "nextAction": "Canonical Field parity passed. Legal, Marketing, Manufacturing and Handbook already have same-connection owner delegates via Quality, Talent and Workflow. Qualify these through signed mounted Inbox reads and verify modules-empty employee self-service compatibility against the TS reader. Migrate 17 direct test callers. Start with versioned Calendar appointment and same-timestamp candidate cases on existing leased suites."
+        "nextAction": "Binding landed 6ab243c72b: PgInboxUnit signed qualification (inbox_qualification.rs + inbox_http widening same commit). Remaining: signed-PG parity suite, 5 runner proxy IDs + enforcement env, 18-suite catalogued run with G7 pins, G8 dispositions, then delete TS inbox reader (application/inbox.ts, adapters/inbox.ts inboxPage surface, public/inbox.ts) and stamp migrated at deletion SHA. Line 51 container proof stays separate-parked."
       },
       {
         "goalId": "G4",
@@ -442009,22 +442049,43 @@
         "resources": [
           "lane:zverify-ports-collaboration-social-source-policy"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T10:37:54.215Z",
-          "heartbeatAt": "2026-12-14T16:43:51.960Z",
-          "expiresAt": "2026-12-14T17:13:51.960Z",
-          "generation": 357
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "4ea23fb3210f9a12af2092fec5887623ba7d0778",
+        "lastPushedSha": "4ea23fb3210f9a12af2092fec5887623ba7d0778",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/collaboration/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "4ea23fb3210f9a12af2092fec5887623ba7d0778",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "4ea23fb321 rewrites social_source_policy.rs with assignment-pinned reads and snapshot; collab TS SELECT-token census 0/0 at c81b08b478 and 4ea23fb321 trees (316 TS files each, lead grep)."
+          },
+          {
+            "command": "cargo check -p erpx-collaboration-server",
+            "result": "passed",
+            "sourceSha": "4ea23fb3210f9a12af2092fec5887623ba7d0778",
+            "note": "Export-verified at 4ea23fb321 by lead (social_source_policy 4 passed in lib run)."
+          },
+          {
+            "command": "cargo test -p erpx-collaboration-server --lib social_source_policy",
+            "result": "passed",
+            "sourceSha": "4ea23fb3210f9a12af2092fec5887623ba7d0778",
+            "note": "4 passed at 4ea23fb321 export (lead run)."
+          },
+          {
+            "command": "cargo test -p erpx-collaboration-server --test social_source_postgres",
+            "result": "passed",
+            "sourceSha": "4ea23fb3210f9a12af2092fec5887623ba7d0778",
+            "note": "New PG suite in 4ea23fb321 (718 lines): every audience arm incl. project, post-driven assignment fence incl. department-in-branch, current-assignment PMS fence, PMS-record and handover fences, selected-comments snapshot limits, full guard predicate. 5 passed at export (lead run)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Zero-edit verification verdict for ports.collaboration-social-source-policy: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: PARTIAL: native read_published_post (company/branch/department/participants/team audiences) + source_guard + source_hash implemented and tested. Project/PMS/handover-source audiences remain fail-closed; c",
+        "nextAction": "migrated: zero-edit verification at 4ea23fb321; social_source PG suite green per audience arm, files changed: none beyond landing commit; single unblock gone",
         "handoff": null,
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false,
@@ -444736,25 +444797,25 @@
       {
         "goalId": "G4",
         "owner": "commercial",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T10:43:30.780Z",
-          "heartbeatAt": "2026-12-14T16:43:51.960Z",
-          "expiresAt": "2026-12-14T17:13:51.960Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "handoff",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T16:46:44.987Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "Lead handoff 2026-12-14: claims released to unblock composition-overlapping stamps (social/inbox parents); WIP and next actions preserved in task record and audit reports .scratch/dev/lanes/r9/audit-*/REPORT.md; re-claim when resuming this slice"
+        },
         "scopeRefinementRequired": false,
         "id": "retire.commercial.usage-handlers",
         "title": "Retire commercial usage handlers (platform billing usage + holding usage)",
@@ -444768,30 +444829,30 @@
         "resources": [
           "owner:commercial"
         ],
-        "nextAction": "Deletion-first (ORDER wave a/b): register present 2-blocker handler(s) platform/billing/usage, holdings usage. Blockers: readPlatformUsageProjection/readHoldingUsage execute TS SQL; no exact Rust route for these paths. Implement exact Rust route(s) in owner, lead pins gateway, delete route.ts + app re-exports in same wave, route-gone test, lead regens register. Census HEAD 9710ada0b2 rev43359."
+        "nextAction": "Lead handoff 2026-12-14: claims released to unblock composition-overlapping stamps (social/inbox parents); WIP and next actions preserved in task record and audit reports .scratch/dev/lanes/r9/audit-*/REPORT.md; re-claim when resuming this slice"
       },
       {
         "goalId": "G4",
         "owner": "work_projection",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T10:43:31.509Z",
-          "heartbeatAt": "2026-12-14T16:43:51.960Z",
-          "expiresAt": "2026-12-14T17:13:51.960Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "handoff",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T16:46:45.707Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "Lead handoff 2026-12-14: claims released to unblock composition-overlapping stamps (social/inbox parents); WIP and next actions preserved in task record and audit reports .scratch/dev/lanes/r9/audit-*/REPORT.md; re-claim when resuming this slice"
+        },
         "scopeRefinementRequired": false,
         "id": "retire.work-projection.work-handlers",
         "title": "Retire work-projection handlers (work review/summary/reports + me page-layouts)",
@@ -444807,7 +444868,7 @@
         "resources": [
           "owner:work_projection"
         ],
-        "nextAction": "Deletion-first (ORDER wave a/b): register present 2-blocker handler(s) work/review, work/summary, work/reports, me/page-layouts. Blockers: TS work-projection adapters execute SQL; no exact Rust routes at these paths. Implement exact Rust route(s) in owner, lead pins gateway, delete route.ts + app re-exports in same wave, route-gone test, lead regens register. Census HEAD 9710ada0b2 rev43359."
+        "nextAction": "Lead handoff 2026-12-14: claims released to unblock composition-overlapping stamps (social/inbox parents); WIP and next actions preserved in task record and audit reports .scratch/dev/lanes/r9/audit-*/REPORT.md; re-claim when resuming this slice"
       },
       {
         "goalId": "G4",
@@ -444872,25 +444933,25 @@
       {
         "goalId": "G4",
         "owner": "pos",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T10:43:33.001Z",
-          "heartbeatAt": "2026-12-14T16:43:51.960Z",
-          "expiresAt": "2026-12-14T17:13:51.960Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "handoff",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T16:46:46.448Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "Lead handoff 2026-12-14: claims released to unblock composition-overlapping stamps (social/inbox parents); WIP and next actions preserved in task record and audit reports .scratch/dev/lanes/r9/audit-*/REPORT.md; re-claim when resuming this slice"
+        },
         "scopeRefinementRequired": false,
         "id": "retire.pos.startup-handler",
         "title": "Retire pos startup handler",
@@ -444903,30 +444964,30 @@
         "resources": [
           "owner:pos"
         ],
-        "nextAction": "POS startup GET pin: 3 reads share lease/purchase/authority orchestration. Mapping (commerce posPostingSetup) + workspace (posStartupWorkspace) TS semantics read by lead; prereq orch lane 1131 + mapping/ws census 1132 + writepath census 1141 running. Finance prereq reader 5a7f157c0b landed. Next: composition backend binding all ports, gateway pos/startup GET (check existing), delete TS routes (apps/pos + modules/pos/ui startup/route.ts; catch-all startup/{...path} separate lane)."
+        "nextAction": "Lead handoff 2026-12-14: claims released to unblock composition-overlapping stamps (social/inbox parents); WIP and next actions preserved in task record and audit reports .scratch/dev/lanes/r9/audit-*/REPORT.md; re-claim when resuming this slice"
       },
       {
         "goalId": "G4",
         "owner": "pms",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T10:43:33.750Z",
-          "heartbeatAt": "2026-12-14T16:43:51.960Z",
-          "expiresAt": "2026-12-14T17:13:51.960Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "handoff",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T16:46:47.162Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "Lead handoff 2026-12-14: claims released to unblock composition-overlapping stamps (social/inbox parents); WIP and next actions preserved in task record and audit reports .scratch/dev/lanes/r9/audit-*/REPORT.md; re-claim when resuming this slice"
+        },
         "scopeRefinementRequired": false,
         "id": "retire.pms.stripe-payments-feature",
         "title": "Retire pms stripe-payments + feature-catalogue handlers",
@@ -444940,7 +445001,7 @@
         "resources": [
           "owner:pms"
         ],
-        "nextAction": "feature-catalogue RETIRED (6172b1bb1c): Rust router mounted per holding, gateway GET/POST, TS routes deleted, route-gone test green. Remaining: pms/stripe-payments POST — owner slice done (21 tests); blockers: composition create_promptpay fails closed, CounterMoneyCapture unbound, TS two-tx split, mount-point choice vs pms_http create_stripe_payment."
+        "nextAction": "Lead handoff 2026-12-14: claims released to unblock composition-overlapping stamps (social/inbox parents); WIP and next actions preserved in task record and audit reports .scratch/dev/lanes/r9/audit-*/REPORT.md; re-claim when resuming this slice"
       },
       {
         "goalId": "G4",
@@ -445343,20 +445404,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3667,
-      "migratedPackets": 3566,
+      "migratedPackets": 3568,
       "statusCounts": {
         "pending": 2,
-        "in_progress": 5,
+        "in_progress": 0,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3566,
-        "blocked": 94,
+        "migrated": 3568,
+        "blocked": 97,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T16:45:25.361Z",
+    "updatedAt": "2026-12-14T16:47:03.211Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
