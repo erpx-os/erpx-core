@@ -288,6 +288,22 @@ describe('native CRM work adapter (GET crm/work authority)', () => {
     }
   });
 
+  it('fails closed when the native work configuration is invalid', async () => {
+    const valid = process.env.ERPX_NATIVE_CRM_WORK_CONFIG;
+    process.env.ERPX_NATIVE_CRM_WORK_CONFIG = JSON.stringify({
+      privateBaseUrl: 'http://127.0.0.1:3100',
+      timeoutMs: 1000,
+    });
+    try {
+      await expect(crmWork(actor)).rejects.toMatchObject({
+        status: 503,
+        code: 'NATIVE_CRM_WORK_CONFIGURATION_INVALID',
+      });
+    } finally {
+      process.env.ERPX_NATIVE_CRM_WORK_CONFIG = valid;
+    }
+  });
+
   it('returns an empty queue without a native request when commerce.read is absent', async () => {
     lastRequest = undefined;
     const denied = { ...actor, iam: { permissions: [] as string[] } };
@@ -321,6 +337,12 @@ describe('CRM activity workspace TS authority retirement', () => {
     expect(src('leads.ts')).not.toContain('activityWork:async()=>nativeCrmActivityWork(a)');
     expect(src('leads.ts')).toContain('ERPX_NATIVE_CRM_WORK_CONFIG');
     expect(src('leads.ts')).toContain('/crm/work');
+    // The work client rides the shared platform parser/transport: no local
+    // configuration parser and no inline HTTP client remains in leads.ts.
+    expect(src('leads.ts')).not.toContain('crmWorkConfig');
+    expect(src('leads.ts')).not.toContain('node:http');
+    expect(src('leads.ts')).toContain('nativeBaseConfiguration');
+    expect(src('leads.ts')).toContain('nativeRequest');
     expect(
       readFileSync(resolve(owner, 'application', 'leads.ts'), 'utf8'),
     ).not.toContain('activityWork');

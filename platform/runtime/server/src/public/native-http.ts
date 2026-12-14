@@ -93,6 +93,11 @@ export type NativeSettingsOptionalCompany = Readonly<{
   holdings: readonly NativeHoldingOptionalCompany[];
   base: URL;
 }>;
+export type NativeBase = Readonly<{
+  privateBaseUrl: string;
+  timeoutMs: number;
+  base: URL;
+}>;
 
 const reservedPorts = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -160,4 +165,31 @@ export function nativeConfiguration(
     return { origin: item.origin, holdingSlug: item.holdingSlug, holdingId: item.holdingId, companyId: item.companyId as string | undefined, host: origin.host };
   });
   return { privateBaseUrl: base.origin, timeoutMs: value.timeoutMs, holdings, base };
+}
+
+/**
+ * Parse the holdings-free variant of the strict native transport
+ * configuration: the same private-base and timeout rules as
+ * `nativeConfiguration`, for clients that address one route by slug
+ * instead of selecting from a configured holdings list. Every failure
+ * delegates to the caller's `fail`.
+ */
+export function nativeBaseConfiguration(
+  raw: string | undefined,
+  fail: () => never,
+): NativeBase {
+  if (!raw) return fail();
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return fail(); }
+  if (!isRecord(value) || typeof value.privateBaseUrl !== 'string') return fail();
+  if (typeof value.timeoutMs !== 'number' || !Number.isSafeInteger(value.timeoutMs) || value.timeoutMs < 250 || value.timeoutMs > 30_000) return fail();
+  let base: URL;
+  try { base = new URL(value.privateBaseUrl); } catch { return fail(); }
+  const port = Number(base.port);
+  if (
+    base.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(base.hostname) || !base.port ||
+    reservedPorts.has(port) || (port >= 3200 && port <= 3299) || base.username || base.password ||
+    value.privateBaseUrl !== base.origin
+  ) return fail();
+  return { privateBaseUrl: base.origin, timeoutMs: value.timeoutMs, base };
 }

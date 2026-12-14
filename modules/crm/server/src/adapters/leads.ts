@@ -4,7 +4,7 @@ import { nativeCrmReadAll, nativeCrmReadFirst } from './native-crm-read';
 import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import 'server-only';
 import {headers} from 'next/headers';
-import {Agent,request}from 'node:http';
+import {nativeBaseConfiguration,nativeRequest}from "@erpx/platform-runtime-server/public/native-http";
 
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import type {WorkItem} from "@erpx/work-projection-ui/lib/work-item";
@@ -73,21 +73,10 @@ export function changeCRMOpportunity(a:WorkContext,id:string,raw:unknown,key:str
 // (leads + activities with purchase stages applied owner-side in Rust); the
 // former TypeScript merge of lead rows with activity work is retired. Strict
 // bare-array validation mirrors the Work Projection native crm/work client;
-// the direct node:http transport (explicit registered Host header, no proxy
-// environment) mirrors the sibling native-activity-workspace client, since
-// fetch would replace the Host header with the private base authority.
-const crmWorkReservedPorts=new Set([3000,3001,3100,3101,3103,5432,5433,5435,8080]);
-function crmWorkConfig(){
- const raw=process.env.ERPX_NATIVE_CRM_WORK_CONFIG;
- if(raw===undefined)throw new ApiError(503,"NATIVE_CRM_WORK_UNAVAILABLE","The native CRM work service is unavailable.");
- let value:{privateBaseUrl:string;timeoutMs:number};
- try{value=JSON.parse(raw) as {privateBaseUrl:string;timeoutMs:number};}catch{throw new ApiError(503,"NATIVE_CRM_WORK_CONFIGURATION_INVALID","CRM work transport is misconfigured.");}
- let base:URL;
- try{base=new URL(value.privateBaseUrl);}catch{throw new ApiError(503,"NATIVE_CRM_WORK_CONFIGURATION_INVALID","CRM work transport is misconfigured.");}
- const port=Number(base.port);
- if(base.protocol!=="http:"||!["127.0.0.1","[::1]"].includes(base.hostname)||!base.port||crmWorkReservedPorts.has(port)||(port>=3200&&port<=3299)||base.username||base.password||value.privateBaseUrl!==base.origin||!Number.isInteger(value.timeoutMs)||value.timeoutMs<250||value.timeoutMs>30000)throw new ApiError(503,"NATIVE_CRM_WORK_CONFIGURATION_INVALID","CRM work transport is misconfigured.");
- return value;
-}
+// the shared nativeRequest transport (explicit registered Host header, no
+// proxy environment) mirrors the sibling native bridges, since fetch would
+// replace the Host header with the private base authority. Configuration is
+// parsed by the shared nativeBaseConfiguration parser.
 const crmWorkRecord=(value:unknown):value is Record<string,unknown>=>value!==null&&typeof value==="object"&&!Array.isArray(value);
 const crmWorkText=(value:unknown,max=4096):value is string=>typeof value==="string"&&new TextEncoder().encode(value).length<=max;
 const crmWorkIdentifier=(value:unknown):value is string=>crmWorkText(value,200)&&value.length>0;
@@ -119,22 +108,10 @@ function crmWorkItems(value:unknown):WorkItem[]{
  return value;
 }
 async function crmWorkIncomingHeaders(){try{return await headers();}catch{return null;}}
-function crmWorkGet(url:URL,sent:Headers,timeoutMs:number):Promise<{status:number;text:string}>{
- return new Promise((resolve,reject)=>{
-  const agent=new Agent({keepAlive:false,maxSockets:1,maxTotalSockets:1,proxyEnv:{} as import('node:http').ProxyEnv});
-  const outgoing=request(url,{method:"GET",agent,headers:Object.fromEntries(sent),signal:AbortSignal.timeout(timeoutMs),maxHeaderSize:8192},incoming=>{
-   incoming.once('close',()=>agent.destroy());
-   const chunks:Buffer[]=[];let bytes=0;
-   incoming.on('data',(chunk:Buffer)=>{bytes+=chunk.length;if(bytes>2*1024*1024){outgoing.destroy(new Error("CRM work reply too large."));return;}chunks.push(chunk);});
-   incoming.on('end',()=>resolve({status:incoming.statusCode??502,text:Buffer.concat(chunks).toString('utf8')}));
-   incoming.on('error',reject);
-  });
-  outgoing.once('error',error=>{agent.destroy();reject(error);});
-  outgoing.end();
- });
-}
 async function nativeCrmWork(a:WorkContext):Promise<WorkItem[]>{
- const config=crmWorkConfig();
+ const rawConfig=process.env.ERPX_NATIVE_CRM_WORK_CONFIG;
+ if(rawConfig===undefined)throw new ApiError(503,"NATIVE_CRM_WORK_UNAVAILABLE","The native CRM work service is unavailable.");
+ const config=nativeBaseConfiguration(rawConfig,()=>{throw new ApiError(503,"NATIVE_CRM_WORK_CONFIGURATION_INVALID","CRM work transport is misconfigured.");});
  if(!a.holdingSlug)throw new ApiError(503,"NATIVE_CRM_WORK_UNAVAILABLE","The native CRM work service is unavailable.");
  const incoming=(await crmWorkIncomingHeaders())??new Headers();
  const host=incoming.get("host");
@@ -147,11 +124,19 @@ async function nativeCrmWork(a:WorkContext):Promise<WorkItem[]>{
  if(a.authority){sent.set("x-erpx-context-revision",String(a.authority.revision));sent.set("x-erpx-context-assignment-version",String(a.authority.assignmentVersion));}
  if(a.scope.kind!=="holding"&&a.scope.branchSlug)sent.set("x-erpx-workspace-branch",a.scope.branchSlug);
  if(a.scope.kind==="department")sent.set("x-erpx-workspace-department",a.scope.departmentSlug);
- let reply:{status:number;text:string};
- try{reply=await crmWorkGet(new URL(`/api/v1/holdings/${encodeURIComponent(a.holdingSlug)}/crm/work`,config.privateBaseUrl),sent,config.timeoutMs);}catch{throw new ApiError(503,"NATIVE_CRM_WORK_UNAVAILABLE","The native CRM work service is unavailable.");}
+ let status=502;let text="";
+ try{
+  const reply=await nativeRequest(new URL(`/api/v1/holdings/${encodeURIComponent(a.holdingSlug)}/crm/work`,config.privateBaseUrl),{headers:Object.fromEntries(sent)},config.timeoutMs);
+  status=reply.status;
+  if(reply.body){
+   const reader=reply.body.getReader();const chunks:Buffer[]=[];let bytes=0;
+   for(;;){const next=await reader.read();if(next.done)break;bytes+=next.value.byteLength;if(bytes>2*1024*1024){await reader.cancel();throw new Error("CRM work reply too large.");}chunks.push(Buffer.from(next.value));}
+   reader.releaseLock();text=Buffer.concat(chunks).toString('utf8');
+  }
+ }catch{throw new ApiError(503,"NATIVE_CRM_WORK_UNAVAILABLE","The native CRM work service is unavailable.");}
  let payload:unknown=null;
- try{payload=JSON.parse(reply.text) as unknown;}catch{if(reply.status===200)throw new ApiError(503,"NATIVE_CRM_WORK_RESPONSE_INVALID","The native CRM work reply is invalid.");}
- if(reply.status!==200){const error=crmWorkRecord(payload)&&crmWorkRecord(payload.error)?payload.error:undefined;throw new ApiError(reply.status,typeof error?.code==="string"&&error.code?error.code:"NATIVE_CRM_WORK_FAILED",typeof error?.message==="string"&&error.message?error.message:"The CRM work request failed.");}
+ try{payload=JSON.parse(text) as unknown;}catch{if(status===200)throw new ApiError(503,"NATIVE_CRM_WORK_RESPONSE_INVALID","The native CRM work reply is invalid.");}
+ if(status!==200){const error=crmWorkRecord(payload)&&crmWorkRecord(payload.error)?payload.error:undefined;throw new ApiError(status,typeof error?.code==="string"&&error.code?error.code:"NATIVE_CRM_WORK_FAILED",typeof error?.message==="string"&&error.message?error.message:"The CRM work request failed.");}
  return crmWorkItems(payload);
 }
 export function crmWork(a:WorkContext){return translated(async()=>{if(!hasPermission(a,'commerce.read'))return [];return nativeCrmWork(a);});}
