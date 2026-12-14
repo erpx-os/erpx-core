@@ -214,6 +214,34 @@ pub struct EnrichedFlowFact {
     pub route_blocked_reason: Option<String>,
 }
 
+/// One retained `flow_events` history row of a resolved flow
+/// (`FlowView.history` entry): action, actor display name,
+/// creation millis, optional reason and step key.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FlowHistoryFact {
+    pub action: String,
+    pub actor_name: String,
+    pub at: Option<i64>,
+    pub reason: Option<String>,
+    pub step: Option<String>,
+}
+
+/// The FlowView scalar facts the enriched projection deliberately
+/// drops, returned beside it by the shared document read so the
+/// full retained `FlowView` JSON (and the routing-attention
+/// item) can be assembled owner-locally: the document record
+/// version (`Number(row.version)`), the saved route version
+/// (`route?.version ?? 0`), the defaults revision in force and
+/// the full history rows. Separate from [`EnrichedFlowFact`] so
+/// existing enriched consumers and literals are unchanged.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct FlowViewFacts {
+    pub record_version: i64,
+    pub route_version: i64,
+    pub defaults_revision: i64,
+    pub history: Vec<FlowHistoryFact>,
+}
+
 /// Retained otherFlowWork participation (`flow-work.ts` line 36):
 /// any step's primary is the actor, **or** any history actor name
 /// equals the actor user id (the retained comparison binds the
