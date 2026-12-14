@@ -15,7 +15,7 @@ import {holdingResources} from '../../../../../platform/runtime/server/src/publi
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {companyPurchaseReadLocks,readPurchasedAccesses,checkPurchasedCapability,purchaseCommandBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
-import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
+import {nativeCommercialCapabilityPredicate}from '@erpx/commercial-server/adapters/native-owner-read';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {requireCommercePostingFinanceAuthority,commercePostingFinanceSourceReadLocks,commercePostingFinanceReferences,validateCommercePostingFinanceReferences} from '@erpx/finance-server/public/commerce-posting-setup';
 import {replayCommand} from '@erpx/workflow-server/public/commands';
@@ -99,14 +99,14 @@ export async function commercePostingSetupProductEntry(database:SqlDatabase,scop
  try{iam=await loadIamAuthority(database,scope.companyId,scope.userId,scope.role,scope.sessionId);}catch(error){if(error instanceof ApiError&&(error.status===401||error.status===403))return null;throw error;}
  const access=await readPurchasedAccesses(database,'enforced',scope.companyId,capabilities);
  if(!capabilities.every(capability=>access[capability].history))return null;
- const scheduled=[scheduledFeaturePredicate('posting_entry_scope.company_id','procurement'),scheduledFeaturePredicate('posting_entry_scope.company_id','finance')],purchases=capabilities.map(capability=>purchasedCapabilityPredicate('posting_entry_scope.company_id',capability,'history','posting_entry_clock.now_ms'));
+ const scheduled=[scheduledFeaturePredicate('posting_entry_scope.company_id','procurement'),scheduledFeaturePredicate('posting_entry_scope.company_id','finance')],purchases=await Promise.all(capabilities.map(capability=>nativeCommercialCapabilityPredicate('posting_entry_scope.company_id',capability,'history','posting_entry_clock.now_ms'))).catch(()=>null);
  const scheduledTrue=scheduled.every(fragment=>fragment==='TRUE');
   // Validated scheduled-fragment channel (PMS/legal precedent): each
   // PMS-rendered fragment must match its exact contract shape - rollout
   // head, segment tail, single rollout, no foreign segments - before it
   // dispatches to a planner kind. Anything else fails closed below.
   const rolloutHeads=['procurement','finance'].map(moduleId=>commerceRolloutHead('posting_entry_scope.company_id',moduleId));
-  const purchasesValid=purchases.every(fragment=>fragment.startsWith('(')&&fragment.includes('company_package_history_rights'));
+  const purchasesValid=purchases!==null&&purchases.every(fragment=>fragment.startsWith('(')&&fragment.includes('company_package_history_rights'));
   // Production scheduled form: no engineering attestation and the
   // unbuilt-artifact FALSE acceptance segments.
   const scheduledProd=process.env.NODE_ENV==='production'&&engineeringVerificationPredicate('engineering_subject.company_id')==='FALSE'&&scheduled.every((fragment,index)=>isCommerceProdScheduledFragment(fragment,rolloutHeads[index]!))&&purchasesValid;

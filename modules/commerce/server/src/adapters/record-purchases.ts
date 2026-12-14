@@ -5,7 +5,8 @@ import {assignmentReadSql} from "@erpx/identity-access-server/public/record-sour
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
-import {packageClockSql,purchasedCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
+import {packageClockSql} from "@erpx/commercial-server/public/purchased-capability-sql";
+import {nativeCommercialCapabilityPredicate}from "@erpx/commercial-server/adapters/native-owner-read";
 import {commerceKindCapability,type CommercePurchaseActor} from "@erpx/commerce-server/adapters/purchase-boundary";
 import {nativeCommerceReadAll} from './native-commerce-read';
 
@@ -38,7 +39,7 @@ export async function commerceSourceReadScope(database:SqlDatabase,actor:WorkCon
  const company=surface==="staff"?"staff_notifications.company_id":surface==="inbox"?"e.company_id":"workspace_records.company_id";
  const type=surface==="staff"?"staff_notifications.record_type":"e.source_type";
  const actual=`o.id=${id} AND o.company_id=${company}`;
- const purchase=(["quote","sales","purchase"] as const).map(kind=>`(o.kind='${kind}' AND ${purchasedCapabilityPredicate("o.company_id",commerceKindCapability(kind),"history","commerce_source_clock.now_ms")})`).join(" OR ");
+ const kinds=["quote","sales","purchase"] as const,fragments=await Promise.all(kinds.map(kind=>nativeCommercialCapabilityPredicate("o.company_id",commerceKindCapability(kind),"history","commerce_source_clock.now_ms")));const purchase=kinds.map((kind,index)=>`(o.kind='${kind}' AND ${fragments[index]})`).join(" OR ");
  const visible=`EXISTS(WITH commerce_source_clock AS MATERIALIZED (SELECT ${packageClockSql} now_ms) SELECT 1 FROM commerce_orders o CROSS JOIN commerce_source_clock WHERE ${actual} AND (${purchase}) AND (?::text IS NULL OR o.branch_id=?) AND (?::text IS NULL OR o.department_id=?) AND ${assignmentReadSql("o","commerce.read")})`;
  const relevant=surface==="records"?`(module_id IN ('sales','procurement') AND EXISTS(SELECT 1 FROM commerce_orders o WHERE o.id=${id}))`:`${type}='commerce_order'`;
  if(!hasPermission(actor,"commerce.read"))return {where:`NOT (${relevant})`,args:[]};
