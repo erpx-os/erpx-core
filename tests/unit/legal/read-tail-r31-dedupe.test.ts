@@ -209,6 +209,6 @@ describe('legal read-tail r31 native inspection-source cutover', () => {
     await walk(srcRoot);
     expect(total).toBeLessThan(242);
     expect(total).toBeLessThanOrEqual(36);
-    expect(total).toBe(14);
+    expect(total).toBe(3);
   });
 });

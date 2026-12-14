@@ -58,7 +58,7 @@ describe('legal read-tail r69 disposed-document head reuse', () => {
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(14);
+    expect(total).toBe(3);
     expect(total).toBeLessThan(36);
   });
 });
