@@ -1,8 +1,8 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "e22b767b455eabef8decf84046fc2835b80ea329",
-  "generatedAt": "2026-12-14T17:26:09Z",
+  "sourceSha": "737a90a20da737edb454b0c5ac9a8c42933160ac",
+  "generatedAt": "2026-12-14T17:36:31Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
@@ -8376,14 +8376,20 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/customer-portal/enroll/signup",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
         "apps/portal/src/app/api/customer-portal/enroll/route.ts"
       ],
       "blockers": [
-        "Only reserve/release/accept are native; TS still owns Better Auth sign-up, verification-email outcome and portal session acceptance",
-        "Provider/auth semantics need explicit parity proof before the public enroll wrapper can go",
         "No gateway entry for /api/customer-portal/enroll and tests import the Next route"
       ],
       "gatewayEntries": [],

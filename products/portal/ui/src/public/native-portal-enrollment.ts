@@ -14,17 +14,19 @@ type NativePortalEnrollmentConfiguration = Readonly<{
   timeoutMs: number;
 }>;
 
-type NativePortalEnrollmentReservation = Readonly<{
-  holdingSlug: string;
-  bindingId: string;
-  invitationId: string;
-  windowStart: number;
+type NativePortalSignupUser = Readonly<{
+  id: string;
+  name: string;
+  email: string;
+  emailVerified: boolean;
+  image: string | null;
+  createdAt: string;
+  updatedAt: string;
 }>;
 
-type NativePortalEnrollmentInvite = Readonly<{
-  email: string;
-  attempts: number;
-  reservation: NativePortalEnrollmentReservation;
+type NativePortalSignupReply = Readonly<{
+  token: null;
+  user: NativePortalSignupUser;
 }>;
 
 type NativePortalEnrollmentAcceptance = Readonly<{
@@ -70,28 +72,29 @@ const emailAddress = (value: unknown): value is string =>
   value.split('@')[1]!.includes('.') &&
   !/[\u0000-\u001f\u007f\s]/.test(value);
 
-function reservation(value: unknown): NativePortalEnrollmentReservation {
+function signupUser(value: unknown): NativePortalSignupUser {
   if (
-    !exact(value, ['holdingSlug', 'bindingId', 'invitationId', 'windowStart']) ||
-    !identifier(value.holdingSlug) ||
-    !identifier(value.bindingId) ||
-    !identifier(value.invitationId) ||
-    !integer(value.windowStart)
+    !exact(value, ['id', 'name', 'email', 'emailVerified', 'image', 'createdAt', 'updatedAt']) ||
+    !identifier(value.id) ||
+    typeof value.name !== 'string' ||
+    value.name.length === 0 ||
+    value.name.length > 32768 ||
+    !emailAddress(value.email) ||
+    typeof value.emailVerified !== 'boolean' ||
+    !(value.image === null || (typeof value.image === 'string' && value.image.length <= 32768)) ||
+    typeof value.createdAt !== 'string' ||
+    !Number.isFinite(Date.parse(value.createdAt)) ||
+    typeof value.updatedAt !== 'string' ||
+    !Number.isFinite(Date.parse(value.updatedAt))
   )
     return failure('NATIVE_PORTAL_ENROLLMENT_RESPONSE_INVALID');
-  return value as unknown as NativePortalEnrollmentReservation;
+  return value as unknown as NativePortalSignupUser;
 }
 
-function invite(value: unknown): NativePortalEnrollmentInvite {
-  if (
-    !exact(value, ['email', 'attempts', 'reservation']) ||
-    !emailAddress(value.email) ||
-    !integer(value.attempts) ||
-    value.attempts > 1_000
-  )
+function signupReply(value: unknown): NativePortalSignupReply {
+  if (!exact(value, ['token', 'user']) || value.token !== null)
     return failure('NATIVE_PORTAL_ENROLLMENT_RESPONSE_INVALID');
-  reservation(value.reservation);
-  return value as unknown as NativePortalEnrollmentInvite;
+  return { token: null, user: signupUser(value.user) };
 }
 
 function acceptance(value: unknown): NativePortalEnrollmentAcceptance {
@@ -250,12 +253,11 @@ function createNativePortalEnrollmentClient(
   transport: typeof directHttp = directHttp,
 ) {
   const config = configuration(raw);
-  const run = async (
+  const post = async (
     path: string,
     body: unknown,
     headers: Record<string, string>,
-    validate: (value: unknown) => unknown,
-  ) => {
+  ): Promise<unknown> => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), config.timeout);
     try {
@@ -271,10 +273,7 @@ function createNativePortalEnrollmentClient(
         JSON.stringify(body),
         controller.signal,
       );
-      const value = await boundedJson(response);
-      if (!record(value) || !('data' in value) || Object.keys(value).length !== 1)
-        return failure('NATIVE_PORTAL_ENROLLMENT_RESPONSE_INVALID');
-      return validate(value.data);
+      return await boundedJson(response);
     } catch (error) {
       if (error instanceof NativePortalEnrollmentError) throw error;
       return failure('NATIVE_PORTAL_ENROLLMENT_UNAVAILABLE');
@@ -282,17 +281,22 @@ function createNativePortalEnrollmentClient(
       clearTimeout(timer);
     }
   };
+  const run = async (
+    path: string,
+    body: unknown,
+    headers: Record<string, string>,
+    validate: (value: unknown) => unknown,
+  ) => {
+    const value = await post(path, body, headers);
+    if (!record(value) || !('data' in value) || Object.keys(value).length !== 1)
+      return failure('NATIVE_PORTAL_ENROLLMENT_RESPONSE_INVALID');
+    return validate(value.data);
+  };
   return {
-    reserve: (token: string) =>
-      run('/api/customer-portal/enroll/reserve', { token }, {}, (value) =>
-        invite(value),
-      ) as Promise<NativePortalEnrollmentInvite>,
-    release: (value: NativePortalEnrollmentReservation) =>
-      run('/api/customer-portal/enroll/release', { reservation: value }, {}, (data) => {
-        if (!exact(data, ['released']) || data.released !== true)
-          return failure('NATIVE_PORTAL_ENROLLMENT_RESPONSE_INVALID');
-        return undefined;
-      }) as Promise<void>,
+    signup: (token: string, name: string, password: string) =>
+      post('/api/customer-portal/enroll/signup', { token, name, password }, {}).then(
+        (value) => signupReply(value),
+      ) as Promise<NativePortalSignupReply>,
     accept: (token: string, cookie: string) => {
       if (cookie.length === 0 || cookie.length > 8192)
         return Promise.reject(

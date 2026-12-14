@@ -12011,6 +12011,31 @@ async fn assemble_checked(
                         erpx_commercial_server::public::purchases::PackageEnforcementMode::Disabled
                     }
                 };
+                let signup_host = host.clone();
+                let signup_backend: Arc<dyn erpx_customer_authority_server::public::portal_signup::PortalSignupHttpBackend> =
+                    Arc::new(
+                        erpx_customer_authority_server::public::portal_signup::PgPortalSignupBackend::new(
+                            erpx_customer_authority_server::public::portal_signup::PgPortalSignupReservations::new(
+                                holdings.clone(),
+                                secret.clone(),
+                                clock.clone(),
+                                mode,
+                                std::env::var("NODE_ENV").ok().as_deref() == Some("production"),
+                            ),
+                            erpx_customer_authority_server::public::portal_signup::IdentityPortalSignupCredentials::new(
+                                credentials.clone(),
+                            ),
+                            erpx_customer_authority_server::public::portal_signup::PortalVerificationEmail::new(
+                                Arc::from(crate::customer_portal_invitation_worker::email_port(Some(
+                                    pools[0].clone(),
+                                ))),
+                                format!("https://{host}"),
+                                std::env::var("ERPX_EMAIL_ADAPTER").ok().as_deref() == Some("sandbox")
+                                    || (std::env::var("RESEND_API_KEY").is_ok_and(|v| !v.is_empty())
+                                        && std::env::var("RESEND_FROM").is_ok_and(|v| !v.is_empty())),
+                            ),
+                        ),
+                    );
                 let service = Arc::new(crate::portal_enrollment::PortalEnrollmentService::new(
                     Arc::new(
                         crate::portal_enrollment::PortalEnrollmentConfiguration::new(
@@ -12032,6 +12057,15 @@ async fn assemble_checked(
                         }],
                     )
                     .map_err(|_| "PRIVATE_API_PORTAL_ENROLLMENT_CONFIGURATION_INVALID")?,
+                );
+                router = router.merge(
+                    erpx_customer_authority_server::public::portal_signup::portal_signup_http_router(
+                        vec![erpx_customer_authority_server::public::portal_signup::PortalSignupHttpTarget {
+                            host: signup_host,
+                            backend: signup_backend,
+                        }],
+                    )
+                    .map_err(|_| "PRIVATE_API_PORTAL_SIGNUP_CONFIGURATION_INVALID")?,
                 );
             }
         }
