@@ -10,7 +10,8 @@ import{nativeTaskReadRepository}from '@erpx/operations-server/adapters/staff-tas
 import { nativeOperationsFragmentReadAll } from '../../../modules/operations/server/src/adapters/native-operations-read';
 import {engineeringVerificationContext} from '@erpx/platform-administration-server/public/engineering-verification';
 
-import { ATTACHMENTS_OWNER_PROJECTION_SQL } from '../../../modules/files/server/src/adapters/owner-projection-dedupe-sql';
+import ownerProjectionHeads from '../../../modules/files/server/src/adapters/owner-projection-head-sources.json' with { type: 'json' };
+const ATTACHMENTS_OWNER_PROJECTION_SQL = ownerProjectionHeads.attachments;
 
 import { getProject } from "@erpx/projects-server/adapters/staff-projects";
 import type { SqlDatabase, SqlStatement } from "@erpx/platform-runtime-server/public/runtime/types";
