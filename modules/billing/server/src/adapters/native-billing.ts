@@ -1,6 +1,7 @@
 import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
 import type { BillingView } from "@erpx/billing-ui/lib/billing";
 import type { BillingInput } from "@erpx/billing-server/domain/billing";
+import type { HoldingTargetBillingPeriodView } from "@erpx/billing-server/domain/target";
 
 /**
  * Pure Billing owner transport. It carries the retained browser Host, cookie
@@ -44,7 +45,7 @@ type NativeBillingTransport = (
 type NativeBillingCommandInput = Readonly<{
   holdingId: string;
   holdingSlug: string;
-  action: "cost" | "delete-cost" | "complete-costs" | "approve-target-rollout" | "verify-provider-cost" | "verify-statement" | "retry" | "record-operating-cost" | "review-target-capacity" | "approve-target-extra" | "rate-target" | "approve-target" | "enroll";
+  action: "cost" | "delete-cost" | "complete-costs" | "approve-target-rollout" | "verify-provider-cost" | "verify-statement" | "retry" | "record-operating-cost" | "review-target-capacity" | "approve-target-extra" | "rate-target" | "approve-target" | "enroll" | "change-plan" | "cancel-hosted" | "withdraw" | "revise-plan" | "assign-target";
   key: string;
   body: Readonly<Record<string, unknown>>;
 }>;
@@ -69,6 +70,10 @@ type NativeBillingCommandInput = Readonly<{
  * non-admin actor. Composition mounts its router with real Stripe
  * customer and legacy-subscription ports; no fallback is added for the
  * mounted route.
+ * `change-plan`, `cancel-hosted` and `withdraw` now dispatch to that
+ * same mounted enrollment router (`require_target_command`), and
+ * `revise-plan` / `assign-target` dispatch to the mounted admin router
+ * (`require_cost_command`, exactly the retained `adminActions` set).
  * Every other remaining action returns `undefined`.
  *
  * The owner request structs deny unknown fields, so this carries each accepted
@@ -229,6 +234,55 @@ export function nativeBillingCommandRequest(
         action: "enroll",
         body: { ...common, planId: input.planId },
       };
+    // ChangePlanBody is exactly {version, reason, planId}. An absent
+    // planId is dropped by JSON serialization and the native domain
+    // answers PLAN_REQUIRED, as the retained command did.
+    case "change-plan":
+      return {
+        action: "change-plan",
+        body: { ...common, planId: input.planId },
+      };
+    // EnrollmentBody is exactly {version, reason} for both remaining
+    // enrollment commands; no other retained field reaches the owner.
+    case "cancel-hosted":
+      return {
+        action: "cancel-hosted",
+        body: { ...common },
+      };
+    case "withdraw":
+      return {
+        action: "withdraw",
+        body: { ...common },
+      };
+    // RevisePlanBody is exactly {version, reason, planId,
+    // supportSatang, planRevision}. Absent optionals are dropped by
+    // JSON serialization and the native domain answers PLAN_REQUIRED
+    // or BILLING_REQUEST_INVALID, as the retained command did.
+    case "revise-plan":
+      return {
+        action: "revise-plan",
+        body: {
+          ...common,
+          planId: input.planId,
+          supportSatang: input.supportSatang,
+          planRevision: input.planRevision,
+        },
+      };
+    // AssignTargetBody is exactly {version, reason, targetMonth,
+    // targetMode, priceId}. Absent targetMonth/targetMode fields are
+    // dropped by JSON serialization and the native ingress answers
+    // BILLING_REQUEST_INVALID; an invalid month or mode reaches the
+    // domain and answers TARGET_ASSIGNMENT_REQUIRED.
+    case "assign-target":
+      return {
+        action: "assign-target",
+        body: {
+          ...common,
+          targetMonth: input.targetMonth,
+          targetMode: input.targetMode,
+          priceId: input.priceId,
+        },
+      };
     default:
       return undefined;
   }
@@ -375,6 +429,84 @@ const WORKSPACE_KEYS = [
   "jobs",
   "legacy",
 ] as const;
+const TARGET_KEYS = [
+  "holdingId",
+  "month",
+  "assignment",
+  "price",
+  "measuredEvidence",
+  "completeness",
+  "measuredSourceCount",
+  "verification",
+  "lines",
+  "totalSatang",
+  "invoice",
+  "state",
+] as const;
+const TARGET_SNAPSHOT_KEYS = [
+  "refreshedAt",
+  "sourceCount",
+  "seatSourceCount",
+  "aiCoverage",
+  "storageCoverage",
+  "seatCoverage",
+] as const;
+const TARGET_AI_KEYS = [
+  "requests",
+  "inputTokens",
+  "outputTokens",
+  "platformSucceeded",
+  "platformVerified",
+  "platformPending",
+  "byok",
+  "failed",
+  "simulation",
+  "unknown",
+] as const;
+const TARGET_STORAGE_KEYS = [
+  "originalCount",
+  "activeBytesAtEnd",
+  "byteMilliseconds",
+  "coverage",
+] as const;
+const TARGET_SEATS_KEYS = [
+  "distinctUsers",
+  "activeSeatMilliseconds",
+  "coverage",
+  "activeNow",
+] as const;
+const TARGET_ACTIVE_NOW_KEYS = ["status", "count", "asOf"] as const;
+const TARGET_EVIDENCE_KEYS = ["snapshot", "ai", "storage", "seats"] as const;
+const TARGET_ASSIGNMENT_KEYS = [
+  "effectiveMonth",
+  "mode",
+  "priceId",
+  "serviceStartedAt",
+] as const;
+const TARGET_PRICE_KEYS = [
+  "id",
+  "effectiveMonth",
+  "baseMonthlySatang",
+  "includedOriginalBytes",
+  "storageSatangPerGbMonth",
+  "aiMarkupPercent",
+  "seatTermsStatus",
+  "includedSeats",
+  "seatMonthlySatang",
+  "storageAllowanceMode",
+  "ratingEnabled",
+] as const;
+const TARGET_COMPLETENESS_KEYS = ["ready", "missing", "meterSnapshotId"] as const;
+const TARGET_VERIFICATION_KEYS = ["required", "verified"] as const;
+const TARGET_LINE_KEYS = [
+  "kind",
+  "description",
+  "amountSatang",
+  "measuredQuantity",
+] as const;
+const TARGET_INVOICE_KEYS = ["id", "totalSatang", "status", "stripeId"] as const;
+const TARGET_LINE_KINDS = ["base", "storage", "ai", "extra", "seat"] as const;
+const TARGET_STATES = ["unassigned", "held", "ready", "approved"] as const;
 class NativeBillingError extends Error {
   readonly code: string;
   readonly status?: number;
@@ -679,6 +811,160 @@ function workspaceData(
   )
     return failure("NATIVE_BILLING_CONTEXT_CHANGED");
   return value as BillingView;
+}
+
+const safeInteger = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value);
+const optionalSafeInteger = (value: unknown) =>
+  value === null || safeInteger(value);
+
+/**
+ * Exact validator for the Rust Holding-owner narrowed target projection
+ * (`holding_target_data`). Every level must carry exactly the owner keys;
+ * the full Platform view fields (`approval`, `sources`,
+ * `statementReconciliation`, `operatingCosts`, snapshot `id`, AI provider
+ * costs and AI `sources`) are a protocol mismatch here and fail closed.
+ */
+function targetData(
+  value: unknown,
+  input: NativeBillingReadInput & { month: string },
+): HoldingTargetBillingPeriodView {
+  const invalid = () => failure("NATIVE_BILLING_RESPONSE_INVALID");
+  if (!exact(value, TARGET_KEYS)) return invalid();
+  if (value.holdingId !== input.holdingId)
+    return failure("NATIVE_BILLING_CONTEXT_CHANGED");
+  if (!month(value.month) || value.month !== input.month) return invalid();
+  const assignment = value.assignment;
+  if (
+    assignment !== null &&
+    (!exact(assignment, TARGET_ASSIGNMENT_KEYS) ||
+      !month(assignment.effectiveMonth) ||
+      (assignment.mode !== "shadow" && assignment.mode !== "sandbox_invoice") ||
+      !identifier(assignment.priceId) ||
+      !integer(assignment.serviceStartedAt))
+  )
+    return invalid();
+  const price = value.price;
+  if (
+    price !== null &&
+    (!exact(price, TARGET_PRICE_KEYS) ||
+      !identifier(price.id) ||
+      !month(price.effectiveMonth) ||
+      !integer(price.baseMonthlySatang) ||
+      !integer(price.includedOriginalBytes) ||
+      !integer(price.storageSatangPerGbMonth) ||
+      !integer(price.aiMarkupPercent) ||
+      (price.seatTermsStatus !== "undefined" && price.seatTermsStatus !== "defined") ||
+      !optionalInteger(price.includedSeats) ||
+      !optionalInteger(price.seatMonthlySatang) ||
+      (price.storageAllowanceMode !== "holding_flat" &&
+        price.storageAllowanceMode !== "per_paid_seat_time") ||
+      !boolean(price.ratingEnabled))
+  )
+    return invalid();
+  const evidence = value.measuredEvidence;
+  if (!exact(evidence, TARGET_EVIDENCE_KEYS)) return invalid();
+  const snapshot = evidence.snapshot;
+  if (
+    snapshot !== null &&
+    (!exact(snapshot, TARGET_SNAPSHOT_KEYS) ||
+      !integer(snapshot.refreshedAt) ||
+      !integer(snapshot.sourceCount) ||
+      !integer(snapshot.seatSourceCount) ||
+      (snapshot.aiCoverage !== "measured" && snapshot.aiCoverage !== "partial") ||
+      (snapshot.storageCoverage !== "measured" &&
+        snapshot.storageCoverage !== "partial") ||
+      (snapshot.seatCoverage !== "measured" && snapshot.seatCoverage !== "unavailable"))
+  )
+    return invalid();
+  const ai = evidence.ai;
+  if (
+    !exact(ai, TARGET_AI_KEYS) ||
+    !optionalInteger(ai.requests) ||
+    !optionalInteger(ai.inputTokens) ||
+    !optionalInteger(ai.outputTokens) ||
+    !integer(ai.platformSucceeded) ||
+    !integer(ai.platformVerified) ||
+    !integer(ai.platformPending) ||
+    !integer(ai.byok) ||
+    !integer(ai.failed) ||
+    !integer(ai.simulation) ||
+    !integer(ai.unknown)
+  )
+    return invalid();
+  const storage = evidence.storage;
+  if (
+    !exact(storage, TARGET_STORAGE_KEYS) ||
+    !optionalInteger(storage.originalCount) ||
+    !optionalInteger(storage.activeBytesAtEnd) ||
+    !optionalText(storage.byteMilliseconds, 100) ||
+    (storage.coverage !== "measured" &&
+      storage.coverage !== "partial" &&
+      storage.coverage !== "unavailable")
+  )
+    return invalid();
+  const seats = evidence.seats;
+  if (
+    !exact(seats, TARGET_SEATS_KEYS) ||
+    !optionalInteger(seats.distinctUsers) ||
+    !optionalText(seats.activeSeatMilliseconds, 100) ||
+    (seats.coverage !== "measured" && seats.coverage !== "unavailable") ||
+    !exact(seats.activeNow, TARGET_ACTIVE_NOW_KEYS) ||
+    (seats.activeNow.status !== "measured" && seats.activeNow.status !== "unavailable") ||
+    !optionalInteger(seats.activeNow.count) ||
+    !optionalInteger(seats.activeNow.asOf)
+  )
+    return invalid();
+  const completeness = value.completeness;
+  if (
+    !exact(completeness, TARGET_COMPLETENESS_KEYS) ||
+    !boolean(completeness.ready) ||
+    !array(completeness.missing, 500) ||
+    !completeness.missing.every((reason) => text(reason, 200)) ||
+    !optionalIdentifier(completeness.meterSnapshotId)
+  )
+    return invalid();
+  if (!optionalInteger(value.measuredSourceCount)) return invalid();
+  if (
+    snapshot === null
+      ? value.measuredSourceCount !== null
+      : value.measuredSourceCount !== snapshot.sourceCount
+  )
+    return invalid();
+  const verification = value.verification;
+  if (
+    !exact(verification, TARGET_VERIFICATION_KEYS) ||
+    !integer(verification.required) ||
+    !integer(verification.verified) ||
+    verification.verified > verification.required
+  )
+    return invalid();
+  const lines = value.lines;
+  if (!rows(lines, 4096)) return invalid();
+  for (const line of lines) {
+    if (
+      !exact(line, TARGET_LINE_KEYS) ||
+      !(TARGET_LINE_KINDS as readonly string[]).includes(String(line.kind)) ||
+      !lineText(line.description, 2000) ||
+      !optionalSafeInteger(line.amountSatang) ||
+      !optionalText(line.measuredQuantity, 2000)
+    )
+      return invalid();
+  }
+  if (!optionalSafeInteger(value.totalSatang)) return invalid();
+  const invoice = value.invoice;
+  if (
+    invoice !== null &&
+    (!exact(invoice, TARGET_INVOICE_KEYS) ||
+      !identifier(invoice.id) ||
+      !integer(invoice.totalSatang) ||
+      !text(invoice.status, 40) ||
+      !optionalIdentifier(invoice.stripeId))
+  )
+    return invalid();
+  if (!(TARGET_STATES as readonly string[]).includes(String(value.state)))
+    return invalid();
+  return value as unknown as HoldingTargetBillingPeriodView;
 }
 
 function configuration(raw: NativeBillingConfiguration) {
@@ -1038,7 +1324,17 @@ export function createNativeBillingClient(
                             ? "/target/approve"
                             : input.action === "enroll"
                               ? "/hosted/enroll"
-                              : "/target/rate";
+                              : input.action === "change-plan"
+                                ? "/plans/change"
+                                : input.action === "cancel-hosted"
+                                  ? "/hosted/cancel"
+                                  : input.action === "withdraw"
+                                    ? "/hosted/withdraw"
+                                    : input.action === "revise-plan"
+                                      ? "/plans/revise"
+                                      : input.action === "assign-target"
+                                        ? "/target/assign"
+                                        : "/target/rate";
     const response = await ownerCall(
       transport,
       config,
@@ -1093,12 +1389,46 @@ export function createNativeBillingClient(
     return { ok: true };
   };
 
+  const target = async (
+    incoming: Pick<Headers, "get">,
+    actor: NativeBillingPageContext,
+    input: NativeBillingReadInput & { month: string },
+    signal?: AbortSignal,
+  ): Promise<HoldingTargetBillingPeriodView> => {
+    if (
+      !identifier(input.holdingId) ||
+      !/^[a-z0-9_-]{1,128}$/.test(input.holdingSlug) ||
+      !month(input.month)
+    )
+      return failure("NATIVE_BILLING_REQUEST_INVALID");
+    const response = await ownerCall(
+      transport,
+      config,
+      incoming,
+      actor,
+      input,
+      "GET",
+      `/target?month=${input.month}`,
+      undefined,
+      undefined,
+      signal,
+    ).catch((error: unknown) => {
+      if (error instanceof NativeBillingError) throw error;
+      return failure("NATIVE_BILLING_UNAVAILABLE");
+    });
+    const value = await boundedJson(response);
+    if (!exact(value, ["data", "context"]))
+      return failure("NATIVE_BILLING_RESPONSE_INVALID");
+    context(value.context, actor, input);
+    return targetData(value.data, input);
+  };
+
   const holding = (holdingId: string) => {
     return [...config.holdings.values()].find(
       (candidate) => candidate.holdingId === holdingId,
     );
   };
-  return { billing, command, invoice, holding };
+  return { billing, command, invoice, target, holding };
 }
 
 /** Bounded failure policy for the retained page/route error handling. */

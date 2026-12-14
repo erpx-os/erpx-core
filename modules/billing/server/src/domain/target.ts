@@ -113,6 +113,126 @@ export type TargetBillingPeriodView = {
   invoice: { id: string; totalSatang: number; status: string; stripeId: string | null } | null;
   state: "unassigned" | "held" | "ready" | "approved";
 };
+/**
+ * Holding-owner narrowed projection of {@link TargetBillingPeriodView}.
+ * Byte-for-key the Rust owner projection `holding_target_data`
+ * (`adapters/holding_target_http.rs`): `approval`, `sources`,
+ * `statementReconciliation` and `operatingCosts` never leave the owner on
+ * the Holding surface, snapshot/AI evidence is slimmed, completeness
+ * reasons are prefix-deduplicated, lines drop per-seat sources, and
+ * `measuredSourceCount` / `verification` replace the dropped collections.
+ */
+export type HoldingTargetBillingPeriodView = {
+  holdingId: string;
+  month: string;
+  assignment: TargetBillingPeriodView["assignment"];
+  price: TargetPrice | null;
+  measuredEvidence: {
+    snapshot: {
+      refreshedAt: number;
+      sourceCount: number;
+      seatSourceCount: number;
+      aiCoverage: "measured" | "partial";
+      storageCoverage: "measured" | "partial";
+      seatCoverage: "measured" | "unavailable";
+    } | null;
+    ai: {
+      requests: number | null;
+      inputTokens: number | null;
+      outputTokens: number | null;
+      platformSucceeded: number;
+      platformVerified: number;
+      platformPending: number;
+      byok: number;
+      failed: number;
+      simulation: number;
+      unknown: number;
+    };
+    storage: TargetMeasuredEvidence["storage"];
+    seats: TargetMeasuredEvidence["seats"];
+  };
+  completeness: TargetBillingPeriodView["completeness"];
+  measuredSourceCount: number | null;
+  verification: { required: number; verified: number };
+  lines: {
+    kind: TargetRatedLine["kind"];
+    description: string;
+    amountSatang: number | null;
+    measuredQuantity: string | null;
+  }[];
+  totalSatang: number | null;
+  invoice: TargetBillingPeriodView["invoice"];
+  state: TargetBillingPeriodView["state"];
+};
+/** TypeScript mirror of the Rust `holding_target_data` projection. */
+export function holdingTargetData(
+  view: TargetBillingPeriodView,
+): HoldingTargetBillingPeriodView {
+  const snapshot = view.measuredEvidence.snapshot;
+  const seen = new Set<string>();
+  const missing: string[] = [];
+  for (const reason of view.completeness.missing) {
+    const prefix = reason.split(":")[0] ?? "";
+    if (!seen.has(prefix)) {
+      seen.add(prefix);
+      missing.push(prefix);
+    }
+  }
+  const ai = view.measuredEvidence.ai;
+  return {
+    holdingId: view.holdingId,
+    month: view.month,
+    assignment: view.assignment,
+    price: view.price,
+    measuredEvidence: {
+      snapshot: snapshot
+        ? {
+            refreshedAt: snapshot.refreshedAt,
+            sourceCount: snapshot.sourceCount,
+            seatSourceCount: snapshot.seatSourceCount,
+            aiCoverage: snapshot.aiCoverage,
+            storageCoverage: snapshot.storageCoverage,
+            seatCoverage: snapshot.seatCoverage,
+          }
+        : null,
+      ai: {
+        requests: ai.requests,
+        inputTokens: ai.inputTokens,
+        outputTokens: ai.outputTokens,
+        platformSucceeded: ai.platformSucceeded,
+        platformVerified: ai.platformVerified,
+        platformPending: ai.platformPending,
+        byok: ai.byok,
+        failed: ai.failed,
+        simulation: ai.simulation,
+        unknown: ai.unknown,
+      },
+      storage: view.measuredEvidence.storage,
+      seats: view.measuredEvidence.seats,
+    },
+    completeness: { ...view.completeness, missing },
+    measuredSourceCount: snapshot?.sourceCount ?? null,
+    verification: {
+      required: view.sources.filter(
+        (line) => line.kind === "ai" && line.reconciliationStatus !== "not_required",
+      ).length,
+      verified: view.sources.filter(
+        (line) => line.kind === "ai" && line.reconciliationStatus === "verified",
+      ).length,
+    },
+    lines: view.lines
+      .filter((line) => line.kind !== "seat" || line.sourceKey === null)
+      .map((line) => ({
+        kind: line.kind,
+        description: line.description,
+        amountSatang: line.amountSatang,
+        measuredQuantity: line.measuredQuantity,
+      })),
+    totalSatang: view.totalSatang,
+    invoice: view.invoice,
+    state: view.state,
+  };
+}
 export type OperatingCostsRow={
     category: "infrastructure" | "backup" | "stripe" | "support";
     amount_satang: string; source_state: string;

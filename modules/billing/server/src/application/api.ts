@@ -4,7 +4,7 @@ import {billingInput,type BillingActor,type BillingInput} from '@erpx/billing-se
 import type {BillingView} from "@erpx/billing-ui/lib/billing";
 import {billingMonth} from "@erpx/billing-ui/lib/billing";
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
-import type {TargetBillingPeriodView} from '@erpx/billing-server/domain/target';
+import {holdingTargetData,type HoldingTargetBillingPeriodView,type TargetBillingPeriodView} from '@erpx/billing-server/domain/target';
 /**
  * Billing command actions whose native owner command is the only authority.
  * `cost`, `delete-cost` and `complete-costs` use the native
@@ -24,8 +24,17 @@ import type {TargetBillingPeriodView} from '@erpx/billing-server/domain/target';
  * `require_target_command`) and `approve-target` (platform-admin
  * `require_cost_command`) are native-authoritative too: composition mounts
  * both routers behind real Stripe ports, so absent native transport fails
- * closed instead of running the retained command. The remaining target
- * actions are still deliberately absent until their own cutovers land.
+ * closed instead of running the retained command. `change-plan`,
+ * `cancel-hosted` and `withdraw` (Holding-owner `require_target_command`,
+ * the retained non-admin set) and `revise-plan` / `assign-target`
+ * (platform-admin `require_cost_command`, exactly the retained
+ * `adminActions` set) are native-authoritative on the same terms:
+ * composition mounts the enrollment and admin routers for every Holding,
+ * and the retained service already fails these actions closed with
+ * `NATIVE_BILLING_REQUIRED`, so no TypeScript writer is lost. The
+ * remaining Stripe payment actions (`portal`, `setup`, `resolve-legacy`,
+ * `payment-mode`) stay on the retained command until composition mounts
+ * the native payment router behind real Stripe ports.
  *
  * For every action in this set the TypeScript command is never an alternative
  * authority, so a missing or unavailable native transport fails closed.
@@ -44,9 +53,14 @@ const nativeBillingCommandActions = new Set<BillingInput["action"]>([
   "rate-target",
   "enroll",
   "approve-target",
+  "change-plan",
+  "cancel-hosted",
+  "withdraw",
+  "revise-plan",
+  "assign-target",
 ]);
 export interface BillingApiRepository {platformAccounts():Promise<{rows:Record<string,unknown>[]}>;holdingSlug(id:string):Promise<{rows:{slug:string}[]}>;}
-interface BillingApiPorts {ready():Promise<void>;repository:BillingApiRepository;platformActor():Promise<{userId:string;email:string;role:string;assignmentId?:string}>;workActor(slug:string):Promise<WorkContext>;companyAuthority(actor:WorkContext):Promise<unknown>;error(status:number,code:string,message:string):Error;errorResponse(error:unknown):Response;now():number;id():string;origin():string;publicOrigin(request:Request):string;target(holdingId:string,month:string):Promise<TargetBillingPeriodView>;view(actor:BillingActor,holdingId:string):Promise<BillingView|undefined>;body(request:Request):Promise<unknown>;command(actor:BillingActor,holdingId:string,input:BillingInput,key:string,returnUrl:string):Promise<{ok:boolean;url?:string}>;nativeCostCommand?(actor:BillingActor,holdingId:string,input:BillingInput,key:string):Promise<{ok:boolean;url?:string}>;nativeInvoiceCommand?(actor:BillingActor,holdingId:string,route:string,body:unknown,key:string):Promise<{ok:boolean}>;nativeEvidenceUpload?(request:Request,holdingSlug:string):Promise<{data:{id:string;state:string};status:number}>;nativeEvidenceDownload?(request:Request,holdingSlug:string,evidenceId:string):Promise<{bytes:Uint8Array<ArrayBuffer>;contentType:string;contentDisposition:string}>;}
+interface BillingApiPorts {ready():Promise<void>;repository:BillingApiRepository;platformActor():Promise<{userId:string;email:string;role:string;assignmentId?:string}>;workActor(slug:string):Promise<WorkContext>;companyAuthority(actor:WorkContext):Promise<unknown>;error(status:number,code:string,message:string):Error;errorResponse(error:unknown):Response;now():number;id():string;origin():string;publicOrigin(request:Request):string;target(holdingId:string,month:string):Promise<TargetBillingPeriodView>;nativeTarget?(actor:BillingActor,holdingId:string,month:string):Promise<HoldingTargetBillingPeriodView|undefined>;view(actor:BillingActor,holdingId:string):Promise<BillingView|undefined>;body(request:Request):Promise<unknown>;command(actor:BillingActor,holdingId:string,input:BillingInput,key:string,returnUrl:string):Promise<{ok:boolean;url?:string}>;nativeCostCommand?(actor:BillingActor,holdingId:string,input:BillingInput,key:string):Promise<{ok:boolean;url?:string}>;nativeInvoiceCommand?(actor:BillingActor,holdingId:string,route:string,body:unknown,key:string):Promise<{ok:boolean}>;nativeEvidenceUpload?(request:Request,holdingSlug:string):Promise<{data:{id:string;state:string};status:number}>;nativeEvidenceDownload?(request:Request,holdingSlug:string,evidenceId:string):Promise<{bytes:Uint8Array<ArrayBuffer>;contentType:string;contentDisposition:string}>;}
 export function createBillingApi(ports:BillingApiPorts){
 function billingHandler(platform: boolean) {
   return async (
@@ -120,6 +134,18 @@ function billingHandler(platform: boolean) {
       if(request.method==='GET'&&path.length===1&&path[0]==='target'){
         const month=url.searchParams.get('month')??billingMonth(ports.now());
         if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))throw ports.error(422,'INVALID_BILLING_MONTH','Choose a valid billing month.');
+        // Holding surface: the Rust owner projection is deliberately
+        // narrowed (`approval`, `sources`, `statementReconciliation` and
+        // `operatingCosts` never leave the owner). Prefer the validated
+        // native read when configured; otherwise project the retained read
+        // to the identical narrowed shape so both paths serve one contract.
+        // The Platform surface keeps the full view (its Rust router serves
+        // the gateway path directly with the finance projection).
+        if(!platform){
+          const native=ports.nativeTarget?await ports.nativeTarget(actor,holdingId,month):undefined;
+          if(native)return Response.json(canonicalDestinationLinks({data:native}),{headers:{'Cache-Control':'private, no-store'}});
+          return Response.json(canonicalDestinationLinks({data:holdingTargetData(await ports.target(holdingId,month))}),{headers:{'Cache-Control':'private, no-store'}});
+        }
         return Response.json(canonicalDestinationLinks({data:await ports.target(holdingId,month)}),{headers:{'Cache-Control':'private, no-store'}});
       }
       // The native evidence transfer router is the sole authority for

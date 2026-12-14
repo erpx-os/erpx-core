@@ -1,6 +1,7 @@
 import 'server-only';
 import type { BillingView } from '@erpx/billing-ui/lib/billing';
 import type { BillingInput } from '@erpx/billing-server/domain/billing';
+import type { HoldingTargetBillingPeriodView } from '@erpx/billing-server/domain/target';
 import { headers } from 'next/headers';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import {
@@ -66,6 +67,39 @@ export async function nativeBillingWorkspace(
 }
 
 /**
+ * Native Holding-owner target read (`GET .../billing/target`). The Rust
+ * owner returns the deliberately narrowed Holding projection, validated
+ * exactly by the client. When the exact private configuration is absent the
+ * caller receives `undefined` and the route projects its retained read to
+ * the same narrowed shape; a configured-but-malformed native response
+ * fails closed through `ownedFailure`.
+ */
+export async function nativeBillingHoldingTarget(
+  actor: Omit<NativeBillingPageContext, 'holdingSlug'>,
+  holdingId: string,
+  month: string,
+): Promise<HoldingTargetBillingPeriodView | undefined> {
+  const instance = client();
+  if (!instance) return undefined;
+  const holding = instance.holding(holdingId);
+  if (!holding)
+    throw new ApiError(
+      503,
+      'NATIVE_BILLING_UNAVAILABLE',
+      'The native Billing Holding target is not configured.',
+    );
+  try {
+    return await instance.target(
+      await headers(),
+      { ...actor, holdingSlug: holding.holdingSlug },
+      { holdingId: holding.holdingId, holdingSlug: holding.holdingSlug, month },
+    );
+  } catch (error) {
+    ownedFailure(error);
+  }
+}
+
+/**
  * Native cost-review commands (`cost`, `delete-cost`, `complete-costs`). These
  * are native-authoritative: when the exact private configuration is absent the
  * caller receives `undefined` and the route fails closed with a typed 503
@@ -80,8 +114,12 @@ export async function nativeBillingWorkspace(
  * composition mounts both routers behind the platform-admin
  * `require_cost_command` gate and the Holding-owner
  * `require_target_command` gate respectively, with real Stripe customer
- * and legacy-subscription ports. The remaining actions stay on the
- * TypeScript command until their own cutovers.
+ * and legacy-subscription ports. `change-plan`, `cancel-hosted`,
+ * `withdraw`, `revise-plan` and `assign-target` are native-authoritative
+ * on the same gates through the mounted enrollment and admin routers.
+ * The remaining Stripe payment actions (`portal`, `setup`,
+ * `resolve-legacy`, `payment-mode`) stay on the TypeScript command until
+ * composition mounts the native payment router.
  */
 export async function nativeBillingCostCommand(
   actor: Omit<NativeBillingPageContext, 'holdingSlug'>,
