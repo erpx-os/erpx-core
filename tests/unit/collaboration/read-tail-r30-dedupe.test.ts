@@ -77,8 +77,13 @@ describe('Collaboration read-tail r30 parameterized families', () => {
     expect(planSql('social_following_post_exists')).toBe(socialFollowPostExists("'post'", 'p.id'));
     expect(planSql('social_following_person_exists')).toBe(socialFollowPostExists("'person'", 'p.author_id'));
     expect(shared.match(/socialFollowPostExists/g) ?? []).toHaveLength(0);
-    expect(social).toContain("'social_following_post_exists'");
-    expect(social).toContain("'social_following_person_exists'");
+    // The feed adapter fetches the single composed following-filter kind;
+    // the post/person segment kinds stay registered and pinned above.
+    expect(social).toContain("'social_feed_filter_following'");
+    expect(planSql('social_feed_filter_following')).toContain(planSql('social_following_post_exists'));
+    expect(planSql('social_feed_filter_following')).toContain(planSql('social_following_person_exists'));
+    expect(social).not.toContain("'social_following_post_exists'");
+    expect(social).not.toContain("'social_following_person_exists'");
     expect(social).not.toContain('socialFollowPostExists');
     expect(socialHome).not.toContain('socialFollowPostExists');
     expect(socialHome).toContain("'social_home_feed_ids'");

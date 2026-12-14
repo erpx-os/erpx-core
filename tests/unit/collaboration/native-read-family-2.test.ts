@@ -41,7 +41,7 @@ const src = (file: string) => readFileSync(resolve(root, 'adapters', file), 'utf
 const planner = src('notification_statement.rs');
 /* Lane 247 retired messagingRoomAccessSql; composed locally from the same
  * helpers (mirroring the helper oracles above) as the byte oracle. */
-const access = `${messagingActiveAccountSql('r')} AND ((r.organization_node_id IS NULL AND ((r.kind IN ('direct','group') AND ${messagingMemberExists('messaging_room_members','room_id','r.id')}) OR (r.kind='channel' AND ${messagingTeamMemberGuard('t','r.team_id','?')} AND (NOT r.private OR ${messagingMemberExists('messaging_room_members','room_id','r.id')})))) OR (r.organization_node_id IS NOT NULL AND ${messagingRoomOrganizationSql('r','?')}))`;
+const access = `${await messagingActiveAccountSql('r')} AND ((r.organization_node_id IS NULL AND ((r.kind IN ('direct','group') AND ${messagingMemberExists('messaging_room_members','room_id','r.id')}) OR (r.kind='channel' AND ${messagingTeamMemberGuard('t','r.team_id','?')} AND (NOT r.private OR ${messagingMemberExists('messaging_room_members','room_id','r.id')})))) OR (r.organization_node_id IS NOT NULL AND ${messagingRoomOrganizationSql('r','?')}))`;
 /** Native collaboration pin (notification_statement.rs) owns the home-read
  * cursor subquery; extract it from the front_unread_home_count literal,
  * mirroring native-read-family-3.test.ts, instead of restating it inline. */

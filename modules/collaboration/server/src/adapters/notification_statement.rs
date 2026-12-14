@@ -1708,6 +1708,7 @@ pub fn plan_values_statement(
         "social_feed_filter_following_head" => " AND (\n    ",
         "social_feed_filter_following_or" => "\n    OR ",
         "social_feed_filter_following_topic_head" => "\n    ",
+        "social_feed_filter_following" => " AND (\n    EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=? AND f.target_type='post' AND f.target_id=p.id)\n    OR EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=? AND f.target_type='person' AND f.target_id=p.author_id)\n    OR EXISTS(SELECT 1 FROM social_post_topics pt JOIN social_follows f ON f.target_type='topic' AND f.target_id=pt.tag\n      WHERE pt.post_id=p.id AND f.principal_id=?))",
         "social_task_origin_post_exists" => "EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id)",
         "work_task_social_file_revisions_agg" => "(SELECT jsonb_agg(to_jsonb(revision) ORDER BY revision.id) FROM social_post_revisions revision JOIN social_posts post ON post.id=revision.post_id WHERE post.company_id=t.company_id AND EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id))",
         "work_task_social_file_rows_head" => "SELECT t.id,t.company_id,",
@@ -2962,6 +2963,11 @@ mod tests {
                 "social_following_person_exists",
                 "EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=? AND f.target_type='person' AND f.target_id=p.author_id)",
                 1,
+            ),
+            (
+                "social_feed_filter_following",
+                " AND (\n    EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=? AND f.target_type='post' AND f.target_id=p.id)\n    OR EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=? AND f.target_type='person' AND f.target_id=p.author_id)\n    OR EXISTS(SELECT 1 FROM social_post_topics pt JOIN social_follows f ON f.target_type='topic' AND f.target_id=pt.tag\n      WHERE pt.post_id=p.id AND f.principal_id=?))",
+                3,
             ),
             (
                 "social_task_origin_post_exists",

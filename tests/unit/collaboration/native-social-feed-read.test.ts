@@ -32,13 +32,16 @@ describe('Social feed projection on the native planner', () => {
     expect(feed.match(/SELECT /g) ?? []).toHaveLength(0);
     // The feed projection moved to the native social_feed kind: the owner
     // owns the head/appreciation/comment/appreciated/topics spans, while
-    // the comments-by-post, following-topic and stories fragments remain
+    // the comments-by-post, following-filter and stories reads remain
     // owner-planned fetches for their own statements.
     expect(planner).toContain('"social_feed"');
-    expect(feed).toContain("nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_feed',[...purchase.args,context.userId, context.userId, ...scope.bindings, ...followingBindings],{ctePrefix:purchase.prefix,runtimePredicate:`${scope.sql}${await filterSql(context.companyId, filter, topicExists, followFragments)} AND ${purchase.where}`})");
+    expect(feed).toContain("nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_feed',[...purchase.args,context.userId, context.userId, ...scope.bindings, ...followingBindings],{ctePrefix:purchase.prefix,runtimePredicate:`${scope.sql}${await filterSql(context.companyId, filter)} AND ${purchase.where}`})");
     expect(feed).not.toContain("nativeInboxSqlFragment(context.companyId, 'social_feed_head')");
     expect(feed).not.toContain('${purchase.prefix}${head}');
-    expect(feed).toContain("nativeInboxSqlFragment(context.companyId, 'social_following_topic_exists')");
+    expect(feed).toContain("nativeInboxSqlFragment(companyId, 'social_feed_filter_following')");
+    for (const segment of ['social_feed_filter_following_head', 'social_feed_filter_following_or', 'social_feed_filter_following_topic_head', 'social_following_post_exists', 'social_following_person_exists', 'social_following_topic_exists']) {
+      expect(feed).not.toContain(segment);
+    }
     expect(feed).toContain("nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_feed_comments_by_post',[row.id])");
     expect(feed).not.toContain("nativeInboxSqlFragment(context.companyId, 'social_feed_comments_by_post')");
     expect(planner).toContain('"social_stories"');
@@ -65,8 +68,21 @@ describe('Social feed projection on the native planner', () => {
       planSql('social_feed_filter_following_or') + 'F1' +
       planSql('social_feed_filter_following_topic_head') + 'TOPIC';
     expect(following).toBe(` AND (\n    F0\n    OR F1\n    TOPIC`);
-    expect(feed).toContain("'social_feed_filter_following_head'");
     expect(feed).not.toContain('` AND (\n');
+  });
+
+  it('the following filter is one owner kind byte-identical to the retired six-span composition', () => {
+    const retired = planSql('social_feed_filter_following_head') +
+      planSql('social_following_post_exists') +
+      planSql('social_feed_filter_following_or') +
+      planSql('social_following_person_exists') +
+      planSql('social_feed_filter_following_topic_head') +
+      planSql('social_following_topic_exists');
+    expect(planSql('social_feed_filter_following')).toBe(retired);
+    expect(retired.match(/\?/g) ?? []).toHaveLength(3);
+    expect(feed).toContain("'social_feed_filter_following'");
+    expect(feed).not.toContain('followFragments');
+    expect(feed).not.toContain('topicExists');
   });
 });
 

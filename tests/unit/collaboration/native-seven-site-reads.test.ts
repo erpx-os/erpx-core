@@ -107,7 +107,7 @@ describe('seven-site native reads registry', () => {
 
   it('routes feed, released and attachment guard through the new kinds', () => {
     const feed = src('social.ts');
-    expect(feed).toContain("'social_feed',[...purchase.args,context.userId, context.userId, ...scope.bindings, ...followingBindings],{ctePrefix:purchase.prefix,runtimePredicate:`${scope.sql}${await filterSql(context.companyId, filter, topicExists, followFragments)} AND ${purchase.where}`}");
+    expect(feed).toContain("'social_feed',[...purchase.args,context.userId, context.userId, ...scope.bindings, ...followingBindings],{ctePrefix:purchase.prefix,runtimePredicate:`${scope.sql}${await filterSql(context.companyId, filter)} AND ${purchase.where}`}");
     expect(feed).not.toContain('${purchase.prefix}${head}');
     expect(feed).not.toContain("nativeInboxSqlFragment(context.companyId, 'social_feed_head')");
     const purchases = src('messaging-purchases.ts');
