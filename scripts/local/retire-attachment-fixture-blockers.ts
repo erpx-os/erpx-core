@@ -57,11 +57,11 @@ function reconcileBillingEvidenceStorage(runtimeEnv: Parameters<typeof billingEv
   return createBillingEvidence(ports).reconcileBillingEvidenceStorage(options);
 }
 
-const env = getRuntime();
+const env2 = getRuntime();
 const pools: Pool[] = [];
 try {
-  if (env.ERPX_ENVIRONMENT !== "local" || process.env.NODE_ENV === "production" || resourceSlots(env).some(slot => slot.beta)) throw new Error("LOCAL_NON_BETA_ONLY");
-  if (!resolve(env.ERPX_DATA_DIR).endsWith("/erpx/.runtime/local-test")) throw new Error("UNEXPECTED_DEV_DATA_ROOT");
+  if (env2.ERPX_ENVIRONMENT !== "local" || process.env.NODE_ENV === "production" || resourceSlots(env2).some(slot => slot.beta)) throw new Error("LOCAL_NON_BETA_ONLY");
+  if (!resolve(env2.ERPX_DATA_DIR).endsWith("/erpx/.runtime/local-test")) throw new Error("UNEXPECTED_DEV_DATA_ROOT");
   if (attachmentsV2Enabled() || !attachmentUploadsFrozen()) throw new Error("CLOSED_GATE_AND_FROZEN_UPLOADS_REQUIRED");
   const manifestPath = process.env.ERPX_MIGRATION_DATABASE_MANIFEST ?? join(dirname(process.env.ERPX_DATABASE_MANIFEST!), "databases-migrations.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as { databases: Record<string, string> };
@@ -71,8 +71,8 @@ try {
   const targets: Target[] = [];
   const unknownCompanies = new Map<string, string>();
   const reports: Record<string, unknown> = {};
-  for (const slot of resourceSlots(env)) {
-    const { write, files } = registeredResources(env, slot.id);
+  for (const slot of resourceSlots(env2)) {
+    const { write, files } = registeredResources(env2, slot.id);
     const legacy = await backfillLegacyAttachments(write), specialized = await backfillSpecializedAttachments(write);
     const reconciliation = await reconcileAttachmentStorage(write, files, { verifyChecksums: true });
     reports[slot.id] = { legacy, specialized, reconciliation };
@@ -96,10 +96,10 @@ try {
     }
   }
   if (targets.length !== 107 || unknownCompanies.size !== 36) throw new Error("FIXTURE_SET_DRIFT");
-  const billing = await reconcileBillingEvidenceStorage(env, { verifyChecksums: true });
+  const billing = await reconcileBillingEvidenceStorage(env2, { verifyChecksums: true });
   if (billing.orphanObjects.length !== expected.billingOrphans || billing.unavailable || billing.missingObjects.length || billing.sizeMismatches.length || billing.checksumMismatches.length || billing.missingLedger.length || billing.quotaDeltaBytes || billing.duplicateLedgerObjects) throw new Error("BILLING_SET_DRIFT");
   if (billing.orphanObjects.some(key => !key.startsWith("billing_api_holding/"))) throw new Error("NON_FIXTURE_BILLING_ORPHAN");
-  const billingStore = billingEvidenceStore(env);
+  const billingStore = billingEvidenceStore(env2);
   const objects: ObjectTarget[] = [
     ...targets.map(target => ({ scope: target.holdingId, key: target.source.object_key, store: target.store, expectedSha: target.source.checksum_sha256, expectedBytes: Number(target.source.bytes) })),
     ...billing.orphanObjects.map(key => ({ scope: "billing", key, store: billingStore })),
@@ -128,7 +128,7 @@ try {
       archived.push({ scope: object.scope, key: object.key, bytes: bytes.length, sha256: digest, file });
     }
     await writeFile(join(directory, "archived-objects.json"), JSON.stringify(archived, null, 2), { mode: 0o600, flag: "wx" });
-    for (const slot of resourceSlots(env)) {
+    for (const slot of resourceSlots(env2)) {
       const localTargets = targets.filter(target => target.holdingId === slot.id);
       if (!localTargets.length) continue;
       const pool = new Pool({ connectionString: manifest.databases[slot.write], max: 1 }); pools.push(pool);
