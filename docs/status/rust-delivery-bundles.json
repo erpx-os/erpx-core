@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41500,
+    "revision": 41501,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -424534,9 +424534,9 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.sales.next-read-family-11",
-        "title": "sales next read family 11: caller-unit plan reads to read-execute (calendar, followup history, package settlement)",
+        "title": "sales next read family 11: caller-unit plan reads to read-execute (calendar, followup history; package settlement retained plan-only)",
         "kind": "migration",
         "allowedPaths": [
           "modules/sales/server/src/adapters/calendar-customer-followups-facts.ts",
@@ -424553,7 +424553,19 @@
         "resources": [
           "owner:sales"
         ],
-        "nextAction": "Draft from R8W589 census at HEAD bc3e0a99e448d98f8287c15e3c446b2be59d0c76 (TS SELECT split/word/true = 0/0/0 over 51 files; this family carries no TS SELECT literals). After retire.sales.plan-calendar-facts, retire.sales.plan-followup-history and retire.sales.plan-package-settlement land their preconditions, move 7 plan-only kinds from nativeSalesReadAll caller-unit plan transport to nativeSalesReadRows read-execute: calendar x3 at calendar-customer-followups-facts.ts:19, sales_rd_followup_recipients at followups.ts:35 and sales_rd_followup_events at followups.ts:46, package settlement x2 at package-obligations.ts:26. Add the 7 kinds to READ_EXECUTE_KINDS (41 to 48 of 56 READS), flip pins in the allowed tests, and keep the census check at before 0 / after 0 / residual []. Re-derive counts, pins and caller-unit visibility at claim HEAD. Held note: retire.sales.next-read-family-5..9 are held generics over the same glob; lead may merge this draft into one of them, renumber it, or stamp it as the sequenced successor instead of a new id."
+        "nextAction": "Apply R8W1103 refine-ready.json (9 refine-allowed keys, scopeRefinementRequired false with the same 10 allowedPaths and owner:sales resource in the same call) only after re-reading live revision and claims; do not claim until every dependsOn edge is terminal or the lead has stamped narrowed edges with gate proofs in the same stamp, because claim refuses non-terminal edges. Stamp arithmetic (Option A): READ_EXECUTE_KINDS 41 to 46 of 56 READS on gate pass — calendar x3 sales_rd_calendar_followups_true (16), sales_rd_calendar_followups_purchase_read (23), sales_rd_calendar_followups_purchase_deny (23) at calendar-customer-followups-facts.ts:19, plus sales_rd_followup_recipients (8) at followups.ts:35 and sales_rd_followup_events (1) at followups.ts:46; array size at read_execute.rs:75 changes 41 to 46. Record before 41 and after 46 in the lane report. Settlement x2 stay on nativeSalesReadAll at package-obligations.ts:26 with all pins kept and are recorded as classified retention, not pool moves; they reach 48 only under a separate in-transaction transport stamp, never under this row. Pins to flip per gated kind: read_execute.rs plan-only pins (presenter, heads, executive, unlisted-kind recipients assert), native-sales-read-literals.test.ts calendar arm to nativeSalesReadRows, native-followup-recipients.test.ts transport asserts at :45,49; byte oracle unchanged on the bound route. Checks at claim HEAD: four stamped vitest suites (native-sales-read-literals, native-sales-read-execute, native-followup-recipients, native-package-settlement), cargo test -p erpx-sales-server --locked --lib -- read_execute native_sales_read_sql on the default target directory, strict TS SQL audit 0, census re-derived 51 files 0/0/0 residual []. Held generics fam5 to fam9 over the same glob are a separate lead merge or renumber decision and are not widened by this stamp. Packet: .scratch/dev/lanes/R8W1103/REPORT.md.",
+        "scope": "R8W1103 prep for retire.sales.next-read-family-11 at HEAD 26122f8f055e2fd0f86e7b0b9d8b720213cf3e8b (HEAD-blob ledger revision 41498, 4055 tasks; worktree read 41499 with identical sales rows; lead re-derives revision, HEAD and claims at stamp). Option A stamp: READ_EXECUTE_KINDS 41 to 46 of 56 READS. Census over modules/sales/server/src/**/*.ts at HEAD blobs (51 files): split SELECT-space 0, word SELECT 0, true 0, files with a match 0; MAX_ROWS 500 at native_lane_30/read_execute.rs:220 and native-sales-read.ts:186; bridge production call lines nativeSalesReadRows 22, nativeSalesReadAll 6, nativeSalesPlan 1, nativeSalesGuard 1, nativeSalesLock 1, nativeSalesLockContract 1, nativeSalesReadFirst 0. The 6 nativeSalesReadAll lines are calendar-customer-followups-facts.ts:19, followups.ts:35, followups.ts:46, package-obligations.ts:26 plus commerce-facts.ts:12,13 owned by fam14 grain; beside-glob guard grain sales-guard-plans.json 1 split/word over 1 key and sales-lock-plans.json 0 over 2 keys are fam13 scope, so fam11 census stays before 0, after 0, residual []. Preconditions that must land first (dependsOn kept): retire.sales.plan-calendar-facts, retire.sales.plan-followup-history, retire.sales.plan-package-settlement. Calendar gate pass = producer take capped at 500 or server-paginated in work-projection, plus a bound pin proving binds 16/23/23 (sales_rd_calendar_followups_true, sales_rd_calendar_followups_purchase_read, sales_rd_calendar_followups_purchase_deny, LIMIT ? last) stay within MAX_ROWS 500. History gate pass (bound route stamped here) = a proven schema bound at 500 rows for sales_rd_followup_recipients (bind 8, no LIMIT) and sales_rd_followup_events (bind 1, no LIMIT) with evidence cited in the lane report; paged execute variants are new kinds under a separate lead stamp and are not opened by this row. On calendar and history gate pass, add only those 5 kinds to READ_EXECUTE_KINDS (41 to 46); callers at calendar-customer-followups-facts.ts:19 and followups.ts:35,46 switch to nativeSalesReadRows with binds unchanged (drop the unused db parameter of recipients() and its followups.ts:46 argument; prove no writes precede the reads on the shared unit). Settlement x2 (sales_rd_package_settlement_sales, sales_rd_package_settlement_ecommerce, bind 1 each at package-obligations.ts:26) stay on caller-unit plan transport in this row: both run on the locked transaction database after nativeSalesLock at package-obligations.ts:10, must observe own-writes under source locks, and feed the revision hash at :28-31, so pool row transport would corrupt the hash silently. They enter READ_EXECUTE_KINDS only under a separate in-transaction transport stamp at fam14 grain; fam14 as stamped covers the price-list kinds in commerce-facts.ts:12-13 only, leaves registry arithmetic unchanged at 41 of 56, and does not stamp package-obligations.ts. Settlement x2 close in this row as classified retention with exemption pin package_settlement_kinds_stay_plan_only_by_exemption (read_execute.rs:562) kept; plan-only remainder after this row is 10 of 56 (settlement x2 plus the fam12 remainder x8).",
+        "deliverables": [
+          "Precondition landing recorded first: retire.sales.plan-calendar-facts terminal (take capped at 500 or server-paginated plus bound pin), retire.sales.plan-followup-history terminal (proven 500-row schema bound, bound route), retire.sales.plan-package-settlement terminal or its edge formally closed by lead stamp with settlement classified retention recorded; no caller switch before its gate passes",
+          "Gated kinds only: READ_EXECUTE_KINDS 41 to 46 in native_lane_30/read_execute.rs with statement_for bind proofs (calendar 16/23/23, recipients 8, events 1); callers at calendar-customer-followups-facts.ts:19 and followups.ts:35,46 switch to nativeSalesReadRows with binds unchanged; settlement kinds stay on nativeSalesReadAll at package-obligations.ts:26 with pins kept",
+          "Pin flips in read_execute.rs, native-sales-read-literals.test.ts and native-followup-recipients.test.ts per gated kind; native-package-settlement.test.ts, the settlement exemption pin at read_execute.rs:562 and the recipients byte oracle kept unchanged on the bound route",
+          "Checks at claim HEAD: four stamped vitest suites pass, cargo sales-server read tests pass, strict audit 0, census before 0, after 0, residual []; lane REPORT records READ_EXECUTE_KINDS before 41 and after 46 and names settlement x2 as classified retention"
+        ],
+        "cutover": {
+          "clientParity": false,
+          "routeAuthority": false,
+          "presenterParity": false
+        }
       },
       {
         "goalId": "G4",
@@ -431516,7 +431528,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T03:16:40.353Z",
+    "updatedAt": "2026-12-14T03:17:58.636Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
