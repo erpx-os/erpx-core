@@ -8,7 +8,7 @@ pub use crate::application::work_context::{
 };
 pub use crate::domain::work_context::HoldingWorkspaceRequest;
 pub use crate::domain::work_context::{
-    ActiveSelectionFact, CurrentWorkSelection, ExpectedWorkSelection, PublishedRoleFact,
-    WorkAssignmentFact, WorkContextRequest, WorkContextSnapshot, WorkScopeKind,
-    WorkspaceLineageFact, assignment_applies,
+    ActiveSelectionFact, CurrentWorkSelection, ExpectedWorkSelection, FRESH_MFA_WINDOW_MS,
+    PublishedRoleFact, WorkAssignmentFact, WorkContextRequest, WorkContextSnapshot, WorkScopeKind,
+    WorkspaceLineageFact, assignment_applies, fresh_mfa_cutoff, probe_fresh_until,
 };
