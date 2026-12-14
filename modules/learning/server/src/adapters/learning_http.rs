@@ -1048,15 +1048,18 @@ fn route_integer(value: &Value, minimum: i64) -> Result<i64, BusinessError> {
 }
 
 fn route_id(body: &Value) -> Result<Option<String>, BusinessError> {
+    // Mirrors the retained bridge `optionalString`: only a JSON string
+    // counts as an id, so absent/null/non-string ids dispatch to create.
+    // A string id the subpath handlers would refuse (`valid_id`) is a
+    // missing record here too, exactly as the native call sites 404.
     match body.get("id") {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => {
-            let id = route_string(value)?;
-            if !valid_id(&id) {
-                return Err(malformed());
+        Some(Value::String(id)) => {
+            if !valid_id(id) {
+                return Err(missing());
             }
-            Ok(Some(id))
+            Ok(Some(id.clone()))
         }
+        _ => Ok(None),
     }
 }
 

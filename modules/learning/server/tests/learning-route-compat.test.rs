@@ -367,3 +367,106 @@ async fn exact_post_start_action_carries_no_result_fields() {
         ]
     );
 }
+
+// The retained bridge reads the dispatch id with `optionalString`: only a
+// JSON string counts, so a non-string id falls through to the create
+// branch (and fails there when the body is change-shaped), while an
+// unusable string id reaches the native subpath and 404s.
+#[tokio::test]
+async fn exact_post_non_string_id_dispatches_like_retained_bridge() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (addr, _server) = serve_probe(seen.clone()).await;
+    let origin = format!("https://{HOST}");
+
+    // Numeric id on a course-create body creates, as in the bridge.
+    let (status, body, _) = http(
+        addr,
+        post(
+            BASE,
+            HOST,
+            Some(KEY),
+            Some(&origin),
+            r#"{"entity":"course","id":123,"title":"Safe equipment operation","description":"Practical operating procedure.","provider":"Internal academy","durationMinutes":90}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
+    // Boolean id on an assignment-create body creates, as in the bridge.
+    let (status, body, _) = http(
+        addr,
+        post(
+            BASE,
+            HOST,
+            Some(KEY),
+            Some(&origin),
+            r#"{"id":true,"courseId":"learning-course-1","courseVersion":2,"learnerId":"person-learner","dueDate":"2026-12-01","reason":"Required before solo operation"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
+    // Numeric id on a change-shaped body takes the create branch and
+    // fails closed there (no courseId), never reaching the backend.
+    let (status, body, _) = http(
+        addr,
+        post(
+            BASE,
+            HOST,
+            Some(KEY),
+            Some(&origin),
+            r#"{"id":42,"action":"start","expectedVersion":1,"reason":"Learner started the course"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 422, "{body}");
+
+    // Certificate revoke still requires a string id.
+    let (status, body, _) = http(
+        addr,
+        post(
+            BASE,
+            HOST,
+            Some(KEY),
+            Some(&origin),
+            r#"{"entity":"certificate","id":7,"expectedAssignmentVersion":1,"reason":"Issued against the wrong assignment"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 422, "{body}");
+
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        [
+            "course-create|learning-exact-command-1|Safe equipment operation|90|None",
+            "assignment-create|learning-exact-command-1|learning-course-1|2|person-learner|2026-12-01",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn exact_post_unusable_string_id_is_not_found_like_native_subpath() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (addr, _server) = serve_probe(seen.clone()).await;
+    let origin = format!("https://{HOST}");
+    let long_id = "a".repeat(201);
+
+    for request_body in [
+        r#"{"entity":"course","id":"bad/id","action":"publish","expectedVersion":1,"reason":"Independent review completed"}"#
+            .to_owned(),
+        r#"{"entity":"certificate","id":"","expectedAssignmentVersion":1,"reason":"Issued against the wrong assignment"}"#
+            .to_owned(),
+        format!(
+            r#"{{"id":"{long_id}","action":"cancel","expectedVersion":1,"reason":"No longer required"}}"#
+        ),
+    ] {
+        let (status, body, _) = http(
+            addr,
+            post(BASE, HOST, Some(KEY), Some(&origin), &request_body),
+        )
+        .await;
+        assert_eq!(status, 404, "{request_body}: {body}");
+        assert_eq!(body["error"]["code"], "NOT_FOUND", "{request_body}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}

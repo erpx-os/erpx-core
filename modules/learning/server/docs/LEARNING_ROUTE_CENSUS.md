@@ -28,6 +28,11 @@ not HTTP routes: their SQL statements are registered in `native_plan_sql`
 callers on their own transaction. Composition still owns target registration,
 session/scope/purchase admission and mounting.
 
+The exact POST dispatch id mirrors the retained bridge `optionalString`:
+only a JSON string counts as an id (absent/null/non-string ids take the
+create branch), and a string id the subpath handlers would refuse is
+`404 NOT_FOUND` here as well.
+
 The exact-path gap was only the `GET|POST .../learning` dispatch itself.
 `learning_http_router` now owns it by translating the browser body into the
 existing `LearningHttpCommand` variants and delegating to the same backend,
