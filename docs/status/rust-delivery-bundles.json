@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 42989,
+    "revision": 42999,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:05:42.087Z",
-      "expiresAt": "2026-12-14T09:35:42.087Z",
+      "heartbeatAt": "2026-12-14T09:06:15.428Z",
+      "expiresAt": "2026-12-14T09:36:15.428Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -46432,15 +46432,8 @@
         "resources": [
           "lane:migrate-collaboration-messaging-attachment-upload"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:05:49.076Z",
-          "heartbeatAt": "2026-12-14T09:05:49.076Z",
-          "expiresAt": "2026-12-14T09:35:49.076Z",
-          "generation": 357
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -46462,15 +46455,15 @@
             "removalCondition": "Replace TS upload-oracle assertions with native owner tests once Files scan, object rollback, idempotency and full payload parity are proven."
           }
         ],
-        "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: HEAD and verified pushed SHA 77b57db71c7d58608a71d7155a21a0dcc32c30b5; audit only, no source edits. BLOCKERS: TS upload synchronously scans and settles object plus receipt under current room/IAM/purchase witness, while Projects native intake scans async and PgMessagingFiles bind occurs separately. Native SendMessage accepts no file IDs, so post-send bind is non-atomic and changes replay. Design byte/hash-bound synchronous scan evidence, publication pin and safe object rollback, native Files create-set/reserve/complete/scan, and same-unit message file binding with source rechecks. Prove late authority rollback, reused object preservation, malware/unavailable, historical fingerprint and complete five-field payload; migrate TS upload fixture/oracles under removalTaskId migrate.collaboration.messaging-attachment-upload before route/writer/export retirement. HEAD Collaboration KPI 169, total 1961.",
+        "blocker": "handoff",
+        "nextAction": "Lead r9: verdict already recorded (see prior handoff/worker report in ledger); parked from sweeps until unblock lands. Reclaim only via widened follow-up claim.",
         "handoff": {
-          "runId": "run-20261115-quality-n",
-          "agentId": "worker-social",
-          "at": "2026-11-15T09:02:04.551Z",
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:06:19.013Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "HEAD and verified pushed SHA 77b57db71c7d58608a71d7155a21a0dcc32c30b5; audit only, no source edits. BLOCKERS: TS upload synchronously scans and settles object plus receipt under current room/IAM/purchase witness, while Projects native intake scans async and PgMessagingFiles bind occurs separately. Native SendMessage accepts no file IDs, so post-send bind is non-atomic and changes replay. Design byte/hash-bound synchronous scan evidence, publication pin and safe object rollback, native Files create-set/reserve/complete/scan, and same-unit message file binding with source rechecks. Prove late authority rollback, reused object preservation, malware/unavailable, historical fingerprint and complete five-field payload; migrate TS upload fixture/oracles under removalTaskId migrate.collaboration.messaging-attachment-upload before route/writer/export retirement. HEAD Collaboration KPI 169, total 1961."
+          "nextAction": "Lead r9: verdict already recorded (see prior handoff/worker report in ledger); parked from sweeps until unblock lands. Reclaim only via widened follow-up claim."
         },
         "scopeRefinementRequired": false
       },
@@ -62029,8 +62022,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:04:06.368Z",
-          "heartbeatAt": "2026-12-14T09:05:42.087Z",
-          "expiresAt": "2026-12-14T09:35:42.087Z",
+          "heartbeatAt": "2026-12-14T09:06:15.428Z",
+          "expiresAt": "2026-12-14T09:36:15.428Z",
           "generation": 357
         },
         "baseSha": null,
@@ -126248,7 +126241,7 @@
         "owner": "collaboration",
         "title": "Native social handover authority port (owner-side)",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -126263,7 +126256,14 @@
         "resources": [
           "lane:migrate-collaboration-handover-authority"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:06:27.332Z",
+          "heartbeatAt": "2026-12-14T09:06:27.332Z",
+          "expiresAt": "2026-12-14T09:36:27.332Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -126285,7 +126285,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "R8W332 BLOCKED/HOLD per frozen packet; see .scratch/dev/lanes/R8W332/REPORT.md.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
@@ -324171,15 +324171,8 @@
         "resources": [
           "lane:cutover-work-projection-feed-navigation-runtime"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:05:54.161Z",
-          "heartbeatAt": "2026-12-14T09:05:54.161Z",
-          "expiresAt": "2026-12-14T09:35:54.161Z",
-          "generation": 357
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": "8fc9167d641ef1d354884e6cbc4baac5f4c7a1cd",
         "implementedCommit": "8efaa0fe0777c30552708250cbf2e0752d685e7e",
         "lastPushedSha": "8efaa0fe0777c30552708250cbf2e0752d685e7e",
@@ -324280,21 +324273,21 @@
             "removalCondition": "Replace the remaining navigation-only TypeScript source policy path with native Inventory source admission once every purchase, initial count origin, and current workflow stage has parity. Keep unrelated Inventory command consumers until their own owner cutovers."
           }
         ],
-        "blocker": null,
+        "blocker": "handoff",
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
-          "at": "2026-12-14T08:57:27.977Z",
+          "at": "2026-12-14T09:06:16.498Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "W192 zero-edit verified duplicate sweep claim. Lead composition remainder unchanged: RoutingAttentionProbe adapter + .with_routing_probe at private_development_api.rs:14212, SSR switch layout.tsx/destination-index.tsx."
+          "nextAction": "Lead r9: verdict already recorded (see prior handoff/worker report in ledger); parked from sweeps until unblock lands. Reclaim only via widened follow-up claim."
         },
         "scope": "The normal Acme branch Feed render has one residual full legacy Work query fan-out (1854 queries and 16.2s in the recorded Development visit). Reuse the mounted but unexposed Rust Work navigation owner port, replacing conservative Beta/Inventory/Expense/routing defaults before switching authority. Keep actual Work cues, package limits and scoped operations.",
         "deliverables": [
           "Signed Holding browser and SSR navigation data use a bounded authoritative native read",
           "Acme/Apps trace shows the Feed and launcher work without the retained full TS Work snapshot on that request"
         ],
-        "nextAction": "W192 zero-edit verified duplicate sweep claim. Lead composition remainder unchanged: RoutingAttentionProbe adapter + .with_routing_probe at private_development_api.rs:14212, SSR switch layout.tsx/destination-index.tsx.",
+        "nextAction": "Lead r9: verdict already recorded (see prior handoff/worker report in ledger); parked from sweeps until unblock lands. Reclaim only via widened follow-up claim.",
         "scopeRefinementRequired": false
       },
       {
@@ -335886,8 +335879,15 @@
         "resources": [
           "owner:records"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:06:31.497Z",
+          "heartbeatAt": "2026-12-14T09:06:31.497Z",
+          "expiresAt": "2026-12-14T09:36:31.497Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": "e1d3ae9daeb574a26c4ca4e34a5b8df29ad26c59",
         "lastPushedSha": "e1d3ae9daeb574a26c4ca4e34a5b8df29ad26c59",
@@ -335917,7 +335917,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261202-g5v",
           "agentId": "opencode-lead",
@@ -350377,8 +350377,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:55:01.816Z",
-          "heartbeatAt": "2026-12-14T09:05:42.087Z",
-          "expiresAt": "2026-12-14T09:35:42.087Z",
+          "heartbeatAt": "2026-12-14T09:06:15.428Z",
+          "expiresAt": "2026-12-14T09:36:15.428Z",
           "generation": 357
         },
         "baseSha": null,
@@ -363255,8 +363255,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:55:02.570Z",
-          "heartbeatAt": "2026-12-14T09:05:42.087Z",
-          "expiresAt": "2026-12-14T09:35:42.087Z",
+          "heartbeatAt": "2026-12-14T09:06:15.428Z",
+          "expiresAt": "2026-12-14T09:36:15.428Z",
           "generation": 357
         },
         "baseSha": null,
@@ -424990,7 +424990,7 @@
         "owner": "collaboration",
         "title": "collaboration followup source-scope fragments staff and inbox to native transport",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -425001,28 +425001,21 @@
         "resources": [
           "lane:retire-collaboration-plan-followup-source-scope"
         ],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:05:56.278Z",
-          "heartbeatAt": "2026-12-14T09:05:56.278Z",
-          "expiresAt": "2026-12-14T09:35:56.278Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "W222 blocked zero-edit: sales helper absent (nativeFollowupSourceScopeFragment missing, nativeSalesPlan subpath unexported ERR_MODULE_NOT_FOUND). Unblock (sales-owned packet per R8W81 report): validated nativeFollowupSourceScopeFragment(surface staff|inbox, 7 binds) in sales native-sales-read.ts reusing nativeSalesPlan internally + re-export public/followup-purchases.ts + package.json subpath; then collaboration draft applies verbatim. Rust kinds exist.",
+        "blocker": "handoff",
+        "nextAction": "Lead r9: verdict already recorded (see prior handoff/worker report in ledger); parked from sweeps until unblock lands. Reclaim only via widened follow-up claim.",
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
-          "at": "2026-12-14T09:01:19.958Z",
+          "at": "2026-12-14T09:06:17.346Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "W222 blocked zero-edit: sales helper absent (nativeFollowupSourceScopeFragment missing, nativeSalesPlan subpath unexported ERR_MODULE_NOT_FOUND). Unblock (sales-owned packet per R8W81 report): validated nativeFollowupSourceScopeFragment(surface staff|inbox, 7 binds) in sales native-sales-read.ts reusing nativeSalesPlan internally + re-export public/followup-purchases.ts + package.json subpath; then collaboration draft applies verbatim. Rust kinds exist."
+          "nextAction": "Lead r9: verdict already recorded (see prior handoff/worker report in ledger); parked from sweeps until unblock lands. Reclaim only via widened follow-up claim."
         },
         "scopeRefinementRequired": false
       },
@@ -437675,8 +437668,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:01:24.064Z",
-          "heartbeatAt": "2026-12-14T09:05:42.087Z",
-          "expiresAt": "2026-12-14T09:35:42.087Z",
+          "heartbeatAt": "2026-12-14T09:06:15.428Z",
+          "expiresAt": "2026-12-14T09:36:15.428Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440304,7 +440297,7 @@
         "owner": "identity_access",
         "kind": "migration",
         "title": "Zero-edit verification of cutover.identity_access.private-session-preferences",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -440314,23 +440307,23 @@
         "resources": [
           "lane:zverify-cutover-identity-access-private-session-preferen"
         ],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:04:32.242Z",
-          "heartbeatAt": "2026-12-14T09:05:42.087Z",
-          "expiresAt": "2026-12-14T09:35:42.087Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "handoff",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:06:19.864Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "Lead r9: verdict already recorded (see prior handoff/worker report in ledger); parked from sweeps until unblock lands. Reclaim only via widened follow-up claim."
+        },
         "scopeRefinementRequired": false,
-        "nextAction": "Zero-edit verification verdict for cutover.identity_access.private-session-preferences: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Native private-session preferences command verified and pushed at e1164548d: 4 more integration tests fixed (31 to 27 failures) and the account-quick-access oracle regression repaired in the integration commit. Blocked from the migrated transition because nothing was retired (the retained TS seam st",
+        "nextAction": "Lead r9: verdict already recorded (see prior handoff/worker report in ledger); parked from sweeps until unblock lands. Reclaim only via widened follow-up claim.",
         "deliverables": "Zero-edit verification verdict for cutover.identity_access.private-session-preferences: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Native private-session preferences command verified and pushed at e1164548d: 4 more integration tests fixed (31 to 27 failures) and the account-quick-access oracle regression repaired in the integration commit. Blocked from the migrated transition because nothing was retired (the retained TS seam st",
         "scope": "Zero-edit verification verdict for cutover.identity_access.private-session-preferences: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Native private-session preferences command verified and pushed at e1164548d: 4 more integration tests fixed (31 to 27 failures) and the account-quick-access oracle regression repaired in the integration commit. Blocked from the migrated transition because nothing was retired (the retained TS seam st"
       },
@@ -440546,8 +440539,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:05:16.481Z",
-          "heartbeatAt": "2026-12-14T09:05:42.087Z",
-          "expiresAt": "2026-12-14T09:35:42.087Z",
+          "heartbeatAt": "2026-12-14T09:06:15.428Z",
+          "expiresAt": "2026-12-14T09:36:15.428Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441079,8 +441072,15 @@
         "resources": [
           "lane:zverify-ports-identity-account-link-control-pool"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:06:21.125Z",
+          "heartbeatAt": "2026-12-14T09:06:21.125Z",
+          "expiresAt": "2026-12-14T09:36:21.125Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -441116,8 +441116,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:04:33.681Z",
-          "heartbeatAt": "2026-12-14T09:05:42.087Z",
-          "expiresAt": "2026-12-14T09:35:42.087Z",
+          "heartbeatAt": "2026-12-14T09:06:15.428Z",
+          "expiresAt": "2026-12-14T09:36:15.428Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441498,8 +441498,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:05:19.274Z",
-          "heartbeatAt": "2026-12-14T09:05:42.087Z",
-          "expiresAt": "2026-12-14T09:35:42.087Z",
+          "heartbeatAt": "2026-12-14T09:06:15.428Z",
+          "expiresAt": "2026-12-14T09:36:15.428Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442014,8 +442014,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:04:36.505Z",
-          "heartbeatAt": "2026-12-14T09:05:42.087Z",
-          "expiresAt": "2026-12-14T09:35:42.087Z",
+          "heartbeatAt": "2026-12-14T09:06:15.428Z",
+          "expiresAt": "2026-12-14T09:36:15.428Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442323,8 +442323,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:04:37.873Z",
-          "heartbeatAt": "2026-12-14T09:05:42.087Z",
-          "expiresAt": "2026-12-14T09:35:42.087Z",
+          "heartbeatAt": "2026-12-14T09:06:15.428Z",
+          "expiresAt": "2026-12-14T09:36:15.428Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442476,8 +442476,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:05:15.149Z",
-          "heartbeatAt": "2026-12-14T09:05:42.087Z",
-          "expiresAt": "2026-12-14T09:35:42.087Z",
+          "heartbeatAt": "2026-12-14T09:06:15.428Z",
+          "expiresAt": "2026-12-14T09:36:15.428Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442559,8 +442559,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:05:22.338Z",
-          "heartbeatAt": "2026-12-14T09:05:42.087Z",
-          "expiresAt": "2026-12-14T09:35:42.087Z",
+          "heartbeatAt": "2026-12-14T09:06:15.428Z",
+          "expiresAt": "2026-12-14T09:36:15.428Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442970,23 +442970,23 @@
         "resources": [
           "lane:zverify-retire-legal-residual"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:05:47.693Z",
-          "heartbeatAt": "2026-12-14T09:05:47.693Z",
-          "expiresAt": "2026-12-14T09:35:47.693Z",
-          "generation": 357
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Zero-edit verification verdict for retire.legal.residual: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: W187 partial: authInterrupts verified in base config (99da7dd35c), pin added legal-application 81 pass. BLOCKED lead composition slice: trusted Next/native mode propagation + mismatch guard across development-package-enforcement.ts, legal_portal_authority.rs:57, records.rs:2751, records_search.rs:74",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "Lead r9: verdict already recorded (see prior handoff/worker report in ledger); parked from sweeps until unblock lands. Reclaim only via widened follow-up claim.",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:06:18.152Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "Lead r9: verdict already recorded (see prior handoff/worker report in ledger); parked from sweeps until unblock lands. Reclaim only via widened follow-up claim."
+        },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false,
         "deliverables": "Zero-edit verification verdict for retire.legal.residual: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: W187 partial: authInterrupts verified in base config (99da7dd35c), pin added legal-application 81 pass. BLOCKED lead composition slice: trusted Next/native mode propagation + mismatch guard across development-package-enforcement.ts, legal_portal_authority.rs:57, records.rs:2751, records_search.rs:74"
@@ -443043,18 +443043,18 @@
       "totalPackets": 3655,
       "migratedPackets": 3495,
       "statusCounts": {
-        "pending": 44,
-        "in_progress": 16,
+        "pending": 43,
+        "in_progress": 13,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3495,
-        "blocked": 100,
+        "blocked": 104,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:05:56.290Z",
+    "updatedAt": "2026-12-14T09:06:31.509Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
