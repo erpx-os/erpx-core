@@ -154,4 +154,270 @@ mod tests {
             ]
         );
     }
+
+    /// Composed-authority PG matrix over one migrated scratch database:
+    /// (a) non-PMS company post admits every current assignment of the
+    /// user, (b/c) a PMS-linked post fences to the selected assignment
+    /// at the owner gate and an unreadable PMS source then excludes it
+    /// composed (never an error), (d) a handover post denies a
+    /// non-participant and admits its task creator, (e) an unknown post
+    /// is `Ok(false)`, never an error, (f) no transaction is the exact
+    /// `STAFF_TASK_SOCIAL_POST_TRANSACTION_REQUIRED` persistence code,
+    /// (g) a held social lease surfaces NOWAIT 55P03 as retryable
+    /// `PRE_SNAPSHOT_LOCK_CONTENDED`, (h) a foreign-Company post is
+    /// invisible. The owner audience halves of (a)/(b) are witnessed in
+    /// the collaboration suites; (c)-(h) are composition-local.
+    /// Skips when `ERPX_TEST_ADMIN_URL` is absent (crate pattern in
+    /// `commercial.rs` tests).
+    #[tokio::test]
+    async fn composed_matrix_matches_seeded_expectations() {
+        use erpx_platform_runtime_server::public::postgres::{
+            connect_pool, load_migrations, migrate_database, DatabaseConfig, MigrationTrack,
+            PgTransactionError, PoolLimits,
+        };
+        use sqlx::Connection;
+        use std::str::FromStr as _;
+
+        let Ok(admin_url) = std::env::var("ERPX_TEST_ADMIN_URL") else {
+            return;
+        };
+        let admin_options =
+            sqlx::postgres::PgConnectOptions::from_str(&admin_url).expect("valid test admin URL");
+        assert_eq!(admin_options.get_host(), "127.0.0.1");
+        assert_eq!(admin_options.get_port(), 5432);
+        assert_eq!(admin_options.get_database(), Some("postgres"));
+        assert_eq!(admin_options.get_username(), "erpx_test_admin");
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let name = format!("erpx_dev_rust_{token}");
+        let mut admin = sqlx::postgres::PgConnection::connect_with(&admin_options)
+            .await
+            .expect("test administrator unavailable");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE \"{name}\" TEMPLATE template0"
+        )))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+        let run = async {
+            let config =
+                DatabaseConfig::from_options(admin_options.clone().database(&name)).unwrap();
+            let pool = connect_pool(
+                &config,
+                PoolLimits {
+                    max_connections: 4,
+                    acquire_timeout: std::time::Duration::from_secs(5),
+                },
+            )
+            .await
+            .unwrap();
+            let files = load_migrations(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres"),
+                MigrationTrack::HoldingWrite,
+            )
+            .await
+            .unwrap();
+            migrate_database(&pool, MigrationTrack::HoldingWrite, &files)
+                .await
+                .unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES
+                   ('company','company','acme','Acme',NULL,'company',NULL,'active'),
+                   ('foreign','company','foreign-co','Foreign',NULL,'foreign',NULL,'active');
+                 INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind,scope_node_id,revoked_at) VALUES
+                   ('a-holder','holder','employee','[]','company',0,9000000000000000,1,'holding',NULL,NULL),
+                   ('a-holder-2','holder','employee','[]','company',0,9000000000000000,1,'holding',NULL,NULL),
+                   ('a-outsider','outsider','employee','[]','company',0,9000000000000000,1,'holding',NULL,NULL);
+                 INSERT INTO social_posts(id,kind,author_id,author_name,company_id,branch_id,department_id,body,state,version,created_at,updated_at,audience_kind,audience_id,purpose) VALUES
+                   ('company-post','team','author','Author','company',NULL,NULL,'Company body','published',1,0,0,'company',NULL,'update'),
+                   ('pms-post','team','author','Author','company',NULL,NULL,'PMS body','published',1,0,0,'company',NULL,'update'),
+                   ('handover-post','team','author','Author','company',NULL,NULL,'Handover body','published',1,0,0,'company',NULL,'handover'),
+                   ('foreign-post','team','author','Author','foreign',NULL,NULL,'Foreign body','published',1,0,0,'company',NULL,'update');
+                 INSERT INTO social_post_sources(post_id,ordinal,source_kind,source_id) VALUES
+                   ('pms-post',0,'pms_record','pms-missing'),
+                   ('handover-post',0,'staff_task','task-1');
+                 INSERT INTO staff_tasks(id,company_id,title,creator_user_id,assignee_user_id,due_at,created_at,updated_at) VALUES
+                   ('task-1','company','Source task','holder','assignee',1,1,1)",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+
+            let company = CompanyId::new("company".to_owned()).unwrap();
+            let holder = UserId::new("holder".to_owned()).unwrap();
+            let outsider = UserId::new("outsider".to_owned()).unwrap();
+            let a_holder = AssignmentId::new("a-holder".to_owned()).unwrap();
+            let a_holder_2 = AssignmentId::new("a-holder-2".to_owned()).unwrap();
+            let a_outsider = AssignmentId::new("a-outsider".to_owned()).unwrap();
+            let now = TimestampMillis::new(1_700_000_000_000);
+
+            // (a) + positive lease: locks take, every current assignment admits.
+            let mut unit = pool.raw().begin().await.unwrap();
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+                .execute(&mut *unit)
+                .await
+                .unwrap();
+            lock_staff_task_social_post_sources(&mut unit)
+                .await
+                .unwrap();
+            let company_post = RecordId::new("company-post".to_owned()).unwrap();
+            assert_eq!(
+                staff_task_social_post_assignments(
+                    &mut unit,
+                    &company,
+                    &holder,
+                    &a_holder,
+                    &company_post,
+                    now
+                )
+                .await
+                .unwrap(),
+                vec![a_holder.clone(), a_holder_2.clone()]
+            );
+            assert!(staff_task_social_post_authorized(
+                &mut unit,
+                &company,
+                &holder,
+                &a_holder_2,
+                &company_post,
+                now
+            )
+            .await
+            .unwrap());
+            unit.rollback().await.unwrap();
+
+            // (b/c) PMS-linked: fence admits only the selected assignment,
+            // whose PMS source is unreadable, so composed denies either way.
+            let pms_post = RecordId::new("pms-post".to_owned()).unwrap();
+            for selected in [&a_holder, &a_holder_2] {
+                let mut unit = pool.raw().begin().await.unwrap();
+                assert!(staff_task_social_post_assignments(
+                    &mut unit, &company, &holder, selected, &pms_post, now
+                )
+                .await
+                .unwrap()
+                .is_empty());
+                assert!(!staff_task_social_post_authorized(
+                    &mut unit, &company, &holder, selected, &pms_post, now
+                )
+                .await
+                .unwrap());
+                unit.rollback().await.unwrap();
+            }
+
+            // (d) Handover: non-participant denied, task creator admitted.
+            let handover_post = RecordId::new("handover-post".to_owned()).unwrap();
+            let mut unit = pool.raw().begin().await.unwrap();
+            assert!(staff_task_social_post_assignments(
+                &mut unit,
+                &company,
+                &outsider,
+                &a_outsider,
+                &handover_post,
+                now
+            )
+            .await
+            .unwrap()
+            .is_empty());
+            assert_eq!(
+                staff_task_social_post_assignments(
+                    &mut unit,
+                    &company,
+                    &holder,
+                    &a_holder,
+                    &handover_post,
+                    now
+                )
+                .await
+                .unwrap(),
+                vec![a_holder.clone(), a_holder_2.clone()]
+            );
+            unit.rollback().await.unwrap();
+
+            // (e) Unknown post: denial, never an error.
+            let mut unit = pool.raw().begin().await.unwrap();
+            let missing = RecordId::new("missing-post".to_owned()).unwrap();
+            assert!(!staff_task_social_post_authorized(
+                &mut unit, &company, &holder, &a_holder, &missing, now
+            )
+            .await
+            .unwrap());
+            unit.rollback().await.unwrap();
+
+            // (h) Foreign-Company post invisible under this Company bind.
+            let mut unit = pool.raw().begin().await.unwrap();
+            let foreign_post = RecordId::new("foreign-post".to_owned()).unwrap();
+            assert!(!staff_task_social_post_authorized(
+                &mut unit,
+                &company,
+                &holder,
+                &a_holder,
+                &foreign_post,
+                now
+            )
+            .await
+            .unwrap());
+            unit.rollback().await.unwrap();
+
+            // (f) No transaction: exact persistence code from every entry.
+            let mut bare = pool.raw().acquire().await.unwrap();
+            for error in [
+                lock_staff_task_social_post_sources(&mut bare)
+                    .await
+                    .unwrap_err(),
+                staff_task_social_post_assignments(
+                    &mut bare,
+                    &company,
+                    &holder,
+                    &a_holder,
+                    &company_post,
+                    now,
+                )
+                .await
+                .unwrap_err(),
+                staff_task_social_post_authorized(
+                    &mut bare,
+                    &company,
+                    &holder,
+                    &a_holder,
+                    &company_post,
+                    now,
+                )
+                .await
+                .unwrap_err(),
+            ] {
+                match error {
+                    PgTransactionError::Persistence(error) => {
+                        assert_eq!(error.code, "STAFF_TASK_SOCIAL_POST_TRANSACTION_REQUIRED");
+                    }
+                    other => panic!("expected persistence refusal, got {other:?}"),
+                }
+            }
+            drop(bare);
+
+            // (g) Held social lease: NOWAIT 55P03 maps to the retryable code.
+            let mut holder_tx = pool.raw().begin().await.unwrap();
+            sqlx::query("LOCK TABLE social_posts IN SHARE ROW EXCLUSIVE MODE")
+                .execute(&mut *holder_tx)
+                .await
+                .unwrap();
+            let mut unit = pool.raw().begin().await.unwrap();
+            match lock_staff_task_social_post_sources(&mut unit).await {
+                Err(PgTransactionError::Persistence(error)) => {
+                    assert_eq!(error.code, "PRE_SNAPSHOT_LOCK_CONTENDED");
+                    assert!(error.retryable());
+                }
+                other => panic!("expected contended lease refusal, got {other:?}"),
+            }
+            unit.rollback().await.unwrap();
+            holder_tx.rollback().await.unwrap();
+
+            pool.close().await;
+        };
+        let outcome = run.await;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE \"{name}\"")))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+        outcome;
+    }
 }
