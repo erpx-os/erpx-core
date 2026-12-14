@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "680cab5eb1a0a8589d36511284f8e25aa491b91c",
-  "generatedAt": "2026-12-14T14:04:19Z",
+  "sourceSha": "e261b93a228c38356bf711d281b586f0ddb06e6e",
+  "generatedAt": "2026-12-14T16:38:15Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 149,
-    "remaining": 99,
+    "retired": 150,
+    "remaining": 98,
     "deleteReady": 0,
     "catchAlls": 35,
     "R3-ts-read": 122,
@@ -2109,22 +2109,22 @@
         "apps/supply/src/app/api/v1/holdings/[holdingSlug]/stock-counts/[[...path]]/route.ts"
       ],
       "blockers": [
-        "Catch-all still serves GET list/detail/options and initial-physical flow/seed with TS SQL; only generic POST transitions are native-exec",
-        "No Rust GET route for /stock-counts or /stock-counts/initial-physical",
-        "Three app re-exports and the service-count native helper depend on this file",
-        "No gateway entry and no whole-route-gone test"
+        "TS catch-all still serves GET initial-physical workspace/flow and POST initial-physical seed/flow/transition with TS SQL (initialPhysicalStockCountWorkspace/Flow/Seed, assignInitialPhysicalStockCountFlow, transitionInitialPhysicalStockCount); generic GET list/detail and generic/service POST create/update/transition are native (nativeCountList/nativeCountDetail, nativeStockCountSave/nativeStockCountTransition, Rust native_service_count_dispatch via classify_service_count_writer_pg)",
+        "No Rust route for /stock-counts/initial-physical GET workspace/flow or POST flow/transition; generic GET list/detail/page and POST create/update/transition are gateway-pinned to native reads/commands (6 pins), but the TS catch-all remains the served route file",
+        "Two app re-exports (apps/sales, apps/supply) re-export this handler; route file and re-exports must stay until the initial-physical family is native (stock-counts-route-gone.test.ts pins retained branches)"
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/stock-counts",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/stock-counts/page",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/stock-counts/{}",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/stock-counts",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/stock-counts/{}",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/stock-counts/{}/{}"
       ],
       "deletionPlan": [
-        "Migrate initial-physical and service-count families to exact Rust owner routes first",
-        "Add native reads for counts list/detail/options and gateway entries",
-        "Delete the catch-all and all three app re-exports only when every subpath/method is native"
+        "Migrate initial-physical family to exact Rust owner routes first; service-count writer dispatch is native",
+        "Add native initial-physical reads/commands (workspace/flow/seed/transition) and gateway entries",
+        "Delete the catch-all and both app re-exports only when every subpath/method is native"
       ],
       "estimatedEffort": "large",
       "status": "present"
@@ -5523,24 +5523,27 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/customer-followups/{followup_id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [],
-      "blockers": [
-        "HTTP handler deleted (native GET workspace + POST router mounted, gateway pinned); TS in-process consumers still execute followup reads via followups.ts (sales-views workspace, workplace presenter detail, executive crm-evidence rows, customers work). Cut consumers to the native routes, then delete the read branch."
-      ],
+      "blockers": [],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/customer-followups",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/customer-followups",
-        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/customer-followups/{}"
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/customer-followups/{}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/customer-followups/{}"
       ],
-      "deletionPlan": [
-        "Add a Rust owner GET workspace route that executes the followup workspace SQL and returns the full payload.",
-        "Switch the GET handler and any SSR consumers to that route, add gateway entries, then delete the shared handler and both app re-exports.",
-        "Delete the dead modules/sales/server/src/adapters/followups.ts read branch once no consumer remains."
-      ],
+      "deletionPlan": [],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L07",
@@ -12568,6 +12571,22 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/push",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/push",
+          "methods": [
+            "DELETE"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
@@ -12589,23 +12608,13 @@
         "apps/legal/src/app/api/v1/holdings/[holdingSlug]/push/route.ts",
         "apps/assets/src/app/api/v1/holdings/[holdingSlug]/push/route.ts"
       ],
-      "blockers": [
-        "R5 push path: VAPID config, subscription validation, AES-GCM sealing and external web-push delivery remain TS/provider semantics with no proof of native equivalence.",
-        "Only GET has an exact Rust route; POST subscribe/preferences and DELETE have no Rust routes. tasks.json exec.collaboration.push says native write commands and session route are still required.",
-        "POST/DELETE writes are R2: the native owner returns SQL text and TS binds/executes it (native-owner-write.ts:27).",
-        "17 app re-exports, live browser callers, no public gateway entry and no gone-route/native-payload test."
-      ],
+      "blockers": [],
       "gatewayEntries": [
         "acme.jesadakorn.com|DELETE|/api/v1/holdings/{holdingSlug}/push",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/push",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/push"
       ],
-      "deletionPlan": [
-        "Implement exact native POST /push (subscribe, preferences) and DELETE /push routes owning all push SQL, VAPID/sealing semantics and origin/idempotency guards.",
-        "Mount per Holding alongside the existing GET alias and move provider delivery behind the owner if the path is to be retired.",
-        "Add native parity tests for subscribe/preferences/remove and gateway entries for GET/POST/DELETE.",
-        "Delete the TS handler, web-push TS writers that become dead, 17 app re-exports and update push-client.ts/push-settings.tsx."
-      ],
+      "deletionPlan": [],
       "estimatedEffort": "large",
       "status": "retired"
     },
@@ -12619,7 +12628,16 @@
       "class": "R5-provider",
       "catchAll": false,
       "deleteReady": false,
-      "rust": [],
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/push/session",
+          "methods": [
+            "DELETE"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/recruit/src/app/api/v1/holdings/[holdingSlug]/push/session/route.ts",
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/push/session/route.ts",
@@ -12637,20 +12655,11 @@
         "apps/legal/src/app/api/v1/holdings/[holdingSlug]/push/session/route.ts",
         "apps/assets/src/app/api/v1/holdings/[holdingSlug]/push/session/route.ts"
       ],
-      "blockers": [
-        "R5 push session path: Account sessionFromRequest/currentPushSession semantics and push-provider invalidation need proof before retirement.",
-        "No Rust route for DELETE /push/session; tasks.json exec.collaboration.push lists the session route as still required.",
-        "R2 write: Rust plans the SQL text and TS binds/executes it.",
-        "15 app re-exports, live browser caller, no gateway entry or native parity test."
-      ],
+      "blockers": [],
       "gatewayEntries": [
         "acme.jesadakorn.com|DELETE|/api/v1/holdings/{holdingSlug}/push/session"
       ],
-      "deletionPlan": [
-        "Implement native DELETE /push/session owning session validation, holding lookup and device removal SQL.",
-        "Prove session invalidation parity with normal Account session sign-in.",
-        "Add gateway entry/parity test, delete TS handler, 15 app re-exports and update push-client.ts."
-      ],
+      "deletionPlan": [],
       "estimatedEffort": "large",
       "status": "retired"
     },
