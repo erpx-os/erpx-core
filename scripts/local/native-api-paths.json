@@ -2009,6 +2009,16 @@
       "path": "/api/customer-portal/{holdingSlug}/attachments/uploads/{uploadId}/content"
     },
     {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/quick-access"
+    },
+    {
       "host": "northstar.jesadakorn.com",
       "method": "GET",
       "path": "/api/customer-portal/{holdingSlug}/attachments/shared/{linkId}/content"
@@ -2049,6 +2059,16 @@
       "path": "/api/customer-portal/{holdingSlug}/attachments/uploads/{uploadId}/content"
     },
     {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/quick-access"
+    },
+    {
       "host": "admin.jesadakorn.com",
       "method": "GET",
       "path": "/api/customer-portal/{holdingSlug}/attachments/shared/{linkId}/content"
@@ -2089,6 +2109,16 @@
       "path": "/api/customer-portal/{holdingSlug}/attachments/uploads/{uploadId}/content"
     },
     {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/quick-access"
+    },
+    {
       "host": "ezze-dev.jesadakorn.com",
       "method": "GET",
       "path": "/api/customer-portal/{holdingSlug}/attachments/shared/{linkId}/content"
@@ -2127,6 +2157,16 @@
       "host": "ezze-dev.jesadakorn.com",
       "method": "PUT",
       "path": "/api/customer-portal/{holdingSlug}/attachments/uploads/{uploadId}/content"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}/quick-access"
     },
     {
       "host": "ezze-dev.jesadakorn.com",

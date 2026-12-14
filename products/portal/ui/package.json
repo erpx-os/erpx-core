@@ -5,7 +5,6 @@
   "type": "module",
   "exports": {
     "./routes/api/customer-portal/enroll/route": "./src/routes/api/customer-portal/enroll/route.ts",
-    "./routes/api/customer-portal/[holdingSlug]/quick-access/route": "./src/routes/api/customer-portal/[holdingSlug]/quick-access/route.ts",
     "./routes/api/customer-portal/[holdingSlug]/route": "./src/routes/api/customer-portal/[holdingSlug]/route.ts",
     "./routes/customer-portal/enroll/page": "./src/routes/customer-portal/enroll/page.tsx",
     "./routes/customer-portal/[holdingSlug]/tickets/page": "./src/routes/customer-portal/[holdingSlug]/tickets/page.tsx",

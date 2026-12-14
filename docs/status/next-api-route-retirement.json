@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "eac9c640f0199b4d5635b26a4fc8fce3092844f6",
-  "generatedAt": "2026-12-14T20:55:34Z",
+  "sourceSha": "e80ab80995f9b2285d3c3972941a569a8e951c1c",
+  "generatedAt": "2026-12-14T20:58:52Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 154,
-    "remaining": 94,
+    "retired": 155,
+    "remaining": 93,
     "deleteReady": 0,
     "catchAlls": 35,
     "R3-ts-read": 122,
@@ -8552,26 +8552,37 @@
         "GET",
         "POST"
       ],
-      "class": "R3-ts-read",
+      "class": "R1-native",
       "catchAll": false,
       "deleteReady": false,
-      "rust": [],
+      "rust": [
+        {
+          "path": "/api/customer-portal/{holding_slug}/quick-access",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/portal/src/app/api/customer-portal/[holdingSlug]/quick-access/route.ts"
       ],
-      "blockers": [
-        "No Rust route for /api/customer-portal/{holdingSlug}/quick-access",
-        "TS owner still executes preference SQL and composes the portal projection",
-        "No gateway entry and tests import the Next handler"
+      "blockers": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/customer-portal/{holdingSlug}/quick-access",
+        "acme.jesadakorn.com|POST|/api/customer-portal/{holdingSlug}/quick-access",
+        "northstar.jesadakorn.com|GET|/api/customer-portal/{holdingSlug}/quick-access",
+        "northstar.jesadakorn.com|POST|/api/customer-portal/{holdingSlug}/quick-access",
+        "admin.jesadakorn.com|GET|/api/customer-portal/{holdingSlug}/quick-access",
+        "admin.jesadakorn.com|POST|/api/customer-portal/{holdingSlug}/quick-access",
+        "ezze-dev.jesadakorn.com|GET|/api/customer-portal/{holdingSlug}/quick-access",
+        "ezze-dev.jesadakorn.com|POST|/api/customer-portal/{holdingSlug}/quick-access"
       ],
-      "gatewayEntries": [],
-      "deletionPlan": [
-        "Implement native portal quick-access read/save with the same projection guards",
-        "Mount in composition and add a gateway entry for the Portal host",
-        "Switch the portal page endpoint and delete the handler plus app re-exports"
-      ],
+      "deletionPlan": [],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L12",
@@ -12842,9 +12853,9 @@
     }
   ],
   "routeFiles": {
-    "current": 453,
-    "app": 360,
-    "handlers": 93,
+    "current": 451,
+    "app": 359,
+    "handlers": 92,
     "baseline": {
       "app": 1044,
       "handlers": 181,
