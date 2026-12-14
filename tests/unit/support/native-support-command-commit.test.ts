@@ -16,6 +16,7 @@ const serviceAccess = src('../../../modules/support/server/src/adapters/service-
 const portalSources = src('../../../modules/support/server/src/adapters/ticket-portal-sources.ts');
 const appCommand = src('../../../modules/support/server/src/application/command.ts');
 const appServiceAccess = src('../../../modules/support/server/src/application/service-access.ts');
+const purchaseBoundary = src('../../../modules/commercial/server/src/adapters/purchase-command-boundary.ts');
 
 const index = (source: string, pattern: RegExp): number => {
   const at = source.search(pattern);
@@ -173,5 +174,22 @@ describe('native Support workflow receipt ledger', () => {
     expect(occurrences(commit)).toBe(1);
     expect(readBridge).toContain("typeof statement.sql !== 'string'");
     expect([...readBridge.matchAll(/return \{ plan: \{ sql: statement\.sql, values: statement\.values \} \};/g)]).toHaveLength(1);
+  });
+
+  it('pins the terminal classified retention (discriminator, boundary producers, totals)', () => {
+    const count = (s: string): number =>
+      [...s.matchAll(/\b(?:SELECT|INSERT\s+INTO|UPDATE\s+[^\s]+\s+SET|DELETE\s+FROM|TRUNCATE|LOCK\s+TABLE|FOR\s+UPDATE|FOR\s+SHARE|pg_advisory_xact_lock|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE\s+SAVEPOINT|SET\s+(?:LOCAL\s+)?)\b/gi)].length;
+    expect(commit).toContain("typeof candidate.run === 'function' && typeof candidate.sql !== 'string'");
+    expect([...purchaseBoundary.matchAll(/async run</g)]).toHaveLength(2);
+    expect(purchaseBoundary).not.toContain('__nativeWrite');
+    expect(purchaseBoundary).not.toMatch(/\bsql\s*:/);
+    expect(readBridge.split('__nativeWrite').length - 1).toBe(1);
+    expect(count(readBridge)).toBe(0);
+    expect(readBridge).toContain('permanent contract for reads, guards and locks');
+    expect(commit).toContain('so this split stays classified in the terminal');
+    const occurrences = (s: string) => s.split('.sql').length - 1;
+    expect(occurrences(readBridge)).toBe(2);
+    expect(occurrences(commit)).toBe(1);
+    expect(occurrences(readBridge) + occurrences(commit)).toBe(3);
   });
 });

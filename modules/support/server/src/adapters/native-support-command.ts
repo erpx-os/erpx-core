@@ -175,6 +175,10 @@ async function supportNativeCommandReceipt(
     throw new ApiError(response.status, payload?.error?.code ?? 'NATIVE_SUPPORT_COMMAND_FAILED', payload?.error?.message ?? 'The native Support request failed.');
 }
 
+/** Run-only descriptor effects run in sequence in place; prepared effects
+ * batch after them. The commercial boundary guard and observation objects
+ * are run-only by design, so this split stays classified in the terminal
+ * pin. */
 async function runEffects(db: SqlDatabase, effects: readonly unknown[]): Promise<SqlResult[]> {
   const results: SqlResult[] = [];
   const sql: SqlStatement[] = [];

@@ -14,7 +14,11 @@ import type { WorkContext } from '@erpx/identity-access-server/public/authorizat
  * statement on the caller's already-open unit so the read observes uncommitted
  * effects in the caller's serializable transaction. Read kinds carry no
  * receipt/audit/outbox ledger. Missing configuration or any configured failure
- * fails closed with no TypeScript fallback.
+ * fails closed with no TypeScript fallback. Caller-unit plan transport is
+ * the permanent contract for reads, guards and locks in this bridge: the
+ * reply shape check, the single planned forward, and the command bridge
+ * discriminator stay classified by role in the terminal pin, and pool
+ * execution stays held outside this slice pending per-caller audits.
  */
 type Holding = Readonly<{ origin: string; holdingSlug: string; holdingId: string; companyId: string }>;
 type Settings = Readonly<{ privateBaseUrl: string; timeoutMs: number; holdings: readonly Holding[] }>;
