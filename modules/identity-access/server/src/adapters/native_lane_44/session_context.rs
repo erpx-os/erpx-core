@@ -54,7 +54,32 @@ fn pg_work(now: i64) -> ActiveWorkFn {
             let roles = read_account_work_roles(connection, scope, now, true)
                 .await
                 .map_err(business)?;
-            Ok(ActiveWorkRoleView::from_owner(&roles))
+            let mut view = ActiveWorkRoleView::from_owner(&roles);
+            // billing.usage.read verdict for the selected assignment only.
+            // Unselected or ineligible -> false (fail-closed). A unit
+            // mismatch surfaces as WORK_CONTEXT_CHANGED via business().
+            let selected = roles.selection().and_then(|selection| {
+                let id = selection.assignment_id.as_deref()?;
+                let version = selection.assignment_version?;
+                roles
+                    .eligible()
+                    .map(|choice| choice.assignment())
+                    .find(|fact| fact.id.as_str() == id && fact.version == version)
+            });
+            view.billing_usage_read = match selected {
+                Some(fact) => roles
+                    .eligible_role_permissions(
+                        connection,
+                        &fact.id,
+                        fact.version,
+                        &["billing.usage.read"],
+                    )
+                    .await
+                    .map_err(business)?
+                    .is_some_and(|verdicts| verdicts.first() == Some(&true)),
+                None => false,
+            };
+            Ok(view)
         })
     })
 }
@@ -123,7 +148,15 @@ impl SessionContextService {
                 .and_then(|value| value.as_str())
                 .ok_or_else(work_context_changed)?
                 .to_owned();
-            let (branch_slug, department_slug, modules) = data
+            let (
+                branch_slug,
+                department_slug,
+                modules,
+                role,
+                assignment_scope_kind,
+                scope_node_id,
+                branch_id,
+            ) = data
                 .get("options")
                 .and_then(|value| value.as_array())
                 .and_then(|options| {
@@ -154,10 +187,29 @@ impl SessionContextService {
                             .and_then(|value| value.as_str())
                             .map(str::to_owned),
                         modules,
+                        option
+                            .get("role")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_owned),
+                        option
+                            .get("scopeKind")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_owned),
+                        option
+                            .get("scopeNodeId")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_owned),
+                        option
+                            .get("branchId")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_owned),
                     )
                 })
-                .unwrap_or((None, None, None));
+                .unwrap_or((None, None, None, None, None, None, None));
             let modules = modules.ok_or_else(work_context_changed)?;
+            let role = role.ok_or_else(work_context_changed)?;
+            let assignment_scope_kind =
+                assignment_scope_kind.ok_or_else(work_context_changed)?;
             Ok(SessionContext {
                 holding_id,
                 company_id,
@@ -168,6 +220,11 @@ impl SessionContextService {
                 department_slug,
                 user_id,
                 modules,
+                role,
+                assignment_scope_kind,
+                scope_node_id,
+                branch_id,
+                billing_usage_read: view.billing_usage_read,
             })
         })
     }
@@ -185,6 +242,11 @@ pub struct SessionContext {
     pub department_slug: Option<String>,
     pub user_id: String,
     pub modules: Vec<String>,
+    pub role: String,
+    pub assignment_scope_kind: String,
+    pub scope_node_id: Option<String>,
+    pub branch_id: Option<String>,
+    pub billing_usage_read: bool,
 }
 
 impl SessionContext {
@@ -199,6 +261,11 @@ impl SessionContext {
             "departmentSlug": self.department_slug,
             "userId": self.user_id,
             "modules": self.modules,
+            "role": self.role,
+            "assignmentScopeKind": self.assignment_scope_kind,
+            "scopeNodeId": self.scope_node_id,
+            "branchId": self.branch_id,
+            "billingUsageRead": self.billing_usage_read,
         })
     }
 }
@@ -490,6 +557,7 @@ mod tests {
                         applies: true,
                     }],
                     selection,
+                    billing_usage_read: false,
                 })
             })
         }
@@ -581,10 +649,15 @@ mod tests {
                 "departmentSlug": null,
                 "userId": "alpha",
                 "modules": ["work.get", "finance.read"],
+                "role": "ledger_reader",
+                "assignmentScopeKind": "branch",
+                "scopeNodeId": null,
+                "branchId": null,
+                "billingUsageRead": false,
             })
         );
         assert_eq!(body["data"]["modules"], json!(["work.get", "finance.read"]));
-        assert_eq!(body["data"].as_object().unwrap().len(), 9);
+        assert_eq!(body["data"].as_object().unwrap().len(), 14);
         assert!(headers.contains("cache-control: private, no-store"));
         assert_eq!(sessions.load(Ordering::SeqCst), 1);
     }

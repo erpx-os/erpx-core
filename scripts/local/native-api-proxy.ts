@@ -305,6 +305,15 @@ export async function nativeSessionContext(base: URL, req: IncomingMessage, url 
   if (!data || typeof data !== "object") throw new Error("NATIVE_CONTEXT_UNAVAILABLE");
   const value = data as Record<string, unknown>;
   const text = (key: string) => typeof value[key] === "string" && value[key] !== "" ? String(value[key]) : undefined;
+  const usagePath = req.method === "GET"
+    && /^\/api\/v1\/holdings\/[^/]+\/usage$/.test(url.split("?")[0] ?? "");
+  const usageRead = usagePath && value.billingUsageRead === true;
+  const usageOwner = usageRead && text("role") === "holding_owner"
+    && text("assignmentScopeKind") === "holding";
+  const usageBranchId = text("branchId");
+  const usageBranch = usageRead && text("role") === "operations_manager"
+    && text("assignmentScopeKind") === "branch"
+    && usageBranchId !== undefined && text("scopeNodeId") === usageBranchId;
   const headers: Record<string, string | undefined> = {
     "x-erpx-context-company": text("companyId"),
     "x-erpx-context-holding": text("holdingId"),
@@ -315,6 +324,11 @@ export async function nativeSessionContext(base: URL, req: IncomingMessage, url 
     "x-erpx-context-modules": Array.isArray(value.modules) ? value.modules.filter((item): item is string => typeof item === "string").join(",") : undefined,
     "x-erpx-workspace-branch": workspace ? workspace.branch : text("branchSlug"),
     "x-erpx-workspace-department": workspace ? workspace.department : text("departmentSlug"),
+    ...(usageOwner ? { "x-erpx-context-scope": "holding" } : {}),
+    ...(usageBranch ? {
+      "x-erpx-context-scope": "branch",
+      "x-erpx-context-branch": usageBranchId,
+    } : {}),
   };
   return Object.fromEntries(Object.entries(headers).filter(([, item]) => item !== undefined)) as Record<string, string>;
 }
@@ -518,6 +532,14 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
     return nativeApiError(res, 422, "CUSTOMER_SALES_REVIEW_COUNTS_REQUEST_INVALID", "Use one bounded sales customer review count read.");
   if (contextGuard === "handover-ack" && (!context["x-erpx-context-company"] || !context["x-erpx-context-user"]))
     return nativeHandoverAckUnavailable(res);
+  // Holding usage (idx79): the stamp is the authority. No stamp on the
+  // usage path means denied role or missing billing.usage.read — mirror
+  // the retired TS route's 403 exactly. Scoped to this path only; other
+  // pinned routes for the same session are unaffected.
+  if (req.method === "GET"
+      && /^\/api\/v1\/holdings\/[^/]+\/usage$/.test(apiPath)
+      && context["x-erpx-context-scope"] === undefined)
+    return nativeApiError(res, 403, "FORBIDDEN", "Usage is unavailable in your current work role.");
   if (qualityMissing) return nativeApiError(res, 404, "NOT_FOUND", "Quality route not found.");
   const requiresRenderedSelection = guidedIntake || qualityCommand || contextGuard === "navigation-command" || contextGuard === "quotation-summary";
   const missingSelection = requiresRenderedSelection && renderedSelectionHeaders.some(name => !req.headers[name]);

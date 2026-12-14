@@ -56,6 +56,7 @@ pub struct ActiveWorkRoleView {
     pub user_id: String,
     pub options: Vec<ActiveWorkOption>,
     pub selection: Option<ActiveWorkSelection>,
+    pub billing_usage_read: bool,
 }
 
 impl ActiveWorkRoleView {
@@ -97,6 +98,7 @@ impl ActiveWorkRoleView {
             user_id: roles.user_id().as_str().into(),
             options,
             selection,
+            billing_usage_read: false,
         }
     }
 }
@@ -305,6 +307,7 @@ mod tests {
                 option("assignment-2", 1, WorkScopeKind::Branch, false),
             ],
             selection,
+            billing_usage_read: false,
         }
     }
 
