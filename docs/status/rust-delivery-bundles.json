@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43347,
+    "revision": 43359,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T10:20:01.306Z",
-      "expiresAt": "2026-12-14T10:50:01.306Z",
+      "heartbeatAt": "2026-12-14T10:38:07.263Z",
+      "expiresAt": "2026-12-14T11:08:07.263Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -18957,8 +18957,15 @@
         "resources": [
           "surface:apps"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T10:38:06.535Z",
+          "heartbeatAt": "2026-12-14T10:38:07.263Z",
+          "expiresAt": "2026-12-14T11:08:07.263Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -429182,7 +429189,7 @@
       {
         "goalId": "G4",
         "owner": "sales",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [
           "retire.sales.next-read-family-11"
         ],
@@ -429190,9 +429197,25 @@
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "1e1951913d32ebeaa513a3a7dc9fca6034a5eb8c",
+        "lastPushedSha": "1e1951913d32ebeaa513a3a7dc9fca6034a5eb8c",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-sales-server --lib -- read_execute native_sales_read_sql (56 passed) + bun 7 stamped suites (76 passed)",
+            "result": "passed",
+            "sourceSha": "1e1951913d32ebeaa513a3a7dc9fca6034a5eb8c",
+            "note": "Full lib 139 passed 1 failed ERPX_TEST_ADMIN_URL pre-existing stash-identical; native-pricing-resolution 13 + sales-services 11 failures pre-existing stash-identical."
+          },
+          {
+            "command": "retirement:ts-statements modules/sales/server/src",
+            "result": "passed",
+            "sourceSha": "1e1951913d32ebeaa513a3a7dc9fca6034a5eb8c",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Sales TS census 0; caller-less kind sales_rd_pricing_items_by_list deregistered READS 56 to 55, fragments+guard retained plan-only per scope; flat zero via sibling fam11 migrated after=0."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -429216,19 +429239,26 @@
           "owner:sales",
           "owner:collaboration"
         ],
-        "nextAction": "Prep R8W998 census at HEAD cdfca5db70032dee2aef94e3ebbc15e403c98d12 (census.py and census.json beside REPORT.md in this lane; ledger executionPlan revision 41426, 4040 tasks at census read; the lead pins baseSha at claim and re-derives from committed blobs then). Ledger verified at census HEAD: retire.sales.next-read-family-11 pending (tasks[3935], scopeRefinementRequired true, dependsOn the 3 held plan packets, shares native-sales-read.ts, native_sales_read_sql.rs, and read_execute.rs with this slice); retire.sales.next-read-family-12 pending (tasks[3936], claim null, scopeRefinementRequired true at read, dependsOn fam11); retire.sales.next-read-family-16 is the sole task listing fam12 in dependsOn; no active external reservation overlaps the stamped paths. Census over committed HEAD blobs: sales TS 51 files, 1567 lines, split/word/true SELECT 0/0/0, substring 0, executeCommand 0; stamped production TS files (followup-purchases.ts, native-sales-read.ts, inbox.ts, staff-notifications.ts) each 0/0/0. Registry: READS 56 on all three rulers (line entries, TS regex slice, in-crate READS.len() assert at native_sales_read_sql.rs:1573), READ_EXECUTE_KINDS 41, plan-only 15 enumerated in census.json. Stamp corrections against the stamped draft nextAction: the records fragment variant DOES have a production caller in Rust (platform/composition/src/records_search.rs:440 and 442 via the public facade, OwnerPredicate splice at 449-460); only the TS surface argument has 0 callers (inbox.ts:168 staff and inbox calls at staff-notifications.ts:133,137 are the TS consumers; followupSourceReadScope production call sites total 3). Retain all 6 fragments plus sales_rd_followup_guard (records.rs:1166) as classified plan-only with a new read_execute exemption pin; retire sales_rd_pricing_items_by_list from READS under the fam10 cfg(test) oracle pattern (zero callers in both languages; successor sales_rd_pricing_items_by_list_products at pricing.ts:38). Allowed paths widen the stamped 9 to 10 by adding tests/unit/sales/native-pricing-resolution.test.ts, whose items row at line 32 pins the retiring kind as a live registry member. Held for the lead at stamp time: (1) claim remains gated by the fam11 dependency (pending at census HEAD) even with scopeRefinementRequired false; keep dependsOn fam11 and sequence after fam11 lands because 3 registry-adjacent paths are shared. (2) Whole-execute replacement of staff/inbox fragments stays a held collaboration-owner follow-on outside this stamp. (3) If the lead prefers retaining the pricing kind as classified plan-only, drop the deregistration edits and keep only the exemption pin and count re-derivation. Packet: .scratch/dev/lanes/R8W998/REPORT.md.",
+        "nextAction": "done; next fam13/fam16 chain unblocked deps fam12",
         "scope": "Sales TypeScript statement literals stay at zero at the R8W998 census HEAD (split, word, and true SELECT rulers 0 over 51 TS files and 1567 lines; the only lowercase word hits are comment verbs at executive-followup-evidence-sources.ts:12 and followups.ts:25; executeCommand 0). This slice closes the plan-only registry remainder that belongs to fam12: 6 followup source-scope fragment kinds, 1 composition guard kind, and 1 caller-less pricing kind, out of 15 plan-only kinds at HEAD (READS 56, READ_EXECUTE_KINDS 41; the other 7 plan-only kinds belong to fam11 and are untouched here). Retain the 6 fragment kinds as classified permanent plan-only transport: each carries bind_count 0 with 7 placeholders for the caller-supplied projection binds (branch, branch, department, department, assignment, user, role), is alias-bound to its host surface (records workspace_records, staff staff_notifications, inbox e), and is consumed live on all three surfaces, staff and inbox through followupSourceReadScope in followup-purchases.ts:44-48 (nativeSalesPlan at line 47, the sole production nativeSalesPlan call site in sales TS) into the collaboration scope lists at inbox.ts:168 and staff-notifications.ts:133 and 137, and records in Rust at platform/composition/src/records_search.rs:427-461 where read_statement returns the clause for an OwnerPredicate with the same 7 binds; the TS records surface argument has 0 callers but the Rust consumer is live, so the branch stays. The sales registry header already records this classification (native_sales_read_sql.rs:18-20) and the read-execute module doc keeps composed fragments and guards on command-plan (read_execute.rs:21-23); do not add fragment kinds to READ_EXECUTE_KINDS, since a fragment cannot execute standalone. Retain sales_rd_followup_guard (bind_count 1, SQL length 43) as a composition-internal registry kind: its sole production caller is Rust at platform/composition/src/records.rs:1166 in followup_point_gate, and TS absence is already pinned. Retire sales_rd_pricing_items_by_list (bind_count 1, SQL length 58): zero production callers in TS and Rust (the RD const appears only in the registry, its in-crate test, and one negative TS pin), the live successor is the execute kind sales_rd_pricing_items_by_list_products used at pricing.ts:38, and read_execute.rs:532-533 already anticipates this retirement packet; deregister it from READS following the fam10 pattern in the same file (RD and SQL constants remain as cfg(test) byte oracles, the READ entry leaves the registry, command-plan and read-execute fail closed), flip its in-crate test to a retired-oracle shape, set READS.len() 56 to 55, and add the is_none assert beside the other retired kinds. Add a plan-only exemption test in read_execute.rs for the 6 fragments plus the guard, mirroring the package-settlement exemption test (registered, bind counts 0 and 1, placeholder counts 7 and 1, never execute kinds, statement_for always errors). Flip the pricing pin in the widened native-pricing-resolution suite (remove the items row from the byte-identical-in-registry table at line 32, assert the retired oracle instead) and add a retired-oracle describe in native-sql-fragments (READS section excludes the entry, cfg(test) consts present, SQL occurrences exactly 1; do not add it to the fam10 retiredKinds table, whose inlined-twice assertion does not fit this unique SQL). The READS count pin in native-sql-fragments expects 55 by the TS regex ruler and was already stale by one at census HEAD (56 counted); after deregistration both rulers read 55. No edit is expected in followup-purchases.ts, native-sales-read.ts, inbox.ts, staff-notifications.ts, records.rs, or native-purchase-projection.test.ts (the last already byte-pins all 6 fragments and the TS selector); the worker verifies consumers at claim HEAD and edits them only on drift. removalCondition: sales_rd_pricing_items_by_list is absent from READS on both count rulers (56 to 55, execute kinds stay 41, plan-only drops 15 to 14 with fam11 untouched), the 6 fragments and the guard remain registered plan-only with the new exemption pin, census rulers stay 0 before and after with residual [], and sales.native-sql-fragments.unit, sales.native-purchase-projection.unit, sales.native-pricing-resolution.unit plus the sales Rust adapter tests pass at claim HEAD. Held out of this slice: replacing staff and inbox fragment transport with whole execute statements inlined in the collaboration Rust owner (needs collaboration Rust paths and the notification-chunks splice site outside this stamp), and the fam11 plan-only kinds whose conversion is sequenced ahead of this slice."
       },
       {
         "goalId": "G4",
         "owner": "sales",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.sales.next-read-family-11"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T10:37:52.326Z",
+          "heartbeatAt": "2026-12-14T10:38:07.263Z",
+          "expiresAt": "2026-12-14T11:08:07.263Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -430078,11 +430108,18 @@
       {
         "goalId": "G4",
         "owner": "commerce",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T10:37:53.070Z",
+          "heartbeatAt": "2026-12-14T10:38:07.263Z",
+          "expiresAt": "2026-12-14T11:08:07.263Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -441809,8 +441846,15 @@
         "resources": [
           "lane:zverify-ports-collaboration-social-source-policy"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T10:37:54.215Z",
+          "heartbeatAt": "2026-12-14T10:38:07.263Z",
+          "expiresAt": "2026-12-14T11:08:07.263Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -443500,11 +443544,18 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T10:38:05.729Z",
+          "heartbeatAt": "2026-12-14T10:38:07.263Z",
+          "expiresAt": "2026-12-14T11:08:07.263Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -444490,20 +444541,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3549,
+      "migratedPackets": 3550,
       "statusCounts": {
-        "pending": 13,
-        "in_progress": 0,
+        "pending": 7,
+        "in_progress": 5,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3549,
+        "migrated": 3550,
         "blocked": 95,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T10:20:01.316Z",
+    "updatedAt": "2026-12-14T10:38:07.272Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
