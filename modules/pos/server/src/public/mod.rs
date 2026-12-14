@@ -31,6 +31,7 @@ pub mod native_lane_25;
 pub mod native_room_charges;
 pub mod native_customer_search;
 pub mod startup_facts;
+pub mod startup_http;
 pub mod native_checkout_return;
 
 pub mod stripe;
