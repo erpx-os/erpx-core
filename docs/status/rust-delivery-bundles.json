@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41748,
+    "revision": 41755,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T03:55:15.088Z",
-      "expiresAt": "2026-12-14T04:25:15.088Z",
+      "heartbeatAt": "2026-12-14T03:58:24.280Z",
+      "expiresAt": "2026-12-14T04:28:24.280Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -251293,7 +251293,7 @@
         "owner": "manufacturing",
         "title": "Refresh stale manufacturing witness pins (r35/r37 hash, r38/r39 lock assertion)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -251303,17 +251303,10 @@
         "resources": [
           "owner:manufacturing"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T03:27:37.883Z",
-          "heartbeatAt": "2026-12-14T03:55:15.088Z",
-          "expiresAt": "2026-12-14T04:25:15.088Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "cd8870ccb0ee043f31e9dc66ed4d91d4e6b0df88",
-        "lastPushedSha": "cd8870ccb0ee043f31e9dc66ed4d91d4e6b0df88",
+        "implementedCommit": "c41126934bdc7044089fc040e6d0de81acc8fc40",
+        "lastPushedSha": "c41126934bdc7044089fc040e6d0de81acc8fc40",
         "checks": [
           {
             "command": "retirement:ts-statements",
@@ -251322,11 +251315,38 @@
             "before": 51,
             "after": 50,
             "note": "Byte-identical literal fold integrated; acceptance deferred."
+          },
+          {
+            "command": "retirement:ts-statements modules/manufacturing/server/src",
+            "result": "passed",
+            "sourceSha": "c41126934bdc7044089fc040e6d0de81acc8fc40",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Mfg r35 test-only (W1213 audit; W1155 edits intact verbatim): NATIVE_COMMAND_SHA256 repinned a2d7faed...f7b183 at r35:48/r37:16 (recomputed at HEAD), lock-source assertions inverted at r38:52/r39:58. Checkpoint form 40/40, full flipped set 107/107, audit 0, census split 0 over 51 files."
+          },
+          {
+            "command": "retirement:ts-statements modules/manufacturing/server/src",
+            "result": "passed",
+            "sourceSha": "c41126934bdc7044089fc040e6d0de81acc8fc40",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Mfg r35 test-only (W1213 audit; W1155 edits intact verbatim): NATIVE_COMMAND_SHA256 repinned a2d7faed...f7b183 at r35:48/r37:16 (recomputed at HEAD), lock-source assertions inverted at r38:52/r39:58. Checkpoint form 40/40, full flipped set 107/107, audit 0, census split 0 over 51 files."
+          },
+          {
+            "command": "retirement:ts-statements modules/manufacturing/server/src",
+            "result": "passed",
+            "sourceSha": "c41126934bdc7044089fc040e6d0de81acc8fc40",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Mfg r35 test-only (W1213 audit; W1155 edits intact verbatim): NATIVE_COMMAND_SHA256 repinned a2d7faed...f7b183 at r35:48/r37:16 (recomputed at HEAD), lock-source assertions inverted at r38:52/r39:58. Checkpoint form 40/40, full flipped set 107/107, audit 0, census split 0 over 51 files."
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Refreshed R8W986 at HEAD 1bf46fc74b121afde5f63c835779dd382243edb2 (ledger revision 41378, generation 356; scoped source and test trees match HEAD): retire.manufacturing.read-tail-r35 is held and unclaimed at index 2071 among 72 manufacturing tasks (58 migrated, 2 done, 1 in_progress, 0 pending, 11 held); its recorded residual file manufacturing-read-tail-r35-sql.ts no longer exists. Holder migrate.manufacturing.production-oracles (index 262) is in_progress under muse-lead generation 356 holding owner:manufacturing (re-claimed at 35cbb3e2ea after the eng-mirror close at 8b8f43d026); park it by handoff with fresh lead resume wording, then apply this refine while held, claim, implement, checkpoint, close, then re-claim and resume the holder. Census modules/manufacturing/server/src (51 TS files) split SELECT-space 0, word case-sensitive 0, word case-insensitive 1 (prose native-manufacturing-read.ts:317), substring 0, String.fromCharCode 0, executeCommand 1 (comment native-command-commit.ts:32); audit TS_SQL_EXECUTION_AUDIT:0 before and expected after (test-only slice). Eng-mirror close recorded 99 passed, 4 failed over the 23 flipped suites; re-run at HEAD here: 103 tests, same 4 failures, all pre-existing. Exact edits (full paths and rationale in lane REPORT sections 3-4): (1) tests/unit/manufacturing/read-tail-r35-dedupe.test.ts:48 NATIVE_COMMAND_SHA256 40bb80f5012efb4c986c14136a2d459aa9668a5a04b726cfe5cacae40594842d -> a2d7faed4e9cdfaf7624a9c93b3bb71e2c3fdbafa21a7a25480ee67d36f7b183 (asserted :93; drift sole commit cf88089a41 read_statement alias +5 lines at native_command.rs:2226-2229; file hash unchanged since). (2) tests/unit/manufacturing/read-tail-r37-dedupe.test.ts:16 same constant, same new value (asserted :73). Companion pins unchanged and verified matching at HEAD: finance 7e10143f07bebb772bd9095b992587865f9ed026e7a9fba91a634ce008599392 (r35:46, r37:17), command caller 7103fcd9641ce4593833a4d9c417b1c58e0662672cdd89c26dc144744f74b4c5 (r35:49, r37:18), obligations 3a64b3f82a2944defa9cbb306248906caae6c9b3869c37ddd4c9cc0dc61cb94e (r37:19). (3) tests/unit/manufacturing/read-tail-r38-dedupe.test.ts:52 flip expect(src('finance-record-sources.ts')).toContain(manufacturing_lock_sources literal) to not.toContain (holder deleted by 0161d18709 W271; file now 10 lines, journal statement only; purchases.ts:50 companion at :54 unchanged). (4) tests/unit/manufacturing/read-tail-r39-dedupe.test.ts:58 same flip (purchases companion at :60 unchanged). No source edits; census stays 0. Stamp proposal in lane REPORT section 5: baseSha claim HEAD (1bf46fc74b121afde5f63c835779dd382243edb2 if unchanged), implemented and pushed SHAs actual at checkpoint, retainedLegacy empty, checks per command actually run with sourceSha implemented commit, census before 0 after 0. Verification: four suites 20 tests green, full 23-suite flipped set 103 tests green, audit 0, split census 0, native_command.rs hash equals new pin. Held decisions D1-D8 in lane REPORT section 6 stay with lead (flip vs delete, header comment refresh, park text, path narrowing, comment suffixes, zero-guard rejected, generation guard, sibling held rows untouched). Recompute the hash and re-derive the four lines at claim HEAD before editing if HEAD moved.",
+        "nextAction": "r35 test-only slice landed (W1213)",
         "handoff": {
           "runId": "run-20261125-d",
           "agentId": "wH4n306",
@@ -251335,7 +251355,12 @@
           "reason": "handoff",
           "nextAction": "Integrated and pushed; claim released"
         },
-        "scopeRefinementRequired": false
+        "scopeRefinementRequired": false,
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "id": "retire.agent.read-tail-r26",
@@ -291050,8 +291075,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T03:55:15.088Z",
-          "expiresAt": "2026-12-14T04:25:15.088Z",
+          "heartbeatAt": "2026-12-14T03:58:24.280Z",
+          "expiresAt": "2026-12-14T04:28:24.280Z",
           "generation": 356
         },
         "baseSha": null,
@@ -408697,8 +408722,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:56:23.682Z",
-          "heartbeatAt": "2026-12-14T03:56:23.682Z",
-          "expiresAt": "2026-12-14T04:26:23.682Z",
+          "heartbeatAt": "2026-12-14T03:58:24.280Z",
+          "expiresAt": "2026-12-14T04:28:24.280Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428828,8 +428853,15 @@
         "resources": [
           "owner:pms"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T03:59:56.978Z",
+          "heartbeatAt": "2026-12-14T03:59:56.978Z",
+          "expiresAt": "2026-12-14T04:29:56.978Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -428954,8 +428986,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:36.450Z",
-          "heartbeatAt": "2026-12-14T03:55:15.088Z",
-          "expiresAt": "2026-12-14T04:25:15.088Z",
+          "heartbeatAt": "2026-12-14T03:58:24.280Z",
+          "expiresAt": "2026-12-14T04:28:24.280Z",
           "generation": 356
         },
         "baseSha": null,
@@ -430769,8 +430801,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:52:15.550Z",
-          "heartbeatAt": "2026-12-14T03:55:15.088Z",
-          "expiresAt": "2026-12-14T04:25:15.088Z",
+          "heartbeatAt": "2026-12-14T03:58:24.280Z",
+          "expiresAt": "2026-12-14T04:28:24.280Z",
           "generation": 356
         },
         "baseSha": null,
@@ -432040,8 +432072,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:52:14.903Z",
-          "heartbeatAt": "2026-12-14T03:55:15.088Z",
-          "expiresAt": "2026-12-14T04:25:15.088Z",
+          "heartbeatAt": "2026-12-14T03:58:24.280Z",
+          "expiresAt": "2026-12-14T04:28:24.280Z",
           "generation": 356
         },
         "baseSha": null,
@@ -433149,8 +433181,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:43:39.975Z",
-          "heartbeatAt": "2026-12-14T03:55:15.088Z",
-          "expiresAt": "2026-12-14T04:25:15.088Z",
+          "heartbeatAt": "2026-12-14T03:58:24.280Z",
+          "expiresAt": "2026-12-14T04:28:24.280Z",
           "generation": 356
         },
         "baseSha": null,
@@ -433727,8 +433759,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:43:43.418Z",
-          "heartbeatAt": "2026-12-14T03:55:15.088Z",
-          "expiresAt": "2026-12-14T04:25:15.088Z",
+          "heartbeatAt": "2026-12-14T03:58:24.280Z",
+          "expiresAt": "2026-12-14T04:28:24.280Z",
           "generation": 356
         },
         "baseSha": null,
@@ -434647,7 +434679,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.legal.next-read-family-27",
         "title": "legal next read family 27 (planner deletion and residual JSON consumer cutover)",
         "kind": "migration",
@@ -434700,16 +434732,22 @@
         "resources": [
           "owner:legal"
         ],
-        "nextAction": "Ledger at census (HEAD blob revision 41501, 4055 tasks; working-tree ledger revision 41529 at census read): retire.legal.next-read-family-24 at index 4042 reads in_progress with generation-356 claim at the HEAD blob (code landed d1dca75dad; working-tree row already reads migrated, so lead closeout is the remaining step); family-25, family-26 and family-27 ids occur 0 times in both ledgers and no stamped task depends on family-24. Stamp in order: family-25 from the R8W944 refine draft (18 test-only contracts plus 17 stale pin re-pins, dependsOn family-24), family-26 from the R8W964 refine draft (zero-guard, dependsOn family-25; restore its cutover value to the object shape the refine command requires), then this row from this refine-ready.json (dependsOn retire.legal.next-read-family-26). Held lead choice on numbering: this packet combines the orphaned R8W860 seven-consumer design with the planner deletion in family-27; the alternative stamps the seven-consumer slice in the family-25 slot and renumbers the R8W944 and R8W964 drafts, in which case repoint this dependsOn at the renumbered guard row before claiming; a guard-truly-last variant repoints family-26 dependsOn at family-27 instead. Claim this family only after family-26 is terminal (or after the repointed guard row), never in parallel on owner:legal or on shared consumers legal/access.ts, legal/service.ts and legal/runtime-gate.ts. R8W1128 census at bound HEAD 301de96864afd6eb2a30307fe67e357e46f02375 (committed blobs only; 163 legal owner rows at HEAD blob: migrated 156, done 1, in_progress 1 (family-24), ready_for_integration 1, held 4; HEAD moved during prep from ec3ab7a85d9a when fam24 landed with legal TypeScript identical and only native_read_plan.rs changed, and the lead re-derives at stamp): TS rulers split 0, word 0, true 0 over 167 files and 8311 lines; planner 684 lines, surface bindsOk 226, schedOk 362, schedPlan 458, validVis 348, validProd 353, validFragmentScheduled 365, plannedStatement 478, exports 597, 605, 615, 626, 661; planner importers 37 source files plus tests/unit/legal/package-obligations-native.test.ts; symbol files excluding the planner: nativeLegalReadFirst 29, nativeLegalGuard 14, nativeLegalReadAll 12, nativeLegalPlannedStatement 1, nativeLegalWriteStatement 1; hospitality file 19 lines with read-contract import at line 2 and no planner import; Rust native_read_plan.rs 5936 lines with plan_legal_guard 1681 landed. Contracts: 28 assigned planner 3 (613 keys, 5159 split inside JSON text, 4 import sites in planner and hospitality files) plus seven-consumer 7 (28 keys, 42 split, 7 sites) plus test-only 18 (41 keys, 54 split, 0 sites), residual file list empty and residual import sites after drafted family-25 still 11, all owned here. Pins at census: 17 suites expect total 3 (family-25 draft owns re-pin to 0), legal-application.test.ts and package-obligations-native.test.ts expect 0 with shape pins 144 and 216 in the latter. Verification roster at census is 27 test files (7 naming the planner path, 17 pin-3 suites, 6 live-contract mentioners, overlaps 3; full list in the R8W1128 report). At claim HEAD re-derive in full: TS rulers, planner importer and mention lists, symbol usage, all 11 TypeScript JSON import sites with per-contract importer and Rust include lists, Rust entries, and census pins. Prerequisites before any importer flip: the lead-owned TypeScript-to-Rust legal read-plan route with composition wiring in place (family-24 guard entry has landed; public re-export held for that lead family if needed); expand allowedPaths at claim to those prerequisite files only through the lead stamp, to Rust mirror files and any contract file slated for deletion only after recording per contract whether Rust keeps the JSON binding or embeds the statement text (10 live contracts: 3 planner plus 7 consumer; hospitality read contract included). Lead sweep at deletion: the 84 apps reference lines to the planner path (63 turbo lines in 21 files, 21 CSS lines in 21 files at census) plus mention-only surfaces under tests/unit/legal (7 test files name the planner path at census). Held rows stay untouched: retire.legal.next-read-family-18, retire.legal.next-read-family-20, retire.legal.residual and retire.legal.remaining-misc-sites. Removal condition: native-legal-read.ts deleted; no TypeScript file under modules/legal/server/src or tests/unit/legal imports the planner or any *-sources.json contract (or records a retain-as-Rust-only-binding decision per remaining contract); every former consumer (37 planner importers, hospitality file, 4 further seven-consumer files, 1 importing test) serves from Rust-planned kinds with kind-by-kind coverage recorded for reads (575), guards (36) and writes (2) and unchanged result shapes and assembled SQL per contract; TS rulers stay 0/0/0 with closing census check before 0, after 0, residual [].",
-        "scope": "Own the deletion-family residual left after family-23, the landed family-24 guard entry, and the drafted family-25 and family-26 rows. Family-23 is migrated for the consolidation slice only (implementedCommit eb11d6b57191f1e914d8e0127adcfcaaaef72af9, +52/-116 in native-legal-read.ts; wider deletion recorded held in its checks). Family-24 code has landed at d1dca75dad (legal fam24: plan_legal_guard in native_read_plan, W1097; native_read_plan.rs 5744 to 5936 lines, +192/-0 in the single stamped path; ledger row retire.legal.next-read-family-24 still reads in_progress with its generation-356 claim at the HEAD blob revision 41501 and migrated in the working-tree ledger revision 41529 at census read, so the lead closeout stamp is the remaining fam24 step). The landed entry adds legal_guard_plan_bind_count (1609), LegalGuardStatement (1633) and plan_legal_guard (1681) beside legal_read_plan_sql (1501), legal_guard_plan_sql (1604), plan_legal_read (2599), legal_write_plan_sql (2706) and plan_legal_write (2734), with the three JSON seeds retained as include_str! bindings and zero TypeScript files changed there. The earlier R8W860 placement of the seven residual direct JSON consumers in the family-24 slot was superseded by that stamp, so those seven consumers still have no owning row; this family takes them together with the planner deletion because the two groups share files (legal/access.ts, legal/service.ts, legal/runtime-gate.ts sit in both), share the same route prerequisite, and share one apps sweep. At bound HEAD 301de96864afd6eb2a30307fe67e357e46f02375 the planner file native-legal-read.ts still lives (684 lines; bindsOk 226, schedOk 362, schedPlan 458, validVis 348, validProd 353, validFragmentScheduled 365, plannedStatement 478, exports nativeLegalPlannedStatement 597, nativeLegalReadAll 605, nativeLegalReadFirst 615, nativeLegalGuard 626, nativeLegalWriteStatement 661; JSON imports at lines 6-8; native execution import at line 4, calls at 610 and 669) with 37 relative-import source files plus 1 importing test (tests/unit/legal/package-obligations-native.test.ts), and hospitality-owner-projection-sources.ts (19 lines) imports the read contract directly at line 2 for 4 kinds. Contract accounting over the 28 JSON files under modules/legal/server/src/adapters/: planner group 3 (legal-read-plan-sources.json 575 keys and 5101 split tokens inside JSON text, legal-guard-plan-sources.json 36 and 58, legal-write-plan-sources.json 2 and 0; 613 keys, 5159 split), seven-consumer group 7 (legal-access-sources.json 1 and 1 via legal/access.ts:14, legal-runtime-gate-sources.json 3 and 3 via legal/runtime-gate.ts:7, legal-service-sources.json 5 and 7 via legal/service.ts:8, legal-record-sources.json 3 and 3 via record-purchases.ts:11, legal-read-tail-r29-sources.json 2 and 2 via legal-read-tail-r29-sources.ts:2, legal-lock-plan-sources.json 13 and 4 via native-legal-lock.ts:2, package-obligation-plan-sources.json 1 and 22 via native-legal-package-obligations.ts:3; 28 keys, 42 split), test-only group 18 (41 keys, 54 split, zero TypeScript importers; presumed family-25 per the R8W944 draft). Every contract file is assigned to one group and the residual file list is empty, but TypeScript import sites today total 11 (planner 3, hospitality 1, seven-consumer 7) and neither the landed family-24 (Rust only) nor the drafted family-25 (zero-site group) nor the drafted family-26 zero-guard removes any of them; this family removes all 11 and deletes the planner file. Literal rulers over modules/legal/server/src/**/*.ts (167 files, 8311 lines) already read split 0, word 0, true 0, so no SELECT literal scope remains. Prerequisites: the TypeScript-to-Rust legal read-plan route with composition wiring (lead-owned; the wave3 bridge covers writes only) and a public re-export of plan_legal_guard if the route needs it (held for the lead family; modules/legal/server/src/public/legal_read_plan.rs is outside the fam24 stamped path), plus per-contract keep-or-embed records for the 10 live contracts. The 84 apps reference lines to the planner path at HEAD (63 turbo lines in 21 apps/*/turbo.json files, 21 @source lines in 21 apps/*/src/app/globals.css files) are lead sweep at deletion time, named in nextAction and not listed in allowedPaths. Writer and audit-journal retirement stays with the held rows retire.legal.residual, retire.legal.next-read-family-18, retire.legal.next-read-family-20 and retire.legal.remaining-misc-sites; this family claims no writer scope (at HEAD: INSERT INTO 0, DELETE FROM 0, UPDATE-set 0, executeCommand 1 doc-comment hit at adapters/native-legal-command.ts:215, sole .prepare( hit ports.provider.prepare() at application/documents.ts:231, audit substring 14 hits in 7 files).",
+        "nextAction": "Ledger at HEAD 797784c0f291266e721aa6d5944673b925a54699 (HEAD blob revision 41746, 4065 tasks; working-tree ledger identical at census read): retire.legal.next-read-family-24 (index 4042), retire.legal.next-read-family-25 (index 4061, implementedCommit e560d452a7bb681a01a21ae187cc8a1d743c5162) and retire.legal.next-read-family-26 (index 4062, implementedCommit 6d8484669ba4ed2539e284b126aa502d9dacf10d) are migrated with all-true cutover; retire.legal.next-read-family-27 (index 4064) reads pending with scopeRefinementRequired true, 23 keys, no cutover key and claim null, and is the sole dependent on family-26. Stamp this row from this refine-ready.json (44 allowedPaths re-verified present at HEAD, resources owner:legal, dependsOn retire.legal.next-read-family-26, cutover all-false object, scopeRefinementRequired false, aggregate false). Claim this family only after that refine stamp, serialised on owner:legal: at HEAD no legal-owned task carries a claim (the seven claimed tasks belong to other owners), and the live owner:legal holders are the unclaimed blocked rows retire.legal.residual, retire.legal.next-read-family-18, retire.legal.next-read-family-20 and retire.legal.remaining-misc-sites plus ready_for_integration retire.legal.record-prodeng-guards. Never claim in parallel on shared consumers legal/access.ts, legal/service.ts and legal/runtime-gate.ts. R8W1212 census at HEAD 797784c0f291266e721aa6d5944673b925a54699 (committed blobs only; 166 legal owner rows at HEAD blob: migrated 159, done 1, ready_for_integration 1, blocked 4, pending 1 (family-27); planner surface, rulers, importer and contract counts re-verified identical to the R8W1128 census at 301de96864afd6eb2a30307fe67e357e46f02375, and the lead re-derives at stamp): TS rulers split 0, word 0, true 0 over 167 files and 8311 lines; planner 684 lines, surface bindsOk 226, schedOk 362, schedPlan 458, validVis 348, validProd 353, validFragmentScheduled 365, plannedStatement 478, exports 597, 605, 615, 626, 661; planner importers 37 source files plus tests/unit/legal/package-obligations-native.test.ts; symbol files excluding the planner: nativeLegalReadFirst 29, nativeLegalGuard 14, nativeLegalReadAll 12, nativeLegalPlannedStatement 1, nativeLegalWriteStatement 1; hospitality file 19 lines with read-contract import at line 2 and no planner import; Rust native_read_plan.rs 5936 lines with plan_legal_guard 1681 landed. Contracts: 28 assigned planner 3 (613 keys, 5159 split inside JSON text, 4 import sites in planner and hospitality files) plus seven-consumer 7 (28 keys, 42 split, 7 sites) plus test-only 18 (41 keys, 54 split, 0 sites), residual file list empty and residual import sites after migrated family-25 still 11, all owned here. Pins at the R8W1128 census: 17 suites expect total 3 (re-pin to 0 owned by migrated family-25; current pin values re-derived at claim HEAD), legal-application.test.ts and package-obligations-native.test.ts expect 0 with shape pins 144 and 216 in the latter. Verification roster at census is 27 test files (7 naming the planner path, 17 pin-3 suites, 6 live-contract mentioners, overlaps 3; full list in the R8W1128 report). At claim HEAD re-derive in full: TS rulers, planner importer and mention lists, symbol usage, all 11 TypeScript JSON import sites with per-contract importer and Rust include lists, Rust entries, and census pins. Prerequisites before any importer flip: the lead-owned TypeScript-to-Rust legal read-plan route with composition wiring in place (family-24 guard entry has landed; public re-export held for that lead family if needed); expand allowedPaths at claim to those prerequisite files only through the lead stamp, to Rust mirror files and any contract file slated for deletion only after recording per contract whether Rust keeps the JSON binding or embeds the statement text (10 live contracts: 3 planner plus 7 consumer; hospitality read contract included). Lead sweep at deletion: the 84 apps reference lines to the planner path (63 turbo lines in 21 files, 21 CSS lines in 21 files at census) plus mention-only surfaces under tests/unit/legal (7 test files name the planner path at census). Held rows stay untouched: retire.legal.next-read-family-18, retire.legal.next-read-family-20, retire.legal.residual and retire.legal.remaining-misc-sites. Removal condition: native-legal-read.ts deleted; no TypeScript file under modules/legal/server/src or tests/unit/legal imports the planner or any *-sources.json contract (or records a retain-as-Rust-only-binding decision per remaining contract); every former consumer (37 planner importers, hospitality file, 4 further seven-consumer files, 1 importing test) serves from Rust-planned kinds with kind-by-kind coverage recorded for reads (575), guards (36) and writes (2) and unchanged result shapes and assembled SQL per contract; TS rulers stay 0/0/0 with closing census check before 0, after 0, residual [].",
+        "scope": "Own the deletion-family residual left after family-23, the landed family-24 guard entry, and the migrated family-25 and family-26 rows. Family-23 is migrated for the consolidation slice only (implementedCommit eb11d6b57191f1e914d8e0127adcfcaaaef72af9, +52/-116 in native-legal-read.ts; wider deletion recorded held in its checks). Family-24 code has landed at d1dca75dad (legal fam24: plan_legal_guard in native_read_plan, W1097; native_read_plan.rs 5744 to 5936 lines, +192/-0 in the single stamped path; ledger row retire.legal.next-read-family-24 is migrated with all-true cutover. Family-25 is migrated (implementedCommit e560d452a7bb681a01a21ae187cc8a1d743c5162; the 18 test-only contracts closed and retained as Rust-only bindings) and family-26 is migrated (implementedCommit 6d8484669ba4ed2539e284b126aa502d9dacf10d; zero-guard closeout)). The landed entry adds legal_guard_plan_bind_count (1609), LegalGuardStatement (1633) and plan_legal_guard (1681) beside legal_read_plan_sql (1501), legal_guard_plan_sql (1604), plan_legal_read (2599), legal_write_plan_sql (2706) and plan_legal_write (2734), with the three JSON seeds retained as include_str! bindings and zero TypeScript files changed there. The earlier R8W860 placement of the seven residual direct JSON consumers in the family-24 slot was superseded by that stamp, so those seven consumers still have no owning row; this family takes them together with the planner deletion because the two groups share files (legal/access.ts, legal/service.ts, legal/runtime-gate.ts sit in both), share the same route prerequisite, and share one apps sweep. At HEAD 797784c0f291266e721aa6d5944673b925a54699 (R8W1212 re-derivation, committed blobs; planner surface identical to the 301de96864 census) the planner file native-legal-read.ts still lives (684 lines; bindsOk 226, schedOk 362, schedPlan 458, validVis 348, validProd 353, validFragmentScheduled 365, plannedStatement 478, exports nativeLegalPlannedStatement 597, nativeLegalReadAll 605, nativeLegalReadFirst 615, nativeLegalGuard 626, nativeLegalWriteStatement 661; JSON imports at lines 6-8; native execution import at line 4, calls at 610 and 669) with 37 relative-import source files plus 1 importing test (tests/unit/legal/package-obligations-native.test.ts), and hospitality-owner-projection-sources.ts (19 lines) imports the read contract directly at line 2 for 4 kinds. Contract accounting over the 28 JSON files under modules/legal/server/src/adapters/: planner group 3 (legal-read-plan-sources.json 575 keys and 5101 split tokens inside JSON text, legal-guard-plan-sources.json 36 and 58, legal-write-plan-sources.json 2 and 0; 613 keys, 5159 split), seven-consumer group 7 (legal-access-sources.json 1 and 1 via legal/access.ts:14, legal-runtime-gate-sources.json 3 and 3 via legal/runtime-gate.ts:7, legal-service-sources.json 5 and 7 via legal/service.ts:8, legal-record-sources.json 3 and 3 via record-purchases.ts:11, legal-read-tail-r29-sources.json 2 and 2 via legal-read-tail-r29-sources.ts:2, legal-lock-plan-sources.json 13 and 4 via native-legal-lock.ts:2, package-obligation-plan-sources.json 1 and 22 via native-legal-package-obligations.ts:3; 28 keys, 42 split), test-only group 18 (41 keys, 54 split, zero TypeScript importers; closed by migrated family-25, retained as Rust-only bindings). Every contract file is assigned to one group and the residual file list is empty, but TypeScript import sites today total 11 (planner 3, hospitality 1, seven-consumer 7) and neither the landed family-24 (Rust only) nor migrated family-25 (zero-site group closure) nor migrated family-26 (zero-guard) removes any of them; the 18 test-only contract files remain on disk as Rust-only bindings; this family removes all 11 and deletes the planner file. Literal rulers over modules/legal/server/src/**/*.ts (167 files, 8311 lines) already read split 0, word 0, true 0, so no SELECT literal scope remains. Prerequisites: the TypeScript-to-Rust legal read-plan route with composition wiring (lead-owned; the wave3 bridge covers writes only) and a public re-export of plan_legal_guard if the route needs it (held for the lead family; modules/legal/server/src/public/legal_read_plan.rs is outside the fam24 stamped path), plus per-contract keep-or-embed records for the 10 live contracts. The 84 apps reference lines to the planner path at HEAD (63 turbo lines in 21 apps/*/turbo.json files, 21 @source lines in 21 apps/*/src/app/globals.css files) are lead sweep at deletion time, named in nextAction and not listed in allowedPaths. Writer and audit-journal retirement stays with the held rows retire.legal.residual, retire.legal.next-read-family-18, retire.legal.next-read-family-20 and retire.legal.remaining-misc-sites; this family claims no writer scope (at HEAD: INSERT INTO 0, DELETE FROM 0, UPDATE-set 0, executeCommand 1 doc-comment hit at adapters/native-legal-command.ts:215, sole .prepare( hit ports.provider.prepare() at application/documents.ts:231, audit substring 14 hits in 7 files).",
         "deliverables": [
           "Planner file modules/legal/server/src/adapters/native-legal-read.ts (684 lines at census) deleted after kind-by-kind Rust coverage is recorded for planned reads (575 kinds), guards (36 kinds via the landed family-24 plan_legal_guard entry at native_read_plan.rs:1681) and writes (2 kinds), with the lead-owned read-plan route in place",
           "All 37 planner-importer source files at census plus tests/unit/legal/package-obligations-native.test.ts cut from the five planner exports to Rust-planned forms with unchanged shapes; importer list re-derived at claim HEAD (symbol files at census: ReadFirst 29, Guard 14, ReadAll 12, PlannedStatement 1 in executive-metric-projections.ts, WriteStatement 1 in legal/law-corpus.ts)",
           "Seven residual direct JSON consumers closed per contract (access, runtime-gate and service fragments; record fragments; r29 purchase-clock shim; lock planner; package-obligations planner): TypeScript JSON import removed with byte-identical assembled SQL recorded, Rust mirror keep-or-embed decided per contract",
           "Hospitality direct read-contract import (hospitality-owner-projection-sources.ts line 2, 4 kinds) resolved: TypeScript import removed; the 3 planner contracts deleted only after each Rust includer embeds the text or retain-as-Rust-only-binding is recorded",
           "Zero TypeScript *-sources.json import sites under modules/legal/server/src verified against the 11 census sites; TS split, word and true rulers 0/0/0 with closing census check before 0, after 0, residual []",
-          "Lead sweep named in the closing report: 84 apps reference lines to the planner path (turbo and CSS) and mention-only test surfaces (7 test files at census); pin suites left consistent (family-25 owns the 17 total-3 re-pins; shape pins 144 and 216 unchanged); 27-file verification roster green apart from suites owned by sibling families re-derived at claim"
-        ]
+          "Lead sweep named in the closing report: 84 apps reference lines to the planner path (turbo and CSS) and mention-only test surfaces (7 test files at census); pin suites left consistent (migrated family-25 owns the 17 total-3 re-pins; shape pins 144 and 216 unchanged at census); 27-file verification roster green apart from suites owned by sibling families re-derived at claim"
+        ],
+        "cutover": {
+          "clientParity": false,
+          "routeAuthority": false,
+          "presenterParity": false
+        },
+        "aggregate": false
       }
     ],
     "migrationProgress": {
@@ -434719,20 +434757,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3554,
-      "migratedPackets": 3379,
+      "migratedPackets": 3380,
       "statusCounts": {
-        "pending": 56,
+        "pending": 55,
         "in_progress": 8,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3379,
+        "migrated": 3380,
         "blocked": 108,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T03:56:23.692Z",
+    "updatedAt": "2026-12-14T03:59:56.987Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
