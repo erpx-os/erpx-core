@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43445,
+    "revision": 43448,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T12:06:16.872Z",
-      "expiresAt": "2026-12-14T12:36:16.872Z",
+      "heartbeatAt": "2026-12-14T12:16:17.595Z",
+      "expiresAt": "2026-12-14T12:46:17.595Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -441992,8 +441992,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:37:54.215Z",
-          "heartbeatAt": "2026-12-14T12:06:16.872Z",
-          "expiresAt": "2026-12-14T12:36:16.872Z",
+          "heartbeatAt": "2026-12-14T12:16:17.595Z",
+          "expiresAt": "2026-12-14T12:46:17.595Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444694,8 +444694,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:30.780Z",
-          "heartbeatAt": "2026-12-14T12:06:16.872Z",
-          "expiresAt": "2026-12-14T12:36:16.872Z",
+          "heartbeatAt": "2026-12-14T12:16:17.595Z",
+          "expiresAt": "2026-12-14T12:46:17.595Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444731,8 +444731,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:31.509Z",
-          "heartbeatAt": "2026-12-14T12:06:16.872Z",
-          "expiresAt": "2026-12-14T12:36:16.872Z",
+          "heartbeatAt": "2026-12-14T12:16:17.595Z",
+          "expiresAt": "2026-12-14T12:46:17.595Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444830,8 +444830,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:33.001Z",
-          "heartbeatAt": "2026-12-14T12:06:16.872Z",
-          "expiresAt": "2026-12-14T12:36:16.872Z",
+          "heartbeatAt": "2026-12-14T12:16:17.595Z",
+          "expiresAt": "2026-12-14T12:46:17.595Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444853,7 +444853,7 @@
         "resources": [
           "owner:pos"
         ],
-        "nextAction": "Deletion-first (ORDER wave a/b): register present 2-blocker handler(s) pos/startup. Blockers: three TS SQL reads in parallel; no Rust route; no gateway entry. Implement exact Rust route(s) in owner, lead pins gateway, delete route.ts + app re-exports in same wave, route-gone test, lead regens register. Census HEAD 9710ada0b2 rev43359."
+        "nextAction": "POS startup GET pin: 3 reads share lease/purchase/authority orchestration. Mapping (commerce posPostingSetup) + workspace (posStartupWorkspace) TS semantics read by lead; prereq orch lane 1131 + mapping/ws census 1132 + writepath census 1141 running. Finance prereq reader 5a7f157c0b landed. Next: composition backend binding all ports, gateway pos/startup GET (check existing), delete TS routes (apps/pos + modules/pos/ui startup/route.ts; catch-all startup/{...path} separate lane)."
       },
       {
         "goalId": "G4",
@@ -444866,8 +444866,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:33.750Z",
-          "heartbeatAt": "2026-12-14T12:06:16.872Z",
-          "expiresAt": "2026-12-14T12:36:16.872Z",
+          "heartbeatAt": "2026-12-14T12:16:17.595Z",
+          "expiresAt": "2026-12-14T12:46:17.595Z",
           "generation": 357
         },
         "baseSha": null,
@@ -445306,7 +445306,7 @@
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T12:06:42.933Z",
+    "updatedAt": "2026-12-14T12:17:05.681Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
