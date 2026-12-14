@@ -4304,12 +4304,12 @@ fn fc_business(error: FeatureCatalogueTxError) -> BusinessError {
 }
 
 #[cfg(feature = "existing-business")]
-async fn fc_kind_exists(
+async fn fc_kind_exists<'q>(
     connection: &mut sqlx::PgConnection,
-    sql: &str,
-    company_id: &str,
+    sql: &'q str,
+    company_id: &'q str,
 ) -> Result<bool, sqlx::Error> {
-    let mut query = sqlx::query(sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     for _ in 0..sql.matches('?').count() {
         query = query.bind(company_id);
     }
@@ -4426,14 +4426,7 @@ async fn fc_external_facts(
                     connection,
                 )
                 .engineering(&company)
-                .await
-                .map_err(|error| {
-                    PgTransactionError::Business(
-                        erpx_pms_server::public::feature_availability::feature_availability_business_error(
-                            &error,
-                        ),
-                    )
-                })?;
+                .await?;
                 let mut readiness = BTreeMap::new();
                 readiness.insert("pos".to_owned(), pos);
                 readiness.insert("pms".to_owned(), pms);
