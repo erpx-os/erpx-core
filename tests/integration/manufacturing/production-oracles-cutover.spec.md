@@ -347,3 +347,68 @@ Next action for the lead (all outside this lane's allowlist):
    `issue`/`pass-qc`/`cancel`/`scrap` calls in `production.test.ts`.
 4. Keep `acceptance:false`; do not transition this packet to `migrated` until
    `retire.manufacturing` lands a strictly lower retirement check.
+
+## R9 W134 re-verification at `0286e157d6b1` (2026-12-14) — still composition-blocked, retire gate cleared
+
+Outcome for this lane: **zero code edits; re-verified still blocked by the one
+composition-owned pin. Purchase/supply coverage unchanged** (12 dynamic
+`legacy-count` imports in `production.test.ts` untouched; retained
+`reserve`/`report`/`fail-qc`/`rework`/`complete-operation` TS actions untouched).
+
+Cleared since OCW909 (verified in the ledger and tree at `0286e157d6b1`):
+
+- `retire.manufacturing.eng-segment-mirror-residual` — `migrated` at
+  `8b8f43d02625e92a5d574ccb54ae856b98854258` (the park predecessor).
+- `retire.manufacturing` — `migrated` at
+  `8d44135efc6b6b5cfef4c2a25ece4201e5edf93f` ("zero-residual reconciliation; no
+  TypeScript SQL remains in its allowedPaths"). Census agrees:
+  `modules/manufacturing/server/src/**/*.ts` carries **0 real SQL statements /
+  0 writes** (the only regex hits are an `UPDATE`-prefix guard in
+  `adapters/native-manufacturing-plan.ts:114` and a comment in
+  `adapters/native-manufacturing-read.ts:327`); `executeCommand` occurs once,
+  in a comment (`adapters/native-command-commit.ts:32`, "not used").
+- `pms_import_http.rs` E0308 — fixed by `9879d0caee` (OCW903); no order-command
+  file changed since OCW909 (`git log 048428a11a..HEAD` over
+  `manufacturing_order_commands.rs` / `manufacturing_order_http.rs` /
+  `http_scope.rs` is empty).
+
+Still blocked (unchanged, all outside this allowlist):
+
+- The suite still drives `changeManufacturingOrder` from
+  `@erpx/manufacturing-server/public/production` (`production.test.ts:14`);
+  the retained application fails closed for the native four
+  (`application/production.ts` throws `503 NATIVE_MANUFACTURING_REQUIRED` for
+  `issue`/`pass-qc`/`scrap`/`cancel`), so the registered suite cannot go green
+  through this path by construction.
+- The HTTP drive needs `ERPX_NATIVE_PLANNING_CONFIG` (client
+  `ui/.../native-planning-workspace-page.ts:64-68`, requires actor
+  `authority`+`iam`), which `tests/support/native-account-sso.ts` still does
+  not publish (only `ERPX_NATIVE_MANUFACTURING_*` at `:382,443,453`), plus real
+  fixture sessions — and fatally the company pin:
+  `manufacturing_order_commands.rs:2004` rejects any session company ≠ the
+  static target company (`expected_company = self.company`, `:1973`), selected
+  via `http_scope.rs:selected_company_target`, while fixtures use ephemeral
+  companies. Admitting the session company under `Profile::Test` is a
+  `platform/composition/**` change; `COMPOSITION_SUITES`
+  (`scripts/testing/test.ts:110`) still excludes this suite. Publishing the
+  planning config alone (in-allowlist) cannot green anything without that
+  admission, so this lane stops at the same boundary as OCW770/OCW909.
+
+Checks run in this lane (zero edits before checks; census before = after):
+
+- `bun scripts/testing/rust-migration-work.ts validate` — `{"valid":true}`.
+- `bun scripts/testing/test.ts unit tests/unit/planning/production-services.test.ts`
+  — **149/149 passed**.
+- `cargo test -p erpx-manufacturing-server --lib` — **233 passed, 0 failed**.
+- Registered `manufacturing.production.integration` suite — **not run**: the
+  native-four cases fail closed at the TS application by construction (above),
+  so a run cannot establish parity until the composition admission lands.
+
+Next action for the lead (single unblock, one composition slice): admit the
+session company under `Profile::Test` in the manufacturing order router
+(`manufacturing_order_commands.rs:2004` pin), publish
+`ERPX_NATIVE_PLANNING_CONFIG` in the test proxy, register the suite in
+`COMPOSITION_SUITES`, mint real fixture sessions, then rewrite only the
+`issue`/`pass-qc`/`cancel`/`scrap` calls in `production.test.ts`. Keep
+`acceptance:false`. The `retire.manufacturing` strictly-lower retirement check
+is now available to attach (0 statements / 0 writes) once the suite is green.
