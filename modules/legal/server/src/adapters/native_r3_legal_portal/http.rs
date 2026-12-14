@@ -15,7 +15,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, body::to_bytes, get, header, post, serde_json,
+    StatusCode, body::to_bytes, get, header, post, routing, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 
@@ -1251,7 +1251,15 @@ fn build(
             post(upload),
         );
     }
-    router = router.fallback(unknown_portal);
+    // Explicit catch-all instead of Router::fallback: the PDA foundation
+    // router already carries a fallback (plain-text not_found), and axum
+    // panics when merging two fallback routers. Unknown portal subpaths
+    // below a share id keep the retired catch-all semantics; depth-2
+    // unknowns fall to the detail route or the foundation 404.
+    router = router.route(
+        "/api/legal-portal/{holding_slug}/{share_id}/{*rest}",
+        routing::any(unknown_portal),
+    );
     router.with_state(Arc::new(StateData {
         targets: configured,
         predicate: Arc::from(predicate),
