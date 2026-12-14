@@ -15,7 +15,7 @@ export async function workforceProductSelfServiceEntry(database:SqlDatabase,scop
  if(!Number.isSafeInteger(scope.assignmentVersion)||scope.assignmentVersion<1)return null;
  try{
   const iam=await loadIamAuthority(database,scope.companyId,scope.userId,scope.role,scope.sessionId),actor:StaffActor={userId:scope.userId,assignmentId:scope.assignmentId,role:scope.role,companyId:scope.companyId,branchId:scope.branchId,departmentId:scope.departmentId,iam};
-  const current=currentAssignmentReadScope(actor,'workforce_actor_scope');
+  const current=await currentAssignmentReadScope(actor,'workforce_actor_scope');
   const scopeKind=current.args.length===16?'people_payroll_rd_self_service_entry_scope_base':current.args.length===20?'people_payroll_rd_self_service_entry_scope_hr':null;
   if(!scopeKind)throw new ApiError(503,'PEOPLE_PAYROLL_NATIVE_READ_UNAVAILABLE','The native People Payroll read service is unavailable.');
   if(!(await nativePeoplePayrollReadAll<Record<string,unknown>>(scopeKind,[scope.companyId,scope.branchId,scope.departmentId,...current.args,scope.assignmentId,scope.assignmentVersion,scope.sessionId??null,scope.companyId,scope.userId],database)).results[0])return null;

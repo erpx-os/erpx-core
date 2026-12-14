@@ -36,9 +36,9 @@ import type { MetricSnapshot, RawMetricRow } from '@erpx/platform-runtime-server
 type ExecMetricScope = Readonly<{ open: boolean; permitted: boolean; scheduledTrue: boolean; args: (string | number | null)[] }>;
 async function execMetricScope(a: WorkContext): Promise<ExecMetricScope> {
     if (await peoplePackageEnforcementMode() !== "enforced") return { open: true, permitted: false, scheduledTrue: false, args: [] };
-    const current = currentAssignmentReadScope(a, "workforce_actor_scope");
+    const current = await currentAssignmentReadScope(a, "workforce_actor_scope");
     const permitted = hasModuleAccess(a.modules, "benefits") && hasPermission(a, "records.read");
-    const scheduledTrue = scheduledFeaturePredicate('workforce_actor_scope.company_id', 'benefits') === 'TRUE';
+    const scheduledTrue = (await scheduledFeaturePredicate('workforce_actor_scope.company_id', 'benefits')) === 'TRUE';
     return { open: false, permitted, scheduledTrue, args: [a.companyId, a.branchId, a.departmentId, ...current.args, a.role, a.companyId, a.assignmentId] };
 }
 /** Structured drilldown scope: the private actual-election reader facts.
@@ -47,9 +47,9 @@ async function execMetricScope(a: WorkContext): Promise<ExecMetricScope> {
 type ExecMetricPrivateScope = Readonly<{ review: boolean; scheduledTrue: boolean; args: (string | number | null)[] }>;
 async function execMetricPrivateScope(a: WorkContext): Promise<ExecMetricPrivateScope | null> {
     if (await peoplePackageEnforcementMode() !== "enforced") return null;
-    const current = currentAssignmentReadScope(a, "workforce_actor_scope");
+    const current = await currentAssignmentReadScope(a, "workforce_actor_scope");
     const review = hasPermission(a, "benefits.review");
-    const scheduledTrue = scheduledFeaturePredicate('benefit_source.company_id', 'benefits') === 'TRUE';
+    const scheduledTrue = (await scheduledFeaturePredicate('benefit_source.company_id', 'benefits')) === 'TRUE';
     return { review, scheduledTrue, args: [a.branchId, a.departmentId, ...current.args, a.role, a.companyId, a.assignmentId, a.userId, ...(review ? [a.role, a.companyId] : [])] };
 }
 const publishedPlansKind = (scope: ExecMetricScope): string => {
@@ -206,7 +206,7 @@ export async function readExecutiveMetricProjection(sourceDb: SqlDatabase, a: Wo
         plannedKind = kind;
         plannedValues = [...planned.values];
     } else {
-        const scheduled = scheduledFeaturePredicate('workforce_actor_scope.company_id','benefits'), engKind = execEngKind(scope, id);
+        const scheduled = await scheduledFeaturePredicate('workforce_actor_scope.company_id','benefits'), engKind = execEngKind(scope, id);
         if (!engKind) throw new ApiError(503,"BENEFIT_OWNER_READ_UNAVAILABLE","The native Benefits read service is unavailable.");
         const planned = await nativeBenefitReadPlan(engKind, [...values, scheduled]);
         raw = (await executeNativeAll<RawMetricRow>(sourceDb, planned)).results;
@@ -224,7 +224,7 @@ export async function readExecutiveMetricProjection(sourceDb: SqlDatabase, a: Wo
                 return nativeMetricSources(a, { metric: id, owner: "benefits", kind: sourceKind, values: [...sourcePlanned.values], selection: group, raw: raw, description: description, reported: reported });
             }
             const engSourceKind=activeSourceEngKind(scope, plannedValues.length, privateScope);
-            const schedMain=scheduledFeaturePredicate('workforce_actor_scope.company_id','benefits'),schedPriv=scheduledFeaturePredicate('benefit_source.company_id','benefits');
+            const schedMain=await scheduledFeaturePredicate('workforce_actor_scope.company_id','benefits'),schedPriv=await scheduledFeaturePredicate('benefit_source.company_id','benefits');
             if(!engSourceKind)throw new ApiError(503,"BENEFIT_OWNER_READ_UNAVAILABLE","The native Benefits read service is unavailable.");
             const engPlanned=await nativeBenefitReadPlan(engSourceKind, [...plannedValues, ...privateScope.args, schedMain, schedPriv]);
             return nativeMetricSources(a, { metric: id, owner: "benefits", kind: engSourceKind, values: [...engPlanned.values], selection: group, raw: raw, description: description, reported: reported });

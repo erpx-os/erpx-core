@@ -26,7 +26,7 @@ function calendarCommandPurpose(input:CalendarCommand):CapabilityPurpose{
  return 'settle-existing';
 }
 async function current(database:SqlDatabase,actor:WorkContext,key:string,guards=false){
- const scope=currentAssignmentReadScope(actor,'workforce_actor_scope');
+ const scope=await currentAssignmentReadScope(actor,'workforce_actor_scope');
  if(!await nativeWorkFirst(actor.authority?WP_RD_CALENDAR_ACTOR_SCOPE_CONTEXT:WP_RD_CALENDAR_ACTOR_SCOPE,[actor.companyId,actor.branchId,actor.departmentId,...scope.args],database,actor.companyId))throw new ApiError(403,'CALENDAR_AUTHORITY_CHANGED','Choose a current Calendar account, Company and role.');
  if(guards)await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
 }
@@ -53,7 +53,7 @@ async function image(database:SqlDatabase,companyId:string,type:string,id:string
 async function recordAuthority(database:SqlDatabase,actor:WorkContext,input:Pick<CalendarCommand,'action'>,id:string,existing:boolean){
  const type=kind(input),row=await nativeWorkFirst<{company_id:string;branch_id:string|null;department_id:string|null;created_by:string;organizer_person_id?:string|null}>(type==='appointment'?WP_RD_CALENDAR_APPOINTMENT_AUTHORITY:WP_RD_CALENDAR_ANNOUNCEMENT_AUTHORITY,[id,actor.companyId],database,actor.companyId);
  if(!row){if(existing)throw new ApiError(404,'NOT_FOUND','The original Calendar record is unavailable.');return;}
- const placement=currentAssignmentReadScope(actor,'workforce_actor_scope');
+ const placement=await currentAssignmentReadScope(actor,'workforce_actor_scope');
  if(!await nativeWorkFirst(actor.authority?WP_RD_CALENDAR_ACTOR_SCOPE_CONTEXT:WP_RD_CALENDAR_ACTOR_SCOPE,[row.company_id,row.branch_id,row.department_id,...placement.args],database,actor.companyId))throw new ApiError(403,'CALENDAR_SOURCE_CHANGED','The original Calendar workspace is outside the selected role.');
  if(type==='announcement'){
   if(!hasPermission(actor,'calendar.announcements.publish')||!await nativeWorkFirst<boolean>(WP_RD_CALENDAR_ROLE_PUBLISH,[actor.role,actor.companyId],database,actor.companyId,'allowed'))throw new ApiError(403,'PERMISSION_REQUIRED','The current role cannot publish or manage Calendar announcements.');return;

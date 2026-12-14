@@ -27,7 +27,7 @@ export async function peopleFinancialProductEntry(database:SqlDatabase,scope:Peo
  const purchase=await readPurchasedAccess(database,'enforced',{companyId:scope.companyId,capability});
  if(!purchase.history)return null;
  const actor:StaffActor={userId:scope.userId,assignmentId:scope.assignmentId,role:scope.role,companyId:scope.companyId,branchId:null,departmentId:null,iam};
- const current=currentAssignmentReadScope(actor,'workforce_actor_scope');
+ const current=await currentAssignmentReadScope(actor,'workforce_actor_scope');
  const scheduledEngineering=(moduleId:string)=>moduleRegistry.some(module=>module.id===moduleId)?engineeringVerificationPredicate('engineering_subject.company_id'):'FALSE';
  const hr=iam.hrAppointmentVersion!==undefined;
  const engPredicates=['people_payroll','finance'].map(moduleId=>scheduledEngineering(moduleId));

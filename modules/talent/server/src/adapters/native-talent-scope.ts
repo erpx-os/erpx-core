@@ -19,7 +19,7 @@ const scopeKinds=new Map<number,string>([
 /** Evaluate the current original workforce scope through the native owner plan
  * on the caller's open unit, preserving the Company-first bind order. */
 export async function nativeTalentActorScopeExists(database:SqlDatabase,actor:WorkContext):Promise<boolean>{
- const scope=currentAssignmentReadScope(actor,'workforce_actor_scope'),kind=scopeKinds.get(scope.args.length);
+ const scope=await currentAssignmentReadScope(actor,'workforce_actor_scope'),kind=scopeKinds.get(scope.args.length);
  if(!kind)throw new ApiError(503,'NATIVE_TALENT_READ_UNAVAILABLE','The native Talent read service is unavailable.');
  return !!(await executeNativeFirst<Record<string,unknown>>(database,await nativeTalentPlan(kind,[actor.companyId,actor.branchId,actor.departmentId,...scope.args])));
 }
