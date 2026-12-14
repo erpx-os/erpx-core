@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41447,
+    "revision": 41454,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -429704,23 +429704,47 @@
         "owner": "runtime",
         "kind": "migration",
         "title": "runtime next read family 4: dead external-token builder retirement and report suffix segments to the read-tail contract",
-        "status": "in_progress",
+        "status": "migrated",
         "scopeRefinementRequired": false,
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:35:11.730Z",
-          "heartbeatAt": "2026-12-14T03:02:11.503Z",
-          "expiresAt": "2026-12-14T03:32:11.503Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "38a45069b28ecd594a8dda08ee5af2377cdfa042",
+        "lastPushedSha": "38a45069b28ecd594a8dda08ee5af2377cdfa042",
+        "checks": [
+          {
+            "command": "retirement:ts-statements platform/runtime/server/src",
+            "result": "passed",
+            "sourceSha": "38a45069b28ecd594a8dda08ee5af2377cdfa042",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Flat zero split ruler (W996 census 175 files split 0 before/after, word 2 held probes): inline suffix texts 0 in three callers, contract keys 18->31 segments, dead executiveExternalTokensSql builder deleted zero prod callers."
+          },
+          {
+            "command": "vitest r18/r19/r20/r4/r14/r15/native-lane-33 + cargo read_tail",
+            "result": "passed",
+            "sourceSha": "38a45069b28ecd594a8dda08ee5af2377cdfa042",
+            "note": "105 vitest passed; cargo erpx-platform-runtime-server read_tail 8 passed. Held: r8-r12 suites still reference dead builder outside stamped paths (lead flip)."
+          },
+          {
+            "command": "retirement:ts-statements platform/runtime/server/src",
+            "result": "passed",
+            "sourceSha": "38a45069b28ecd594a8dda08ee5af2377cdfa042",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Flat zero split ruler (W996 census 175 files split 0 before/after, word 2 held probes): inline suffix texts 0 in three callers, contract keys 18->31 segments, dead executiveExternalTokensSql builder deleted zero prod callers."
+          },
+          {
+            "command": "vitest r18/r19/r20/r4/r14/r15/native-lane-33 + cargo read_tail",
+            "result": "passed",
+            "sourceSha": "38a45069b28ecd594a8dda08ee5af2377cdfa042",
+            "note": "105 vitest passed; cargo erpx-platform-runtime-server read_tail 8 passed. Held: r8-r12 suites still reference dead builder outside stamped paths (lead flip)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -429748,7 +429772,7 @@
           "read-tail-sql.ts carries no executiveExternalTokensSql export and no inline suffix literals; reports.ts, access.ts, and mcp.ts pass contract segments under the existing builder names with renders unchanged.",
           "Named runtime dedupe suites stay green with byte oracles unchanged; only dead-export and source-containment pins flip. Census over platform/runtime/server/src stays split 0, executeCommand 0 true, word 2 (held regex probes)."
         ],
-        "nextAction": "Add-payload drafted in R8W939 (no pending retire.shared, retire.platform*, or retire.runtime row exists to refine: 5 of 5, 30 of 30, and 30 of 30 migrated at pin a29733773ad4633e2ccc8808805cca720e31730b, ledger revision 41283; literal modules/shared/server/src is absent and platform/shared/server/src is 6 pure contract files with zero SQL). Census at pin over platform/runtime/server/src/**/*.ts: 175 files, 13558 lines, split SELECT-space 0, word 2 (regex probes at native-runtime-control-plane.ts:200 and runtime/postgres.ts:224), substring 2, wordCI 7 prose and probes, executeCommand 0, true executed 0. Lead stamps claim and baseSha, re-censuses at base, rechecks ledger revision and holders, decides held items H1-H8 in the R8W939 packet (naming and owner, reports.ts overlap with the held recovery row, guard probes, jobs.ts, CRM-stamped public files, projection columns, shared contracts, generic builders), then claims owner:runtime for the thirteen allowed paths."
+        "nextAction": "closed runtime fam4 segment contract"
       },
       {
         "id": "retire.marketing.next-read-family-4",
@@ -430668,6 +430692,175 @@
           "owner:finance"
         ],
         "nextAction": "Stamp-ready ADD payload from R8W1006 at HEAD 0180cbca0aba47f1e502c9390110959ddb7f73af (ledger read read-only at revision 41426, 4040 tasks, moving during prep; retire.finance.next-read-family-16 absent, 0 rows and no dependsOn holders; retire.finance.next-read-family-15 pending on fam14, fam14 pending on retire.finance.read-tail-fragments-sql, fragments in_progress under muse-lead). Census at HEAD over modules/finance/server/src/**/*.ts from committed blobs: 532 files, 28400 lines, split ruler (SELECT plus space) 46, word ruler 48, substring ruler 49, executeCommand 0; true executed 41, prose splits 5. Finance tree diff from the W949 base f946c803594b and the W981 base e0a98d2ffa9e is empty, so the 46 reading is unchanged. Coverage of the 46 re-derived line by line: fragments row 39 true plus prose at document-purchases.ts:331; fam14 notification body 11 true already inside that 39 (overlap for the lead to resolve, see held decisions); fam15 row sequenced remainder (S4 commerce-page-sources.ts:2 and S5 crm-purchase-sources.ts:6 true, 150 and 53 bytes, sha256 6e295e60190d4deba88ea61a8015ea5ea2d5bb1763b56c263d15db5872d7ac3e and 20d0e6b81248ddaea658c41a30c3e61e27f40cb2cf8ecc51d78e40a14504c4c2, plus 4 prose splits and word-only prose at purchase-boundary.ts:106 and refund-purchases.ts:65 and substring-only prose at native-lane-4/client.ts:8). Beyond fragments, fam14 and fam15 the only residual is the conditional floor at adapters/document-purchases.ts:331 (doc comment: 'The final native SELECT repeats purchase, release and current role/version'). If the fragments row rewords that comment during its edits, this family is verification-only at sequenced 0; if the comment remains, reword that one line in meaning (for example 'The final native read repeats purchase, release and current role/version') with no behavior change. This family adds no native kind and makes no registry edit: READS.len() stays at its sequenced value (1110 at HEAD plus fragments and fam15 additions; delta 0 here). Stamp arithmetic sequenced after fragments, fam14 and fam15 land deduplicated: split 1 to 0, word 1 to 0, substring 1 to 0, true 0 to 0 (0 to 0 when the floor is already gone). Direct at HEAD for reference: split 46 to 45, word 48 to 47, substring 49 to 48. Pins at HEAD: 39 toBe(46) in 19 finance suites, 0 toBe(58), plan-suite registry pins on 1110; re-derive census and registry pins at claim HEAD and sweep census pins only if the floor remains. Lead actions at stamp: resolve the fragments third-landing and fam14 overlap on the notification body, correct the stale fragments text that binds S4/S5 to fam14 (the fam15 row owns them), and rebind umbrella retire.finance.next-sql-residual from stale bound 79 to 0 when this family lands. Guards at claim: three rulers over modules/finance/server/src/**/*.ts before and after, cargo test -p erpx-finance-server --lib (registry unchanged), finance plan and pin suites then the full tests/unit/finance set, bun run typecheck, bun run structure:check. Worker edits only stamped paths; no composition, register, ledger or Git writes."
+      },
+      {
+        "goalId": "G4",
+        "owner": "workflow",
+        "status": "pending",
+        "dependsOn": [
+          "retire.workflow.next-read-family-5"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.workflow.next-read-family-6",
+        "title": "Workflow read-fragment residual contract to native fragment kinds and builders",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/workflow/server/src/workflow-read-fragments-sql.json",
+          "modules/workflow/server/src/domain/read_fragments.rs",
+          "modules/workflow/server/src/adapters/approval-participant-projection.ts",
+          "modules/workflow/server/src/adapters/hospitality-owner-projection-sources.ts",
+          "modules/workflow/server/src/adapters/json-each-sources.ts",
+          "modules/workflow/server/src/adapters/closed-projection-sources.ts",
+          "modules/workflow/server/src/adapters/finance-ai-revision-sources.ts",
+          "modules/workflow/server/src/adapters/people-payroll-final-owner-projections.ts",
+          "modules/workflow/server/src/adapters/approval-projection-sources.ts",
+          "modules/workflow/server/src/adapters/approval-planning.ts",
+          "modules/workflow/server/src/adapters/flow-planning-ports.ts",
+          "tests/unit/workflow/**"
+        ],
+        "resources": [
+          "owner:workflow"
+        ],
+        "nextAction": "Mint retire.workflow.next-read-family-6 from this payload, then refine with .scratch/dev/lanes/R8W902/refine-ready.json (title, 12 allowedPaths, resources, dependsOn fam5, scope, nextAction, deliverables, cutover all false) and clear scopeRefinementRequired at stamp. Census pin HEAD ba94470a191db7bee0a5718bbbd32b101c1ffda9 (4040 tasks, revision 41436; fam3, fam4 and fam5 migrated, fam6 through fam9 absent, no task depends on fam6; lead pins baseSha at claim and re-derives). Fam4 migrated at 5f12933edc31ff133606e1373359fdf1375582af deleted its 3 JSON contracts and left flow-advance-sql.json untouched as fam5 property; fam5 migrated at 90f8cc14333cc60e1b8bf9470dfa9c3543137974 as a stamped slice whose follow-up (wave3 wire cut plus flow-advance JSON deletion) is the fam9 candidate in .scratch/dev/lanes/R8W993/refine-ready.json, sequenced after this row because both stamps claim adapters/flow-planning-ports.ts. Census at pin: 149 TS files, 5332 lines, split/word/substring SELECT 0/0/0, split INSERT/UPDATE/DELETE 0/0/0, executeCommand 1 doc mention at adapters/native-workflow-commit.ts:28, nativeStatement lines 5 (flow-planning-ports.ts:65 wire, native-workflow-read.ts:176 and :195 planned execution, native-workflow-wave3.ts:130 and native-workflow-write.ts:143 retained transports), JSON import lines 10 (9 fragments importers plus 1 flow-advance), .prepare lifecycle lines 4, CASE WHEN tokens 8 on flow-planning-ports.ts lines 57 and 58. Residual: workflow-read-fragments-sql.json 20 keys, 22 split SELECT (participant and pendingInstanceAndStep carry 2 each; 13 closed keys; 7 placeholder keys tableExistsGuard {table,tail}, jsonEach {expr}, participant {kind,alias,user,union,role}, participantRoleCheck {from,active}, orderFulfilledExists {from}, expensePolicyExists {index}, payrollPaymentBatch {from}), imported by 9 adapters with every key referenced in TS, twin bind domain/read_fragments.rs:39, live Rust consumers approval_decision_guards.rs and legacy_approval_init.rs through the lookup. Guard paths ride fam6 keys: guard25 splices flowDefaultsMaxRevision (read flow-planning-ports.ts:13, splice :130) and guard24 (:129) resolves through flowVersionGuardSql (:75) to tableExistsGuard. removalCondition: one native const or builder per key in read_fragments.rs returns byte-identical text for every existing caller input; the 9 TS importers drop the JSON import with every exported name, signature and bind order unchanged and guard24/guard25 signatures unchanged; workflow-read-fragments-sql.json is deleted in the same landing as the twin rewrite with byte oracles re-pinned to the consts; tests/unit/workflow fragment-surface suites pass at claim HEAD and split/word/substring rulers plus the strict audit stay 0. Open choices for the lead at stamp: (1) successor mechanism per key class (consts and builders in read_fragments.rs versus whole-statement planner kinds at splice sites), widening allowedPaths with adapters/approval_decision_guards.rs, adapters/legacy_approval_init.rs, the four public barrels, or the 11 external production consumers only on a signature or lookup-API move; (2) claim sequencing on owner:workflow while retire.assets.next-read-family-2 claims the resource at this read (its workflow path is domain/workflow_wave3.rs only, disjoint from the 12 paths here). Packets: R8W902 (fam6 design), R8W1053 (this payload, impl sheet, census).",
+        "scope": "Workflow read family 6, the fragments residual after fam3 (fill bridge retired, 20 keys left), fam4 (10 whole-statement keys in 3 adapter JSON contracts deleted at 5f12933edc31ff133606e1373359fdf1375582af, flow-advance-sql.json untouched as fam5 property) and fam5 (stamped slice at 90f8cc14333cc60e1b8bf9470dfa9c3543137974; its wave3 wire cut plus flow-advance JSON deletion follow-up is the fam9 candidate, not part of this row). Census at HEAD ba94470a191db7bee0a5718bbbd32b101c1ffda9 over modules/workflow/server/src/**/*.ts (149 files, 5332 lines by newline count): split SELECT-space 0, word SELECT 0, substring SELECT 0, split INSERT/UPDATE/DELETE 0/0/0, executeCommand substring 1 at adapters/native-workflow-commit.ts:28 in a doc comment (call sites 0). The remaining fragments contract workflow-read-fragments-sql.json holds 20 keys and 22 split SELECT tokens: 13 closed constants and 7 placeholder keys (tableExistsGuard, jsonEach, participant, participantRoleCheck, orderFulfilledExists, expensePolicyExists, payrollPaymentBatch) spliced by caller-supplied table, tail, expr, kind, alias, user, union, role, from, active and index inputs. Nine TS importers read every key (approval-participant-projection.ts, approval-planning.ts, approval-projection-sources.ts, closed-projection-sources.ts, finance-ai-revision-sources.ts, flow-planning-ports.ts, hospitality-owner-projection-sources.ts, json-each-sources.ts, people-payroll-final-owner-projections.ts); the Rust twin domain/read_fragments.rs binds the JSON at line 39 and serves approval_decision_guards.rs and legacy_approval_init.rs through its lookup. Successor shape: one const per closed key and one builder per placeholder key in read_fragments.rs returning byte-identical text, lookup API preserved for the Rust consumers, byte oracles re-pinned, JSON deleted in the same landing, guard25 key flowDefaultsMaxRevision carried in this primary stamp (read flow-planning-ports.ts:13, splice :130) with guard24 (:129) resolving through the tableExistsGuard key. Excluded: flow-advance-sql.json (11 keys, 26 split SELECT, 11 UPDATE, wire at flow-planning-ports.ts:65, twin domain/flow_advance.rs:113) stays fam5 property for the fam9 candidate; the two public evidence .sql files (25 lines total, 8 split SELECT, binds public/field_outbox.rs:3,5) stay with the fam8 prep. Sequencing: dependsOn fam5 is satisfied (migrated); shared files approval-planning.ts (fam4, migrated) and flow-planning-ports.ts (fam5, migrated) are settled; owner:workflow is claimed by retire.assets.next-read-family-2 at this read, so the fam6 claim waits for that lane to settle.",
+        "deliverables": [
+          "Native const per closed key and builder per placeholder key in modules/workflow/server/src/domain/read_fragments.rs returning byte-identical text for all 20 fragments keys, lookup API preserved for approval_decision_guards.rs and legacy_approval_init.rs",
+          "Nine TypeScript importers cut over to the native successors with the JSON import removed from each and every exported name, signature and bind order unchanged, guard24 and guard25 included",
+          "modules/workflow/server/src/workflow-read-fragments-sql.json deleted in the same landing as the twin rewrite, with byte-oracle tests re-pinned to the consts",
+          "tests/unit/workflow fragment-surface suites pass at claim HEAD; SELECT rulers (split, word, substring) and the strict execution audit read 0 before and after",
+          "Lane REPORT with before and after census counts, per-key render proof, and open stamp decisions recorded"
+        ]
+      },
+      {
+        "goalId": "G4",
+        "owner": "legal",
+        "status": "pending",
+        "dependsOn": [
+          "retire.legal.next-read-family-23"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.legal.next-read-family-24",
+        "title": "legal next read family 24 (Rust guard planner entry and JSON seed proof)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/legal/server/src/adapters/native_read_plan.rs"
+        ],
+        "resources": [
+          "owner:legal"
+        ],
+        "nextAction": "Add-payload for the pending fam24 row, drafted by R8W1055 (prep only; evidence .scratch/dev/lanes/R8W1055/census.py, census.json, REPORT.md). No row with this id exists at prep census HEAD 3a9db735ed026fea8d69771aa3d6160993018f78 (legal paths clean against HEAD; lead re-reads task count and claims at stamp). Sequence: retire.legal.next-read-family-23 is migrated at index 3979 (implementedCommit eb11d6b57191f1e914d8e0127adcfcaaaef72af9, planner consolidation +52/-116 in native-legal-read.ts only), so the dependsOn gate is satisfied and fam24 claims next on owner:legal; this draft supersedes the residual-direct-JSON design in R8W860, which becomes a later family candidate after the deletion route exists. Worker scope is the single stamped Rust file; no TypeScript importer flips, no JSON edits, no composition, register, ledger or Git edits by the worker. At claim, re-derive every census count (167 TS files, split SELECT 0, planner 684 lines, Rust 5744 lines, guard JSON 36 kinds with bind histogram 1x7/2x12/3x7/4x3/6x2/8x1/9x2/10x1/11x1, 37 source importers plus 1 importing test, 84 apps lines in 42 files, 17 stale total-3 pin suites) and run the claim verification in deliverables before editing. Deferred to later families, explicitly out of fam24: the TypeScript-to-Rust legal read-plan route and composition wiring (lead-owned), planner deletion and its 37 importer flips, guard cutover of the 14 nativeLegalGuard consumer files, JSON file deletion, the 84 apps turbo/CSS sweep, the 17 stale pins, and mention-only surface flips.",
+        "scope": "Successor slice after the fam23 partial stamp (R8W994): fam23 consolidated helpers inside native-legal-read.ts (684 lines; exports nativeLegalPlannedStatement :597, nativeLegalReadAll :605, nativeLegalReadFirst :615, nativeLegalGuard :626, nativeLegalWriteStatement :661) and closed as migrated, leaving guard bind validation TypeScript-only. This family adds the missing Rust guard planner entry in native_read_plan.rs (5744 lines) mirroring the TypeScript planned(GUARDS, ...) rule at native-legal-read.ts:212-219 and bindsOk at :226-236: new plan_legal_guard(kind, values) beside legal_guard_plan_sql (:1604) and valid_read_value (:1608), returning a LegalGuardStatement { sql, values } in the shape of LegalReadStatement/LegalWriteStatement, plus legal_guard_plan_bind_count for parity with the read and write bind-count helpers. Semantics to mirror exactly: unknown kind fails closed; stored SQL must be a string of at most 20000 chars matching none of the WRITE patterns (INSERT INTO, DELETE FROM, UPDATE..SET, LOCK TABLE, FOR UPDATE/SHARE, pg_advisory, case-insensitive); bind count must equal the count of ? placeholders in the stored guard SQL (histogram above; maximum stored length 1135); each bind passes the existing valid_read_value rule (null passes, string length 1..200, non-negative integer number; bool, float, array and object binds rejected). Reuse the existing invalid() error (LEGAL_READ_PLAN_INVALID) so Rust and TypeScript rejections stay aligned; note the two known representation edges and follow the plan_legal_read precedent rather than inventing new rules: Rust .len() counts bytes where JavaScript length counts UTF-16 units, and Rust as_i64 admits integers past the JavaScript safe range; guard binds in live consumers are identifiers, so record the edge in the closing report and pin ASCII identifier cases in tests. JSON seeding decision for this slice: retain all three contracts as Rust-bound seeds with no deletion and no embed rewrite. Rust already binds legal-read-plan-sources.json (:50), legal-guard-plan-sources.json (:1513) and legal-write-plan-sources.json (:2621) via include_str! and parses them into OnceLock maps; the guard test at :3391 already pins the guard JSON digest and exact-boundary shapes. Fam24 therefore proves seeding in place: JSON keys (575 read / 36 guard / 2 write) set-equal the Rust kind arrays, registries pairwise disjoint, and plan_legal_guard resolves through the same seeded map as legal_guard_plan_sql, so a later deletion family can retire the TypeScript JSON imports (planner lines 6-8) and the direct read-contract import in hospitality-owner-projection-sources.ts (4 kinds) only after the route exists. Embedding the 36 guard statements as Rust consts was considered and rejected for fam24: it would duplicate the seeded contract while the TypeScript bridge is still live and add drift risk with no consumer benefit.",
+        "deliverables": [
+          "plan_legal_guard and legal_guard_plan_bind_count added in modules/legal/server/src/adapters/native_read_plan.rs (single stamped path; tests in the same file), mirroring planned(GUARDS, ...) plus bindsOk: unknown kind, over-length or WRITE-matching stored SQL, bind-count mismatch, and each invalid bind class (empty string, string over 200, negative number, float, bool, array, object) fail closed with LEGAL_READ_PLAN_INVALID; null and valid identifier binds pass.",
+          "Kind-by-kind guard proof in Rust tests: all 36 LEGAL_GUARD_KINDS plan successfully with synthesized binds matching each stored ? count (histogram 1x7, 2x12, 3x7, 4x3, 6x2, 8x1, 9x2, 10x1, 11x1), returned sql is byte-identical to legal_guard_plan_sql(kind), registries stay disjoint (plan_legal_guard rejects read and write kinds; plan_legal_read still rejects guard kinds), and the existing digest/boundary guard test stays green.",
+          "JSON seed proof recorded per contract with no JSON edit: read/guard/write key counts 575/36/2 set-equal the Rust kind arrays, include_str! lines (:50, :1513, :2621) named as the retention decision, and the deletion prerequisites left open by name (composition read-plan route, 37 importer flips, hospitality direct import of 4 read kinds).",
+          "Claim verification re-derived at claim HEAD before editing and re-run after: cargo test -p erpx-legal-server --lib native_read_plan on the default target directory (the R8W994 compile blocker in platform/runtime read_tail.rs no longer names the unresolved import at prep census; confirm by running, do not assume), the 6 legal mention suites plus package-obligations-native (known sole failure: pre-existing r39 stale total-3 pin, identical before and after), and split SELECT ruler 0 over modules/legal/server/src (167 files).",
+          "Closing report states the representation edges (byte length versus UTF-16 length; i64 range versus safe-integer range), confirms zero TypeScript files changed in this slice, and names the successor deletion family scope (route, importer flips, JSON deletion, 84 apps lines in 42 files, 17 stale pin suites, mention surfaces) without starting it."
+        ]
+      },
+      {
+        "id": "retire.people-payroll.write-prose-zero-guard-sql",
+        "goalId": "G4",
+        "owner": "people-payroll",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire write-token word prose and pin terminal owner zero guard (people-payroll)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r15-sources.ts",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r19-sources.ts",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r25-sources.ts",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r33-sources.ts",
+          "modules/people-payroll/server/src/adapters/native-people-payroll-command.ts",
+          "modules/people-payroll/server/src/adapters/expense-company-history-scope.ts",
+          "modules/people-payroll/server/src/adapters/people-app-entrypoint-facts.ts",
+          "modules/people-payroll/server/src/adapters/people-lifecycle.ts",
+          "tests/unit/people_payroll/read-tail-r21-dedupe.test.ts"
+        ],
+        "resources": [
+          "owner:people-payroll"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "scope": "Family E terminal residual after Family D (retire.people-payroll.word-prose-zero-guard-sql, migrated at e97d2fc8dc5b0f94b7f71238f60f69550d098a4d) and Family B (retire.people-payroll.projection-cancellation-sources-sql, migrated at 5e03ca0fa29eaaad666285ce2b02f223120b957d). Census at HEAD 3a9db735ed026fea8d69771aa3d6160993018f78 over 512 tracked .ts files under modules/people-payroll/server/src/, working tree clean and identical: split ruler (/SELECT /g) 0, upper word ruler (/\\bSELECT\\b/g) 0, both already pinned toBe(0) in the r21 owner walk (read-tail-r21-dedupe.test.ts:128-132). No true statement remains. The widened rulers held out of Family D still read prose only: word INSERT 5, word UPDATE 8, word DELETE 4, all in header comments of pp-read-tail-r15-sources.ts:6, pp-read-tail-r19-sources.ts:7, pp-read-tail-r25-sources.ts:6 and pp-read-tail-r33-sources.ts:6 (the no-write-statements sentence, UPDATE twice per line via FOR UPDATE/SHARE) plus native-people-payroll-command.ts:408 (command_assertions INSERT in a doc comment; also the sole split INSERT-space hit). Lowercase word select reads 4: three comments (expense-company-history-scope.ts:8, people-app-entrypoint-facts.ts:17, people-lifecycle.ts:357) plus the user-facing 409 string at worker-startup.ts:77. Slice: reword the 5 write-token comments and the 3 lowercase comments (comment-only diffs, exports and behaviour unchanged) and extend the same r21 owner walk with word-ruler pins for INSERT/UPDATE/DELETE at 0 and an exact lowercase pin at 1 naming the worker-startup.ts:77 residual. No Rust edit, no new suite file, no registry change. Case-insensitive and substring rulers stay unpinned by design (see deliverables).",
+        "deliverables": [
+          "5 write-token comment rewords so word INSERT/UPDATE/DELETE over modules/people-payroll/server/src/**/*.ts fall 5/8/4 to 0/0/0 (split INSERT-space 1 to 0 as a subset); files pp-read-tail-r15-sources.ts:6, pp-read-tail-r19-sources.ts:7, pp-read-tail-r25-sources.ts:6, pp-read-tail-r33-sources.ts:6 (shared no-write-statements sentence, lead picks exact wording) and native-people-payroll-command.ts:408 (command_assertions write)",
+          "3 lowercase comment rewords (expense-company-history-scope.ts:8, people-app-entrypoint-facts.ts:17, people-lifecycle.ts:357: select to choose) so lowercase word count falls 4 to exactly 1; the residual is the user-facing string at worker-startup.ts:77 (LINK_REQUIRED 409 message), left byte-identical and named in the guard comment",
+          "read-tail-r21-dedupe.test.ts owner walk gains INSERT/UPDATE/DELETE word totals toBe(0) and a lowercase select total toBe(1) beside the existing split and upper-word SELECT pins, written oracle-first (fails 5/8/4/4 pre-reword, passes post-reword)",
+          "Census record at claim base for HEAD and working tree under split, word, lower, case-insensitive and substring rulers over the 512-file owner tree",
+          "people-payroll unit run for the r21 suite via the sanctioned runner; no cargo or typecheck delta expected (comment-only source diffs)",
+          "Explicitly unpinned rulers: case-insensitive word select reads 15 (11 capitalised Select hits: 10 user-facing error strings in application files and 1 Select-star comment at pp-read-tail-r25-sources.ts:8; plus 4 lowercase hits above; 11 after this slice) and substring SELECT reads 1 (EXCEPTION_SELECTOR_REQUIRED identifier fragment in application/spending-templates.ts:7); neither ruler is asserted, so those files stay untouched"
+        ],
+        "nextAction": "Prep packet by R8W1007 (REPORT.md in .scratch/dev/lanes/R8W1007/). Lead: (1) stamp the held-reason field null when adding this pending task (packet omits that key by instruction; payload otherwise mirrors the Family D W955 shape); (2) add this task (Family D already migrated, so no sequencing hold; the 22 stale held people-payroll rows stay held and are not refined, and no pending people-payroll row exists to refine); (3) at claim, re-run the census at HEAD (prep measured HEAD 3a9db735ed026fea8d69771aa3d6160993018f78, working tree clean and identical: split SELECT 0, word SELECT 0, word INSERT 5, word UPDATE 8, word DELETE 4, lower select 4, case-insensitive 15, substring 1, executeCommand 0 over 512 files); (4) oracle first in read-tail-r21-dedupe.test.ts, then the 8 comment rewords. Removal condition: split and upper-word SELECT counts 0, word INSERT/UPDATE/DELETE counts 0, lowercase select count exactly 1 (worker-startup.ts:77) over modules/people-payroll/server/src/**/*.ts, comment-only diffs in the 8 files, r21 suite green.",
+        "cutover": {
+          "removalCondition": "Split SELECT count 0, upper word SELECT count 0, word INSERT/UPDATE/DELETE counts 0 and lowercase select count exactly 1 (named worker-startup.ts:77 residual) over modules/people-payroll/server/src/**/*.ts at the claim base; the 8 file diffs are comment-only; r21 owner-walk guard green.",
+          "retainedLegacy": "None added. Rust contracts, native read/guard kinds and registry lengths are untouched; capitalised Select error strings, the Select-star comment and the EXCEPTION_SELECTOR_REQUIRED identifier stay as they are because the case-insensitive and substring rulers are deliberately unpinned."
+        },
+        "blocker": null
+      },
+      {
+        "goalId": "G4",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [
+          "retire.quality.customer-return-hold-descriptor"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.quality.record-source-fragments",
+        "owner": "quality",
+        "title": "quality record-source relevant fragments to Rust registry",
+        "allowedPaths": [
+          "modules/quality/server/src/adapters/native_quality_read_sql.rs",
+          "modules/quality/server/src/adapters/native_quality_read/domain.rs",
+          "modules/quality/server/src/adapters/record-purchases.ts",
+          "tests/unit/quality/**"
+        ],
+        "resources": [
+          "owner:quality",
+          "heavy-build"
+        ],
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "procedureRef": "executionPlan.sliceProcedure",
+        "scope": "Residual beyond retire.quality.customer-return-hold-descriptor (migrated at 1bf46fc74b121afde5f63c835779dd382243edb2; prep packet .scratch/dev/lanes/R8W990/REPORT.md; census snapshot HEAD 7aee31b2eda321aa113fb337424a46cfdcae4a4d, re-verified at pin cdfca5db70032dee2aef94e3ebbc15e403c98d12 (packet .scratch/dev/lanes/R8W1054/REPORT.md; quality scope diff snapshot-to-pin empty; probe /tmp/r8w1054/probe.py run twice identical) over git show HEAD blobs — re-derive sha-pinned at claim HEAD before editing; quality scope byte-stable since the W965 commit, diff empty at snapshot and at pin). Owner TS at snapshot: 49 files, split SELECT/INSERT/UPDATE/DELETE 0/0/0/0, executeCommand 0, nativeStatement( 1 (bridge lock use only). Registry: plan_statement 55 arms at native_quality_read_sql.rs:1264, data_statement 3 arms at :1328, 58 RD kinds. Zero-guard shape: no guard or write descriptor is added; the last TypeScript-composed SQL fragments move to the Rust registry as bind-free plan-only kinds, mirroring the records surface precedent in the same function. Current state in modules/quality/server/src/adapters/record-purchases.ts (18 lines): qualitySourceReadScope plans quality_rd_record_source_relevant_records for the records surface (line 12, registry SQL 308 bytes, sha256 f8de6e73ff0707f1293a2666674a2141603d9ec981b2ce099e2b212769fd6583, bind_count 0 at registry lines 1230-1234), but composes the staff and inbox relevant fragments inline as TS template literals at lines 11 (type local) and 12 (relevant ternary): staff_notifications.record_type IN ('quality_hold','inventory_quality_hold','quality_alert','inventory_quality_alert','inventory_quality_spec') (143 bytes, sha256 e9c9e10423c5e97022df815a3a71d9064e87773e740441abaf91ff405b2c1713) and e.source_type IN ('quality_hold','inventory_quality_hold','quality_alert','inventory_quality_alert','inventory_quality_spec') (125 bytes, sha256 2d22193ab1a1d3e74ee286f449a052ca7ae6614ba938c3316977e00cf888e79e); both carry zero placeholders. Steps in this one task: (1) registry first — add RD_RECORD_SOURCE_RELEVANT_STAFF (quality_rd_record_source_relevant_staff) and RD_RECORD_SOURCE_RELEVANT_INBOX (quality_rd_record_source_relevant_inbox) SQL constants byte-identical to the two templates above, READ_* entries with bind_count 0, and plan_statement arms only (never data_statement); add a dedicated cargo exact test in the purchase-source-rows pin shape (kind, bind_count 0, placeholder count 0, full SQL equality, sha256, data_statement refusal) and extend the domain rejection list at native_quality_read/domain.rs:140-149 with the two new consts. (2) TS second — record-purchases.ts qualitySourceReadScope plans the relevant kind per surface via the existing nativeQualityReadSql import (staff/inbox/records), deletes both template literals and the type local, and keeps the return shape {where, args} and the NOT/visible composition byte-identical; public re-export, bridge file, and both collaboration consumers stay untouched. (3) pins last in existing suites only — final-head-audit digest pins for the two fragments mirroring the purchase-source-rows pin, and re-derived containment pins in the dedupe/native suites that read record-purchases.ts. Tradeoff recorded for the lead: staff and inbox scope resolution gains one bind-free plan call per invocation (records already pays one; staff/inbox pay none for the relevant fragment today at zero retained calls in the enforced path — the visible-kind plan already runs there when permission holds). Removal condition: no IN-list SQL template remains in record-purchases.ts, both kinds registered plan-only with exact hashes, cargo lib tests and quality unit suites green, TS SQL execution audit 0. Planned checks to record with actual results and sourceShas at stamp (add contract carries checks empty; lead stamps actuals): cargo test -p erpx-quality-server --lib, bun scripts/testing/test.ts unit --suite=quality.final-head-audit.unit, bun scripts/testing/ts-sql-execution-audit.ts, bun run typecheck, bun run structure:check, bun run test:catalogue. Separate lead ledger bookkeeping at stamp, not worker paths: the fam3 retainedLegacy entries on retire.quality.next-read-family-3 (removal condition met at snapshot: sync symbols zero in production TS, audit-enforced) and the fam4 retainedLegacy entry on retire.quality.next-read-family-4 (path deleted by W965) are stale and removable by ledger edit when this task or the next quality stamp lands.",
+        "nextAction": "Prep R8W990 at snapshot HEAD 7aee31b2eda321aa113fb337424a46cfdcae4a4d, re-verified R8W1054 at pin cdfca5db70032dee2aef94e3ebbc15e403c98d12 (packets .scratch/dev/lanes/R8W990/REPORT.md and .scratch/dev/lanes/R8W1054/REPORT.md; executionPlan.revision 41426 at pin, zero pending quality rows, so this is an add not a refine). Lead: decide the recorded tradeoff (one extra bind-free plan call per staff/inbox scope resolution vs registry single-source fragments) and whether the stale fam3/fam4 retainedLegacy removals bundle into this stamp; then insert .scratch/dev/lanes/R8W1054/add-payload.json via the add path (blocker null already carried in this copy to match ledger validator shape; payload carries baseSha null and checks empty per the add contract), re-check claim conflicts, validate, and claim. Re-run the sha-pinned census at the claim HEAD before editing (fragment bytes and hashes, registry arm lines 1264/1328, record-purchases.ts lines, domain rejection list, pin lines in r9/r13/r20/r26/r28/r33/final-head-audit); never copy W924 or R8W990 numbers without re-derivation. Sequence: registry kinds plus cargo exact pins first, TS template deletion second, existing-suite pin updates last in the same task. Record checks with actual results and sourceShas: cargo test -p erpx-quality-server --lib, bun scripts/testing/test.ts unit --suite=quality.final-head-audit.unit, bun scripts/testing/ts-sql-execution-audit.ts, bun run typecheck, bun run structure:check, bun run test:catalogue."
       }
     ],
     "migrationProgress": {
@@ -430676,21 +430869,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3530,
-      "migratedPackets": 3318,
+      "totalPackets": 3534,
+      "migratedPackets": 3319,
       "statusCounts": {
-        "pending": 58,
-        "in_progress": 11,
+        "pending": 62,
+        "in_progress": 10,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3318,
+        "migrated": 3319,
         "blocked": 140,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T03:02:24.248Z",
+    "updatedAt": "2026-12-14T03:04:22.829Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
