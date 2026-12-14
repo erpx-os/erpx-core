@@ -793,3 +793,15 @@ describe('native-control-read-plan verified() sha pin (fam8)', () => {
     expect(bridge).toContain('sha256(plan.sql) !== PLAN_SHAS[kind]');
   });
 });
+
+describe('native-control-read-plan queued-social kinds (fam9)', () => {
+  test('both queued-social kinds carry literal keys in both tables and the consumer passes literals', () => {
+    const bridge = read('adapters/native-control-read-plan.ts');
+    for (const literal of ['pc_queued_social_assignment_exists', 'pc_queued_social_active_context_exists']) {
+      expect(bridge.split(`['${literal}']:`).length - 1, literal).toBe(2);
+    }
+    const consumer = read('adapters/queued-social-source-authority.ts');
+    expect(consumer).toContain("identitySourceSql('pc_queued_social_assignment_exists')");
+    expect(consumer).toContain("identitySourceSql('pc_queued_social_active_context_exists')");
+  });
+});

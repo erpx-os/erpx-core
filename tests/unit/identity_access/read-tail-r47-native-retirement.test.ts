@@ -124,7 +124,7 @@ describe('Identity access read-tail r47 plan wiring', () => {
 });
 
 describe('Identity access read-tail r47 retirement check', () => {
-  test('retirement:ts-statements pins the current owner count of 47', () => {
+  test('retirement:ts-statements pins the current owner count of 0', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -135,6 +135,6 @@ describe('Identity access read-tail r47 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(360);
-    expect(total).toBe(47);
+    expect(total).toBe(0);
   });
 });

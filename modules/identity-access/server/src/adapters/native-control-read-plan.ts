@@ -462,6 +462,8 @@ const BINDS: Readonly<Record<string, readonly Bind[]>> = {
   ['pc_tail_r34_member_version_interp_head']: [],
   ['pc_tail_r35_hr_seat_head']: [],
   ['pc_tail_r36_revoked_session_head']: [],
+  ['pc_queued_social_assignment_exists']: [],
+  ['pc_queued_social_active_context_exists']: [],
 };
 /** Byte-oracle SHA-256 of each owner statement: a plan with unexpected bytes is rejected. */
 const PLAN_SHAS: Readonly<Record<string, string>> = {
@@ -871,6 +873,8 @@ const PLAN_SHAS: Readonly<Record<string, string>> = {
   ['pc_tail_r34_member_version_interp_head']: '03e3833f414bb75b9bc059ed7bd7180a8cad41bfdb8e7f89381d906c4389a55c',
   ['pc_tail_r35_hr_seat_head']: 'e004ebd5b5532a4b85984a62f8ad48a81aa3460c1ca07701f386135d72cdecf5',
   ['pc_tail_r36_revoked_session_head']: 'a7becb1c19c5c53b30f210e5b690aee231a1cafbcfc1ab5f67d47c2dd896a3f1',
+  ['pc_queued_social_assignment_exists']: 'b4714b072198ef83b755f5fb6ab3617ed7e720224842a294244196afe265a080',
+  ['pc_queued_social_active_context_exists']: '22c1ec4bc70081e0388234258595b9e10a9220539e97f65687d65351485802f8',
 };
 
 const unavailable = (code = 'IDENTITY_CONTROL_READ_UNAVAILABLE', status = 503): never => {

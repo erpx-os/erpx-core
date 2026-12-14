@@ -200,7 +200,7 @@ describe('Identity access read-tail r34 wiring', () => {
       ['adapters/workflow-role-facts.ts', '5080ac49f1f472858e1a5f931190107cbaca46176dd1a40b4d4dd34942371377'],
       ['adapters/iam-service-reads.ts', '1c1a16619de81aebce7db0a59bc6643ea734ac5d42b115f16484aba4cb32ca78'],
       ['adapters/iam-store.ts', '5edee4fe79cd60253d98d114f5f4c918c468b898dd8058058411fbacf4517851'],
-      ['adapters/queued-social-source-authority.ts', 'cd1664d111f3d46d5d04717c87554380ff572552c67b26231aa4f5ed8b7a8fac'],
+      ['adapters/queued-social-source-authority.ts', '64dff9636bc601e1a0c02e298560b43bd1019f080f3837088cf8f5d49ccae389'],
       ['adapters/executive-authority-source.ts', '97894dfd7c3fe4936679efad13eb6348f902dac76925dda54aefd238baf5f1d4'],
       ['adapters/record-source-authority.ts', '9fc95f99fbf05cf55bb305c436e4ff28f2fa54b02320b576ce4e474751ede006'],
       ['adapters/executive-report-sources.ts', '0e76dacf40b9edc9c55d26619b2df5a9be71bd427d18c5651b49c36f4b00f8bf'],
@@ -222,7 +222,7 @@ describe('Identity access read-tail r34 wiring', () => {
 });
 
 describe('Identity access read-tail r34 retirement check', () => {
-  test('retirement:ts-statements pins the current owner count of 3', () => {
+  test('retirement:ts-statements pins the current owner count of 0', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -233,6 +233,6 @@ describe('Identity access read-tail r34 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(468);
-    expect(total).toBe(3);
+    expect(total).toBe(0);
   });
 });

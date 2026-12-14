@@ -273,6 +273,9 @@ pub const PC_TAIL_R34_MEMBER_VERSION_REPORT: &str = "pc_tail_r34_member_version_
 pub const PC_TAIL_R34_MEMBER_VERSION_INTERP_HEAD: &str = "pc_tail_r34_member_version_interp_head";
 pub const PC_TAIL_R35_HR_SEAT_HEAD: &str = "pc_tail_r35_hr_seat_head";
 pub const PC_TAIL_R36_REVOKED_SESSION_HEAD: &str = "pc_tail_r36_revoked_session_head";
+pub const PC_QUEUED_SOCIAL_ASSIGNMENT_EXISTS: &str = "pc_queued_social_assignment_exists";
+pub const PC_QUEUED_SOCIAL_ACTIVE_CONTEXT_EXISTS: &str =
+    "pc_queued_social_active_context_exists";
 pub const PC_SAME_PERSON_QUERY: &str = "pc_same_person_query";
 pub const PC_MEMBER_FOR_SHARE: &str = "pc_member_for_share";
 pub const PC_ASSIGNMENT_ACTIVE_QUERY: &str = "pc_assignment_active_query";
@@ -1695,6 +1698,8 @@ pub const SQL_TAIL_R34_MEMBER_VERSION_INTERP_HEAD: &str =
     "SELECT version FROM iam_members m WHERE m.company_id=";
 pub const SQL_TAIL_R35_HR_SEAT_HEAD: &str = "SELECT 1";
 pub const SQL_TAIL_R36_REVOKED_SESSION_HEAD: &str = "SELECT 1 FROM ";
+pub const SQL_QUEUED_SOCIAL_ASSIGNMENT_EXISTS: &str = "EXISTS(SELECT 1 FROM assignments queued_assignment WHERE queued_assignment.id=((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->>'assignmentId') AND queued_assignment.user_id=((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->>'userId') AND queued_assignment.role=((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->>'role') AND queued_assignment.company_id=pending.company_id AND queued_assignment.version=(CASE WHEN ((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->'iam')->>'queuedAssignmentVersion' ~ '^[0-9]{1,15}$' THEN (((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->'iam')->>'queuedAssignmentVersion')::bigint END) AND iam_assignment_active(queued_assignment.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(queued_assignment.user_id,queued_assignment.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (queued_assignment.scope_kind='holding' OR queued_assignment.scope_kind='branch' AND queued_assignment.scope_node_id=((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->>'branchId') OR queued_assignment.scope_kind='department' AND queued_assignment.scope_node_id=((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->>'departmentId')) AND EXISTS(SELECT 1 FROM iam_roles queued_role WHERE queued_role.id=queued_assignment.role AND queued_role.company_id IN ('*',pending.company_id) AND queued_role.status='active' AND (((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->'iam')->>'roleRevision' IS NULL OR queued_role.published_revision=(CASE WHEN ((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->'iam')->>'roleRevision' ~ '^[0-9]{1,15}$' THEN (((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->'iam')->>'roleRevision')::bigint END))))";
+pub const SQL_QUEUED_SOCIAL_ACTIVE_CONTEXT_EXISTS: &str = "EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=(((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->'authority')->>'sessionId') AND c.company_id=pending.company_id AND c.user_id=((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->>'userId') AND c.assignment_id=((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->>'assignmentId') AND c.revision=(CASE WHEN ((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->'authority')->>'revision' ~ '^[0-9]{1,15}$' THEN (((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->'authority')->>'revision')::bigint END) AND c.assignment_version=(CASE WHEN ((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->'authority')->>'assignmentVersion' ~ '^[0-9]{1,15}$' THEN (((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->'authority')->>'assignmentVersion')::bigint END) AND c.assignment_version=(CASE WHEN ((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->'iam')->>'queuedAssignmentVersion' ~ '^[0-9]{1,15}$' THEN (((CASE WHEN pg_input_is_valid(pending.actor_json,'jsonb') THEN pending.actor_json::jsonb ELSE '{}'::jsonb END)->'iam')->>'queuedAssignmentVersion')::bigint END) AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)";
 /// Fixed probes and caller-lock reads shared by the IAM command, grant,
 /// lifecycle, technology and directory transports. The caller still opens its
 /// own unit; these rows only pin bytes, bind order and the original lock shape.
@@ -2735,6 +2740,11 @@ pub fn plan(kind: &str, values: &[Value]) -> Result<ControlReadPlan, BusinessErr
         PC_TAIL_R34_MEMBER_VERSION_INTERP_HEAD => (SQL_TAIL_R34_MEMBER_VERSION_INTERP_HEAD, &[]),
         PC_TAIL_R35_HR_SEAT_HEAD => (SQL_TAIL_R35_HR_SEAT_HEAD, &[]),
         PC_TAIL_R36_REVOKED_SESSION_HEAD => (SQL_TAIL_R36_REVOKED_SESSION_HEAD, &[]),
+        PC_QUEUED_SOCIAL_ASSIGNMENT_EXISTS => (SQL_QUEUED_SOCIAL_ASSIGNMENT_EXISTS, &[]),
+        PC_QUEUED_SOCIAL_ACTIVE_CONTEXT_EXISTS => (
+            SQL_QUEUED_SOCIAL_ACTIVE_CONTEXT_EXISTS,
+            &[],
+        ),
         PC_SAME_PERSON_QUERY => (
             SQL_SAME_PERSON_QUERY,
             &[Bind::Text, Bind::Text, Bind::Text],
@@ -4408,6 +4418,22 @@ mod tests {
             assert!(planned.sql.starts_with("SELECT "), "{kind}");
         }
         assert!(plan(PC_TAIL_R34_MEMBER_VERSION_PLAIN, &[Value::from("company-1")]).is_err());
+    }
+
+    #[test]
+    fn next_read_family_nine_pins_queued_social_exists() {
+        let cases: [(&str, &str, &str, usize, Vec<Value>); 2] = [
+            (PC_QUEUED_SOCIAL_ASSIGNMENT_EXISTS, SQL_QUEUED_SOCIAL_ASSIGNMENT_EXISTS, "b4714b072198ef83b755f5fb6ab3617ed7e720224842a294244196afe265a080", 2319, vec![]),
+            (PC_QUEUED_SOCIAL_ACTIVE_CONTEXT_EXISTS, SQL_QUEUED_SOCIAL_ACTIVE_CONTEXT_EXISTS, "22c1ec4bc70081e0388234258595b9e10a9220539e97f65687d65351485802f8", 1677, vec![]),
+        ];
+        for (kind, sql, sha, bytes, values) in &cases {
+            let planned = plan(kind, values).unwrap();
+            assert_eq!(planned.sql, *sql, "{kind}");
+            assert_eq!(planned.sql.len(), *bytes, "{kind}");
+            assert_eq!(sha256(planned.sql), *sha, "{kind}");
+            assert!(planned.sql.starts_with("EXISTS("), "{kind}");
+        }
+        assert!(plan(PC_QUEUED_SOCIAL_ASSIGNMENT_EXISTS, &[Value::from("company-1")]).is_err());
     }
 
     #[test]

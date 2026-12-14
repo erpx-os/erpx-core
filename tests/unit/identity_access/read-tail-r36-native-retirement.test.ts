@@ -290,7 +290,7 @@ describe('Identity access read-tail r36 retained dynamic boundaries', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/iam-migrations.ts'))).toBe(false);
   });
 
-  test('the identity_access TypeScript SELECT tail now holds 37 tokens', () => {
+  test('the identity_access TypeScript SELECT tail now holds 0 tokens', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -300,6 +300,6 @@ describe('Identity access read-tail r36 retained dynamic boundaries', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(47);
+    expect(total).toBe(0);
   });
 });

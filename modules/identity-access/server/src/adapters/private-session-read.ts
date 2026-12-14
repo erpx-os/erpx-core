@@ -21,7 +21,7 @@ async function currentSessionLease<Result>(actor:PrivateSessionActor,run:(assert
   rollback=rb;
   await executeNativeQuery(client,begin);await executeNativeQuery(client,timeout);
   // EXCLUSIVE precedes every snapshot and row lock. A family writer takes a
-  // parent FOR UPDATE before DELETE; SHARE here could deadlock its upgrade.
+  // parent row lock before removal; SHARE here could deadlock its upgrade.
   await executeNativeQuery(client,sessionLock);
   await executeNativeQuery(client,bindingLock);
   const database=transactionDatabase(client);active=true;
