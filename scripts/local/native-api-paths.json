@@ -2062,6 +2062,16 @@
       "path": "/api/customer-portal/{holdingSlug}/quick-access"
     },
     {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}"
+    },
+    {
       "host": "northstar.jesadakorn.com",
       "method": "GET",
       "path": "/api/customer-portal/{holdingSlug}/attachments/shared/{linkId}/content"
@@ -2112,6 +2122,16 @@
       "path": "/api/customer-portal/{holdingSlug}/quick-access"
     },
     {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}"
+    },
+    {
       "host": "admin.jesadakorn.com",
       "method": "GET",
       "path": "/api/customer-portal/{holdingSlug}/attachments/shared/{linkId}/content"
@@ -2162,6 +2182,16 @@
       "path": "/api/customer-portal/{holdingSlug}/quick-access"
     },
     {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}"
+    },
+    {
       "host": "ezze-dev.jesadakorn.com",
       "method": "GET",
       "path": "/api/customer-portal/{holdingSlug}/attachments/shared/{linkId}/content"
@@ -2210,6 +2240,16 @@
       "host": "ezze-dev.jesadakorn.com",
       "method": "POST",
       "path": "/api/customer-portal/{holdingSlug}/quick-access"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/customer-portal/{holdingSlug}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/{holdingSlug}"
     },
     {
       "host": "ezze-dev.jesadakorn.com",
