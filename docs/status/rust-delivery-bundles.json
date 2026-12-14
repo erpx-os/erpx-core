@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43006,
+    "revision": 43012,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:07:10.545Z",
-      "expiresAt": "2026-12-14T09:37:10.545Z",
+      "heartbeatAt": "2026-12-14T09:07:59.199Z",
+      "expiresAt": "2026-12-14T09:37:59.199Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -62022,8 +62022,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:04:06.368Z",
-          "heartbeatAt": "2026-12-14T09:07:10.545Z",
-          "expiresAt": "2026-12-14T09:37:10.545Z",
+          "heartbeatAt": "2026-12-14T09:07:59.199Z",
+          "expiresAt": "2026-12-14T09:37:59.199Z",
           "generation": 357
         },
         "baseSha": null,
@@ -335877,8 +335877,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:06:31.497Z",
-          "heartbeatAt": "2026-12-14T09:07:10.545Z",
-          "expiresAt": "2026-12-14T09:37:10.545Z",
+          "heartbeatAt": "2026-12-14T09:07:59.199Z",
+          "expiresAt": "2026-12-14T09:37:59.199Z",
           "generation": 357
         },
         "baseSha": null,
@@ -350370,8 +350370,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:55:01.816Z",
-          "heartbeatAt": "2026-12-14T09:07:10.545Z",
-          "expiresAt": "2026-12-14T09:37:10.545Z",
+          "heartbeatAt": "2026-12-14T09:07:59.199Z",
+          "expiresAt": "2026-12-14T09:37:59.199Z",
           "generation": 357
         },
         "baseSha": null,
@@ -363248,8 +363248,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:55:02.570Z",
-          "heartbeatAt": "2026-12-14T09:07:10.545Z",
-          "expiresAt": "2026-12-14T09:37:10.545Z",
+          "heartbeatAt": "2026-12-14T09:07:59.199Z",
+          "expiresAt": "2026-12-14T09:37:59.199Z",
           "generation": 357
         },
         "baseSha": null,
@@ -437661,8 +437661,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:01:24.064Z",
-          "heartbeatAt": "2026-12-14T09:07:10.545Z",
-          "expiresAt": "2026-12-14T09:37:10.545Z",
+          "heartbeatAt": "2026-12-14T09:07:59.199Z",
+          "expiresAt": "2026-12-14T09:37:59.199Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440532,8 +440532,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:05:16.481Z",
-          "heartbeatAt": "2026-12-14T09:07:10.545Z",
-          "expiresAt": "2026-12-14T09:37:10.545Z",
+          "heartbeatAt": "2026-12-14T09:07:59.199Z",
+          "expiresAt": "2026-12-14T09:37:59.199Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441070,8 +441070,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:06:21.125Z",
-          "heartbeatAt": "2026-12-14T09:07:10.545Z",
-          "expiresAt": "2026-12-14T09:37:10.545Z",
+          "heartbeatAt": "2026-12-14T09:07:59.199Z",
+          "expiresAt": "2026-12-14T09:37:59.199Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441109,8 +441109,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:04:33.681Z",
-          "heartbeatAt": "2026-12-14T09:07:10.545Z",
-          "expiresAt": "2026-12-14T09:37:10.545Z",
+          "heartbeatAt": "2026-12-14T09:07:59.199Z",
+          "expiresAt": "2026-12-14T09:37:59.199Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441483,25 +441483,25 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:05:19.274Z",
-          "heartbeatAt": "2026-12-14T09:07:10.545Z",
-          "expiresAt": "2026-12-14T09:37:10.545Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "handoff",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:08:02.196Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "Duplicate: original retire.commerce.next-read-family-11 migrated by lead r9 on this verdict."
+        },
         "scopeRefinementRequired": false,
         "id": "zverify.retire-commerce-next-read-family-11",
         "owner": "commerce",
@@ -441512,18 +441512,25 @@
         "resources": [
           "lane:zverify-retire-commerce-next-read-family-11"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.commerce.next-read-family-11: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Initial count master reads 373->371; next pms-command-facts",
+        "nextAction": "Duplicate: original retire.commerce.next-read-family-11 migrated by lead r9 on this verdict.",
         "deliverables": "Zero-edit verification verdict for retire.commerce.next-read-family-11: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Initial count master reads 373->371; next pms-command-facts",
         "scope": "Zero-edit verification verdict for retire.commerce.next-read-family-11: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Initial count master reads 373->371; next pms-command-facts"
       },
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:08:04.260Z",
+          "heartbeatAt": "2026-12-14T09:08:04.260Z",
+          "expiresAt": "2026-12-14T09:38:04.260Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -442316,8 +442323,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:04:37.873Z",
-          "heartbeatAt": "2026-12-14T09:07:10.545Z",
-          "expiresAt": "2026-12-14T09:37:10.545Z",
+          "heartbeatAt": "2026-12-14T09:07:59.199Z",
+          "expiresAt": "2026-12-14T09:37:59.199Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442469,8 +442476,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:05:15.149Z",
-          "heartbeatAt": "2026-12-14T09:07:10.545Z",
-          "expiresAt": "2026-12-14T09:37:10.545Z",
+          "heartbeatAt": "2026-12-14T09:07:59.199Z",
+          "expiresAt": "2026-12-14T09:37:59.199Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442544,25 +442551,25 @@
       {
         "goalId": "G4",
         "owner": "sales",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:05:22.338Z",
-          "heartbeatAt": "2026-12-14T09:07:10.545Z",
-          "expiresAt": "2026-12-14T09:37:10.545Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "handoff",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:08:01.055Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "ZV blocked: fam16 depends fam11-fam15 (all pending); completion needs 0 .ts under modules/sales/server/src (now 51). Unblock: land fam11-15, widen claim to original fam16 paths, delete-last-importer-first. Parked."
+        },
         "scopeRefinementRequired": false,
         "id": "zverify.retire-sales-next-read-family-16",
         "title": "Zero-edit verification of retire.sales.next-read-family-16",
@@ -442573,7 +442580,7 @@
         "resources": [
           "lane:zverify-retire-sales-next-read-family-16"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.sales.next-read-family-16: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Draft from R8W751 recount, re-measured at HEAD ce75d0336db99a579d06e598873ccd4d22c49691 (ledger revision 41252; 51 TS files and 1567 lines under modules/sales/server/src; SELECT/INSERT/UPDATE/DELETE 0/0/0/0, executeCommand 0; strict audit TS_SQL_EXECUTION_AUDIT:0; beside the .ts glob sales-guard-pla",
+        "nextAction": "ZV blocked: fam16 depends fam11-fam15 (all pending); completion needs 0 .ts under modules/sales/server/src (now 51). Unblock: land fam11-15, widen claim to original fam16 paths, delete-last-importer-first. Parked.",
         "deliverables": "Zero-edit verification verdict for retire.sales.next-read-family-16: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Draft from R8W751 recount, re-measured at HEAD ce75d0336db99a579d06e598873ccd4d22c49691 (ledger revision 41252; 51 TS files and 1567 lines under modules/sales/server/src; SELECT/INSERT/UPDATE/DELETE 0/0/0/0, executeCommand 0; strict audit TS_SQL_EXECUTION_AUDIT:0; beside the .ts glob sales-guard-pla",
         "scope": "Zero-edit verification verdict for retire.sales.next-read-family-16: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Draft from R8W751 recount, re-measured at HEAD ce75d0336db99a579d06e598873ccd4d22c49691 (ledger revision 41252; 51 TS files and 1567 lines under modules/sales/server/src; SELECT/INSERT/UPDATE/DELETE 0/0/0/0, executeCommand 0; strict audit TS_SQL_EXECUTION_AUDIT:0; beside the .ts glob sales-guard-pla"
       },
@@ -443041,25 +443048,25 @@
         "resources": [
           "lane:zverify-cutover-work-projection-feed-navigation-runtime"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:07:41.646Z",
-          "heartbeatAt": "2026-12-14T09:07:41.646Z",
-          "expiresAt": "2026-12-14T09:37:41.646Z",
-          "generation": 357
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "handoff",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:08:00.299Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "Duplicate sweep claim: original cutover.work_projection.feed-navigation-runtime verdict stands (W192 zero-edit; lead composition RoutingAttentionProbe binding + SSR switch pending). Parked."
+        },
         "scope": "Zero-edit verification verdict for cutover.work_projection.feed-navigation-runtime: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Lead r9: verdict already recorded (see prior handoff/worker report in ledger); parked from sweeps until unblock lands. Reclaim only via widened follow-up claim.",
         "deliverables": "Zero-edit verification verdict for cutover.work_projection.feed-navigation-runtime: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Lead r9: verdict already recorded (see prior handoff/worker report in ledger); parked from sweeps until unblock lands. Reclaim only via widened follow-up claim.",
-        "nextAction": "Zero-edit verification verdict for cutover.work_projection.feed-navigation-runtime: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Lead r9: verdict already recorded (see prior handoff/worker report in ledger); parked from sweeps until unblock lands. Reclaim only via widened follow-up claim.",
+        "nextAction": "Duplicate sweep claim: original cutover.work_projection.feed-navigation-runtime verdict stands (W192 zero-edit; lead composition RoutingAttentionProbe binding + SSR switch pending). Parked.",
         "scopeRefinementRequired": false
       },
       {
@@ -443068,7 +443075,7 @@
         "owner": "sales",
         "title": "Zero-edit verification of retire.sales.plan-followup-history",
         "kind": "migration",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -443078,7 +443085,14 @@
         "resources": [
           "lane:zverify-retire-sales-plan-followup-history"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:08:07.465Z",
+          "heartbeatAt": "2026-12-14T09:08:07.465Z",
+          "expiresAt": "2026-12-14T09:38:07.465Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -443101,18 +443115,18 @@
       "totalPackets": 3657,
       "migratedPackets": 3495,
       "statusCounts": {
-        "pending": 44,
-        "in_progress": 12,
+        "pending": 42,
+        "in_progress": 11,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3495,
-        "blocked": 106,
+        "blocked": 109,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:07:41.667Z",
+    "updatedAt": "2026-12-14T09:08:07.476Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
