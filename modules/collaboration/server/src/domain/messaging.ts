@@ -14,9 +14,6 @@ export const teamSchema = z.object({
     members: membersSchema,
 });
 export const channelSchema = teamSchema.extend({ private: z.boolean() });
-export const manageSchema = teamSchema.extend({
-    expectedVersion: z.number().int().positive(),
-});
 export const messageSchema = z
     .object({
     body: z.string().trim().max(5000),

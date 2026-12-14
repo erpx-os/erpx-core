@@ -98,7 +98,8 @@ describe('Collaboration read-tail r47 owner/version family', () => {
 
   test('consumers keep their original imports, calls and bind arrays', () => {
     expect(messaging).toContain("nativeCollaborationGuard(db, companyId, 'messaging_team_owner_guard', key, value, [teamId, companyId, userId])");
-    expect(messaging).toContain("nativeCollaborationGuard(db, companyId, isTeam ? \"messaging_team_owner_version_guard\" : \"messaging_room_owner_version_guard\", key, value, [id, companyId, userId, expectedVersion])");
+    // W246/W155: manage owner-version call retired with the TS manage writers.
+    expect(messaging).not.toContain('messaging_team_owner_version_guard');
     expect(portalFacts).toContain("'attachment_social_post_version_guard'");
     expect(serviceFacts).toContain('"social_draft": "attachment_social_draft_version_guard"');
     expect(serviceFacts).toContain('"messaging_room": "attachment_messaging_room_version_guard"');
@@ -125,7 +126,7 @@ describe('Collaboration read-tail r47 protected SQL isolation', () => {
     // The Messaging purchase image moved to the native owner registry kinds
     // (messaging_purchase_image_team/_company/_room), pinned byte-for-byte in
     // native-read-family-3.test.ts; this adapter now plans that read in Rust.
-    expect(sha(fixed('adapters/messaging-purchases.ts'))).toBe('9c31565b617743941e27b31eee9f88655dff896d8693bab1b82b97ce1168b879');
+    expect(sha(fixed('adapters/messaging-purchases.ts'))).toBe('4b2566293f00acc6e33a6a30b5af112ec5f962b62b843c11bc2ce9987932b2f2');
     expect(fixed('adapters/messaging-purchases.ts')).toContain("nativeOwnerReadFirst<string>(database,companyId,kind,[id,companyId,id,id,companyId],'image')");
     expect(fixed('adapters/messaging-purchases.ts')).not.toMatch(/messagingTeamImage|messagingTeamMembersAgg|messagingRoomMembersAgg|messagingRoomTeamId/);
     expect(sha(fixed('public/field_outbox.rs').match(/pub const QUARANTINE: &str = r##"([\s\S]*?)"##;/)![1])).toBe('3bb9c3517a1b4c416df1313c5c195b92fc48f2f911d326e2d18b6c2eca782769');
