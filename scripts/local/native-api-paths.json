@@ -116,6 +116,10 @@
       "path": "ecommerce/checkouts/{checkout_id}"
     },
     {
+      "method": "GET",
+      "path": "ecommerce"
+    },
+    {
       "method": "POST",
       "path": "ecommerce"
     },
