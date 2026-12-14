@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "31007284ded1b482759f962a5a9b440ac6dd350e",
-  "generatedAt": "2026-12-14T09:05:09Z",
+  "sourceSha": "6172b1bb1ca7b36501c0fa4badc602233fba0a25",
+  "generatedAt": "2026-12-14T11:52:16Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 146,
-    "remaining": 102,
+    "retired": 147,
+    "remaining": 101,
     "deleteReady": 0,
     "catchAlls": 35,
     "R3-ts-read": 122,
@@ -3920,16 +3920,22 @@
       "consumers": [
         "apps/admin/src/app/api/v1/holdings/[holdingSlug]/feature-catalogue/route.ts"
       ],
-      "blockers": [
-        "R3: companyFeatureCatalogue and changeCompanyFeatureRollout execute TS SQL",
-        "No Rust feature-catalogue route"
+      "blockers": [],
+      "gatewayEntries": [
+        {
+          "method": "GET",
+          "path": "feature-catalogue"
+        },
+        {
+          "method": "POST",
+          "path": "feature-catalogue"
+        }
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "Implement native feature-catalogue read/write before deletion"
       ],
       "estimatedEffort": "medium",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L05",
@@ -12632,9 +12638,9 @@
     }
   ],
   "routeFiles": {
-    "current": 472,
-    "app": 369,
-    "handlers": 103,
+    "current": 470,
+    "app": 368,
+    "handlers": 102,
     "baseline": {
       "app": 1044,
       "handlers": 181,

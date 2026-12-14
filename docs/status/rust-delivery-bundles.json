@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43432,
+    "revision": 43437,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T11:16:13.238Z",
-      "expiresAt": "2026-12-14T11:46:13.238Z",
+      "heartbeatAt": "2026-12-14T11:46:15.451Z",
+      "expiresAt": "2026-12-14T12:16:15.451Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -441992,8 +441992,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:37:54.215Z",
-          "heartbeatAt": "2026-12-14T11:16:13.238Z",
-          "expiresAt": "2026-12-14T11:46:13.238Z",
+          "heartbeatAt": "2026-12-14T11:46:15.451Z",
+          "expiresAt": "2026-12-14T12:16:15.451Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444694,8 +444694,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:30.780Z",
-          "heartbeatAt": "2026-12-14T11:16:13.238Z",
-          "expiresAt": "2026-12-14T11:46:13.238Z",
+          "heartbeatAt": "2026-12-14T11:46:15.451Z",
+          "expiresAt": "2026-12-14T12:16:15.451Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444731,8 +444731,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:31.509Z",
-          "heartbeatAt": "2026-12-14T11:16:13.238Z",
-          "expiresAt": "2026-12-14T11:46:13.238Z",
+          "heartbeatAt": "2026-12-14T11:46:15.451Z",
+          "expiresAt": "2026-12-14T12:16:15.451Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444830,8 +444830,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:33.001Z",
-          "heartbeatAt": "2026-12-14T11:16:13.238Z",
-          "expiresAt": "2026-12-14T11:46:13.238Z",
+          "heartbeatAt": "2026-12-14T11:46:15.451Z",
+          "expiresAt": "2026-12-14T12:16:15.451Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444866,8 +444866,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:33.750Z",
-          "heartbeatAt": "2026-12-14T11:16:13.238Z",
-          "expiresAt": "2026-12-14T11:46:13.238Z",
+          "heartbeatAt": "2026-12-14T11:46:15.451Z",
+          "expiresAt": "2026-12-14T12:16:15.451Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444890,7 +444890,7 @@
         "resources": [
           "owner:pms"
         ],
-        "nextAction": "Deletion-first (ORDER wave a/b): register present 2-blocker handler(s) pms/stripe-payments, feature-catalogue. Blockers: POST stripe payment executes TS SQL (R5 provider); feature catalogue executes TS SQL; no Rust routes. Implement exact Rust route(s) in owner, lead pins gateway, delete route.ts + app re-exports in same wave, route-gone test, lead regens register. Census HEAD 9710ada0b2 rev43359."
+        "nextAction": "feature-catalogue RETIRED (6172b1bb1c): Rust router mounted per holding, gateway GET/POST, TS routes deleted, route-gone test green. Remaining: pms/stripe-payments POST — owner slice done (21 tests); blockers: composition create_promptpay fails closed, CounterMoneyCapture unbound, TS two-tx split, mount-point choice vs pms_http create_stripe_payment."
       },
       {
         "goalId": "G4",
@@ -445113,8 +445113,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T11:24:41.668Z",
-          "heartbeatAt": "2026-12-14T11:24:41.668Z",
-          "expiresAt": "2026-12-14T11:54:41.668Z",
+          "heartbeatAt": "2026-12-14T11:46:15.451Z",
+          "expiresAt": "2026-12-14T12:16:15.451Z",
           "generation": 357
         },
         "baseSha": null,
@@ -445154,8 +445154,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T11:26:03.072Z",
-          "heartbeatAt": "2026-12-14T11:26:03.072Z",
-          "expiresAt": "2026-12-14T11:56:03.072Z",
+          "heartbeatAt": "2026-12-14T11:46:15.451Z",
+          "expiresAt": "2026-12-14T12:16:15.451Z",
           "generation": 357
         },
         "baseSha": null,
@@ -445207,7 +445207,7 @@
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T11:26:03.083Z",
+    "updatedAt": "2026-12-14T11:52:49.247Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
