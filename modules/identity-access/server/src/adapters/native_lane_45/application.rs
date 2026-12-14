@@ -66,7 +66,10 @@ mod tests {
         let rows = execute(&probe, "user-1").await.expect("session read");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, "session-1");
-        assert_eq!(probe.seen.lock().unwrap().as_slice(), &["user-1".to_owned()]);
+        assert_eq!(
+            probe.seen.lock().unwrap().as_slice(),
+            &["user-1".to_owned()]
+        );
     }
 
     #[tokio::test]
@@ -81,9 +84,8 @@ mod tests {
     #[test]
     fn request_accepts_no_caller_fields() {
         assert!(serde_json::from_str::<SessionListRequest>("{}").is_ok());
-        assert!(serde_json::from_str::<SessionListRequest>(
-            r#"{"user_id":"someone-else"}"#
-        )
-        .is_err());
+        assert!(
+            serde_json::from_str::<SessionListRequest>(r#"{"user_id":"someone-else"}"#).is_err()
+        );
     }
 }

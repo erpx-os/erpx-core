@@ -130,7 +130,9 @@ pub fn router_with_readers(
     }
     Ok(Router::new()
         .route(READ_PATH, post(read))
-        .with_state(Arc::new(LaneState { targets: configured })))
+        .with_state(Arc::new(LaneState {
+            targets: configured,
+        })))
 }
 
 /// Single shared injected reader (tests and single-Holding callers).
@@ -227,7 +229,8 @@ mod tests {
         fn list_sessions<'a>(
             &'a self,
             user_id: &'a str,
-        ) -> crate::adapters::native_lane_45::application::SessionListFuture<'a, Vec<SessionRow>> {
+        ) -> crate::adapters::native_lane_45::application::SessionListFuture<'a, Vec<SessionRow>>
+        {
             self.users.lock().unwrap().push(user_id.to_owned());
             if self.fail {
                 return Box::pin(async { Err(invalid()) });
@@ -264,7 +267,9 @@ mod tests {
     fn request(host: &str, slug: &str, user: Option<&str>, body: &str) -> Request {
         let mut builder = Request::builder()
             .method("POST")
-            .uri(format!("http://127.0.0.1:3100/api/v1/holdings/{slug}/identity-access/session-list-read"))
+            .uri(format!(
+                "http://127.0.0.1:3100/api/v1/holdings/{slug}/identity-access/session-list-read"
+            ))
             .header("host", host)
             .header("content-type", "application/json");
         if let Some(user) = user {
@@ -283,7 +288,10 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
         let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
             .await
             .expect("bytes");
@@ -297,9 +305,15 @@ mod tests {
                 "userAgent": "ERPX/1.0",
             }]})
         );
-        assert_eq!(reader.users.lock().unwrap().as_slice(), &["user-1".to_owned()]);
+        assert_eq!(
+            reader.users.lock().unwrap().as_slice(),
+            &["user-1".to_owned()]
+        );
 
-        for (host, slug) in [("evil.example.test", "acme"), ("acme.example.test", "other")] {
+        for (host, slug) in [
+            ("evil.example.test", "acme"),
+            ("acme.example.test", "other"),
+        ] {
             let response = app
                 .clone()
                 .oneshot(request(host, slug, Some("user-1"), "{}"))
@@ -324,7 +338,11 @@ mod tests {
                 .oneshot(request("acme.example.test", "acme", user, body))
                 .await
                 .expect("response");
-            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{body}"
+            );
         }
         assert!(reader.users.lock().unwrap().is_empty());
 
@@ -374,14 +392,16 @@ mod tests {
     #[test]
     fn configuration_is_strict() {
         assert!(router_with_reader(probe(false), Vec::new()).is_err());
-        assert!(router_with_reader(
-            probe(false),
-            vec![LaneTarget {
-                host: "".into(),
-                holding_slug: "acme".into(),
-            }],
-        )
-        .is_err());
+        assert!(
+            router_with_reader(
+                probe(false),
+                vec![LaneTarget {
+                    host: "".into(),
+                    holding_slug: "acme".into(),
+                }],
+            )
+            .is_err()
+        );
         assert!(router_for_holdings(Vec::new()).is_err());
     }
 }

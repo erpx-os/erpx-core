@@ -227,9 +227,7 @@ pub fn identity_ids(ids: &[String], aliases: Vec<String>) -> IdentityIdsResponse
             seen.push(id);
         }
     }
-    IdentityIdsResponse {
-        identity_ids: seen,
-    }
+    IdentityIdsResponse { identity_ids: seen }
 }
 
 /// Restore `createCurrentPersonPrincipals`: every input id maps to itself unless
@@ -254,9 +252,7 @@ pub fn principals(ids: &[String], rows: Vec<SuccessorRow>) -> PrincipalsResponse
             current,
         });
     }
-    PrincipalsResponse {
-        principals: pairs,
-    }
+    PrincipalsResponse { principals: pairs }
 }
 
 impl IdentityIdsResponse {
@@ -326,18 +322,36 @@ mod tests {
     fn principals_use_identity_unless_exactly_one_successor() {
         let ids = vec!["old".to_owned(), "solo".to_owned(), "none".to_owned()];
         let rows = vec![
-            SuccessorRow { original_id: "old".into(), current_id: "a".into() },
-            SuccessorRow { original_id: "old".into(), current_id: "b".into() },
-            SuccessorRow { original_id: "solo".into(), current_id: "new".into() },
+            SuccessorRow {
+                original_id: "old".into(),
+                current_id: "a".into(),
+            },
+            SuccessorRow {
+                original_id: "old".into(),
+                current_id: "b".into(),
+            },
+            SuccessorRow {
+                original_id: "solo".into(),
+                current_id: "new".into(),
+            },
         ];
         let projected = principals(&ids, rows);
         assert_eq!(
             projected,
             PrincipalsResponse {
                 principals: vec![
-                    PrincipalPair { original: "old".into(), current: "old".into() },
-                    PrincipalPair { original: "solo".into(), current: "new".into() },
-                    PrincipalPair { original: "none".into(), current: "none".into() },
+                    PrincipalPair {
+                        original: "old".into(),
+                        current: "old".into()
+                    },
+                    PrincipalPair {
+                        original: "solo".into(),
+                        current: "new".into()
+                    },
+                    PrincipalPair {
+                        original: "none".into(),
+                        current: "none".into()
+                    },
                 ],
             }
         );
@@ -348,7 +362,10 @@ mod tests {
     fn malformed_projections_fail_closed() {
         let ids = vec!["a".to_owned()];
         assert_eq!(
-            IdentityIdsResponse { identity_ids: vec![] }.validated(&ids),
+            IdentityIdsResponse {
+                identity_ids: vec![]
+            }
+            .validated(&ids),
             Err(unavailable())
         );
         assert_eq!(

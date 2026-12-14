@@ -7,9 +7,7 @@
 //! projections are unchanged. Every statement runs inside one owner
 //! transaction and every persistence fault maps to an explicit 503.
 
-use crate::adapters::native_lane_10::application::{
-    AccountAccessRead, AccountAccessReadFuture,
-};
+use crate::adapters::native_lane_10::application::{AccountAccessRead, AccountAccessReadFuture};
 use crate::adapters::native_lane_10::domain::{
     Invitation, InvitationFields, invalid_result, unavailable,
 };
@@ -21,12 +19,10 @@ use sqlx::Row;
 
 /// Executed statements (`$n` placeholders).
 pub const SQL_EMAIL_EXISTS: &str = r#"SELECT 1 FROM "user" WHERE lower(email)=lower($1)"#;
-pub const SQL_INVITATION_STATUS: &str =
-    "SELECT status FROM account_invitations WHERE id=$1 AND holding_id=$2 AND company_id=$3 AND person_id=$4";
+pub const SQL_INVITATION_STATUS: &str = "SELECT status FROM account_invitations WHERE id=$1 AND holding_id=$2 AND company_id=$3 AND person_id=$4";
 pub const SQL_INVITATION_BY_TOKEN: &str = "SELECT * FROM account_invitations WHERE token_hash=$1 AND (status='pending' OR (status='accepted' AND accepted_at IS NULL)) AND expires_at>$2";
 pub const SQL_RECOVERY_ACCOUNT_EMAIL: &str = r#"SELECT email FROM "user" WHERE id=$1"#;
-pub const SQL_RECOVERY_LATEST_JOB: &str =
-    "SELECT id FROM account_recovery_delivery_jobs WHERE user_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1";
+pub const SQL_RECOVERY_LATEST_JOB: &str = "SELECT id FROM account_recovery_delivery_jobs WHERE user_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1";
 
 /// Pre-migration TypeScript statements (`?` placeholders), kept only as the
 /// byte-identical result oracle for the inventory and parity tests.
@@ -148,9 +144,13 @@ impl AccountAccessRead for PgAccountAccessRead {
                             role: row.try_get("role").map_err(|_| invalid_result())?,
                             scope_kind: row.try_get("scope_kind").map_err(|_| invalid_result())?,
                             branch_id: row.try_get("branch_id").map_err(|_| invalid_result())?,
-                            department_id: row.try_get("department_id").map_err(|_| invalid_result())?,
+                            department_id: row
+                                .try_get("department_id")
+                                .map_err(|_| invalid_result())?,
                             created_by: row.try_get("created_by").map_err(|_| invalid_result())?,
-                            assignment_id: row.try_get("assignment_id").map_err(|_| invalid_result())?,
+                            assignment_id: row
+                                .try_get("assignment_id")
+                                .map_err(|_| invalid_result())?,
                             expires_at: row.try_get("expires_at").map_err(|_| invalid_result())?,
                             status: row.try_get("status").map_err(|_| invalid_result())?,
                         }
@@ -165,7 +165,10 @@ impl AccountAccessRead for PgAccountAccessRead {
         })
     }
 
-    fn recovery_account_email<'a>(&'a self, user_id: &'a str) -> AccountAccessReadFuture<'a, Option<String>> {
+    fn recovery_account_email<'a>(
+        &'a self,
+        user_id: &'a str,
+    ) -> AccountAccessReadFuture<'a, Option<String>> {
         let unit = PgUnitOfWork::new(self.control.clone());
         let user_id = user_id.to_owned();
         Box::pin(async move {
@@ -190,7 +193,10 @@ impl AccountAccessRead for PgAccountAccessRead {
         })
     }
 
-    fn recovery_latest_job<'a>(&'a self, user_id: &'a str) -> AccountAccessReadFuture<'a, Option<String>> {
+    fn recovery_latest_job<'a>(
+        &'a self,
+        user_id: &'a str,
+    ) -> AccountAccessReadFuture<'a, Option<String>> {
         let unit = PgUnitOfWork::new(self.control.clone());
         let user_id = user_id.to_owned();
         Box::pin(async move {
@@ -202,12 +208,9 @@ impl AccountAccessRead for PgAccountAccessRead {
                         .fetch_optional(&mut *connection)
                         .await
                         .map_err(|_| unavailable())?;
-                    row.map(|row| {
-                        row.try_get::<String, _>("id")
-                            .map_err(|_| invalid_result())
-                    })
-                    .transpose()
-                    .map_err(PgTransactionError::Business)
+                    row.map(|row| row.try_get::<String, _>("id").map_err(|_| invalid_result()))
+                        .transpose()
+                        .map_err(PgTransactionError::Business)
                 })
             })
             .await
@@ -269,6 +272,9 @@ mod tests {
     #[test]
     fn result_oracle_hash_is_pinned() {
         let result = AccountAccessReadResult::Status(Some("pending".into())).into_json();
-        assert_eq!(hash(&serde_json::to_string(&result).expect("json")), hash("\"pending\""));
+        assert_eq!(
+            hash(&serde_json::to_string(&result).expect("json")),
+            hash("\"pending\"")
+        );
     }
 }

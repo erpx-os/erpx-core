@@ -94,9 +94,7 @@ pub fn valid_id(value: &str) -> bool {
 /// Control stores `createdAt`/`expiresAt` as bounded textual timestamps. This
 /// owner only pins their shape; it never parses or rewrites their value.
 pub fn valid_timestamp(value: &str) -> bool {
-    (10..=64).contains(&value.len())
-        && value.contains('T')
-        && !value.chars().any(char::is_control)
+    (10..=64).contains(&value.len()) && value.contains('T') && !value.chars().any(char::is_control)
 }
 
 #[cfg(test)]

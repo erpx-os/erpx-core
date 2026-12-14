@@ -129,7 +129,9 @@ pub fn router_with_readers(
     }
     Ok(Router::new()
         .route(READ_PATH, post(read))
-        .with_state(Arc::new(LaneState { targets: configured })))
+        .with_state(Arc::new(LaneState {
+            targets: configured,
+        })))
 }
 
 /// Build the native read router over one shared injected reader. Retained for
@@ -293,7 +295,9 @@ mod tests {
     fn request(host: &str, slug: &str, company: Option<&str>, body: &str) -> Request {
         let mut builder = Request::builder()
             .method("POST")
-            .uri(format!("http://127.0.0.1:3100/api/v1/holdings/{slug}/identity-access/account-access-read"))
+            .uri(format!(
+                "http://127.0.0.1:3100/api/v1/holdings/{slug}/identity-access/account-access-read"
+            ))
             .header("host", host)
             .header("content-type", "application/json");
         if let Some(company) = company {
@@ -314,18 +318,29 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
         let body = serde_json::to_value(
             serde_json::from_slice::<serde_json::Value>(
-                &axum::body::to_bytes(response.into_body(), 64 * 1024).await.expect("bytes"),
+                &axum::body::to_bytes(response.into_body(), 64 * 1024)
+                    .await
+                    .expect("bytes"),
             )
             .expect("json"),
         )
         .expect("value");
-        assert_eq!(body, serde_json::json!({"kind":KIND_EMAIL_EXISTS,"value":true}));
+        assert_eq!(
+            body,
+            serde_json::json!({"kind":KIND_EMAIL_EXISTS,"value":true})
+        );
 
         let app = build_app(reader.clone());
-        for (host, slug) in [("evil.example.test", "acme"), ("acme.example.test", "other")] {
+        for (host, slug) in [
+            ("evil.example.test", "acme"),
+            ("acme.example.test", "other"),
+        ] {
             let response = app
                 .clone()
                 .oneshot(request(host, slug, Some("c1"), EMAIL_BODY))
@@ -354,15 +369,22 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024).await.expect("bytes");
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("bytes");
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&bytes).expect("json"),
             serde_json::json!({"kind":"invitation_status","value":"pending"})
         );
-        assert_eq!(reader.company.lock().unwrap().as_slice(), &["c1".to_owned()]);
+        assert_eq!(
+            reader.company.lock().unwrap().as_slice(),
+            &["c1".to_owned()]
+        );
 
         let mut duplicate = request("acme.example.test", "acme", Some("c1"), EMAIL_BODY);
-        duplicate.headers_mut().append("x-erpx-context-company", HeaderValue::from_static("c2"));
+        duplicate
+            .headers_mut()
+            .append("x-erpx-context-company", HeaderValue::from_static("c2"));
         let response = app.oneshot(duplicate).await.expect("response");
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
@@ -392,7 +414,9 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024).await.expect("bytes");
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("bytes");
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
         assert_eq!(value["error"]["code"], "ACCOUNT_ACCESS_READ_UNAVAILABLE");
     }
@@ -416,8 +440,13 @@ mod tests {
                 .await
                 .expect("response");
             assert_eq!(response.status(), StatusCode::OK);
-            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024).await.expect("bytes");
-            assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).expect("json"), expected);
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("bytes");
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&bytes).expect("json"),
+                expected
+            );
         }
         let failing = build_app(probe(true));
         let response = failing
@@ -434,20 +463,33 @@ mod tests {
 
     #[tokio::test]
     async fn router_rejects_invalid_configuration() {
-        assert!(router_with_reader(
-            probe(false),
-            vec![LaneTarget { host: "".into(), holding_slug: "acme".into() }],
-        )
-        .is_err());
+        assert!(
+            router_with_reader(
+                probe(false),
+                vec![LaneTarget {
+                    host: "".into(),
+                    holding_slug: "acme".into()
+                }],
+            )
+            .is_err()
+        );
         assert!(router_with_reader(probe(false), Vec::new()).is_err());
-        assert!(router_with_reader(
-            probe(false),
-            vec![
-                LaneTarget { host: "acme.example.test".into(), holding_slug: "acme".into() },
-                LaneTarget { host: "acme.example.test".into(), holding_slug: "acme".into() },
-            ],
-        )
-        .is_err());
+        assert!(
+            router_with_reader(
+                probe(false),
+                vec![
+                    LaneTarget {
+                        host: "acme.example.test".into(),
+                        holding_slug: "acme".into()
+                    },
+                    LaneTarget {
+                        host: "acme.example.test".into(),
+                        holding_slug: "acme".into()
+                    },
+                ],
+            )
+            .is_err()
+        );
     }
 
     /// Reader injection is the testable equivalent of `router_for_holdings`:
@@ -458,11 +500,17 @@ mod tests {
         let northstar: Arc<dyn AccountAccessRead> = probe(true);
         let app = router_with_readers(vec![
             (
-                LaneTarget { host: "acme.example.test".into(), holding_slug: "acme".into() },
+                LaneTarget {
+                    host: "acme.example.test".into(),
+                    holding_slug: "acme".into(),
+                },
                 acme,
             ),
             (
-                LaneTarget { host: "northstar.example.test".into(), holding_slug: "northstar".into() },
+                LaneTarget {
+                    host: "northstar.example.test".into(),
+                    holding_slug: "northstar".into(),
+                },
                 northstar,
             ),
         ])
@@ -479,7 +527,9 @@ mod tests {
                 .await
                 .expect("response");
             assert_eq!(response.status(), StatusCode::OK);
-            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024).await.expect("bytes");
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("bytes");
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&bytes).expect("json"),
                 serde_json::json!({"kind":KIND_EMAIL_EXISTS,"value":expected})
@@ -487,7 +537,12 @@ mod tests {
         }
         // A mismatched host/slug pair must not fall through to either reader.
         let response = app
-            .oneshot(request("acme.example.test", "northstar", Some("c1"), EMAIL_BODY))
+            .oneshot(request(
+                "acme.example.test",
+                "northstar",
+                Some("c1"),
+                EMAIL_BODY,
+            ))
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -499,7 +554,12 @@ mod tests {
     #[test]
     fn response_shape_oracle_hash_is_pinned() {
         let value = serde_json::json!({"kind":"invitation_status","value":"pending"});
-        let hash = hex::encode(Sha256::digest(serde_json::to_string(&value).expect("json").as_bytes()));
-        assert_eq!(hash, "45f6739eba125a1ad4c1b6d010ae3ffafd10d8bd5976e45fb032cdc24e948aa7");
+        let hash = hex::encode(Sha256::digest(
+            serde_json::to_string(&value).expect("json").as_bytes(),
+        ));
+        assert_eq!(
+            hash,
+            "45f6739eba125a1ad4c1b6d010ae3ffafd10d8bd5976e45fb032cdc24e948aa7"
+        );
     }
 }

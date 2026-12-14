@@ -6,6 +6,7 @@
 //! input and persistence faults fail closed. No fallback read exists in TS.
 
 use crate::adapters::native_lane_11::{
+    PersonIdentityQuery,
     application::{
         load_directory_config, load_identity_ids, load_principals, load_role, load_role_ids,
         load_roles,
@@ -15,7 +16,6 @@ use crate::adapters::native_lane_11::{
         configuration_invalid, invalid, missing, unavailable, valid_company, valid_slug,
     },
     postgres::PgPersonIdentityQuery,
-    PersonIdentityQuery,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -52,10 +52,7 @@ fn configured_targets(
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
             || configured
-                .insert(
-                    (target.host.clone(), target.holding_slug.clone()),
-                    reader,
-                )
+                .insert((target.host.clone(), target.holding_slug.clone()), reader)
                 .is_some()
         {
             return Err(configuration_invalid());
@@ -122,10 +119,7 @@ pub fn router_with_reader(
 
 /// Build the native read router with one owner Pg reader. The lead mounts it;
 /// this module does not edit composition.
-pub fn router(
-    pool: DatabasePool,
-    targets: Vec<LaneTarget>,
-) -> Result<Router, BusinessError> {
+pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, BusinessError> {
     router_with_reader(Arc::new(PgPersonIdentityQuery::new(pool)), targets)
 }
 
@@ -306,7 +300,8 @@ async fn directory_config(
             .ok_or_else(missing)?
             .clone();
         let body: DirectoryConfigRequest = parse_body(request).await?;
-        let result = load_directory_config(reader.as_ref(), &company, &kind, body.can_manage).await?;
+        let result =
+            load_directory_config(reader.as_ref(), &company, &kind, body.can_manage).await?;
         serde_json::to_value(result).map_err(|_| unavailable())
     }
     .await;
@@ -616,7 +611,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         (addr.port(), server)
     }
@@ -640,14 +636,16 @@ mod tests {
         assert!(router_with_reader(probe.clone(), vec![target()]).is_ok());
         assert!(router_with_reader(probe.clone(), vec![target(), target()]).is_err());
         assert!(router_with_reader(probe.clone(), vec![]).is_err());
-        assert!(router_with_reader(
-            probe,
-            vec![LaneTarget {
-                holding_slug: "BAD".into(),
-                ..target()
-            }]
-        )
-        .is_err());
+        assert!(
+            router_with_reader(
+                probe,
+                vec![LaneTarget {
+                    holding_slug: "BAD".into(),
+                    ..target()
+                }]
+            )
+            .is_err()
+        );
         // The per-Holding entry point applies the same configuration guard.
         assert!(router_for_holdings(Vec::new()).is_err());
     }
@@ -672,7 +670,10 @@ mod tests {
         )
         .await;
         assert_eq!(response.0, 200);
-        assert_eq!(response.1, serde_json::json!({"identityIds":["user","alias"]}));
+        assert_eq!(
+            response.1,
+            serde_json::json!({"identityIds":["user","alias"]})
+        );
         let guard = captured.lock().unwrap();
         assert_eq!(guard.company, vec!["acme:co".to_owned()]);
         assert_eq!(guard.ids, vec![Some(vec!["user".to_owned()])]);
@@ -815,7 +816,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let post = |host: &str, slug: &str, payload: &str| {
             format!(
@@ -826,10 +828,16 @@ mod tests {
         let body = r#"{"ids":["user"]}"#;
         let (status, value) = http(addr, post("acme.example.test", "acme", body)).await;
         assert_eq!(status, 200);
-        assert_eq!(value, serde_json::json!({"identityIds":["user","acme-alias"]}));
+        assert_eq!(
+            value,
+            serde_json::json!({"identityIds":["user","acme-alias"]})
+        );
         let (status, value) = http(addr, post("northstar.example.test", "northstar", body)).await;
         assert_eq!(status, 200);
-        assert_eq!(value, serde_json::json!({"identityIds":["user","northstar-alias"]}));
+        assert_eq!(
+            value,
+            serde_json::json!({"identityIds":["user","northstar-alias"]})
+        );
         // A mismatched Host/slug pair cannot reach the other Holding's reader.
         let (status, _) = http(addr, post("acme.example.test", "northstar", body)).await;
         assert_eq!(status, 404);
@@ -858,13 +866,34 @@ mod tests {
                 payload.len()
             )
         };
-        let missing_company = http(addr, request("acme.example.test", None, "identity-ids", body)).await;
+        let missing_company = http(
+            addr,
+            request("acme.example.test", None, "identity-ids", body),
+        )
+        .await;
         assert_eq!(missing_company.0, 422);
-        let unknown = http(addr, request("other.example.test", Some("acme:co"), "identity-ids", body)).await;
+        let unknown = http(
+            addr,
+            request("other.example.test", Some("acme:co"), "identity-ids", body),
+        )
+        .await;
         assert_eq!(unknown.0, 404);
-        let malformed = http(addr, request("acme.example.test", Some("acme:co"), "principals", r#"{"ids":"#)).await;
+        let malformed = http(
+            addr,
+            request(
+                "acme.example.test",
+                Some("acme:co"),
+                "principals",
+                r#"{"ids":"#,
+            ),
+        )
+        .await;
         assert_eq!(malformed.0, 422);
-        let failed = http(addr, request("acme.example.test", Some("acme:co"), "identity-ids", body)).await;
+        let failed = http(
+            addr,
+            request("acme.example.test", Some("acme:co"), "identity-ids", body),
+        )
+        .await;
         assert_eq!(failed.0, 503);
         server.abort();
     }

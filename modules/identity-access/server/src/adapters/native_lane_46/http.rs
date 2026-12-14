@@ -121,7 +121,9 @@ pub fn router_with_readers(
     }
     Ok(Router::new()
         .route(READ_PATH, post(read))
-        .with_state(Arc::new(LaneState { targets: configured })))
+        .with_state(Arc::new(LaneState {
+            targets: configured,
+        })))
 }
 
 /// Single shared injected reader (tests and single-Holding callers).
@@ -183,8 +185,7 @@ async fn read(
         if bytes.is_empty() || bytes.len() > BODY_LIMIT {
             return Err(invalid());
         }
-        let body: ConnectionReadRequest =
-            serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        let body: ConnectionReadRequest = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         if !valid_token(&body.company_id) || !valid_id(&body.id) {
             return Err(invalid());
         }
@@ -269,7 +270,9 @@ mod tests {
     fn request(host: &str, slug: &str, body: &str) -> Request {
         Request::builder()
             .method("POST")
-            .uri(format!("http://127.0.0.1:3100/api/v1/holdings/{slug}/identity-access/connection-read"))
+            .uri(format!(
+                "http://127.0.0.1:3100/api/v1/holdings/{slug}/identity-access/connection-read"
+            ))
             .header("host", host)
             .header("content-type", "application/json")
             .body(Body::from(body.to_owned()))
@@ -290,23 +293,26 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
         let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
             .await
             .expect("bytes");
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(value["data"]["id"], serde_json::json!("connection-1"));
         assert_eq!(
-            value["data"]["id"],
-            serde_json::json!("connection-1")
+            value["data"]["company_id"],
+            serde_json::json!("acme-company")
         );
-        assert_eq!(value["data"]["company_id"], serde_json::json!("acme-company"));
-        assert_eq!(value["data"]["provider"], serde_json::json!("active_directory"));
+        assert_eq!(
+            value["data"]["provider"],
+            serde_json::json!("active_directory")
+        );
         assert_eq!(value["data"]["version"], serde_json::json!(3));
         assert_eq!(value["data"]["tested_version"], serde_json::json!(2));
-        assert_eq!(
-            value["data"]["config"]["mode"],
-            serde_json::json!("ldaps")
-        );
+        assert_eq!(value["data"]["config"]["mode"], serde_json::json!("ldaps"));
         assert_eq!(
             value["data"].as_object().expect("object").len(),
             13,
@@ -317,10 +323,17 @@ mod tests {
             &[("acme-company".to_owned(), "connection-1".to_owned())]
         );
 
-        for (host, slug) in [("evil.example.test", "acme"), ("acme.example.test", "other")] {
+        for (host, slug) in [
+            ("evil.example.test", "acme"),
+            ("acme.example.test", "other"),
+        ] {
             let response = app
                 .clone()
-                .oneshot(request(host, slug, r#"{"company_id":"acme","id":"connection-1"}"#))
+                .oneshot(request(
+                    host,
+                    slug,
+                    r#"{"company_id":"acme","id":"connection-1"}"#,
+                ))
                 .await
                 .expect("response");
             assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -343,7 +356,11 @@ mod tests {
                 .oneshot(request("acme.example.test", "acme", body))
                 .await
                 .expect("response");
-            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{body}"
+            );
         }
         assert!(reader.seen.lock().unwrap().is_empty());
     }
@@ -434,14 +451,16 @@ mod tests {
     #[test]
     fn configuration_is_strict() {
         assert!(router_with_reader(probe(false), Vec::new()).is_err());
-        assert!(router_with_reader(
-            probe(false),
-            vec![LaneTarget {
-                host: "".into(),
-                holding_slug: "acme".into(),
-            }],
-        )
-        .is_err());
+        assert!(
+            router_with_reader(
+                probe(false),
+                vec![LaneTarget {
+                    host: "".into(),
+                    holding_slug: "acme".into(),
+                }],
+            )
+            .is_err()
+        );
         assert!(router_for_holdings(Vec::new()).is_err());
     }
 }

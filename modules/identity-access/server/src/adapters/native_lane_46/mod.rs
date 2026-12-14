@@ -21,8 +21,6 @@ pub use domain::{
     valid_token,
 };
 pub use http::{
-    LaneTarget, READ_PATH, router, router_for_holdings, router_with_readers, router_with_reader,
+    LaneTarget, READ_PATH, router, router_for_holdings, router_with_reader, router_with_readers,
 };
-pub use postgres::{
-    PgConnectionRead, SQL_CONNECTION_BY_ID, TS_ORACLE_SQL, connection_by_id_sql,
-};
+pub use postgres::{PgConnectionRead, SQL_CONNECTION_BY_ID, TS_ORACLE_SQL, connection_by_id_sql};

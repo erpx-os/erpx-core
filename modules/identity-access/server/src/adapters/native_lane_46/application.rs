@@ -120,7 +120,9 @@ mod tests {
             seen: Mutex::new(Vec::new()),
             found: false,
         };
-        let error = execute(&probe, "acme-company", "missing").await.expect_err("404");
+        let error = execute(&probe, "acme-company", "missing")
+            .await
+            .expect_err("404");
         assert_eq!(error.code, "CONNECTION_NOT_FOUND");
         assert_eq!(error.kind, FailureKind::NotFound);
     }
@@ -139,16 +141,18 @@ mod tests {
 
     #[test]
     fn request_carries_only_the_two_bound_columns() {
-        assert!(serde_json::from_str::<ConnectionReadRequest>(
-            r#"{"company_id":"acme","id":"connection-1"}"#
-        )
-        .is_ok());
         assert!(
-            serde_json::from_str::<ConnectionReadRequest>(r#"{"company_id":"acme"}"#).is_err()
+            serde_json::from_str::<ConnectionReadRequest>(
+                r#"{"company_id":"acme","id":"connection-1"}"#
+            )
+            .is_ok()
         );
-        assert!(serde_json::from_str::<ConnectionReadRequest>(
-            r#"{"company_id":"acme","id":"connection-1","sql":"DROP TABLE x"}"#
-        )
-        .is_err());
+        assert!(serde_json::from_str::<ConnectionReadRequest>(r#"{"company_id":"acme"}"#).is_err());
+        assert!(
+            serde_json::from_str::<ConnectionReadRequest>(
+                r#"{"company_id":"acme","id":"connection-1","sql":"DROP TABLE x"}"#
+            )
+            .is_err()
+        );
     }
 }

@@ -135,7 +135,9 @@ impl AccountAccessReadResult {
         match self {
             Self::Boolean(value) => serde_json::Value::Bool(value),
             Self::Status(value) => value.map_or(serde_json::Value::Null, serde_json::Value::String),
-            Self::Invitation(value) => serde_json::to_value(value).unwrap_or(serde_json::Value::Null),
+            Self::Invitation(value) => {
+                serde_json::to_value(value).unwrap_or(serde_json::Value::Null)
+            }
             Self::Text(value) => value.map_or(serde_json::Value::Null, serde_json::Value::String),
         }
     }
@@ -178,9 +180,9 @@ pub fn valid_email(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 320
         && !value.chars().any(char::is_control)
-        && value.split_once('@').is_some_and(|(local, domain)| {
-            !local.is_empty() && !domain.is_empty()
-        })
+        && value
+            .split_once('@')
+            .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty())
 }
 
 /// The caller supplies a token *hash*, never a raw invitation token.
@@ -201,13 +203,31 @@ mod tests {
 
     #[test]
     fn read_kinds_are_closed() {
-        assert_eq!(AccountAccessReadKind::parse(KIND_EMAIL_EXISTS), Some(AccountAccessReadKind::EmailExists));
-        assert_eq!(AccountAccessReadKind::parse(KIND_INVITATION_STATUS), Some(AccountAccessReadKind::InvitationStatus));
-        assert_eq!(AccountAccessReadKind::parse(KIND_INVITATION_BY_TOKEN), Some(AccountAccessReadKind::InvitationByToken));
-        assert_eq!(AccountAccessReadKind::parse(KIND_RECOVERY_ACCOUNT_EMAIL), Some(AccountAccessReadKind::RecoveryAccountEmail));
-        assert_eq!(AccountAccessReadKind::parse(KIND_RECOVERY_LATEST_JOB), Some(AccountAccessReadKind::RecoveryLatestJob));
+        assert_eq!(
+            AccountAccessReadKind::parse(KIND_EMAIL_EXISTS),
+            Some(AccountAccessReadKind::EmailExists)
+        );
+        assert_eq!(
+            AccountAccessReadKind::parse(KIND_INVITATION_STATUS),
+            Some(AccountAccessReadKind::InvitationStatus)
+        );
+        assert_eq!(
+            AccountAccessReadKind::parse(KIND_INVITATION_BY_TOKEN),
+            Some(AccountAccessReadKind::InvitationByToken)
+        );
+        assert_eq!(
+            AccountAccessReadKind::parse(KIND_RECOVERY_ACCOUNT_EMAIL),
+            Some(AccountAccessReadKind::RecoveryAccountEmail)
+        );
+        assert_eq!(
+            AccountAccessReadKind::parse(KIND_RECOVERY_LATEST_JOB),
+            Some(AccountAccessReadKind::RecoveryLatestJob)
+        );
         assert_eq!(AccountAccessReadKind::parse("DROP TABLE"), None);
-        assert_eq!(AccountAccessReadKind::EmailExists.as_str(), KIND_EMAIL_EXISTS);
+        assert_eq!(
+            AccountAccessReadKind::EmailExists.as_str(),
+            KIND_EMAIL_EXISTS
+        );
     }
 
     #[test]
@@ -258,10 +278,25 @@ mod tests {
 
     #[test]
     fn result_shape_is_pinned() {
-        assert_eq!(AccountAccessReadResult::Boolean(true).into_json(), serde_json::json!(true));
-        assert_eq!(AccountAccessReadResult::Status(None).into_json(), serde_json::Value::Null);
-        assert_eq!(AccountAccessReadResult::Invitation(None).into_json(), serde_json::Value::Null);
-        assert_eq!(AccountAccessReadResult::Text(Some("user@example.test".into())).into_json(), serde_json::json!("user@example.test"));
-        assert_eq!(AccountAccessReadResult::Text(None).into_json(), serde_json::Value::Null);
+        assert_eq!(
+            AccountAccessReadResult::Boolean(true).into_json(),
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            AccountAccessReadResult::Status(None).into_json(),
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            AccountAccessReadResult::Invitation(None).into_json(),
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            AccountAccessReadResult::Text(Some("user@example.test".into())).into_json(),
+            serde_json::json!("user@example.test")
+        );
+        assert_eq!(
+            AccountAccessReadResult::Text(None).into_json(),
+            serde_json::Value::Null
+        );
     }
 }

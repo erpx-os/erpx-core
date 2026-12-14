@@ -36,8 +36,12 @@ impl AttributeRead {
         role: Option<&str>,
         value: Option<&str>,
     ) -> Result<Self, BusinessError> {
-        let invalid =
-            || BusinessError::invalid("NATIVE_LANE_12_READ_INVALID", "Use one bounded People-template attribute read.");
+        let invalid = || {
+            BusinessError::invalid(
+                "NATIVE_LANE_12_READ_INVALID",
+                "Use one bounded People-template attribute read.",
+            )
+        };
         if !valid_id(company) {
             return Err(invalid());
         }
@@ -79,9 +83,13 @@ pub fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
         && value.len() <= 200
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' || byte == b'.' || byte == b':')
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || byte == b'-'
+                || byte == b'_'
+                || byte == b'.'
+                || byte == b':'
+        })
 }
 
 /// Pinned response envelope. `rowCount` mirrors pg's `QueryResult.rowCount`,
@@ -144,8 +152,12 @@ impl ApprovalRead {
 
     /// Parse one bounded approval read from validated query parameters.
     pub fn parse(kind: &str, query: &BTreeMap<String, String>) -> Result<Self, BusinessError> {
-        let invalid =
-            || BusinessError::invalid("NATIVE_LANE_12_APPROVAL_INVALID", "Use one bounded workflow approval read.");
+        let invalid = || {
+            BusinessError::invalid(
+                "NATIVE_LANE_12_APPROVAL_INVALID",
+                "Use one bounded workflow approval read.",
+            )
+        };
         match kind {
             "canOverrideStaffStepRole" => Ok(Self::CanOverride {
                 assignment_id: required(query, "assignment", invalid)?,
@@ -249,7 +261,8 @@ mod tests {
         );
         assert_eq!(attributes.kind(), "attributes");
 
-        let role = AttributeRead::parse("activeRole", "acme-1", Some("iam.roles.manage"), None).unwrap();
+        let role =
+            AttributeRead::parse("activeRole", "acme-1", Some("iam.roles.manage"), None).unwrap();
         assert_eq!(
             role,
             AttributeRead::ActiveRole {
@@ -258,7 +271,8 @@ mod tests {
             }
         );
 
-        let group = AttributeRead::parse("groupReferences", "acme-1", None, Some("custom:abc")).unwrap();
+        let group =
+            AttributeRead::parse("groupReferences", "acme-1", None, Some("custom:abc")).unwrap();
         assert_eq!(
             group,
             AttributeRead::GroupReferences {
@@ -283,9 +297,15 @@ mod tests {
     #[test]
     fn native_lane_12_pins_response_envelope() {
         let page = AttributePage::new(vec![json!({"id": "a", "version": 1, "definition": {}})]);
-        assert_eq!(serde_json::to_value(&page).unwrap(), json!({"rows": [{"id": "a", "version": 1, "definition": {}}], "rowCount": 1}));
+        assert_eq!(
+            serde_json::to_value(&page).unwrap(),
+            json!({"rows": [{"id": "a", "version": 1, "definition": {}}], "rowCount": 1})
+        );
         let empty: AttributePage = ReadPage::new(Vec::new());
-        assert_eq!(serde_json::to_value(&empty).unwrap(), json!({"rows": [], "rowCount": 0}));
+        assert_eq!(
+            serde_json::to_value(&empty).unwrap(),
+            json!({"rows": [], "rowCount": 0})
+        );
     }
 
     fn query(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -332,12 +352,23 @@ mod tests {
             ]),
         )
         .unwrap();
-        assert!(matches!(scope, ApprovalRead::ActiveScope { policy_step: true, .. }));
+        assert!(matches!(
+            scope,
+            ApprovalRead::ActiveScope {
+                policy_step: true,
+                ..
+            }
+        ));
         assert_eq!(scope.kind(), "approvalViewActiveScope");
 
         let evidence = ApprovalRead::parse(
             "expenseDecisionEvidence",
-            &query(&[("company", "c1"), ("assignment", "a1"), ("now", "1"), ("now2", "2")]),
+            &query(&[
+                ("company", "c1"),
+                ("assignment", "a1"),
+                ("now", "1"),
+                ("now2", "2"),
+            ]),
         )
         .unwrap();
         assert_eq!(evidence.kind(), "expenseDecisionEvidence");
@@ -347,21 +378,50 @@ mod tests {
     #[test]
     fn native_lane_12_rejects_unbounded_approval_input() {
         assert!(ApprovalRead::parse("DROP TABLE", &query(&[])).is_err());
-        assert!(ApprovalRead::parse("canOverrideStaffStepRole", &query(&[("assignment", "a1")])).is_err());
-        assert!(ApprovalRead::parse(
-            "canOverrideStaffStepRole",
-            &query(&[("assignment", "a1"), ("company", "c1"), ("user", "bad value")]),
-        )
-        .is_err());
-        assert!(ApprovalRead::parse(
-            "approvalViewActiveScope",
-            &query(&[("assignment", "a1"), ("user", "u1"), ("company", "c1"), ("role", "r"), ("now", "-1"), ("now2", "2"), ("policyStep", "false")]),
-        )
-        .is_err());
-        assert!(ApprovalRead::parse(
-            "approvalViewActiveScope",
-            &query(&[("assignment", "a1"), ("user", "u1"), ("company", "c1"), ("role", "r"), ("now", "1"), ("now2", "2"), ("policyStep", "yes")]),
-        )
-        .is_err());
+        assert!(
+            ApprovalRead::parse("canOverrideStaffStepRole", &query(&[("assignment", "a1")]))
+                .is_err()
+        );
+        assert!(
+            ApprovalRead::parse(
+                "canOverrideStaffStepRole",
+                &query(&[
+                    ("assignment", "a1"),
+                    ("company", "c1"),
+                    ("user", "bad value")
+                ]),
+            )
+            .is_err()
+        );
+        assert!(
+            ApprovalRead::parse(
+                "approvalViewActiveScope",
+                &query(&[
+                    ("assignment", "a1"),
+                    ("user", "u1"),
+                    ("company", "c1"),
+                    ("role", "r"),
+                    ("now", "-1"),
+                    ("now2", "2"),
+                    ("policyStep", "false")
+                ]),
+            )
+            .is_err()
+        );
+        assert!(
+            ApprovalRead::parse(
+                "approvalViewActiveScope",
+                &query(&[
+                    ("assignment", "a1"),
+                    ("user", "u1"),
+                    ("company", "c1"),
+                    ("role", "r"),
+                    ("now", "1"),
+                    ("now2", "2"),
+                    ("policyStep", "yes")
+                ]),
+            )
+            .is_err()
+        );
     }
 }

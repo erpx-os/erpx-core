@@ -8,7 +8,9 @@ use super::domain::{ApprovalRead, AttributeRead, LaneTarget, valid_id};
 use super::postgres::PgPeopleTemplateRead;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Query, Request, Response, Router,
-    State, StatusCode, header, routing::get, serde_json::{Value, json},
+    State, StatusCode, header,
+    routing::get,
+    serde_json::{Value, json},
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -49,9 +51,9 @@ fn configuration_invalid() -> BusinessError {
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 128
-        && slug
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
 }
 
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
@@ -153,7 +155,9 @@ fn router_with_readers(
             "/api/v1/holdings/{holding_slug}/identity-access/approval-facts/{kind}",
             get(approval_read),
         )
-        .with_state(Arc::new(LaneState { targets: configured })))
+        .with_state(Arc::new(LaneState {
+            targets: configured,
+        })))
 }
 
 async fn read(
@@ -252,7 +256,11 @@ mod tests {
         }
     }
     impl PeopleTemplateRead for RecordingReader {
-        fn read<'a>(&'a self, read: &'a AttributeRead) -> super::super::application::AttributeReadFuture<'a, super::super::domain::AttributePage> {
+        fn read<'a>(
+            &'a self,
+            read: &'a AttributeRead,
+        ) -> super::super::application::AttributeReadFuture<'a, super::super::domain::AttributePage>
+        {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let read = read.clone();
             let label = self.label.clone();
@@ -271,7 +279,8 @@ mod tests {
         fn approval<'a>(
             &'a self,
             read: &'a ApprovalRead,
-        ) -> super::super::application::AttributeReadFuture<'a, super::super::domain::AttributePage> {
+        ) -> super::super::application::AttributeReadFuture<'a, super::super::domain::AttributePage>
+        {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let kind = read.kind().to_owned();
             let label = self.label.clone();
@@ -319,8 +328,14 @@ mod tests {
         }];
         assert!(router_with_reader(Arc::new(RecordingReader::default()), bad_slug).is_err());
         let duplicate = vec![
-            LaneTarget { host: "acme.jesadakorn.com".to_owned(), holding_slug: "acme".to_owned() },
-            LaneTarget { host: "acme.jesadakorn.com".to_owned(), holding_slug: "acme".to_owned() },
+            LaneTarget {
+                host: "acme.jesadakorn.com".to_owned(),
+                holding_slug: "acme".to_owned(),
+            },
+            LaneTarget {
+                host: "acme.jesadakorn.com".to_owned(),
+                holding_slug: "acme".to_owned(),
+            },
         ];
         assert!(router_with_reader(Arc::new(RecordingReader::default()), duplicate).is_err());
     }
@@ -456,7 +471,11 @@ mod tests {
 
     #[tokio::test]
     async fn native_lane_12_serves_owner_local_approval_reads() {
-        let app = router_with_reader(Arc::new(RecordingReader::labelled("approval-pool")), target()).unwrap();
+        let app = router_with_reader(
+            Arc::new(RecordingReader::labelled("approval-pool")),
+            target(),
+        )
+        .unwrap();
         let (status, body) = call(
             &app,
             "acme.jesadakorn.com",

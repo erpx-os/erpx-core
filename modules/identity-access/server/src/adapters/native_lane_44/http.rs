@@ -168,7 +168,9 @@ pub fn router_for_holdings_with_browser_selection(
     } else {
         router
     };
-    Ok(router.with_state(Arc::new(LaneState { targets: configured })))
+    Ok(router.with_state(Arc::new(LaneState {
+        targets: configured,
+    })))
 }
 
 fn valid_origin(origin: &str) -> bool {

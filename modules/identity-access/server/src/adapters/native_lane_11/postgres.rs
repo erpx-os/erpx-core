@@ -14,9 +14,9 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::BusinessError;
+use serde_json::Value;
 #[cfg(test)]
 use sha2::{Digest, Sha256};
-use serde_json::Value;
 use sqlx::Row;
 
 fn numbered(start: usize, count: usize) -> String {
@@ -167,7 +167,10 @@ impl PersonIdentityQuery for PgPersonIdentityQuery {
                         .map_err(|_| unavailable())?;
                     let values = rows
                         .iter()
-                        .map(|row| row.try_get::<String, _>("user_id").map_err(|_| unavailable()))
+                        .map(|row| {
+                            row.try_get::<String, _>("user_id")
+                                .map_err(|_| unavailable())
+                        })
                         .collect::<Result<Vec<_>, BusinessError>>()?;
                     Ok(values)
                 })
@@ -197,7 +200,8 @@ impl PersonIdentityQuery for PgPersonIdentityQuery {
                         Some(values) => principals_sql(values.len()),
                         None => principals_snapshot_sql().to_owned(),
                     };
-                    let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(company.as_str());
+                    let mut statement =
+                        sqlx::query(sqlx::AssertSqlSafe(sql)).bind(company.as_str());
                     for id in ids.iter().flatten() {
                         statement = statement.bind(id.as_str());
                     }
@@ -307,9 +311,8 @@ impl PersonIdentityQuery for PgPersonIdentityQuery {
                 let company = company.clone();
                 let ids = ids.clone();
                 Box::pin(async move {
-                    let mut statement =
-                        sqlx::query(sqlx::AssertSqlSafe(role_list_sql(ids.len())))
-                            .bind(company.as_str());
+                    let mut statement = sqlx::query(sqlx::AssertSqlSafe(role_list_sql(ids.len())))
+                        .bind(company.as_str());
                     for id in &ids {
                         statement = statement.bind(id.as_str());
                     }
@@ -399,7 +402,10 @@ mod tests {
             renumber(RENDERED_TS_PRINCIPALS_SNAPSHOT_SQL),
             principals_snapshot_sql()
         );
-        assert_eq!(renumber(RENDERED_TS_PRINCIPALS_FILTERED_SQL), principals_sql(2));
+        assert_eq!(
+            renumber(RENDERED_TS_PRINCIPALS_FILTERED_SQL),
+            principals_sql(2)
+        );
         assert_eq!(identity_ids_sql(2).matches('$').count(), 3);
         assert_eq!(principals_sql(2).matches('$').count(), 3);
     }
@@ -451,7 +457,11 @@ mod tests {
             assert_eq!(hash(sql), *expected);
         }
         assert!(directory_sql("connections", true).unwrap().contains("$1"));
-        assert!(directory_sql("connections", false).unwrap().contains("jsonb_build_object"));
+        assert!(
+            directory_sql("connections", false)
+                .unwrap()
+                .contains("jsonb_build_object")
+        );
         assert!(directory_sql("groups", false).is_some());
         assert!(directory_sql("previews", false).is_some());
         assert!(directory_sql("identities", false).is_some());

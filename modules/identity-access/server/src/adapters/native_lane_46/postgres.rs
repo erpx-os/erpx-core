@@ -21,8 +21,7 @@ pub const SQL_CONNECTION_BY_ID: &str =
 
 /// Pre-migration TypeScript statement (`?` placeholders), pinned only as the
 /// parity oracle for the retired authority.
-pub const TS_ORACLE_SQL: &str =
-    "SELECT * FROM iam_connections WHERE company_id=? AND id=?";
+pub const TS_ORACLE_SQL: &str = "SELECT * FROM iam_connections WHERE company_id=? AND id=?";
 
 /// The retired shared helper rendered this statement with its caller's
 /// predicate. Recovering it from the two bound columns keeps the oracle exact.

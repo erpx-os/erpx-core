@@ -55,9 +55,15 @@ impl SessionListRead for PgSessionListRead {
                         .map(|row| {
                             SessionFields {
                                 id: row.try_get("id").map_err(|_| invalid_result())?,
-                                created_at: row.try_get("createdAt").map_err(|_| invalid_result())?,
-                                expires_at: row.try_get("expiresAt").map_err(|_| invalid_result())?,
-                                user_agent: row.try_get("userAgent").map_err(|_| invalid_result())?,
+                                created_at: row
+                                    .try_get("createdAt")
+                                    .map_err(|_| invalid_result())?,
+                                expires_at: row
+                                    .try_get("expiresAt")
+                                    .map_err(|_| invalid_result())?,
+                                user_agent: row
+                                    .try_get("userAgent")
+                                    .map_err(|_| invalid_result())?,
                             }
                             .into_row()
                         })

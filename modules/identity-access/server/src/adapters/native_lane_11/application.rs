@@ -111,7 +111,11 @@ pub async fn load_role(
     if !valid_company(company) || !valid_id(id) {
         return Err(invalid());
     }
-    let role = query.role_one(company, id).await?.map(RoleRevision::validated).transpose()?;
+    let role = query
+        .role_one(company, id)
+        .await?
+        .map(RoleRevision::validated)
+        .transpose()?;
     Ok(RoleResponse { role })
 }
 
@@ -191,7 +195,10 @@ mod tests {
             let rows = self.successors.clone();
             let local = ids.map(<[String]>::to_vec);
             Box::pin(async move {
-                if fail || company != "acme:co" || local.as_deref().is_some_and(<[String]>::is_empty) {
+                if fail
+                    || company != "acme:co"
+                    || local.as_deref().is_some_and(<[String]>::is_empty)
+                {
                     return Err(unavailable());
                 }
                 Ok(rows)
@@ -247,10 +254,7 @@ mod tests {
             })
         }
 
-        fn role_ids<'a>(
-            &'a self,
-            company: &'a str,
-        ) -> PersonIdentityFuture<'a, Vec<String>> {
+        fn role_ids<'a>(&'a self, company: &'a str) -> PersonIdentityFuture<'a, Vec<String>> {
             let fail = self.fail;
             let local = company.to_owned();
             Box::pin(async move {
@@ -286,7 +290,10 @@ mod tests {
         let result = load_identity_ids(&stub, "acme:co", &["user".into()])
             .await
             .expect("identity ids");
-        assert_eq!(result.identity_ids, vec!["user".to_owned(), "alias".to_owned()]);
+        assert_eq!(
+            result.identity_ids,
+            vec!["user".to_owned(), "alias".to_owned()]
+        );
     }
 
     #[tokio::test]
@@ -317,10 +324,15 @@ mod tests {
         let result = load_directory_config(&stub, "acme:co", "connections", true)
             .await
             .expect("directory");
-        assert_eq!(result.rows, vec![json!({"id": "conn-1", "name": "Directory"})]);
-        assert!(load_directory_config(&stub, "acme:co", "not-a-kind", false)
-            .await
-            .is_err());
+        assert_eq!(
+            result.rows,
+            vec![json!({"id": "conn-1", "name": "Directory"})]
+        );
+        assert!(
+            load_directory_config(&stub, "acme:co", "not-a-kind", false)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -332,8 +344,16 @@ mod tests {
         };
         let one = load_role(&stub, "acme:co", "employee").await.expect("role");
         assert_eq!(one.role, Some(role("employee".into())));
-        assert_eq!(load_role(&stub, "acme:co", "missing").await.expect("role").role, None);
-        let many = load_roles(&stub, "acme:co", &["employee".into()]).await.expect("roles");
+        assert_eq!(
+            load_role(&stub, "acme:co", "missing")
+                .await
+                .expect("role")
+                .role,
+            None
+        );
+        let many = load_roles(&stub, "acme:co", &["employee".into()])
+            .await
+            .expect("roles");
         assert_eq!(many.roles.len(), 1);
         let ids = load_role_ids(&stub, "acme:co").await.expect("ids");
         assert_eq!(ids.ids, vec!["employee".to_owned()]);
@@ -348,7 +368,9 @@ mod tests {
             successors: vec![],
         };
         assert_eq!(
-            load_identity_ids(&stub, "bad/id", &["user".into()]).await.unwrap_err(),
+            load_identity_ids(&stub, "bad/id", &["user".into()])
+                .await
+                .unwrap_err(),
             invalid()
         );
         let broken = Stub {

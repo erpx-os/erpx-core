@@ -148,9 +148,7 @@ pub fn valid_token(value: &str) -> bool {
 }
 
 fn valid_text(value: &str, max: usize) -> bool {
-    !value.is_empty()
-        && value.len() <= max
-        && !value.chars().any(char::is_control)
+    !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
 
 fn valid_provider(value: &str) -> bool {

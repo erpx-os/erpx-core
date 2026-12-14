@@ -45,15 +45,24 @@ pub trait AccountAccessRead: Send + Sync {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AccountAccessReadRequest {
-    EmailExists { email: String },
+    EmailExists {
+        email: String,
+    },
     InvitationStatus {
         holding_id: String,
         person_id: String,
         invitation_id: String,
     },
-    InvitationByToken { token_hash: String, now: i64 },
-    RecoveryAccountEmail { user_id: String },
-    RecoveryLatestJob { user_id: String },
+    InvitationByToken {
+        token_hash: String,
+        now: i64,
+    },
+    RecoveryAccountEmail {
+        user_id: String,
+    },
+    RecoveryLatestJob {
+        user_id: String,
+    },
 }
 
 impl AccountAccessReadRequest {
@@ -70,11 +79,11 @@ impl AccountAccessReadRequest {
     pub fn validate(&self) -> Result<(), BusinessError> {
         match self {
             Self::EmailExists { email } if valid_email(email) => Ok(()),
-            Self::InvitationStatus { holding_id, person_id, invitation_id }
-                if valid_id(holding_id) && valid_id(person_id) && valid_id(invitation_id) =>
-            {
-                Ok(())
-            }
+            Self::InvitationStatus {
+                holding_id,
+                person_id,
+                invitation_id,
+            } if valid_id(holding_id) && valid_id(person_id) && valid_id(invitation_id) => Ok(()),
             Self::InvitationByToken { token_hash, now }
                 if valid_token_hash(token_hash) && valid_now(*now) =>
             {
@@ -133,7 +142,8 @@ pub async fn execute(
 mod tests {
     use super::*;
     use crate::adapters::native_lane_10::domain::{
-        KIND_EMAIL_EXISTS, KIND_INVITATION_BY_TOKEN, KIND_INVITATION_STATUS, KIND_RECOVERY_LATEST_JOB,
+        KIND_EMAIL_EXISTS, KIND_INVITATION_BY_TOKEN, KIND_INVITATION_STATUS,
+        KIND_RECOVERY_LATEST_JOB,
     };
     use std::sync::Mutex;
 
@@ -153,7 +163,9 @@ mod tests {
             person_id: &'a str,
             invitation_id: &'a str,
         ) -> AccountAccessReadFuture<'a, Option<String>> {
-            self.seen.lock().unwrap().push(format!("status:{holding_id}:{company_id}:{person_id}:{invitation_id}"));
+            self.seen.lock().unwrap().push(format!(
+                "status:{holding_id}:{company_id}:{person_id}:{invitation_id}"
+            ));
             Box::pin(async { Ok(Some("pending".into())) })
         }
         fn invitation_by_token<'a>(
@@ -161,31 +173,48 @@ mod tests {
             token_hash: &'a str,
             now: i64,
         ) -> AccountAccessReadFuture<'a, Option<super::super::domain::Invitation>> {
-            self.seen.lock().unwrap().push(format!("token:{token_hash}:{now}"));
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("token:{token_hash}:{now}"));
             Box::pin(async { Ok(None) })
         }
         fn recovery_account_email<'a>(
             &'a self,
             user_id: &'a str,
         ) -> AccountAccessReadFuture<'a, Option<String>> {
-            self.seen.lock().unwrap().push(format!("recovery-email:{user_id}"));
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("recovery-email:{user_id}"));
             Box::pin(async { Ok(Some("user@example.test".into())) })
         }
         fn recovery_latest_job<'a>(
             &'a self,
             user_id: &'a str,
         ) -> AccountAccessReadFuture<'a, Option<String>> {
-            self.seen.lock().unwrap().push(format!("recovery-job:{user_id}"));
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("recovery-job:{user_id}"));
             Box::pin(async { Ok(Some("job_1".into())) })
         }
     }
 
     #[tokio::test]
     async fn dispatch_uses_transport_company_and_closed_kinds() {
-        let probe = Probe { seen: Mutex::new(Vec::new()) };
-        let email = execute(&probe, "c1", AccountAccessReadRequest::EmailExists { email: "a@example.test".into() })
-            .await
-            .expect("email read");
+        let probe = Probe {
+            seen: Mutex::new(Vec::new()),
+        };
+        let email = execute(
+            &probe,
+            "c1",
+            AccountAccessReadRequest::EmailExists {
+                email: "a@example.test".into(),
+            },
+        )
+        .await
+        .expect("email read");
         assert_eq!(email, AccountAccessReadResult::Boolean(true));
         let status = execute(
             &probe,
@@ -198,8 +227,17 @@ mod tests {
         )
         .await
         .expect("status read");
-        assert_eq!(status, AccountAccessReadResult::Status(Some("pending".into())));
-        assert!(probe.seen.lock().unwrap().contains(&"status:h1:c1:p1:i1".to_owned()));
+        assert_eq!(
+            status,
+            AccountAccessReadResult::Status(Some("pending".into()))
+        );
+        assert!(
+            probe
+                .seen
+                .lock()
+                .unwrap()
+                .contains(&"status:h1:c1:p1:i1".to_owned())
+        );
         let token = execute(
             &probe,
             "c1",
@@ -215,8 +253,17 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_requests_never_reach_the_reader() {
-        let probe = Probe { seen: Mutex::new(Vec::new()) };
-        let bad = execute(&probe, "c1", AccountAccessReadRequest::EmailExists { email: "nope".into() }).await;
+        let probe = Probe {
+            seen: Mutex::new(Vec::new()),
+        };
+        let bad = execute(
+            &probe,
+            "c1",
+            AccountAccessReadRequest::EmailExists {
+                email: "nope".into(),
+            },
+        )
+        .await;
         assert_eq!(bad, Err(invalid()));
         let bad_company = execute(
             &probe,
@@ -234,10 +281,9 @@ mod tests {
 
     #[test]
     fn wire_tags_are_the_registered_kinds() {
-        let value: serde_json::Value = serde_json::from_str(
-            r#"{"kind":"email_exists","email":"a@example.test"}"#,
-        )
-        .expect("json");
+        let value: serde_json::Value =
+            serde_json::from_str(r#"{"kind":"email_exists","email":"a@example.test"}"#)
+                .expect("json");
         let request: AccountAccessReadRequest = serde_json::from_value(value).expect("request");
         assert_eq!(request.kind().as_str(), KIND_EMAIL_EXISTS);
         let value: serde_json::Value =
@@ -250,41 +296,68 @@ mod tests {
                 .expect("json");
         let request: AccountAccessReadRequest = serde_json::from_value(value).expect("request");
         assert_eq!(request.kind().as_str(), KIND_INVITATION_BY_TOKEN);
-        assert!(serde_json::from_str::<AccountAccessReadRequest>(
-            r#"{"kind":"drop_table","email":"a@example.test"}"#
-        )
-        .is_err());
-        assert!(serde_json::from_str::<AccountAccessReadRequest>(
-            r#"{"kind":"email_exists","email":"a@example.test","sql":"SELECT 1"}"#
-        )
-        .is_err());
+        assert!(
+            serde_json::from_str::<AccountAccessReadRequest>(
+                r#"{"kind":"drop_table","email":"a@example.test"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<AccountAccessReadRequest>(
+                r#"{"kind":"email_exists","email":"a@example.test","sql":"SELECT 1"}"#
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]
     async fn recovery_control_reads_are_closed_and_dispatched() {
-        let probe = Probe { seen: Mutex::new(Vec::new()) };
+        let probe = Probe {
+            seen: Mutex::new(Vec::new()),
+        };
         let email = execute(
             &probe,
             "platform",
-            AccountAccessReadRequest::RecoveryAccountEmail { user_id: "u1".into() },
+            AccountAccessReadRequest::RecoveryAccountEmail {
+                user_id: "u1".into(),
+            },
         )
         .await
         .expect("recovery email read");
-        assert_eq!(email, AccountAccessReadResult::Text(Some("user@example.test".into())));
+        assert_eq!(
+            email,
+            AccountAccessReadResult::Text(Some("user@example.test".into()))
+        );
         let job = execute(
             &probe,
             "platform",
-            AccountAccessReadRequest::RecoveryLatestJob { user_id: "u1".into() },
+            AccountAccessReadRequest::RecoveryLatestJob {
+                user_id: "u1".into(),
+            },
         )
         .await
         .expect("recovery job read");
         assert_eq!(job, AccountAccessReadResult::Text(Some("job_1".into())));
-        assert!(probe.seen.lock().unwrap().contains(&"recovery-email:u1".to_owned()));
-        assert!(probe.seen.lock().unwrap().contains(&"recovery-job:u1".to_owned()));
+        assert!(
+            probe
+                .seen
+                .lock()
+                .unwrap()
+                .contains(&"recovery-email:u1".to_owned())
+        );
+        assert!(
+            probe
+                .seen
+                .lock()
+                .unwrap()
+                .contains(&"recovery-job:u1".to_owned())
+        );
         let bad = execute(
             &probe,
             "platform",
-            AccountAccessReadRequest::RecoveryAccountEmail { user_id: "bad id".into() },
+            AccountAccessReadRequest::RecoveryAccountEmail {
+                user_id: "bad id".into(),
+            },
         )
         .await;
         assert_eq!(bad, Err(invalid()));
