@@ -50,7 +50,7 @@ export async function readablePmsSourceIds(actor: StaffActor) {
     const clock = enforced ? PMS_PURCHASE_CLOCK_CTE_SQL : '', join = enforced ? ' CROSS JOIN purchase_clock' : '';
     const purchase = enforced ? purchasedCapabilityPredicate('pr.company_id', 'pms.front-desk', 'history', 'purchase_clock.observed_at') : 'TRUE';
     const assignment = actor.assignmentId || null;
-    const readable = pmsSourceReadableSql("pr", "recipient.user_id", "?::text").replace("pa.id=?::text", "(?::text IS NULL OR pa.id=?::text)");
+    const readable = (await pmsSourceReadableSql("pr", "recipient.user_id", "?::text")).replace("pa.id=?::text", "(?::text IS NULL OR pa.id=?::text)");
     return { sql: `${clock}${contract.pmsSourceIdsHead}${PMS_RECIPIENT_FROM_SQL}${join} WHERE pr.company_id=? AND ${purchase}
       AND (?::text IS NULL OR pr.branch_id=?) AND ((?=1 AND pr.kind IN ('room','task','block')) OR (?=1 AND pr.kind IN ('stay','reservation')) OR (?=1 AND pr.kind='guest_account') OR (pr.kind IN ('refund','correction') AND (CASE ? WHEN 1 THEN TRUE WHEN 2 THEN pr.data->>'requestedBy'=recipient.user_id ELSE FALSE END)) OR (pr.kind='transfer' AND (CASE ? WHEN 1 THEN TRUE WHEN 2 THEN pr.data->>'recordedBy'=recipient.user_id ELSE FALSE END)) OR (pr.kind='shift' AND (CASE ? WHEN 1 THEN TRUE WHEN 2 THEN pr.data->>'userId'=recipient.user_id ELSE FALSE END)) OR (?=1 AND pr.kind='night'))
       AND ${readable}`,
