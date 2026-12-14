@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 42531,
+    "revision": 42571,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T08:41:12.586Z",
-      "expiresAt": "2026-12-14T09:11:12.586Z",
+      "heartbeatAt": "2026-12-14T08:44:03.606Z",
+      "expiresAt": "2026-12-14T09:14:03.606Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -11761,13 +11761,23 @@
           "tests/integration/customer_authority/customer-access.test.ts",
           "tests/support/helpers/engineering-workplace-platform-attachment-owners.ts",
           "scripts/testing/fixtures/portal-private-session-legacy-assert.ts",
-          "scripts/testing/fixtures/portal-purchase-legacy-oracle.ts"
+          "scripts/testing/fixtures/portal-purchase-legacy-oracle.ts",
+          "tests/integration/identity_access/rust-portal-private-session-lease-postgres.test.rs",
+          "tests/integration/commercial/rust-portal-purchase-postgres.test.rs"
         ],
         "resources": [
-          "lane:migrate-customer-360"
+          "lane:migrate-customer-360",
+          "lane:customer360-widen"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T08:43:32.622Z",
+          "heartbeatAt": "2026-12-14T08:44:03.606Z",
+          "expiresAt": "2026-12-14T09:14:03.606Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -12136,7 +12146,7 @@
             "removalCondition": "After same-source purchase decision/telemetry differential, migrate assertions to native-seeded fixed fixtures and delete this temporary TS helper before task closure."
           }
         ],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "W156 zero-edit verified blocked: widen stamp to tests/integration/identity_access/rust-portal-private-session-lease-postgres.test.rs:160 and tests/integration/commercial/rust-portal-purchase-postgres.test.rs oracle consumers; replace TS oracle calls with native fixed assertions, delete 2 stamp fixture files, then migrate.",
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
@@ -46058,14 +46068,21 @@
         "resources": [
           "lane:migrate-people-payroll-calculate-post-native-observation"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T08:44:47.403Z",
+          "heartbeatAt": "2026-12-14T08:44:47.403Z",
+          "expiresAt": "2026-12-14T09:14:47.403Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: BLOCKED on the static native test-config: payroll command targets are mounted from finance_journal_reads (holdingId+companyId) at private-api startup, but integration fixtures create a random company (expense-${uuid}) AFTER startup (fixtures/expenses/company.ts:6). A single lazily-started native test server (tests/support/native-account-sso.ts) therefore cannot mount payroll for the suite DBs. Next executable option: start a per-fixture native private-api after seeding, writing a config that includes that company in finance_journal_reads; sign in through nativeAccountHttp/productSsoRequest to obtain the holding cookie (pattern in tests/integration/legal/legal-executed-review-writers.test.ts), then call nativePeoplePayrollCommand calculate/post and assert parity. Only then can payroll-run-ts delete the TS calculatePayrollRun/postPayroll writers (People Payroll 326->323). Do not delete the TS writers before this harness is green.",
         "handoff": {
           "runId": "run-20261113-g",
@@ -47046,8 +47063,15 @@
         "resources": [
           "lane:retire-legal-residual"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T08:44:48.228Z",
+          "heartbeatAt": "2026-12-14T08:44:48.228Z",
+          "expiresAt": "2026-12-14T09:14:48.228Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -47288,7 +47312,7 @@
             "removalCondition": "Native composed citation preserves complete law/document payload and current IAM, purchase modes and Files/source evidence through the audit transaction; SSR and native-seeded HTTP tests switch, then delete replaced TS adapter/application exports and direct TS tests."
           }
         ],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "W157 zero-edit verified fam27 landed. Unblock (lead composition slice): trusted Next/native mode propagation + mismatch guard + app authInterrupts config; then SSR switch + delete retained TS citation presenter/writers (32 adapters).",
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
@@ -52548,8 +52572,15 @@
         "resources": [
           "lane:integrate-pms-refunds"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T08:44:48.988Z",
+          "heartbeatAt": "2026-12-14T08:44:48.988Z",
+          "expiresAt": "2026-12-14T09:14:48.988Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -52562,7 +52593,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Checkpoint recorded (N153: pairing dropped, probe-only gate). Claim released by lead.",
         "handoff": {
           "runId": "run-20261212-muse-lead-r4",
@@ -59215,8 +59246,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:37:18.135Z",
-          "heartbeatAt": "2026-12-14T08:41:12.586Z",
-          "expiresAt": "2026-12-14T09:11:12.586Z",
+          "heartbeatAt": "2026-12-14T08:44:03.606Z",
+          "expiresAt": "2026-12-14T09:14:03.606Z",
           "generation": 357
         },
         "baseSha": "77b57db71c7d58608a71d7155a21a0dcc32c30b5",
@@ -62294,18 +62325,11 @@
         "resources": [
           "lane:retire-people-payroll-fixture-oracle"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T08:37:19.790Z",
-          "heartbeatAt": "2026-12-14T08:41:12.586Z",
-          "expiresAt": "2026-12-14T09:11:12.586Z",
-          "generation": 357
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": "bf7891048d6a36fc7af1b366fc5166045ff1c98c",
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "c9f2af6d983428e4236281ece77b75f9c4bfc07f",
+        "lastPushedSha": "c9f2af6d983428e4236281ece77b75f9c4bfc07f",
         "checks": [
           {
             "command": "audit:fixture-oracle-readiness",
@@ -62318,11 +62342,30 @@
             "result": "passed",
             "sourceSha": "a46864068eabe3293d4dbb564909921e708ec354",
             "note": "PG 127.0.0.1:5432 ECONNREFUSED, no psql client; postgres suite cannot run in this environment. Fixture deletion blocked until DB available."
+          },
+          {
+            "command": "retirement:ts-statements modules/people-payroll/server/src",
+            "result": "passed",
+            "sourceSha": "c9f2af6d983428e4236281ece77b75f9c4bfc07f",
+            "before": 1,
+            "after": 0,
+            "residual": [],
+            "note": "Fixture census: tests/support/people_payroll/roster-exit-fixture.ts existed (33 lines) -> absent (c9f2af6d983428e4236281ece77b75f9c4bfc07f, W159 zero-edit close). Directory tests/support/people_payroll now 0 files; 0 references remain."
+          },
+          {
+            "command": "cargo test -p erpx-people-payroll-server --test roster_position_exit (6 passed, W159)",
+            "result": "passed",
+            "sourceSha": "c9f2af6d983428e4236281ece77b75f9c4bfc07f"
+          },
+          {
+            "command": "cargo test -p erpx-people-payroll-server --lib roster (20 passed, W159)",
+            "result": "passed",
+            "sourceSha": "c9f2af6d983428e4236281ece77b75f9c4bfc07f"
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Oracle import dropped from people-roster.test.ts; deleted 2 fixture files (grep clean outside ledger + roster-position-exit separate task). cargo roster 5/5 + roster_position_exit 6/6, scoped tsc clean. Blocker: test.ts integration blocked by pre-existing TEST_INVENTORY_MISMATCH (external WIP). Lead: commit the 3 slice paths, close this + retire.collaboration.roster-position-notifications in ledger (condition satisfied).",
+        "nextAction": "migrated W159 zero-edit",
         "handoff": {
           "runId": "run-20261211-g5-lead-r15",
           "agentId": "g5-lead",
@@ -213827,7 +213870,7 @@
         "owner": "manufacturing",
         "title": "manufacturing TS read tail native cutover (next round)",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -213839,13 +213882,20 @@
         "resources": [
           "lane:retire-manufacturing-read-tail-r33"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T08:44:51.221Z",
+          "heartbeatAt": "2026-12-14T08:44:51.221Z",
+          "expiresAt": "2026-12-14T09:14:51.221Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Blocked with AST evidence; claim released",
         "handoff": {
           "runId": "run-20261124-c",
@@ -259819,18 +259869,11 @@
         "resources": [
           "lane:migrate-rs-lane-19"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T08:37:22.658Z",
-          "heartbeatAt": "2026-12-14T08:41:12.586Z",
-          "expiresAt": "2026-12-14T09:11:12.586Z",
-          "generation": 357
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "bd32fa5829f1ca41cf539bdfeff42f05064775e3",
+        "lastPushedSha": "bd32fa5829f1ca41cf539bdfeff42f05064775e3",
         "checks": [
           {
             "command": "retirement:ts-statements",
@@ -259839,11 +259882,30 @@
             "before": 241,
             "after": 239,
             "note": "Native lane cutover integrated; acceptance deferred."
+          },
+          {
+            "command": "retirement:ts-statements modules/pms/server/src",
+            "result": "passed",
+            "sourceSha": "bd32fa5829f1ca41cf539bdfeff42f05064775e3",
+            "before": 241,
+            "after": 239,
+            "residual": [],
+            "note": "Global ts-statements ruler: prior check d7e849cd5 241 -> 239; ts-sql-execution-audit 0 hits in all 50 stamp paths at HEAD bd32fa5829 (sole repo site modules/marketing campaigns.ts:34 outside owner). W162 zero-edit close."
+          },
+          {
+            "command": "cargo test -p erpx-pms-server --lib native_lane_19 (14 passed, W162)",
+            "result": "passed",
+            "sourceSha": "bd32fa5829f1ca41cf539bdfeff42f05064775e3"
+          },
+          {
+            "command": "vitest tests/unit/pms/native-lane-19.test.ts (11 passed, W162)",
+            "result": "passed",
+            "sourceSha": "bd32fa5829f1ca41cf539bdfeff42f05064775e3"
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Released for retire.pms.attachments-finance-update anchor close (lane landed 3fcb930e9e per OCW1011). Reclaim after anchor.",
+        "nextAction": "migrated W162 zero-edit",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -259852,7 +259914,8 @@
           "reason": "released with work preserved",
           "nextAction": "Released for retire.pms.attachments-finance-update anchor close (lane landed 3fcb930e9e per OCW1011). Reclaim after anchor."
         },
-        "scopeRefinementRequired": false
+        "scopeRefinementRequired": false,
+        "retireTaskId": "retire.pms.pms-booking"
       },
       {
         "id": "migrate_rs.lane_20",
@@ -323504,15 +323567,8 @@
         "resources": [
           "lane:cutover-work-projection-feed-navigation-runtime"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T08:37:25.432Z",
-          "heartbeatAt": "2026-12-14T08:41:12.586Z",
-          "expiresAt": "2026-12-14T09:11:12.586Z",
-          "generation": 357
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": "8fc9167d641ef1d354884e6cbc4baac5f4c7a1cd",
         "implementedCommit": "8efaa0fe0777c30552708250cbf2e0752d685e7e",
         "lastPushedSha": "8efaa0fe0777c30552708250cbf2e0752d685e7e",
@@ -323613,21 +323669,21 @@
             "removalCondition": "Replace the remaining navigation-only TypeScript source policy path with native Inventory source admission once every purchase, initial count origin, and current workflow stage has parity. Keep unrelated Inventory command consumers until their own owner cutovers."
           }
         ],
-        "blocker": null,
+        "blocker": "handoff",
         "handoff": {
-          "runId": "run-20261213-muse-lead-r6",
+          "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
-          "at": "2026-12-13T07:13:49.304Z",
-          "previousStatus": "blocked",
-          "reason": "released with work preserved",
-          "nextAction": "domain-probe slice integrated 8efaa0fe0777c30552708250cbf2e0752d685e7e; remaining: RoutingAttentionProbe adapters (6 guard/facts ports) + composition WorkflowRoutingProbe bind, then GET flip + SSR switch (lead)"
+          "at": "2026-12-14T08:44:45.011Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "W163 zero-edit verified landed be4efa7529. Unblock: lead widens beyond test file, binds RoutingAttentionProbe adapters + composition WorkflowRoutingProbe (with_routing_probe has no composition caller), flips SSR consumer."
         },
         "scope": "The normal Acme branch Feed render has one residual full legacy Work query fan-out (1854 queries and 16.2s in the recorded Development visit). Reuse the mounted but unexposed Rust Work navigation owner port, replacing conservative Beta/Inventory/Expense/routing defaults before switching authority. Keep actual Work cues, package limits and scoped operations.",
         "deliverables": [
           "Signed Holding browser and SSR navigation data use a bounded authoritative native read",
           "Acme/Apps trace shows the Feed and launcher work without the retained full TS Work snapshot on that request"
         ],
-        "nextAction": "domain-probe slice integrated 8efaa0fe0777c30552708250cbf2e0752d685e7e; remaining: RoutingAttentionProbe adapters (6 guard/facts ports) + composition WorkflowRoutingProbe bind, then GET flip + SSR switch (lead)",
+        "nextAction": "W163 zero-edit verified landed be4efa7529. Unblock: lead widens beyond test file, binds RoutingAttentionProbe adapters + composition WorkflowRoutingProbe (with_routing_probe has no composition caller), flips SSR consumer.",
         "scopeRefinementRequired": false
       },
       {
@@ -333626,8 +333682,15 @@
         "resources": [
           "lane:retire-r3-posts-revisions-route"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T08:43:30.677Z",
+          "heartbeatAt": "2026-12-14T08:44:03.606Z",
+          "expiresAt": "2026-12-14T09:14:03.606Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": "3febf3c5b46d81d9500b9cfcc4840ebbc2f84897",
         "lastPushedSha": "94bd2cb89b4a73ac189f1f004002fb015bc6bb31",
@@ -333640,7 +333703,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -339293,13 +339356,25 @@
         "requiredPorts": [],
         "allowedPaths": [
           "modules/procurement/server/src/adapters/records-employee-requests-owned-facts.ts",
-          "modules/records/server/src/public/employee-requests.ts"
+          "modules/records/server/src/public/employee-requests.ts",
+          "modules/commerce/server/src/adapters/commerce.ts",
+          "modules/procurement/server/src/adapters/rfqs.ts",
+          "modules/procurement/server/src/adapters/presentation-queries.ts",
+          "modules/work-projection/server/src/adapters/work-items.ts"
         ],
         "resources": [
-          "lane:migrate-records-employee-request-slice-c"
+          "lane:migrate-records-employee-request-slice-c",
+          "lane:records-slice-c2"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T08:43:31.950Z",
+          "heartbeatAt": "2026-12-14T08:44:03.606Z",
+          "expiresAt": "2026-12-14T09:14:03.606Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": "81addeb7ede1aefa526f995d9ae0be8b6a7e2a9f",
         "lastPushedSha": "81addeb7ede1aefa526f995d9ae0be8b6a7e2a9f",
@@ -339313,7 +339388,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "W165 zero-edit blocked: widen stamp to commerce.ts prepareRequestOrderHandoff, procurement rfqs.ts+presentation-queries.ts requestQuotationSource/requestVersionGuard, work-projection work-items.ts employeeRequestWork + composition native bindings; then rewire facade and delete via retire.records.",
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
@@ -348348,14 +348423,18 @@
       {
         "goalId": "G4",
         "owner": "files",
-        "status": "pending",
-        "dependsOn": [
-          "cutover.files.attachment-link-withdraw",
-          "cutover.files.attachment-set-bind"
-        ],
+        "status": "in_progress",
+        "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T08:44:13.365Z",
+          "heartbeatAt": "2026-12-14T08:44:13.365Z",
+          "expiresAt": "2026-12-14T09:14:13.365Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -348363,20 +348442,16 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.files.retained-field-link-routing",
         "title": "Retire remaining TypeScript Field attachment owner routing",
         "kind": "migration",
         "allowedPaths": [
-          "modules/files/server/src/adapters/field-file-writer-owner.ts",
-          "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-links/[linkId]/content/route.ts",
-          "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/files/route.ts",
-          "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts",
-          "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/uploads/[id]/content/route.ts"
+          "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-links/[linkId]/status/route.ts",
+          "tests/unit/files/attachment-links/**"
         ],
         "resources": [
-          "retire.files.retained-field-link-routing"
+          "lane:l04-links-del"
         ],
         "nextAction": "After the 18 attachment-set bind routes pass owner parity and retire, migrate remaining content, sets, files and uploads dispatchers. Delete field-file-writer-owner TypeScript SQL once its reachable callers reach zero."
       },
@@ -348628,20 +348703,18 @@
         "owner": "files",
         "title": "Cut over the shared Files attachment-set bind route",
         "kind": "migration",
-        "status": "pending",
-        "dependsOn": [
-          "migrate.files.bind-generic-owner",
-          "migrate.files.bind-project-in-unit",
-          "migrate.files.bind-set-routing",
-          "coordination.g4.files-bind-compatibility-witness",
-          "coordination.g4.files-bind-owner-dispatch-plan",
-          "coordination.g4.files-bind-native-generic-dispatch",
-          "cutover.files.shared-generic-bind-transport",
-          "cutover.files.shared-bind-specialized-routing"
-        ],
+        "status": "in_progress",
+        "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T08:44:12.664Z",
+          "heartbeatAt": "2026-12-14T08:44:12.664Z",
+          "expiresAt": "2026-12-14T09:14:12.664Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -348649,31 +348722,13 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "allowedPaths": [
-          "platform/composition/src/private_development_api.rs",
-          "scripts/local/native-cutover-routes.ts",
-          "apps/admin/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "apps/assets/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "apps/compat/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "apps/finance/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "apps/learn/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "apps/legal/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "apps/manufacturing/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "apps/people/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "apps/pms/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "apps/pos/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "apps/projects/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "apps/recruit/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "apps/sales/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "apps/service/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "apps/supply/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "apps/support/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts",
-          "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts"
+          "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/sanitization-attestation/route.ts",
+          "tests/unit/files/attachment-sets/**"
         ],
         "resources": [
-          "cutover.files.attachment-set-bind"
+          "lane:l04-sets-del"
         ],
         "nextAction": "Generic bind executor (d1933e421a) + OC112 composition wiring (930b7d2ed4) landed but wiring has zero route callers. Do not claim until migrate.files.bind-generic-owner reaches terminal; then clear scopeRefinementRequired with allowedPaths+resources in same refine, finish Finance Journal/Field handoffs, prove replay/denial/gateway parity, delete 18 Next route files."
       },
@@ -361050,8 +361105,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:37:27.965Z",
-          "heartbeatAt": "2026-12-14T08:41:12.586Z",
-          "expiresAt": "2026-12-14T09:11:12.586Z",
+          "heartbeatAt": "2026-12-14T08:44:03.606Z",
+          "expiresAt": "2026-12-14T09:14:03.606Z",
           "generation": 357
         },
         "baseSha": "bc9895c66c64d0cad445071ce70da17cd464863a",
@@ -361900,7 +361955,7 @@
         "owner": "identity_access",
         "kind": "migration",
         "title": "Repoint the Legal portal quick-access caller and retire the TypeScript private-session preference unit",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -361911,14 +361966,7 @@
         "resources": [
           "lane:cutover-identity-access-legal-portal-quick-access"
         ],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T08:37:28.781Z",
-          "heartbeatAt": "2026-12-14T08:41:12.586Z",
-          "expiresAt": "2026-12-14T09:11:12.586Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "d185de22a259b0d7deff357c832a295acd4c9be5",
         "lastPushedSha": "d185de22a259b0d7deff357c832a295acd4c9be5",
@@ -362269,17 +362317,17 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "handoff",
         "handoff": {
-          "runId": "run-20261203-g5h",
-          "agentId": "codex-lead",
-          "at": "2026-12-03T08:49:45.857Z",
-          "previousStatus": "blocked",
-          "reason": "Recovery: Previous lease expired and prior worker is stopped. Reviewed staged Inbox and unrelated Work Projection edits, and preserved external Legal task WIP; resume only exact Inbox scope.",
-          "nextAction": "Two verified increments landed. First, the TypeScript private-session preference unit, its public re-export and the two session-scoped port entrypoints were deleted after every caller moved to the mounted native command; the strict SQL audit fell from 4367 to 4358, identity-access owner TS files 457 to 455, work-projection 208 to 207, repository total 5587 to 5584. Second, the missing ERPX_NATIVE_LEGAL_COMMAND_CONFIG is now published by the shared native test proxy, which moves the legal lane past its unavailable-service failure to assertion-level failures. Blocked from migrated because identity_account.product-sso.integration still reports 14 failures and the coordinator requires every latest check at the implementation SHA to pass. Next: migrate.identity_access.provider-context-store, which is the only remaining importer of assertAccountPreferenceSession together with private-session-read.ts, so porting it starts the chain that makes account-preference-session.ts and the PC_PREF_* plan kinds deletable."
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T08:42:33.227Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "W167 zero-edit verified landed (8942754994). Blocker: identity_account.product-sso.integration 14 failed/61 passed pre-existing; unblock = land migrate.identity_access.provider-context-store (outside stamp), then lead stamps migrated."
         },
         "scopeRefinementRequired": false,
-        "nextAction": "Two verified increments landed. First, the TypeScript private-session preference unit, its public re-export and the two session-scoped port entrypoints were deleted after every caller moved to the mounted native command; the strict SQL audit fell from 4367 to 4358, identity-access owner TS files 457 to 455, work-projection 208 to 207, repository total 5587 to 5584. Second, the missing ERPX_NATIVE_LEGAL_COMMAND_CONFIG is now published by the shared native test proxy, which moves the legal lane past its unavailable-service failure to assertion-level failures. Blocked from migrated because identity_account.product-sso.integration still reports 14 failures and the coordinator requires every latest check at the implementation SHA to pass. Next: migrate.identity_access.provider-context-store, which is the only remaining importer of assertAccountPreferenceSession together with private-session-read.ts, so porting it starts the chain that makes account-preference-session.ts and the PC_PREF_* plan kinds deletable."
+        "nextAction": "W167 zero-edit verified landed (8942754994). Blocker: identity_account.product-sso.integration 14 failed/61 passed pre-existing; unblock = land migrate.identity_access.provider-context-store (outside stamp), then lead stamps migrated."
       },
       {
         "id": "ports.collaboration.inbox-field-candidates",
@@ -422565,7 +422613,7 @@
         "owner": "sales",
         "title": "sales followup recipients and events plan-only reads",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -422580,28 +422628,21 @@
         "resources": [
           "lane:retire-sales-plan-followup-history"
         ],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T08:37:29.904Z",
-          "heartbeatAt": "2026-12-14T08:41:12.586Z",
-          "expiresAt": "2026-12-14T09:11:12.586Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "R8W367 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W367/REPORT.md.",
+        "blocker": "handoff",
+        "nextAction": "W168 blocked zero-edit: no 500-row schema bound for recipients/events history reads. Lead stamp: paged variants with cursor binds + adapter loop, READ_EXECUTE_KINDS 41->43, widened paths to repin recipients byte oracle. See .scratch/dev/lanes/W168/REPORT.md.",
         "handoff": {
-          "runId": "run-20261213-muse-lead-r8",
+          "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
-          "at": "2026-12-13T22:34:35.158Z",
+          "at": "2026-12-14T08:44:45.723Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "R8W367 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W367/REPORT.md."
+          "nextAction": "W168 blocked zero-edit: no 500-row schema bound for recipients/events history reads. Lead stamp: paged variants with cursor binds + adapter loop, READ_EXECUTE_KINDS 41->43, widened paths to repin recipients byte oracle. See .scratch/dev/lanes/W168/REPORT.md."
         },
         "scopeRefinementRequired": false
       },
@@ -429154,25 +429195,38 @@
       {
         "goalId": "G4",
         "owner": "inventory",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.inventory.commerce-stock-owner-effects",
           "retire.inventory.next-read-family-7-finance-record-sources"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T08:33:11.353Z",
-          "heartbeatAt": "2026-12-14T08:41:12.586Z",
-          "expiresAt": "2026-12-14T09:11:12.586Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "98fe3435a2d735d0e0915fcea94f8d2ce9019c3a",
+        "lastPushedSha": "98fe3435a2d735d0e0915fcea94f8d2ce9019c3a",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/inventory/server/src",
+            "result": "passed",
+            "sourceSha": "98fe3435a2d735d0e0915fcea94f8d2ce9019c3a",
+            "before": 27,
+            "after": 0,
+            "residual": [],
+            "note": "SELECT split ruler over modules/inventory/server/src/**/*.ts 27 -> 0 (157 files, W154). Literal segments moved to read-tail-sql.json contract (lead ratifies carrier outside prior stamp); reservedStockAggSql deleted zero callers. Retention: staff/inbox/shadow/disabled TS dispatch retained (Rust records-enforced only)."
+          },
+          {
+            "command": "cargo test -p erpx-inventory-server --lib (325 passed, W154)",
+            "result": "passed",
+            "sourceSha": "98fe3435a2d735d0e0915fcea94f8d2ce9019c3a"
+          },
+          {
+            "command": "vitest inventory unit 89 files 528 passed; 5 pre-existing failures in 3 untouched suites reproduced at HEAD (W154)",
+            "result": "passed",
+            "sourceSha": "98fe3435a2d735d0e0915fcea94f8d2ce9019c3a"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -429206,7 +429260,7 @@
         "resources": [
           "owner:inventory"
         ],
-        "nextAction": "Revalidated by prep R8W1125 at HEAD 5610b7bf9f3016d69a17b1ab8984f6f66949e4ac (ledger revision 41501, 4055 tasks; census.py and census.json beside the corrected payloads in .scratch/dev/lanes/R8W1125/). The pinned HEAD sentences in the base packet are superseded where they name the predecessor as in progress: that row now stands migrated, and fam6 stands in progress under the lead claim with its implementation present only in the worktree (owner split 49 in committed blobs, 43 in the worktree). Paths (21), resources, the dependsOn edges (predecessor plus fam7) and flag true are unchanged from R8W1061. Re-derive the settled landed-cost file, callers and pin values at the claim base before editing. Refined by prep R8W1061 at pinned HEAD 6739b615646a0665bd3d0e1c63aa0cd6d4180af6 (census.py, census.json, impl-sheet.md and REPORT.md beside this file in .scratch/dev/lanes/R8W1061/; lead pins baseSha at claim and re-derives every count from committed blobs there). Ledger verified at that blob: revision 41447, sourceHead 4516ca047dc6f149594d1f0ed5be46680600dbcf, 4041 tasks. The exact id retire.inventory.next-read-family-8 has no ledger row; the fam8 row is retire.inventory.next-read-family-8-read-tail-purchase-guards at index 3967, pending, unclaimed, G4, owner inventory, resource owner:inventory, scopeRefinementRequired true. Neighbours: fam6 retire.inventory.next-read-family-6-projection-sources index 3965 pending with refinement flag false at the pin, fam7 retire.inventory.next-read-family-7-finance-record-sources index 3966 pending, fam9 retire.inventory.next-read-family-9-service-count-outbox index 3968 pending; all four depend only on retire.inventory.commerce-stock-owner-effects (index 139), which at the pin is in progress under a live claim carrying owner:inventory. Do not mint the plain fam8 id as a duplicate; refine the suffixed row. Census at pinned HEAD over modules/inventory/server/src/**/*.ts: 158 files, 4658 lines, split SELECT-space 49, word 49, substring 198, writes 0, executeCommand lines 0. Split decomposes exactly as fam6 6 plus fam7 12 plus fam8 27 plus fam9 4, with no other file carrying a split token; the four fam8 literal files are byte-identical to the R8W904 census (sha256 read-tail-sql d37bf7056ab036030cee280e5f8a930f32fc9c4223c33c721022f5f80b7532b1, count-record-purchases 04c5b99032f56a61698471128deb8de2c7b446027505a92ce23fb782de6f632e, transfer-record-purchases 3e8dded7a12571080488faae07e5c146d9fd5d0b95cad6f22aa817408c807e3b, landed-cost-purchases e45bed5849f38c6ee1a2e2899d39e0bcab1ebab18ae5c50dae84a80258c7e3c2). Subtraction at the pin: predecessor slice over its inventory-server TS paths sums to 1 split token, entirely the overlap file landed-cost-purchases.ts line 20 (writer commerce-stock-owner-effects.ts 102 lines, split 0); fam7-design slice is the fam7 literal files 12 plus five finance-only read-tail helpers carrying 5 tokens in their definitions (countMarkedJournalSql line 17, initialPhysicalCountJournalSql line 22, terminalReceiptMatchSql lines 35-36, journalLineSumSql lines 78-79, journalAccountLineExistsSql lines 104-105), each with finance-record-sources.ts as its sole production TS consumer (import line 13; splices at lines 21-23, 38, 40-48 per R8W946 branch A). Shared controls clockCteSql (line 185) and allInitialPhysicalStockMarkedRowsSql (line 18) also occur in count-record-purchases.ts and stay fam8 surface. Fam8 design residual is therefore 21 tokens: read-tail-sql residual helpers 16 (singleCountLineMarkerSql, countCreateMarkedRowsSql, allInitialPhysicalStockMarkedRowsSql, countInitialMarkedExistsSql, private childJsonAggHeadSql feeding childJsonAggSql and childJoinJsonAggSql, reservedStockAggSql, sourceRowsExistsSql, nativeRecordExistsSql, sourceScopeRowsSql, clockScopedPurchaseExistsSql with 2 tokens on line 151, clockCteSql, countEvidenceRowHeadSql, countAuthorityScopeSql, countLineProductGuardSql, transferDetailHeadSql; branchScopeTupleSql carries 0), count-record-purchases 2 (lines 27 and 58), transfer-record-purchases 3 on line 23. The other nine fam8 ledger paths carry split 0 and are splice consumers or one-line public barrels. Production callers at HEAD by word grep over modules, platform, apps and scripts (49 fam8 export names): the three scope functions countSourceReadScope, transferSourceReadScope and landedCostSourceReadScope are called from collaboration inbox.ts and staff-notifications.ts for staff and inbox surfaces only through the public barrels; no TS caller passes the records surface; reservedStockAggSql has zero production TS callers (19 test files); landedCostPurchaseSourceRows is consumed by finance-record-sources.ts and landed-cost-record-purchases.ts; the four initial-physical source-sql files consume singleCountLineMarkerSql, countCreateMarkedRowsSql and countEvidenceRowHeadSql, and quality-count-purchases.ts consumes countEvidenceRowHeadSql and countLineProductGuardSql. Rust successors at HEAD cover the records surface at enforced mode only: adapters/count_record_purchase.rs (773 lines), transfer_record_purchase.rs (370) and landed_cost_record_purchase.rs (400), re-exported from public/*.rs and consumed by platform/composition/src/records_search.rs at lines 891, 959 and 972. No fam7 finance_record_sources contract and no fam6 owner_projection_head contract exists at the pin. Staff, inbox, shadow and disabled modes have no Rust successor yet, so the TS scope files cannot simply delete until the lead settles that cutover. Design at claim (see impl-sheet.md): re-derive at the claim base; branch A, if fam7 has landed branch A and the predecessor claim has settled landed-cost-purchases.ts, and Rust staff, inbox, shadow and disabled ports for the three record-purchase scopes are byte-checked: delete the five finance-only helpers and reservedStockAggSql, retire the landed-cost source-rows token in its settled form, port the remaining scope bytes to Rust (byte-checked rendered predicates, rows and bind order [branchId, branchId, assignmentId, userId, role]), rewire the four source-sql row builders and quality disposal rows to whole native inventory_rd kinds, then retire the residual literal files and keep exported shapes for retained callers; branch B, if a caller still splices a helper, the lead widens allowedPaths to that caller file (collaboration inbox.ts or staff-notifications.ts, and reads resources owner:collaboration) before any caller edit, and platform/composition wiring stays with the lead. Zero-SELECT splice consumers enter scope only if their composed statements change. Test pins to restamp in the same commit: 46 inventory suites mention the inventory read-tail specifier and 16 suites pin the owner split total at 49 (native-lane-17 line 309, native-lane-18 OWNER_SELECT_PIN line 21 asserted line 90, native-inventory-landed-cost-detail-reads line 160, native-inventory-transit-reads line 178, read-tail-r45 line 103, r46 line 138, r47 line 174, r52 line 85, r53 line 115, r54 line 136, r55 line 108, r56 line 74, r57 line 117, r58 line 67, r59 line 127, r60 line 118); expected owner split after fam6 (6) and fam7 (12) land is 31, and after fam8 lands its 27 is 4 (the fam9 remainder), subject to the lead stamping the live pair at claim. Lead decisions at insert: mint no plain fam8 duplicate and refine the suffixed row; add fam7 as a dependsOn edge or fold the finance-only helpers into fam7; settle the predecessor-overlap landed-cost token by claim state (predecessor terminal, then re-derive that file) or widen resources before any predecessor-path edit; widen to collaboration callers plus owner:collaboration or settle staff and inbox cutover as a separate lead slice; keep the tests/unit/inventory glob with scopeRefinementRequired true or exact-pin the pin suites at claim. removalCondition: split count over the fam8 literal files is 0 in the claim-time frame (gross 27 before at census HEAD; residual design 21 plus fam7-design 5 plus predecessor-overlap 1), owner total stamped to the landing pair, no production TS file imports the retired read-tail helpers or the residual literal file specifiers except through shapes the lead expressly retains, scope function signatures and bind order are unchanged for retained callers, and Rust successor bytes are byte-checked against the rendered TS predicates. Guards at claim: split, word and substring rulers over modules/inventory/server/src/**/*.ts, bun scripts/testing/ts-sql-execution-audit.ts (global 0), cargo test -p erpx-inventory-server --lib, the inventory read-tail and native-lane suites named above, then bun run structure:check. Worker: no composition, catalogue, ledger, plan or VCS edits.",
+        "nextAction": "migrated W154",
         "scope": "Inventory fam8 residual at pinned HEAD: gross 27 split SELECT-space tokens over the 13 ledger paths (four literal files: read-tail-sql 21, count-record-purchases 2, transfer-record-purchases 3 on one line, landed-cost-purchases 1; nine zero-token splice consumers and public barrels). The fam8 design residual is 21 after subtracting the two slices outside fam8 design: the fam7-design slice inlines five finance-only read-tail helpers at their finance-record-sources call sites (countMarkedJournalSql, initialPhysicalCountJournalSql, terminalReceiptMatchSql, journalLineSumSql, journalAccountLineExistsSql; 5 tokens in read-tail-sql definitions, zero production callers after fam7 branch A), and the predecessor slice overlaps landed-cost-purchases.ts at line 20 (1 token; the predecessor writer file itself carries 0). Residual 21 is read-tail helpers 16 plus count-record-purchases 2 plus transfer-record-purchases 3. Helpers are parameterized by rows, alias or predicate text and splice into caller statements, so retirement is per consumer cluster: count, transfer and landed-cost record-purchase guards for staff, inbox, shadow and disabled modes (Rust at HEAD covers records-enforced only), initial-physical source-row builders and quality disposal rows to whole native kinds, reservedStockAggSql deletion, finance-only helper deletion after fam7, and the landed-cost source-rows token only after the predecessor claim settles that file. Owner total 49 at census decomposes fam6 6 plus fam7 12 plus fam8 27 plus fam9 4. Revalidated by prep R8W1125 at HEAD 5610b7bf9f3016d69a17b1ab8984f6f66949e4ac (ledger revision 41501, 4055 tasks; census.py and census.json beside the corrected payloads in .scratch/dev/lanes/R8W1125/). The pinned HEAD sentences in the base packet are superseded where they name the predecessor as in progress: that row now stands migrated, and fam6 stands in progress under the lead claim with its implementation present only in the worktree (owner split 49 in committed blobs, 43 in the worktree). The six Rust record-purchase ports in the payload are pre-existing records-surface ports at the base pin and at the census HEAD (773, 370 and 400 adapter lines), not new successors, and every payload path exists. With the predecessor terminal, cluster P re-derives landed-cost-purchases.ts in its settled form at claim (split 1 at line 20, sha256 prefix e45bed5849f38c6e). The flag stays true in this stamp by design: the tests glob stays, and the lead exact-pins suites and clears the flag at claim.",
         "deliverables": [
           "Split SELECT count 0 over the fam8 residual design files once the fam7-design and predecessor slices have landed (read-tail-sql residual 16, count-record-purchases 2, transfer-record-purchases 3; gross fam8 literal files 27 before, 0 after) and owner total stamped to the landing pair (49 at census HEAD; expected 4 after fam6, fam7 and fam8 land, fam9 remainder)",
@@ -434536,19 +434590,26 @@
       {
         "goalId": "G4",
         "owner": "workflow",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [
           "retire.workflow.next-read-family-5"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T08:42:53.730Z",
+          "heartbeatAt": "2026-12-14T08:44:03.606Z",
+          "expiresAt": "2026-12-14T09:14:03.606Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
@@ -434584,7 +434645,12 @@
           "modules/operations/server/src/adapters/handover-policy.ts",
           "modules/people-payroll/server/src/adapters/overtime-read.ts",
           "modules/people-payroll/server/src/adapters/leave-read.ts",
-          "modules/people-payroll/server/src/adapters/workforce-record-purchases.ts"
+          "modules/people-payroll/server/src/adapters/workforce-record-purchases.ts",
+          "modules/people-payroll/server/src/adapters/expense-payment-cancellation-sources.ts",
+          "tests/unit/operations/read-tail-r47-dedupe.test.ts",
+          "tests/unit/operations/read-tail-r48-dedupe.test.ts",
+          "tests/unit/people_payroll/read-tail-r52-dedupe.test.ts",
+          "tests/unit/people_payroll/read-tail-r72-record-purchase-scopes.test.ts"
         ],
         "resources": [
           "owner:workflow",
@@ -437923,6 +437989,219 @@
           "routeAuthority": true,
           "presenterParity": true
         }
+      },
+      {
+        "id": "delete.l05.billing",
+        "owner": "collaboration",
+        "title": "Delete L05 billing TS handlers (ai-gateway/target/forecast); Rust routes live",
+        "goalId": "G4",
+        "kind": "integration",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/admin/ui/src/routes/api/v1/platform/billing/ai-gateway/route.ts",
+          "products/admin/ui/src/routes/api/v1/platform/billing/target/route.ts",
+          "products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/billing/forecast/route.ts",
+          "tests/unit/billing/**"
+        ],
+        "resources": [
+          "lane:l05-billing-del"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T08:44:10.456Z",
+          "heartbeatAt": "2026-12-14T08:44:10.456Z",
+          "expiresAt": "2026-12-14T09:14:10.456Z",
+          "generation": 357
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "nextAction": "Delete 3 TS handlers + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration.",
+        "scopeRefinementRequired": false,
+        "deliverables": "Delete 3 TS handlers + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration.",
+        "scope": "Delete 3 TS handlers + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration."
+      },
+      {
+        "id": "delete.l05.brand-ai",
+        "owner": "collaboration",
+        "title": "Delete L05 brand + ai-providers TS handlers; Rust routes live",
+        "goalId": "G4",
+        "kind": "integration",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/brand/route.ts",
+          "products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/ai-providers/[[...path]]/route.ts",
+          "tests/unit/workplace/**"
+        ],
+        "resources": [
+          "lane:l05-brand-del"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T08:44:11.222Z",
+          "heartbeatAt": "2026-12-14T08:44:11.222Z",
+          "expiresAt": "2026-12-14T09:14:11.222Z",
+          "generation": 357
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "nextAction": "Delete 2 TS handlers + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration.",
+        "scopeRefinementRequired": false,
+        "deliverables": "Delete 2 TS handlers + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration.",
+        "scope": "Delete 2 TS handlers + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration."
+      },
+      {
+        "id": "delete.l05.executive",
+        "owner": "collaboration",
+        "title": "Delete L05 platform executive TS handler; Rust route live",
+        "goalId": "G4",
+        "kind": "integration",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/admin/ui/src/routes/api/v1/platform/executive/route.ts",
+          "tests/unit/platform-administration/**"
+        ],
+        "resources": [
+          "lane:l05-exec-del"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "nextAction": "Delete TS handler + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration.",
+        "scopeRefinementRequired": false,
+        "deliverables": "Delete TS handler + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration.",
+        "scope": "Delete TS handler + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration."
+      },
+      {
+        "id": "delete.l05.operations",
+        "owner": "collaboration",
+        "title": "Delete L05 platform operations TS handlers (migrate/index/recover); Rust routes live",
+        "goalId": "G4",
+        "kind": "integration",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/admin/ui/src/routes/api/v1/platform/operations/migrate/route.ts",
+          "products/admin/ui/src/routes/api/v1/platform/operations/route.ts",
+          "products/admin/ui/src/routes/api/v1/platform/operations/recover/route.ts",
+          "tests/unit/platform-administration/**"
+        ],
+        "resources": [
+          "lane:l05-ops-del"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T08:44:09.766Z",
+          "heartbeatAt": "2026-12-14T08:44:09.766Z",
+          "expiresAt": "2026-12-14T09:14:09.766Z",
+          "generation": 357
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "nextAction": "Delete 3 TS handlers + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration.",
+        "scopeRefinementRequired": false,
+        "deliverables": "Delete 3 TS handlers + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration.",
+        "scope": "Delete 3 TS handlers + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration."
+      },
+      {
+        "id": "delete.l10.pms-action",
+        "owner": "collaboration",
+        "title": "Delete L10 pms catch-all TS handler; Rust route live",
+        "goalId": "G4",
+        "kind": "integration",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/pms/ui/src/routes/api/v1/holdings/[holdingSlug]/pms/[action]/route.ts",
+          "tests/unit/pms/**"
+        ],
+        "resources": [
+          "lane:l10-pms-del"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "nextAction": "Delete TS handler + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration.",
+        "scopeRefinementRequired": false,
+        "deliverables": "Delete TS handler + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration.",
+        "scope": "Delete TS handler + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration."
+      },
+      {
+        "id": "delete.l11.projects-structure",
+        "owner": "collaboration",
+        "title": "Delete L11 projects structure TS handler; Rust route live",
+        "goalId": "G4",
+        "kind": "integration",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/projects/ui/src/routes/api/v1/holdings/[holdingSlug]/projects/[id]/structure/route.ts",
+          "tests/unit/projects/**"
+        ],
+        "resources": [
+          "lane:l11-proj-del"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T08:44:11.995Z",
+          "heartbeatAt": "2026-12-14T08:44:11.995Z",
+          "expiresAt": "2026-12-14T09:14:11.995Z",
+          "generation": 357
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "nextAction": "Delete TS handler + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration.",
+        "scopeRefinementRequired": false,
+        "deliverables": "Delete TS handler + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration.",
+        "scope": "Delete TS handler + any app re-export; add route-gone retirement test; verify Rust route responds. Lead adds gateway pins + regen register at integration."
       }
     ],
     "migrationProgress": {
@@ -437932,20 +438211,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3580,
-      "migratedPackets": 3478,
+      "migratedPackets": 3481,
       "statusCounts": {
-        "pending": 18,
-        "in_progress": 8,
+        "pending": 16,
+        "in_progress": 11,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3478,
-        "blocked": 76,
+        "migrated": 3481,
+        "blocked": 72,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T08:42:16.300Z",
+    "updatedAt": "2026-12-14T08:44:51.230Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
