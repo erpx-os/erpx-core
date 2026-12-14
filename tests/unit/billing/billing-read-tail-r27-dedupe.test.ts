@@ -95,9 +95,12 @@ describe('billing read-tail r27 metric count projection dedupe', () => {
     expect(text.split('billingEnrollmentSubscriptionSql(').length - 1).toBe(0);
     expect(text).toContain('billing_rd_exec_metric_active_subscriptions_status');
     expect(text).toContain('billing_rd_exec_metric_overdue_invoices_month');
-    expect(text).toContain('nativeBillingOwnerStatement(kind, values)');
+    // Lane-38 cutover: dispatch goes through the native lane-38 client;
+    // kind/values stay as provenance only (see parity suite).
+    expect(text).toContain('nativeBillingExecutiveMetricProjection(context, rawInput)');
+    expect(text).not.toContain('nativeBillingOwnerStatement(kind, values)');
     expect(text).toContain('values = [a.holdingId, now, now, a.holdingId, now];');
-    expect(text).toContain('values = [a.holdingId, Date.parse(f.from), Date.parse(f.to) + 86400000, Date.now()];');
+    expect(text).toContain('values = [a.holdingId, fromMs, toExclusiveMs, now];');
     // CTE row heads, the plan-name lateral, watermark and evidence SQL stay untouched.
     expect(text.split('e.id,COALESCE(p.name,e.plan_id) plan').length - 1).toBe(0);
     expect(text.split('billingLegacySubscriptionSql(').length - 1).toBe(0);
@@ -116,6 +119,6 @@ describe('billing read-tail r27 metric count projection dedupe', () => {
     let count = 0;
     for (const file of files) count += (await readFile(file, 'utf8')).split('SELECT').length - 1;
     expect(count).toBeLessThan(59);
-    expect(count).toBe(1); // r36 routed the six residual heads; the evidence read tail moved the last heads to owner kinds.
+    expect(count).toBe(0); // census cut complete: every TS read head is an owner kind now.
   });
 });

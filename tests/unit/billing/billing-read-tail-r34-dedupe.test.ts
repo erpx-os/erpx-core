@@ -165,8 +165,8 @@ describe('billing read-tail r34 dedupe of residual point reads', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(1);
-    expect(bare).toBe(1);
+    expect(spaced).toBe(0);
+    expect(bare).toBe(0);
     expect(spaced).toBeLessThan(42);
     expect(bare).toBeLessThan(42);
   });

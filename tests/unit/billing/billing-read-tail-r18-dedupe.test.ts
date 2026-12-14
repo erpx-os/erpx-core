@@ -55,7 +55,10 @@ describe('billing read-tail r18 cross-file LATERAL dedupe', () => {
       expect(text.split("from './billing-read-tail-r33-sql'").length - 1).toBe(0);
       expect(text.split('billingEnrollmentSubscriptionSql(').length - 1).toBe(0);
       expect(text).toContain('billing_rd_exec_metric_active_subscriptions_status');
-      expect(text).toContain('nativeBillingOwnerStatement(kind, values)');
+      // Lane-38 cutover: dispatch goes through the native lane-38 client;
+      // no owner statement is planned in TypeScript (see parity suite).
+      expect(text).toContain('nativeBillingExecutiveMetricProjection(context, rawInput)');
+      expect(text).not.toContain('nativeBillingOwnerStatement(kind, values)');
       expect(text).not.toContain(LATERAL);
     }
     // Native lane 38 wave 2: this caller no longer carries SQL text.

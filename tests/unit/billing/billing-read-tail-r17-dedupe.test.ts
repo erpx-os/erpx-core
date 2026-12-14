@@ -30,12 +30,15 @@ describe('billing read-tail r17 alias-parameterized family dedupe', () => {
     // native kind; its alias-parameterized TS heads are deleted.
     for (const route of [GUARD_ROUTE, PLAN_ROUTE, PERIOD_ROUTE]) expect(billing).not.toContain(route);
     for (const kind of [
-      'billing_rd_approved_rollout',
       'billing_rd_effective_plan',
-      'billing_rd_latest_plan_revision',
       'billing_rd_latest_enrollment_period',
       'billing_rd_target_period',
     ]) expect(billing).toContain(kind);
+    // Residual-writers pass retired the dead approved-rollout and
+    // latest-plan-revision duplicates (see parity retiredKinds); the
+    // native commands own those reads now.
+    expect(billing).not.toContain('billing_rd_approved_rollout');
+    expect(billing).not.toContain('billing_rd_latest_plan_revision');
     expect(billing).not.toContain(GUARD);
     expect(billing).not.toContain(PLAN_SQL);
     expect(billing).not.toContain(PERIOD_SQL);
@@ -55,12 +58,13 @@ describe('billing read-tail r17 alias-parameterized family dedupe', () => {
   it('routes every remaining family call site through the shared fragment with byte-identical SQL', async () => {
     const billing = await src('billing.ts');
     for (const kind of [
-      'billing_rd_approved_rollout',
       'billing_rd_effective_plan',
-      'billing_rd_latest_plan_revision',
       'billing_rd_latest_enrollment_period',
       'billing_rd_target_period',
     ]) expect(billing.split(kind).length - 1).toBe(1);
+    for (const retired of ['billing_rd_approved_rollout', 'billing_rd_latest_plan_revision']) {
+      expect(billing.split(retired).length - 1).toBe(0);
+    }
     for (const inline of [
       '"SELECT 1 FROM billing_target_rollout_approvals WHERE holding_id=$1 AND effective_month<=$2"',
       '"SELECT 1 FROM billing_target_assignments WHERE holding_id=$1 AND effective_month<=$2"',

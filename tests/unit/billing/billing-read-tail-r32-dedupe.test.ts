@@ -160,7 +160,9 @@ describe('billing read-tail r32 dedupe', () => {
       const text = oracle.file === 'billing-jobs.ts' ? jobs : oracle.file === 'billing-target.ts' ? target : billing;
       expect(text.split(oracle.full).length - 1).toBe(0);
       if (oracle.file === 'billing.ts') {
-        expect(text).toContain('billing_rd_sandbox_holding');
+        // The sandbox-holding duplicate was retired by the residual-writers
+        // pass (see parity retiredKinds); the read is native-command owned.
+        expect(text).not.toContain('billing_rd_sandbox_holding');
         expect(text.split(oracle.routed).length - 1).toBe(0);
       } else {
         expect(text.split(oracle.native).length - 1).toBe(oracle.uses);
@@ -195,8 +197,8 @@ describe('billing read-tail r32 dedupe', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(1);
-    expect(bare).toBe(1);
+    expect(spaced).toBe(0);
+    expect(bare).toBe(0);
     expect(spaced).toBeLessThan(48);
     expect(bare).toBeLessThan(48);
   });

@@ -25,6 +25,8 @@ describe('native billing forecast surface', () => {
     const domain = await ts('domain/forecast_read.rs');
     expect(domain).toContain('pub struct SeatForecastBaseline');
     expect(domain).toContain('deny_unknown_fields');
-    expect(await ts('public/native-billing.ts')).toContain('SeatForecastBaseline');
+    // Pass-3 census cut: the TS public native-billing barrel is retired;
+    // the Rust owner route above is the sole forecast surface.
+    await expect(ts('public/native-billing.ts')).rejects.toThrow();
   });
 });

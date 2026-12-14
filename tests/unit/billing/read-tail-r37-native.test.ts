@@ -81,10 +81,12 @@ describe('billing r37 native owner-write reads', () => {
     // The newer fixed read-family kinds share the prefix; counts include them,
     // plus the evidence read-tail and try-lock kinds retired after r37.
     // Residual-writers pass retired the dead duplicates (scan family,
-    // plan-revision lock/latest-revision/sandbox/approved-rollout reads):
-    // 126 -> 117 domain occurrences, 106 -> 98 adapter occurrences.
-    expect(domain.match(/BILLING_RD_/g)?.length).toBe(117);
-    expect(adapter.match(/BILLING_RD_/g)?.length).toBe(98);
+    // plan-revision lock/latest-revision/sandbox/approved-rollout reads),
+    // then fixed read-family kinds landed: 126 -> 120 domain occurrences,
+    // 106 -> 101 adapter occurrences. Exact registry parity is pinned in
+    // residual-writers-kind-parity.test.ts; these counts only guard drift.
+    expect(domain.match(/BILLING_RD_/g)?.length).toBe(120);
+    expect(adapter.match(/BILLING_RD_/g)?.length).toBe(101);
   });
 
   it('routes the three remaining owner reads through nativeBillingOwnerQuery on the caller PoolClient', async () => {
@@ -101,7 +103,7 @@ describe('billing r37 native owner-write reads', () => {
     }
     // Same client `c` for every read keeps the FOR UPDATE and advisory lock on
     // the caller's serializable unit; no separate client/transport is opened.
-    expect(billing.match(/nativeBillingOwnerQuery\(c,/g)?.length).toBe(51); // native retry/rollout/statement/provider-cost/operating-cost/capacity/extra cuts plus the fixed read/lock/tx family retired 19 owner-call members
+    expect(billing.match(/nativeBillingOwnerQuery\(c,/g)?.length).toBe(42); // native retry/rollout/statement/provider-cost/operating-cost/capacity/extra cuts plus the fixed read/lock/tx family and residual-writer retirements removed the remaining dead-duplicate members
     // 29 = the 28 pre-followup job reads plus the try-lock cut retired onto the
     // caller client after r37.
     expect(jobs.match(/nativeBillingOwnerQuery\(c,/g)?.length).toBe(30); // misc12 paidTargetInvoices owner kind
@@ -132,7 +134,10 @@ describe('billing r37 native owner-write reads', () => {
     expect(applicationJobs).toContain('await c.unlockHolding(`billing:${id}`)');
     // Session-level try-lock/unlock remain paired; the xact head is distinct.
     expect(jobs).toContain("nativeBillingOwnerQuery(c,'billing_rd_advisory_try_lock',[v0])");
-    expect(billing).toContain('billing_rd_plan_revision_lock');
+    // The plan-revision lock duplicate was retired by the residual-writers
+    // pass (see parity retiredKinds); the snapshot/advisory pairing above
+    // is the surviving lock contract.
+    expect(billing).not.toContain('billing_rd_plan_revision_lock');
   });
 
   it('retires the r25 file and lowers the billing owner SELECT KPI from 16 to 13', async () => {
@@ -145,8 +150,8 @@ describe('billing r37 native owner-write reads', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(1);
-    expect(bare).toBe(1);
+    expect(spaced).toBe(0);
+    expect(bare).toBe(0);
     expect(spaced).toBeLessThan(16);
     expect(bare).toBeLessThan(16);
   });

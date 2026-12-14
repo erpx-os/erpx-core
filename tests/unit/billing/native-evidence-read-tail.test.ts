@@ -41,7 +41,9 @@ describe('Billing owner-local evidence read tail', () => {
     const jobs = await readFile(new URL('../../../platform/runtime/server/src/adapters/runtime/jobs.ts', import.meta.url), 'utf8');
     expect(jobs).toContain("isolate('billing_evidence_scans_failed',");
     expect(jobs).toContain('nativeDrainBillingEvidenceScans(new Headers(),binding.slug,host)');
-    expect(jobs).not.toContain('public/billing-attachments');
+    // The sweep imports the native-route wrapper from the billing public
+    // barrel; the retired TS drain itself stays deleted (asserted above).
+    expect(jobs).toContain('const {nativeDrainBillingEvidenceScans}=await import("@erpx/billing-server/public/billing-attachments");');
   });
 
   it('has no TypeScript evidence repository chain; transfer is native-authoritative', async () => {
