@@ -415,7 +415,7 @@ pub(crate) fn valid_command(value: &Value) -> bool {
     })
 }
 
-fn parse_channel(body: &[u8]) -> Result<(String, String, Value), BusinessError> {
+pub(crate) fn parse_channel(body: &[u8]) -> Result<(String, String, Value), BusinessError> {
     let value: Value = serde_json::from_slice(body).map_err(|_| request_invalid())?;
     let Some(object) = value.as_object() else {
         return Err(request_invalid());
@@ -455,7 +455,7 @@ fn parse_channel(body: &[u8]) -> Result<(String, String, Value), BusinessError> 
     ))
 }
 
-fn parse_review(body: &[u8], key: CommandKey) -> Result<ReviewCommand, BusinessError> {
+pub(crate) fn parse_review(body: &[u8], key: CommandKey) -> Result<ReviewCommand, BusinessError> {
     let value: Value = serde_json::from_slice(body).map_err(|_| request_invalid())?;
     let Some(object) = value.as_object() else {
         return Err(request_invalid());

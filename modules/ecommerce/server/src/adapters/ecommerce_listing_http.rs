@@ -291,7 +291,7 @@ impl EcommerceListingHttpState {
     }
 }
 
-fn parse_create(body: &[u8], key: CommandKey) -> Result<CreateListing, BusinessError> {
+pub(crate) fn parse_create(body: &[u8], key: CommandKey) -> Result<CreateListing, BusinessError> {
     let value: Value = serde_json::from_slice(body).map_err(|_| request_invalid())?;
     let Some(object) = value.as_object() else {
         return Err(request_invalid());
@@ -321,7 +321,7 @@ fn parse_create(body: &[u8], key: CommandKey) -> Result<CreateListing, BusinessE
     })
 }
 
-fn parse_change(
+pub(crate) fn parse_change(
     body: &[u8],
     key: CommandKey,
     id: RecordId,
