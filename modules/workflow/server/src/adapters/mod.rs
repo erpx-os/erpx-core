@@ -58,3 +58,4 @@ pub(crate) mod task_revise;
 pub mod flow_http;
 pub mod flow_http_postgres;
 pub mod routing_attention_http;
+pub mod routing_attention_postgres;
