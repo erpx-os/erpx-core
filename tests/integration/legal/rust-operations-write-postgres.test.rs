@@ -13,7 +13,6 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::{AssignmentId, CommandKey, CompanyId, HoldingId, UserId};
 use serde_json::{Value, json};
-use sqlx::Row as _;
 
 fn actor(user: &str, permissions: &[&str]) -> LegalAuxiliaryActor {
     LegalAuxiliaryActor {
@@ -83,11 +82,9 @@ fn business_code(error: OperationsError) -> String {
 }
 
 async fn scalar(pool: &DatabasePool, sql: &str) -> i64 {
-    sqlx::query(sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
         .fetch_one(pool.raw())
         .await
-        .unwrap()
-        .try_get::<i64, _>(0)
         .unwrap()
 }
 
