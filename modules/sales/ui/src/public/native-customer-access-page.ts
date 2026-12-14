@@ -91,8 +91,8 @@ function readInput(actor: NativeCustomerAccessPageContext): NativeCustomerAccess
 
 /**
  * Native customer access workspace/detail reads. An unset configuration
- * retains the TypeScript reader; once configured, an invalid or failed native
- * read is surfaced and never silently replaced.
+ * fails closed; an invalid or failed native read is surfaced and never
+ * silently replaced. Purchase gating is owned by the native workspace read.
  */
 export async function nativeCustomerAccessWorkspace(
   actor: WorkContext,

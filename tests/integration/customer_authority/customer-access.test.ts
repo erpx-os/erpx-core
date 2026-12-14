@@ -7,7 +7,7 @@ import {packageGrantStore,readCompanyPackageGrants} from '@erpx/commercial-serve
 import {applyMigrations,env} from "../../support/runtime-env";
 import {expenseDb as db,expenseFixture,key} from "../../support/helpers/expense-fixture";
 import {saveMaster,saveOrder,orderSchema,transitionOrder} from '@erpx/commerce-server/public/commerce';
-import {customerAccessWork,customerAccessWorkspace} from "@erpx/customer-authority-server/public/customer-access";
+import {customerAccessWork} from "@erpx/customer-authority-server/public/customer-access";
 /** Retained token encoding, reproduced here only for owner-row seeding; the
  * native owner is the sole issuer/verifier (see the native token vector). */
 const portalInvitationTokenForSeed=(secret:string,facts:{invitationId:string;bindingId:string;holdingSlug:string;generation:number;expiresAt:number;keyVersion:1})=>{

@@ -10,10 +10,9 @@ import { TimeText } from "@erpx/people-payroll-ui/components/time/time-preferenc
 import { PreferredDateTimeField } from "@erpx/people-payroll-ui/components/time/preferred-date-time-field";
 import { useRouter } from "@erpx/platform-shared-ui/lib/destination-router";
 import { hubResultHref } from "@erpx/platform-shared-ui/lib/hub-result";
-import type { customerAccessWorkspace } from "@erpx/customer-authority-server/public/customer-access";
-import type { NativeCustomerAccessDetail, NativePortalInvitationHistory } from "@erpx/sales-ui/public/native-customer-access-page";
+import type { NativeCustomerAccessDetail, NativeCustomerAccessWorkspace, NativePortalInvitationHistory } from "@erpx/sales-ui/public/native-customer-access-page";
 import { Card } from "@erpx/platform-ui/components/foundation";
-type CustomerAccessWorkspace = Awaited<ReturnType<typeof customerAccessWorkspace>>;
+type CustomerAccessWorkspace = NativeCustomerAccessWorkspace;
 type CustomerAccessDetail = Pick<CustomerAccessWorkspace, "purchase"> & {
   binding: Pick<NativeCustomerAccessDetail["binding"],
     "id" | "email" | "expires_at" | "status" | "version" | "canReview" | "canReject" | "canRevoke" | "canInvite">;
