@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41112,
+    "revision": 41116,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -423937,11 +423937,20 @@
       {
         "goalId": "G4",
         "owner": "operations",
-        "status": "pending",
-        "dependsOn": [],
+        "status": "in_progress",
+        "dependsOn": [
+          "retire.operations.workforce-scope-fragments-sql"
+        ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T01:28:37.651Z",
+          "heartbeatAt": "2026-12-14T01:28:37.651Z",
+          "expiresAt": "2026-12-14T01:58:37.651Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -423967,8 +423976,7 @@
           "tests/unit/operations/read-tail-r48-dedupe.test.ts"
         ],
         "resources": [
-          "owner:operations",
-          "owner:collaboration"
+          "owner:operations"
         ],
         "nextAction": "R8W595 census at bc3e0a99e4: 3 true SELECTs in the handover access chain (handover-policy.ts line 25; task-approver-access-source.ts line 7 approverJsonExistsSql; task-delegation-source.ts line 14 operationsActiveDelegationSql). Sole production consumer at HEAD is collaboration social-source-policy.ts line 22 via the operations public re-export, where alias p already uses native kind operations_rd_project_social_handover_sources_readable. Reuse candidates at HEAD: SQL_PUBLISH_HANDOVER_ACCESSIBLE in native_operations_read_sql.rs (const at line 458) embeds the ht delegation and start/completion approver EXISTS shapes, and fixed plan fragment kinds operations_fragment_task_start_approver, operations_fragment_task_completion_approver and operations_fragment_executive_delegation_window exist in native-operations-plan.ts. Byte-check alias, user-expression, clock-expression and pad-separator parameterization at claim; default new fragment kinds or a consumer cutover to the handover-accessible kind shape. Held nuance: migrate.operations.handover-publish owns the publish command purchase boundary; lead confirms at stamp time that this read predicate chain sits outside that held scope before claim. Re-derive at claim HEAD."
       },
@@ -424539,11 +424547,18 @@
       {
         "goalId": "G4",
         "owner": "people-payroll",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T01:28:38.933Z",
+          "heartbeatAt": "2026-12-14T01:28:38.933Z",
+          "expiresAt": "2026-12-14T01:58:38.933Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -424551,7 +424566,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.people-payroll.pp-read-tail-fragments-sql",
         "title": "Retire pp-read-tail canonical fragment SQL (people-payroll)",
         "kind": "migration",
@@ -427157,8 +427172,8 @@
       "totalPackets": 3504,
       "migratedPackets": 3268,
       "statusCounts": {
-        "pending": 78,
-        "in_progress": 12,
+        "pending": 76,
+        "in_progress": 14,
         "ready_for_integration": 3,
         "integrating": 0,
         "migrated": 3268,
@@ -427168,7 +427183,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:28:23.845Z",
+    "updatedAt": "2026-12-14T01:28:38.942Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
