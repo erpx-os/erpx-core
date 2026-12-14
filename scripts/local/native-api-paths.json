@@ -51,6 +51,7 @@
       "method": "POST",
       "path": "customer-followups/{id}"
     },
+    {
       "method": "GET",
       "path": "customer-followups/{id}"
     },
@@ -666,6 +667,7 @@
       "method": "POST",
       "path": "stock-counts"
     },
+    {
       "method": "POST",
       "path": "stock-counts/{id}"
     },
