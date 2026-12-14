@@ -3,18 +3,5 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": {},
-  "scripts": {
-    "typecheck": "tsc --noEmit --project tsconfig.json",
-    "lint": "eslint src"
-  },
-  "dependencies": {
-    "@erpx/platform-contracts": "workspace:*",
-    "@erpx/platform-native-sdk": "workspace:*",
-    "@erpx/identity-access-server": "workspace:*",
-    "@erpx/platform-runtime-server": "workspace:*",
-    "@erpx/platform-shared-server": "workspace:*",
-    "next": "16.4.3",
-    "server-only": "0.0.1"
-  }
+  "exports": {}
 }

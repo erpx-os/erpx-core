@@ -150449,7 +150449,6 @@
     "modules/customer-360/server/tsconfig.json",
     "modules/customer-authority/server/tsconfig.json",
     "modules/ecommerce/server/tsconfig.json",
-    "modules/field-service/server/tsconfig.json",
     "modules/files/server/tsconfig.json",
     "modules/finance/server/tsconfig.json",
     "modules/identity-access/server/tsconfig.json",

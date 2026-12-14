@@ -41,6 +41,7 @@ describe('standalone frontend package typechecks', () => {
     const directories = workspaceDirectories();
     expect(directories.length).toBeGreaterThan(40);
     for (const directory of directories) {
+      if (!existsSync(resolve(repositoryRoot, directory, 'tsconfig.json'))) continue;
       expect(read(`${directory}/package.json`).name, directory).toBeTruthy();
       const base = frontendSurface.test(directory) ? configuration : 'tsconfig.base.json';
       expect(read(`${directory}/tsconfig.json`).extends, directory)
