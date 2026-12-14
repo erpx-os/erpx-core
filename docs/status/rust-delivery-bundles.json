@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41362,
+    "revision": 41364,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -429454,8 +429454,15 @@
         "resources": [
           "owner:customer_authority"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:43:38.479Z",
+          "heartbeatAt": "2026-12-14T02:43:38.479Z",
+          "expiresAt": "2026-12-14T03:13:38.479Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -429464,7 +429471,7 @@
         "blocker": null,
         "nextAction": "Drafted by prep R8W954 (census.py and census.json beside REPORT.md in this lane; HEAD pinned at cb36d082ab0444a8ce88daf3b132f7e5a32c370c from committed blobs; ledger executionPlan revision 41341 at last read, 4025 tasks, sourceHead 4516ca047dc6f149594d1f0ed5be46680600dbcf; the lead pins baseSha at claim and re-derives the census from committed blobs then; HEAD moved during prep so counts below are pinned-sha counts, run twice identical). Ledger state at last read: retire.customer_authority.next-read-family-3 migrated, retire.customer_authority.next-read-family-4 migrated zero-delta at dae6657fc59d0df7b84d38e9ee03954d6638a94a (verify-only flat zero, R8W914), retire.customer_authority.next-read-family-5 migrated at d8215984e8386ca011cb3f534f8aeb0f32b607c8 (read-head slice deleted, flat zero), no task retire.customer_authority.next-read-family-6 exists and no task lists fam5 in dependsOn, no in-progress task holds owner:customer_authority. Census at pinned HEAD over modules/customer-authority/server/src/**/*.ts (37 files, 962 lines): split SELECT-space 0, word SELECT 0, case-insensitive word 0, audit-ruler hits in string literals 0, literal SQL strings 0, executeCommand 0, nativeExecuteCommand 0 on every file; the sole owner audit-ruler hit is 1 in adapters/portal-support-sources.ts line 5 comment text (until commit) with 0 literal SQL strings there; nativeStatement tokens 4 (2 per bridge file), fetch calls 1 (read bridge planning POST). Fam5 scope verified absent at pinned HEAD: adapter and public last-audit TS files gone, read-head JSON and read_head.rs gone, adapters/mod.rs read_head declaration gone, public/owner_read.rs head symbols gone, package.json 34 export subpaths with 0 fam5 entries. Residual beyond fam3, fam4 and fam5 recorded scopes: 18 TS files, 80 lines (14 public barrels, application/access.ts 26 lines, application/duplicates.ts 16, application/identity.ts 18, domain/portal-invitation.ts 4) reading 0 on every ruler including the audit ruler, with 0 bridge calls. Kinds named in TS: 30 customer_authority_rd, 5 customer_authority_gd, 4 lease kinds plus 1 prefix template fragment. External production consumers at pinned HEAD: 25 package-path import lines in 18 files reach 10 residual public subpaths (customer-access 4 lines, customer-duplicates 5, customer-identity-changes 6, package-obligations 2, attachment-purchases 3, attachment-read 1, attachments-portal-facts 1, portal-read-purchases 1, executive-main-evidence-sources 1, executive-metric-projections 1); zero production lines reach application or domain subpaths; 4 residual public barrels have zero external production lines at this census. removalCondition: verify-only guard stamp only, mirroring fam4: record retirement:ts-statements over the owner TS glob with before 0, after 0, residual empty, sourceSha at the guard commit, plus owner unit suites and cargo lib green; edit no source file under this task; delete no barrel, application file, domain helper or package entry under this task. Held notes: (1) The pending lease entry at tasks[3929] duplicates migrated fam3; the lead closes it as a duplicate and fam6 absorbs no lease scope (the TS lease bridge, its JSON contract and the five lease caller adapters stay live by fam3 design, outside the guard directories). (2) Package entries stay entry-scoped and untouched here: 34 subpaths at pinned HEAD (16 adapters, 14 public, 3 application, 1 domain); the 18 residual entries leave only with a future deletion successor. (3) adapters/portal-support-sources.ts sits in fam3 scope outside the guard directories; its line 5 comment hit stays as recorded legacy text and the guard slice itself reads audit zero. (4) Deletion of the residual surface is held to a renumbered successor after the lead repoints the 18 external consumer files and re-proves zero production consumers from committed blobs; fam6 asserts executed zero only. Packet: .scratch/dev/lanes/R8W954/REPORT.md.",
         "handoff": null,
-        "scopeRefinementRequired": true
+        "scopeRefinementRequired": false
       },
       {
         "id": "retire.projects.next-read-family-4",
@@ -429526,8 +429533,8 @@
       "totalPackets": 3522,
       "migratedPackets": 3304,
       "statusCounts": {
-        "pending": 57,
-        "in_progress": 16,
+        "pending": 56,
+        "in_progress": 17,
         "ready_for_integration": 3,
         "integrating": 0,
         "migrated": 3304,
@@ -429537,7 +429544,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:43:13.833Z",
+    "updatedAt": "2026-12-14T02:43:38.495Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
