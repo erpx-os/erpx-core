@@ -21,12 +21,12 @@ use erpx_platform_runtime_server::public::http_support::body::Body;
 use super::application::{
     PortalAuthority, PortalCommandRequest, PortalCommandStore, PortalDetailAudit,
     PortalDetailRequest, PortalDetailSource, PortalDownloadAudit, PortalDownloadRequest,
-    PortalDownloadSource, PortalFileBytes, PortalIdentifiers, PortalPreferences, PortalPurchasePorts,
-    PortalReadRequest, PortalSaveRequest, PortalSnapshotRequest, PortalSnapshotSource, PortalSource,
-    PortalUploadRecoverySource, PortalUploadRequest, PortalUploadStage, PortalUploadStore,
-    UnavailablePortalPurchasePorts, portal_command, portal_detail, portal_download, portal_list,
-    portal_quick_access_get, portal_quick_access_post, portal_snapshot, portal_upload,
-    portal_upload_recovery,
+    PortalDownloadSource, PortalFileBytes, PortalIdentifiers, PortalPreferences,
+    PortalPurchasePorts, PortalReadRequest, PortalSaveRequest, PortalSnapshotRequest,
+    PortalSnapshotSource, PortalSource, PortalUploadRecoverySource, PortalUploadRequest,
+    PortalUploadStage, PortalUploadStore, UnavailablePortalPurchasePorts, portal_command,
+    portal_detail, portal_download, portal_list, portal_quick_access_get, portal_quick_access_post,
+    portal_snapshot, portal_upload, portal_upload_recovery,
 };
 use super::domain::{
     BODY_LIMIT, COMMAND_BODY_LIMIT, PortalDetailWire, PortalShareWire, PortalSnapshotWire,
@@ -1409,9 +1409,7 @@ mod tests {
         }
     }
 
-    fn snapshot_state(
-        mode: Option<super::super::domain::PortalEnforcementMode>,
-    ) -> Arc<StateData> {
+    fn snapshot_state(mode: Option<super::super::domain::PortalEnforcementMode>) -> Arc<StateData> {
         Arc::new(StateData {
             targets: BTreeMap::from([(
                 ("legal.example.test".to_owned(), "acme".to_owned()),
@@ -1452,9 +1450,7 @@ mod tests {
     #[tokio::test]
     async fn snapshot_emits_the_page_unit_with_scope_and_purchase() {
         use sha2::{Digest, Sha256};
-        let shared = snapshot_state(Some(
-            super::super::domain::PortalEnforcementMode::Enforced,
-        ));
+        let shared = snapshot_state(Some(super::super::domain::PortalEnforcementMode::Enforced));
         let response = snapshot(
             State(shared.clone()),
             Path("acme".to_owned()),
@@ -1470,7 +1466,10 @@ mod tests {
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let expected_scope = {
             let digest = Sha256::digest(br#"["holding-1","u1","s1"]"#);
-            digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+            digest
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
         };
         assert_eq!(value["data"]["commandScope"], expected_scope);
         assert_eq!(value["data"]["initial"][0]["id"], "s1");
@@ -1499,9 +1498,7 @@ mod tests {
 
     #[tokio::test]
     async fn snapshot_rejects_duplicates_and_unmounted_sources() {
-        let shared = snapshot_state(Some(
-            super::super::domain::PortalEnforcementMode::Shadow,
-        ));
+        let shared = snapshot_state(Some(super::super::domain::PortalEnforcementMode::Shadow));
         let duplicate = snapshot(
             State(shared.clone()),
             Path("acme".to_owned()),

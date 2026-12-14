@@ -31,9 +31,8 @@ use super::application::{
     PortalPreferences, PortalReceipt, PortalRecoveryReceipt, PortalRecoveryStageFacts,
     PortalSaveInput, PortalScanNow, PortalScanReadiness, PortalScanState, PortalSnapshotInput,
     PortalSnapshotSource, PortalSource, PortalStageByteStore, PortalStageInput,
-    PortalStagePutOutcome, PortalUploadInput, PortalUploadRecoverySource,
-    PortalUploadStage, PortalUploadStore, PortalViewFacts, StagedPortalAttachment,
-    normalize_billing,
+    PortalStagePutOutcome, PortalUploadInput, PortalUploadRecoverySource, PortalUploadStage,
+    PortalUploadStore, PortalViewFacts, StagedPortalAttachment, normalize_billing,
 };
 use super::domain::{
     PURCHASE_PREDICATE_OPEN, PortalDocumentWire, PortalEnforcementMode, PortalPurchaseWire,
@@ -643,9 +642,7 @@ impl PortalSnapshotSource for PgPortalSnapshotSource {
                                     document_id: row
                                         .try_get("document_id")
                                         .map_err(|_| corrupt())?,
-                                    company_id: row
-                                        .try_get("company_id")
-                                        .map_err(|_| corrupt())?,
+                                    company_id: row.try_get("company_id").map_err(|_| corrupt())?,
                                     kind: row.try_get("kind").map_err(|_| corrupt())?,
                                 };
                                 let frozen = sqlx::query(RETENTION_FROZEN_SQL)
@@ -669,7 +666,10 @@ impl PortalSnapshotSource for PgPortalSnapshotSource {
                                     .fetch_all(&mut *connection)
                                     .await
                                     .map_err(|_| unavailable())?;
-                                let comments = comment_rows.iter().map(json_row).collect::<Result<_, _>>()?;
+                                let comments = comment_rows
+                                    .iter()
+                                    .map(json_row)
+                                    .collect::<Result<_, _>>()?;
                                 let envelope_rows = sqlx::query(ENVELOPES_SQL)
                                     .bind(share.item_id.clone())
                                     .bind(share.document_id.clone())
@@ -677,7 +677,10 @@ impl PortalSnapshotSource for PgPortalSnapshotSource {
                                     .fetch_all(&mut *connection)
                                     .await
                                     .map_err(|_| unavailable())?;
-                                let envelopes = envelope_rows.iter().map(json_row).collect::<Result<_, _>>()?;
+                                let envelopes = envelope_rows
+                                    .iter()
+                                    .map(json_row)
+                                    .collect::<Result<_, _>>()?;
                                 sqlx::query(DETAIL_VIEW_SQL)
                                     .bind(identifiers.next())
                                     .bind(share.item_id.clone())
@@ -694,7 +697,10 @@ impl PortalSnapshotSource for PgPortalSnapshotSource {
                                         .fetch_all(&mut *connection)
                                         .await
                                         .map_err(|_| unavailable())?;
-                                    let raw = billing_rows.iter().map(json_row).collect::<Result<_, _>>()?;
+                                    let raw = billing_rows
+                                        .iter()
+                                        .map(json_row)
+                                        .collect::<Result<_, _>>()?;
                                     normalize_billing(raw).map_err(PgTransactionError::Business)?
                                 } else {
                                     Vec::new()
@@ -702,9 +708,9 @@ impl PortalSnapshotSource for PgPortalSnapshotSource {
                                 let purchase = match purchase_mode {
                                     None => None,
                                     Some(mode) => {
-                                        let store = controls
-                                            .as_ref()
-                                            .ok_or_else(|| PgTransactionError::Business(unavailable()))?;
+                                        let store = controls.as_ref().ok_or_else(|| {
+                                            PgTransactionError::Business(unavailable())
+                                        })?;
                                         Some(
                                             store
                                                 .controls(
@@ -730,8 +736,7 @@ impl PortalSnapshotSource for PgPortalSnapshotSource {
                                 })
                             }
                         };
-                        let after =
-                            snapshot_image_on(&mut *connection, &actor, &image_sql).await?;
+                        let after = snapshot_image_on(&mut *connection, &actor, &image_sql).await?;
                         if after != before {
                             return Err(PgTransactionError::Business(snapshot_changed()));
                         }
@@ -1514,28 +1519,24 @@ impl PortalDownloadAudit for PgPortalDownloadAudit {
         })
     }
 
-    fn record_denied<'a>(
-        &'a self,
-        facts: &'a PortalDownloadDeniedFacts,
-    ) -> PortalFuture<'a, ()> {
+    fn record_denied<'a>(&'a self, facts: &'a PortalDownloadDeniedFacts) -> PortalFuture<'a, ()> {
         let pool = detail_pool(&self.pools, &facts.context_key);
         let clock = self.clock.clone();
         let identifiers = self.identifiers.clone();
         let facts = facts.clone();
         Box::pin(async move {
             let pool = pool?;
-            let attachment_id: String =
-                sqlx::query(FILE_DENIED_ATTACHMENT_SQL)
-                    .bind(facts.link_id.clone())
-                    .bind(facts.company_id.clone())
-                    .bind(facts.item_id.clone())
-                    .bind("legal_document")
-                    .fetch_optional(pool.raw())
-                    .await
-                    .map_err(|_| unavailable())?
-                    .map(|r| r.try_get("attachment_id").map_err(|_| corrupt()))
-                    .transpose()?
-                    .ok_or_else(unavailable)?;
+            let attachment_id: String = sqlx::query(FILE_DENIED_ATTACHMENT_SQL)
+                .bind(facts.link_id.clone())
+                .bind(facts.company_id.clone())
+                .bind(facts.item_id.clone())
+                .bind("legal_document")
+                .fetch_optional(pool.raw())
+                .await
+                .map_err(|_| unavailable())?
+                .map(|r| r.try_get("attachment_id").map_err(|_| corrupt()))
+                .transpose()?
+                .ok_or_else(unavailable)?;
             sqlx::query(FILE_DENIED_SQL)
                 .bind(format!("attachment-access-{}", identifiers.next()))
                 .bind(facts.company_id)
@@ -2958,7 +2959,13 @@ mod tests {
         assert!(SNAPSHOT_IMAGE_SQL.contains("($5::text IS NULL OR s.id=$6)"));
         assert!(SNAPSHOT_IMAGE_SQL.ends_with("AND TRUE"));
         assert_eq!(SNAPSHOT_IMAGE_SQL.matches('$').count(), 6);
-        for write in ["INSERT INTO", "DELETE FROM", "UPDATE ", "FOR UPDATE", "LOCK TABLE"] {
+        for write in [
+            "INSERT INTO",
+            "DELETE FROM",
+            "UPDATE ",
+            "FOR UPDATE",
+            "LOCK TABLE",
+        ] {
             assert!(!SNAPSHOT_IMAGE_SQL.contains(write), "{write}");
         }
         assert_eq!(snapshot_image_sql("TRUE").unwrap(), SNAPSHOT_IMAGE_SQL);
@@ -2975,7 +2982,10 @@ mod tests {
         };
         let predicate = portal_purchase_predicate("i", &fragments).unwrap();
         let enforced = snapshot_image_sql(&predicate).unwrap();
-        assert!(enforced.ends_with(&format!("AND {predicate}")), "{enforced}");
+        assert!(
+            enforced.ends_with(&format!("AND {predicate}")),
+            "{enforced}"
+        );
         assert!(!enforced.ends_with("AND TRUE"));
         assert_eq!(enforced.matches('$').count(), 6);
         assert_eq!(
@@ -3002,7 +3012,10 @@ mod tests {
         assert_eq!(images.len(), 2, "{images:?}");
         let view = at("sqlx::query(DETAIL_VIEW_SQL)");
         let assert_at = at(concat!("assert_session_preference_authority", "("));
-        assert!(images[0] < view && view < images[1], "image-detail-audit-image");
+        assert!(
+            images[0] < view && view < images[1],
+            "image-detail-audit-image"
+        );
         assert!(images[1] < assert_at, "session assert before commit");
     }
 
@@ -3366,9 +3379,7 @@ mod tests {
     impl PortalScanNow for FakePortalScanNow {
         fn readiness<'a>(&'a self) -> PortalFuture<'a, PortalScanReadiness> {
             let readiness = self.readiness;
-            Box::pin(async move {
-                Ok(readiness.expect("fake readiness configured"))
-            })
+            Box::pin(async move { Ok(readiness.expect("fake readiness configured")) })
         }
         fn scan_now<'a>(
             &'a self,
@@ -3457,8 +3468,8 @@ mod tests {
         // The unmounted port refuses readiness, so the gate fires before
         // any staging write can happen through it.
         use crate::adapters::native_r3_legal_portal::UnavailablePortalScanNow;
-        let error = require_scan_ready(UnavailablePortalScanNow.readiness().await.unwrap())
-            .unwrap_err();
+        let error =
+            require_scan_ready(UnavailablePortalScanNow.readiness().await.unwrap()).unwrap_err();
         assert_eq!(error.code, "ATTACHMENT_SCANNER_UNAVAILABLE");
     }
 
@@ -3523,9 +3534,7 @@ mod tests {
         let unit = &source[start..end];
         let at = |needle: &str| unit.find(needle).expect(needle);
         assert!(at("attachments_v2_read_only()") < at("attachment_uploads_frozen()"));
-        assert!(
-            at("attachment_uploads_frozen()") < at("scan_now.readiness().await?")
-        );
+        assert!(at("attachment_uploads_frozen()") < at("scan_now.readiness().await?"));
         assert!(
             at("scan_now.readiness().await?")
                 < at("valid_upload_media(input.media_type, input.bytes)")

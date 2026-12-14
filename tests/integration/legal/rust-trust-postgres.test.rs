@@ -4,14 +4,14 @@ mod facts;
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 
+use erpx_legal_server::public::trust_http::{
+    LegalTrustIdentityBridge, execute_legal_trust_command_with_owner_bridge,
+};
 use erpx_legal_server::public::{
     LegalTrustActor, LegalTrustChangePlan, LegalTrustCommand, LegalTrustCommandRequest,
     LegalTrustReceipt, LegalTrustRecord, PgLegalTrustCommitAuthority, PgLegalTrustStore,
     PgLegalTrustWorkflow, PreparedLegalTrustCommand, RustTrustMaterialInspector, TrustMaterialKind,
     TrustMaterialState, execute_legal_trust_command, prepare_legal_trust_command,
-};
-use erpx_legal_server::public::trust_http::{
-    LegalTrustIdentityBridge, execute_legal_trust_command_with_owner_bridge,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -164,7 +164,8 @@ async fn add_plan(command_key: &str) -> Box<LegalTrustChangePlan> {
 }
 
 async fn setup(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let migrations = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
@@ -417,7 +418,10 @@ async fn owner_workflow_bridge_writes_receipt_audit_outbox_and_replays_the_exact
             )
             .await
             .unwrap();
-        assert_eq!((replay.id.as_str(), replay.version), (first.id.as_str(), first.version));
+        assert_eq!(
+            (replay.id.as_str(), replay.version),
+            (first.id.as_str(), first.version)
+        );
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM legal_trust_material")
                 .fetch_one(pool.raw())
@@ -462,22 +466,25 @@ async fn owner_workflow_bridge_writes_receipt_audit_outbox_and_replays_the_exact
             *name = "A different root".to_owned();
         }
         let conflict = uow
-            .run::<LegalTrustReceipt, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                let other = other.clone();
-                Box::pin(async move {
-                    execute_legal_trust_command_with_owner_bridge(
-                        connection,
-                        &facts::actor(),
-                        &assignment(),
-                        &key("trust-bridge-add"),
-                        &other,
-                        &RustTrustMaterialInspector,
-                        &facts::FixedClock,
-                        SyntheticIdentity { manage: true },
-                    )
-                    .await
-                })
-            })
+            .run::<LegalTrustReceipt, BusinessError, _>(
+                TransactionOptions::default(),
+                move |connection| {
+                    let other = other.clone();
+                    Box::pin(async move {
+                        execute_legal_trust_command_with_owner_bridge(
+                            connection,
+                            &facts::actor(),
+                            &assignment(),
+                            &key("trust-bridge-add"),
+                            &other,
+                            &RustTrustMaterialInspector,
+                            &facts::FixedClock,
+                            SyntheticIdentity { manage: true },
+                        )
+                        .await
+                    })
+                },
+            )
             .await;
         assert!(matches!(
             conflict,
@@ -520,25 +527,31 @@ async fn owner_workflow_bridge_writes_receipt_audit_outbox_and_replays_the_exact
         .fetch_one(pool.raw())
         .await
         .unwrap();
-        assert_eq!(stored, ("approved".to_owned(), Some("approver-two".to_owned())));
+        assert_eq!(
+            stored,
+            ("approved".to_owned(), Some("approver-two".to_owned()))
+        );
 
         // A missing current authority writes nothing.
         let denied = uow
-            .run::<LegalTrustReceipt, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                Box::pin(async move {
-                    execute_legal_trust_command_with_owner_bridge(
-                        connection,
-                        &facts::actor(),
-                        &assignment(),
-                        &key("trust-bridge-denied"),
-                        &addition(),
-                        &RustTrustMaterialInspector,
-                        &facts::FixedClock,
-                        SyntheticIdentity { manage: false },
-                    )
-                    .await
-                })
-            })
+            .run::<LegalTrustReceipt, BusinessError, _>(
+                TransactionOptions::default(),
+                move |connection| {
+                    Box::pin(async move {
+                        execute_legal_trust_command_with_owner_bridge(
+                            connection,
+                            &facts::actor(),
+                            &assignment(),
+                            &key("trust-bridge-denied"),
+                            &addition(),
+                            &RustTrustMaterialInspector,
+                            &facts::FixedClock,
+                            SyntheticIdentity { manage: false },
+                        )
+                        .await
+                    })
+                },
+            )
             .await;
         assert!(matches!(
             denied,

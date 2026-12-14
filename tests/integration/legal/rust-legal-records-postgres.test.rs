@@ -3,7 +3,9 @@
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 use erpx_legal_server::public::legal_records::*;
-use erpx_platform_runtime_server::public::http_support::{HeaderMap, StatusCode, body::to_bytes, header};
+use erpx_platform_runtime_server::public::http_support::{
+    HeaderMap, StatusCode, body::to_bytes, header,
+};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
@@ -222,7 +224,8 @@ fn reviewer() -> LegalRecordsActor {
 }
 
 async fn setup(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let files = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();

@@ -608,8 +608,8 @@ mod tests {
         resolve_portal_purchase_predicate, resolve_strict_history_predicate,
     };
     use crate::adapters::native_r3_legal_portal::domain::{
-        portal_original_plan, portal_purchase_predicate, valid_predicate, PortalOriginalPlan,
-        PortalPurchaseFragments, PORTAL_COMPANY_EXPR, PORTAL_PURCHASE_CLOCK_EXPR,
+        PORTAL_COMPANY_EXPR, PORTAL_PURCHASE_CLOCK_EXPR, PortalOriginalPlan,
+        PortalPurchaseFragments, portal_original_plan, portal_purchase_predicate, valid_predicate,
     };
 
     const HISTORY_FRAGMENT: &str = "((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=i.company_id AND starts_at<=legal_portal_purchase_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=i.company_id AND retained_at<=legal_portal_purchase_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='legal' AND purchase.package_version=1)))";

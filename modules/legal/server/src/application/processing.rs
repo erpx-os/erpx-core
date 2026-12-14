@@ -2,7 +2,9 @@ use crate::domain::processing::{
     LegalProcessingActor, LegalProcessingKind, LegalProcessingReceipt, PROCESSING_ACTOR_LIMIT,
     PreparedLegalProcessingQueue, scope_error, validate_authority, validate_checksum,
 };
-use erpx_platform_shared_server::public::{BusinessError, Clock, CommandKey, FailureKind, RecordId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CommandKey, FailureKind, RecordId,
+};
 use std::future::Future;
 
 pub trait LegalProcessingCommandPorts {

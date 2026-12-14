@@ -103,7 +103,9 @@ fn visibility(
         "{alias}.company_id=? AND (?::text IS NULL OR {alias}.branch_id=?) AND (?::text IS NULL OR {alias}.department_id=?) AND ({alias}.classification='internal' OR {guard})"
     );
     if actor.is_requester() {
-        sql.push_str(&format!(" AND {alias}.kind='request' AND {alias}.created_by=?"));
+        sql.push_str(&format!(
+            " AND {alias}.kind='request' AND {alias}.created_by=?"
+        ));
     }
     let mut values: Vec<Option<String>> = vec![
         Some(actor.company_id.clone()),
@@ -152,8 +154,10 @@ fn legal_history_purchase_predicate(company: &str, now: &str) -> String {
 /// purpose: the three kind-group disjunction under the sampled
 /// `legal_purchase_clock` EXISTS wrapper.
 fn legal_item_purchase_predicate(alias: &str) -> String {
-    let purchased =
-        legal_history_purchase_predicate(&format!("{alias}.company_id"), "legal_purchase_clock.now_ms");
+    let purchased = legal_history_purchase_predicate(
+        &format!("{alias}.company_id"),
+        "legal_purchase_clock.now_ms",
+    );
     let group = |kinds: &[&str]| {
         let list: Vec<String> = kinds.iter().map(|kind| format!("'{kind}'")).collect();
         format!("({alias}.kind IN ({}) AND {purchased})", list.join(","))
@@ -162,7 +166,14 @@ fn legal_item_purchase_predicate(alias: &str) -> String {
         "({} OR {} OR {})",
         group(&["contract", "template"]),
         group(&["request", "matter", "counsel", "ip"]),
-        group(&["obligation", "compliance", "license", "corporate", "privacy", "rule"]),
+        group(&[
+            "obligation",
+            "compliance",
+            "license",
+            "corporate",
+            "privacy",
+            "rule"
+        ]),
     );
     render_legal_purchase_clock_exists("legal_purchase_clock", &item)
 }
@@ -199,7 +210,9 @@ fn legal_release_predicate(
         && actor.department_id.is_none()
         && actor.has_permission("legal.manage")
     {
-        Ok(format!("({scheduled} OR {alias}.kind IN ('rule','template'))"))
+        Ok(format!(
+            "({scheduled} OR {alias}.kind IN ('rule','template'))"
+        ))
     } else {
         Ok(scheduled.to_string())
     }
@@ -363,4 +376,3 @@ mod tests {
         assert_eq!(native.matches('?').count(), 0);
     }
 }
-

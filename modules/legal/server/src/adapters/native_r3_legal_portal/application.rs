@@ -20,9 +20,9 @@ use super::domain::{
     PortalShareWire, PortalSnapshotUnitWire, PortalSnapshotWire, PortalUploadAppliedWire,
     PortalUploadNotAppliedEnvelope, PortalUploadNotAppliedWire, PortalUploadRecoveryWire,
     QUICK_ACCESS_SURFACE, QuickAccessBody, QuickAccessPreferenceWire, UPLOAD_BODY_LIMIT,
-    command_scope, portal_purchase_predicate_for,
-    stage_proves_not_applied, upload_fingerprint_input, valid_body, valid_key, valid_predicate,
-    valid_share_id, valid_slug, valid_upload_media, valid_uuid,
+    command_scope, portal_purchase_predicate_for, stage_proves_not_applied,
+    upload_fingerprint_input, valid_body, valid_key, valid_predicate, valid_share_id, valid_slug,
+    valid_upload_media, valid_uuid,
 };
 
 pub type PortalFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -819,10 +819,7 @@ pub struct PortalFileBytesWire {
 /// best-effort, exactly like the TS original-read retention.
 pub trait PortalDownloadAudit: Send + Sync {
     fn record_download<'a>(&'a self, facts: &'a PortalViewFacts) -> PortalFuture<'a, ()>;
-    fn record_denied<'a>(
-        &'a self,
-        facts: &'a PortalDownloadDeniedFacts,
-    ) -> PortalFuture<'a, ()>;
+    fn record_denied<'a>(&'a self, facts: &'a PortalDownloadDeniedFacts) -> PortalFuture<'a, ()>;
 }
 
 /// Facts handed to the denied-audit port for a retained download refusal.
@@ -2340,10 +2337,15 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(order.lock().unwrap().as_slice(), ["preferences", "snapshot"]);
+        assert_eq!(
+            order.lock().unwrap().as_slice(),
+            ["preferences", "snapshot"]
+        );
         assert_eq!(
             source.seen.lock().unwrap().as_slice(),
-            [r#"Some("s1"):Some(Enforced):Some("holding:development:h001:legal.example.test"):holding-1"#]
+            [
+                r#"Some("s1"):Some(Enforced):Some("holding:development:h001:legal.example.test"):holding-1"#
+            ]
         );
         assert_eq!(wire.initial.len(), 1);
         let detail = wire.initial_detail.expect("selected detail");
@@ -2359,7 +2361,10 @@ mod tests {
         assert_eq!(wire.preferences.version, 3);
         let expected_scope = {
             let digest = Sha256::digest(br#"["holding-1","user-1","session-1"]"#);
-            digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+            digest
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
         };
         assert_eq!(wire.command_scope, expected_scope);
     }
@@ -2432,10 +2437,17 @@ mod tests {
         };
         let unresolved = SnapshotPorts { mode: None };
         assert_eq!(
-            portal_snapshot(&authority, &preferences, &source, &unresolved, "TRUE", request(Some("s1")))
-                .await
-                .unwrap_err()
-                .code,
+            portal_snapshot(
+                &authority,
+                &preferences,
+                &source,
+                &unresolved,
+                "TRUE",
+                request(Some("s1"))
+            )
+            .await
+            .unwrap_err()
+            .code,
             "LEGAL_PORTAL_UNAVAILABLE"
         );
         assert!(source.seen.lock().unwrap().is_empty());
@@ -2457,10 +2469,17 @@ mod tests {
             mode: Some(PortalEnforcementMode::Enforced),
         };
         assert_eq!(
-            portal_snapshot(&authority, &preferences, &changed, &enforced, "TRUE", request(Some("s1")))
-                .await
-                .unwrap_err()
-                .code,
+            portal_snapshot(
+                &authority,
+                &preferences,
+                &changed,
+                &enforced,
+                "TRUE",
+                request(Some("s1"))
+            )
+            .await
+            .unwrap_err()
+            .code,
             "LEGAL_SHARE_CHANGED"
         );
         // A revoked session inside the unit propagates as unauthenticated.
@@ -2492,10 +2511,17 @@ mod tests {
         // Invalid selection and predicate fail before authority is consulted.
         let seen_before = authority.seen.lock().unwrap().len();
         assert_eq!(
-            portal_snapshot(&authority, &preferences, &source, &enforced, "TRUE", request(Some("")))
-                .await
-                .unwrap_err()
-                .code,
+            portal_snapshot(
+                &authority,
+                &preferences,
+                &source,
+                &enforced,
+                "TRUE",
+                request(Some(""))
+            )
+            .await
+            .unwrap_err()
+            .code,
             "LEGAL_SHARE_UNAVAILABLE"
         );
         assert_eq!(
@@ -2606,9 +2632,7 @@ mod tests {
             &'a self,
             _: &'a PortalFileReadFacts,
         ) -> PortalFuture<'a, PortalFileBytesWire> {
-            Box::pin(async move {
-                Err(BusinessError::new(self.kind, self.code, self.message))
-            })
+            Box::pin(async move { Err(BusinessError::new(self.kind, self.code, self.message)) })
         }
     }
 
@@ -2711,11 +2735,7 @@ mod tests {
         for (kind, code, retained) in [
             (FailureKind::Unavailable, "FILE_UNAVAILABLE", true),
             (FailureKind::Conflict, "LEGAL_INTEGRITY", true),
-            (
-                FailureKind::NotFound,
-                "ATTACHMENT_LINK_NOT_FOUND",
-                false,
-            ),
+            (FailureKind::NotFound, "ATTACHMENT_LINK_NOT_FOUND", false),
         ] {
             let source = DownloadSource {
                 share: Some(full_share()),
@@ -2734,10 +2754,17 @@ mod tests {
                 message: "refused",
             };
             assert_eq!(
-                portal_download(&authority, &source, &files, &audit, "TRUE", download_request(&headers))
-                    .await
-                    .unwrap_err()
-                    .code,
+                portal_download(
+                    &authority,
+                    &source,
+                    &files,
+                    &audit,
+                    "TRUE",
+                    download_request(&headers)
+                )
+                .await
+                .unwrap_err()
+                .code,
                 code
             );
             // No share re-read and no success audit after a refused read.

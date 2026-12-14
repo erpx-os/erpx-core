@@ -328,10 +328,12 @@ pub fn people_scope(
     let (branch, department) = match item {
         Some((branch, department)) => (branch, department),
         None => (
-            query
-                .branch_id
-                .clone()
-                .or_else(|| actor.branch_id.as_ref().map(|value| value.as_str().to_owned())),
+            query.branch_id.clone().or_else(|| {
+                actor
+                    .branch_id
+                    .as_ref()
+                    .map(|value| value.as_str().to_owned())
+            }),
             query.department_id.clone().or_else(|| {
                 actor
                     .department_id
@@ -1129,11 +1131,13 @@ mod tests {
 
     #[test]
     fn runtime_health_requires_legal_manage_and_marks_only_old_heartbeats_stale() {
-        assert!(authorize_read(
-            &actor("legal_manager", &[RUNTIME_HEALTH_PERMISSION]),
-            &LegalAuxiliaryRead::RuntimeHealth
-        )
-        .is_ok());
+        assert!(
+            authorize_read(
+                &actor("legal_manager", &[RUNTIME_HEALTH_PERMISSION]),
+                &LegalAuxiliaryRead::RuntimeHealth
+            )
+            .is_ok()
+        );
         let failure = authorize_read(
             &actor("legal_manager", &[READ_PERMISSION]),
             &LegalAuxiliaryRead::RuntimeHealth,
@@ -1147,8 +1151,14 @@ mod tests {
         );
         let heartbeat = 1_000_000;
         assert!(!runtime_task_stale(heartbeat, heartbeat));
-        assert!(!runtime_task_stale(heartbeat, heartbeat + STALE_AFTER_MILLIS));
-        assert!(runtime_task_stale(heartbeat, heartbeat + STALE_AFTER_MILLIS + 1));
+        assert!(!runtime_task_stale(
+            heartbeat,
+            heartbeat + STALE_AFTER_MILLIS
+        ));
+        assert!(runtime_task_stale(
+            heartbeat,
+            heartbeat + STALE_AFTER_MILLIS + 1
+        ));
         assert!(!runtime_task_stale(heartbeat + 1, heartbeat));
     }
 
@@ -1168,7 +1178,10 @@ mod tests {
             "TRUE OR 1=1",
             &"x".repeat(FEATURE_PREDICATE_MAX + 1),
         ] {
-            assert!(!valid_runtime_health_feature_predicate(bad), "accepted {bad}");
+            assert!(
+                !valid_runtime_health_feature_predicate(bad),
+                "accepted {bad}"
+            );
         }
     }
 
@@ -1184,11 +1197,13 @@ mod tests {
             .collect();
         assert_eq!(permissions, vec!["legal.manage", "organization.manage"]);
         for permission in RELEASE_ACCEPTANCE_PERMISSIONS {
-            assert!(authorize_read(
-                &actor("legal_manager", &[permission]),
-                &LegalAuxiliaryRead::ReleaseAcceptance,
-            )
-            .is_ok());
+            assert!(
+                authorize_read(
+                    &actor("legal_manager", &[permission]),
+                    &LegalAuxiliaryRead::ReleaseAcceptance,
+                )
+                .is_ok()
+            );
         }
         // The retained read never required the general Legal read permission.
         let denied = authorize_read(
@@ -1225,18 +1240,20 @@ mod tests {
         );
         assert!(matching.is_empty());
         // A zero revocation stamp was falsy in the retained truthiness check.
-        assert!(legal_release_input_blockers(
-            Some(0),
-            LEGAL_RELEASE_SCOPE_VERSION,
-            "release-1",
-            3,
-            2,
-            "release-1",
-            3,
-            2,
-            true,
-        )
-        .is_empty());
+        assert!(
+            legal_release_input_blockers(
+                Some(0),
+                LEGAL_RELEASE_SCOPE_VERSION,
+                "release-1",
+                3,
+                2,
+                "release-1",
+                3,
+                2,
+                true,
+            )
+            .is_empty()
+        );
         assert_eq!(
             legal_release_input_blockers(
                 Some(7),

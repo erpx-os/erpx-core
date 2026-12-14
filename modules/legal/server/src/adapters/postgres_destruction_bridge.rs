@@ -114,8 +114,8 @@ async fn destroy_manifest_bytes<S: OriginalDestructionStore>(
         .map_err(Error::from)
 }
 
-impl<S: OriginalDestructionStore, F: PgLegalDestructionExternalFence>
-    PgLegalDestructionBridge for PgLegalDestruction<S, F>
+impl<S: OriginalDestructionStore, F: PgLegalDestructionExternalFence> PgLegalDestructionBridge
+    for PgLegalDestruction<S, F>
 {
     async fn prepare(
         &mut self,
@@ -167,7 +167,9 @@ impl<S: OriginalDestructionStore, F: PgLegalDestructionExternalFence>
         source: &str,
         link: &str,
     ) -> Result<bool, Error> {
-        self.files.link_current(c, company, item, source, link).await
+        self.files
+            .link_current(c, company, item, source, link)
+            .await
     }
 
     async fn source_shared(
@@ -511,12 +513,15 @@ mod tests {
         assert_eq!(locked.state, "available");
         assert!(locked.legal_hold);
         let current = current(test_source());
-        assert_eq!(current, CurrentDestructionSource {
-            object_key: "legal/co1/item1/doc.pdf".into(),
-            checksum: "sha-1".into(),
-            state: "available".into(),
-            legal_hold: true,
-        });
+        assert_eq!(
+            current,
+            CurrentDestructionSource {
+                object_key: "legal/co1/item1/doc.pdf".into(),
+                checksum: "sha-1".into(),
+                state: "available".into(),
+                legal_hold: true,
+            }
+        );
         let entry = ledger_entry(AttachmentDestructionLedgerEntry {
             id: "led-1".into(),
             object_key: "private/original".into(),
@@ -533,7 +538,10 @@ mod tests {
     fn fail_closed_default_refuses_with_unavailable() {
         assert_eq!(
             business_code(&unavailable()),
-            ("LEGAL_DESTRUCTION_BRIDGE_UNAVAILABLE", FailureKind::Unavailable)
+            (
+                "LEGAL_DESTRUCTION_BRIDGE_UNAVAILABLE",
+                FailureKind::Unavailable
+            )
         );
     }
 
@@ -579,7 +587,10 @@ mod tests {
         let error = destroy_manifest_bytes(&store, &test_manifest())
             .await
             .unwrap_err();
-        assert_eq!(business_code(&error), ("STORE_DOWN", FailureKind::Unavailable));
+        assert_eq!(
+            business_code(&error),
+            ("STORE_DOWN", FailureKind::Unavailable)
+        );
         assert!(store.destroyed.into_inner().unwrap().is_empty());
     }
 }

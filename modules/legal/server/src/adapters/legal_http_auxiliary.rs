@@ -559,10 +559,7 @@ mod tests {
         assert_eq!(parts.status, StatusCode::OK);
         let value: Value = serde_json::from_slice(&to_bytes(body, 4096).await.unwrap()).unwrap();
         assert_eq!(value["read"], "legal.people.read");
-        assert_eq!(
-            backend.0.lock().unwrap().as_slice(),
-            ["legal.people.read"]
-        );
+        assert_eq!(backend.0.lock().unwrap().as_slice(), ["legal.people.read"]);
     }
 
     #[tokio::test]

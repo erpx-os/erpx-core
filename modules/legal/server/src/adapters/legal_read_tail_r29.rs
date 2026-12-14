@@ -77,12 +77,21 @@ mod tests {
         );
         let sources = legal_read_tail_r29_sources();
         assert_eq!(sources.purchase_clock_exists.matches("{clock}").count(), 2);
-        assert_eq!(sources.purchase_clock_exists.matches("{separator}").count(), 1);
         assert_eq!(
-            sources.purchase_clock_exists.matches("{purchaseClockCte}").count(),
+            sources.purchase_clock_exists.matches("{separator}").count(),
             1
         );
-        assert_eq!(sources.purchase_clock_exists.matches("{predicate}").count(), 1);
+        assert_eq!(
+            sources
+                .purchase_clock_exists
+                .matches("{purchaseClockCte}")
+                .count(),
+            1
+        );
+        assert_eq!(
+            sources.purchase_clock_exists.matches("{predicate}").count(),
+            1
+        );
         for template in [&sources.purchase_clock_cte, &sources.purchase_clock_exists] {
             assert!(!template.contains("INSERT INTO"));
             assert!(!template.contains("DELETE FROM"));
@@ -99,15 +108,21 @@ mod tests {
         let cte = legal_purchase_clock_cte();
         assert_eq!(
             render_legal_purchase_clock_exists("legal_purchase_clock", "P"),
-            format!("EXISTS(WITH legal_purchase_clock AS MATERIALIZED {cte} SELECT 1 FROM legal_purchase_clock WHERE P)")
+            format!(
+                "EXISTS(WITH legal_purchase_clock AS MATERIALIZED {cte} SELECT 1 FROM legal_purchase_clock WHERE P)"
+            )
         );
         assert_eq!(
             render_legal_purchase_clock_exists("legal_portal_purchase_clock", "P"),
-            format!("EXISTS(WITH legal_portal_purchase_clock AS MATERIALIZED {cte} SELECT 1 FROM legal_portal_purchase_clock WHERE P)")
+            format!(
+                "EXISTS(WITH legal_portal_purchase_clock AS MATERIALIZED {cte} SELECT 1 FROM legal_portal_purchase_clock WHERE P)"
+            )
         );
         assert_eq!(
             render_legal_purchase_clock_exists_with_separator("legal_queued_clock", "P", ""),
-            format!("EXISTS(WITH legal_queued_clock AS MATERIALIZED{cte} SELECT 1 FROM legal_queued_clock WHERE P)")
+            format!(
+                "EXISTS(WITH legal_queued_clock AS MATERIALIZED{cte} SELECT 1 FROM legal_queued_clock WHERE P)"
+            )
         );
     }
 

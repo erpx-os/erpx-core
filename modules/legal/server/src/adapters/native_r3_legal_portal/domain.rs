@@ -333,7 +333,9 @@ fn is_exact_roster_engineering_fragment(value: &str) -> bool {
     let Some(mut rest) = value.strip_prefix(ROSTER_ENG_PREFIX) else {
         return false;
     };
-    let parts: Vec<&str> = BUILT_ROLLOUT_ACTIVE_TEMPLATE.split("__LEGAL_RELEASE__").collect();
+    let parts: Vec<&str> = BUILT_ROLLOUT_ACTIVE_TEMPLATE
+        .split("__LEGAL_RELEASE__")
+        .collect();
     if parts.len() != 3 {
         return false;
     }
@@ -975,14 +977,14 @@ mod tests {
     fn command_scope_is_the_sha256_of_the_retired_json_triple() {
         let expected = {
             let digest = Sha256::digest(br#"["holding-1","user-1","session-1"]"#);
-            digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+            digest
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
         };
         assert_eq!(command_scope("holding-1", "user-1", "session-1"), expected);
         assert_eq!(expected.len(), 64);
-        assert_ne!(
-            command_scope("holding-1", "user-1", "session-2"),
-            expected
-        );
+        assert_ne!(command_scope("holding-1", "user-1", "session-2"), expected);
     }
 
     #[test]

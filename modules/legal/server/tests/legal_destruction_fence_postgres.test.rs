@@ -153,14 +153,12 @@ async fn seed_schema(pool: &DatabasePool) {
 /// Item + accepted pilot release for the test stamp (all seven catalogue
 /// gates passed by one holding reviewer) + active `legal` v1 grant.
 async fn seed_allow(pool: &DatabasePool) {
-    sqlx::query(
-        "INSERT INTO legal_items(id,company_id,kind) VALUES($1,$2,'contract')",
-    )
-    .bind(ITEM)
-    .bind(COMPANY)
-    .execute(pool.raw())
-    .await
-    .unwrap();
+    sqlx::query("INSERT INTO legal_items(id,company_id,kind) VALUES($1,$2,'contract')")
+        .bind(ITEM)
+        .bind(COMPANY)
+        .execute(pool.raw())
+        .await
+        .unwrap();
     sqlx::query(
         "INSERT INTO company_feature_rollouts(company_id,module_id,rollout_state) VALUES($1,'legal','pilot')",
     )
@@ -225,18 +223,25 @@ async fn seed_allow(pool: &DatabasePool) {
     .unwrap();
 }
 
-async fn assert_destruction(pool: &DatabasePool, company: &str, destruction: &str) -> Result<(), Error> {
+async fn assert_destruction(
+    pool: &DatabasePool,
+    company: &str,
+    destruction: &str,
+) -> Result<(), Error> {
     let company = company.to_owned();
     let destruction = destruction.to_owned();
     PgUnitOfWork::new(pool.clone())
-        .run::<_, BusinessError, _>(TransactionOptions::default(), move |c: &mut PgConnection| {
-            let company = company.clone();
-            let destruction = destruction.clone();
-            Box::pin(async move {
-                let mut fence = fence();
-                fence.assert_destruction(c, &company, &destruction).await
-            })
-        })
+        .run::<_, BusinessError, _>(
+            TransactionOptions::default(),
+            move |c: &mut PgConnection| {
+                let company = company.clone();
+                let destruction = destruction.clone();
+                Box::pin(async move {
+                    let mut fence = fence();
+                    fence.assert_destruction(c, &company, &destruction).await
+                })
+            },
+        )
         .await
 }
 
@@ -244,14 +249,17 @@ async fn assert_manifest(pool: &DatabasePool, company: &str, item: &str) -> Resu
     let company = company.to_owned();
     let item = item.to_owned();
     PgUnitOfWork::new(pool.clone())
-        .run::<_, BusinessError, _>(TransactionOptions::default(), move |c: &mut PgConnection| {
-            let company = company.clone();
-            let item = item.clone();
-            Box::pin(async move {
-                let mut fence = fence();
-                fence.assert_manifest(c, &company, &item).await
-            })
-        })
+        .run::<_, BusinessError, _>(
+            TransactionOptions::default(),
+            move |c: &mut PgConnection| {
+                let company = company.clone();
+                let item = item.clone();
+                Box::pin(async move {
+                    let mut fence = fence();
+                    fence.assert_manifest(c, &company, &item).await
+                })
+            },
+        )
         .await
 }
 
@@ -268,19 +276,27 @@ async fn fence_denies_missing_authority_scope_and_source() {
     fixture::with_database(2, |pool| async move {
         seed_schema(&pool).await;
 
-        let error = assert_destruction(&pool, "", "destruction-1").await.unwrap_err();
+        let error = assert_destruction(&pool, "", "destruction-1")
+            .await
+            .unwrap_err();
         assert_eq!(code(&error), "LEGAL_DESTRUCTION_FENCE_INVALID");
 
         let error = assert_manifest(&pool, COMPANY, "").await.unwrap_err();
         assert_eq!(code(&error), "LEGAL_DESTRUCTION_FENCE_INVALID");
 
-        let error = assert_destruction(&pool, OTHER, "destruction-1").await.unwrap_err();
+        let error = assert_destruction(&pool, OTHER, "destruction-1")
+            .await
+            .unwrap_err();
         assert_eq!(code(&error), "LEGAL_OWNER_SCOPE_CHANGED");
 
-        let error = assert_destruction(&pool, COMPANY, "missing-destruction").await.unwrap_err();
+        let error = assert_destruction(&pool, COMPANY, "missing-destruction")
+            .await
+            .unwrap_err();
         assert_eq!(code(&error), "LEGAL_RETENTION_SOURCE_CHANGED");
 
-        let error = assert_manifest(&pool, COMPANY, "missing-item").await.unwrap_err();
+        let error = assert_manifest(&pool, COMPANY, "missing-item")
+            .await
+            .unwrap_err();
         assert_eq!(code(&error), "LEGAL_SOURCE_UNAVAILABLE");
     })
     .await;

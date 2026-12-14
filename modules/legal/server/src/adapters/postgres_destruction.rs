@@ -365,21 +365,15 @@ struct SealFacts<'a, B: ?Sized> {
 }
 impl<B: PgLegalDestructionBridge + ?Sized> LegalDestructionSealFacts for SealFacts<'_, B> {
     type Error = Error;
-    async fn retire_source(
-        &mut self,
-        company: &str,
-        source: &str,
-        now: i64,
-    ) -> Result<(), Error> {
-        self.bridge.retire_source(self.c, company, source, now).await
+    async fn retire_source(&mut self, company: &str, source: &str, now: i64) -> Result<(), Error> {
+        self.bridge
+            .retire_source(self.c, company, source, now)
+            .await
     }
-    async fn retire_ledger(
-        &mut self,
-        company: &str,
-        source: &str,
-        now: i64,
-    ) -> Result<(), Error> {
-        self.bridge.retire_ledger(self.c, company, source, now).await
+    async fn retire_ledger(&mut self, company: &str, source: &str, now: i64) -> Result<(), Error> {
+        self.bridge
+            .retire_ledger(self.c, company, source, now)
+            .await
     }
     async fn record_retirement(
         &mut self,
@@ -433,10 +427,7 @@ pub async fn snapshot_legal_destruction_manifest<B: PgLegalDestructionManifestBr
 pub const LEGAL_RD_DESTRUCTION_MANIFEST: &str = "legal_rd_destruction_manifest";
 
 fn manifest_binds_valid(company: &str, item: &str) -> bool {
-    !company.is_empty()
-        && company.len() <= 200
-        && !item.is_empty()
-        && item.len() <= 200
+    !company.is_empty() && company.len() <= 200 && !item.is_empty() && item.len() <= 200
 }
 
 fn legal_destruction_manifest_value(
@@ -719,7 +710,10 @@ mod tests {
 
     #[test]
     fn manifest_kind_is_registered_outside_sql_plans() {
-        assert_eq!(LEGAL_RD_DESTRUCTION_MANIFEST, "legal_rd_destruction_manifest");
+        assert_eq!(
+            LEGAL_RD_DESTRUCTION_MANIFEST,
+            "legal_rd_destruction_manifest"
+        );
         assert!(!LEGAL_RD_KINDS.contains(&LEGAL_RD_DESTRUCTION_MANIFEST));
     }
 
@@ -750,10 +744,7 @@ mod tests {
                 attachment_source_id: Some("src-1".into()),
                 attachment_link_id: Some("link-up".into()),
             }],
-            keys: vec![
-                "legal/co1/item1/doc.pdf".into(),
-                "private/original".into(),
-            ],
+            keys: vec!["legal/co1/item1/doc.pdf".into(), "private/original".into()],
             canonical_sources: vec![DestructionCanonicalSource {
                 id: "src-1".into(),
                 object_key: "private/original".into(),
@@ -769,21 +760,18 @@ mod tests {
         };
         let wire = legal_destruction_manifest_value(&manifest).unwrap();
         assert_eq!(wire["documents"][0]["id"], "doc-1");
-        assert_eq!(wire["documents"][0]["object_key"], "legal/co1/item1/doc.pdf");
         assert_eq!(
-            wire["documents"][0]["attachment_source_id"],
-            "src-1"
+            wire["documents"][0]["object_key"],
+            "legal/co1/item1/doc.pdf"
         );
+        assert_eq!(wire["documents"][0]["attachment_source_id"], "src-1");
         assert_eq!(wire["uploads"][0]["object_key"], "private/original");
         assert_eq!(
             wire["keys"],
             json!(["legal/co1/item1/doc.pdf", "private/original"])
         );
         assert_eq!(wire["canonicalSources"][0]["id"], "src-1");
-        assert_eq!(
-            wire["canonicalSources"][0]["objectKey"],
-            "private/original"
-        );
+        assert_eq!(wire["canonicalSources"][0]["objectKey"], "private/original");
         assert_eq!(wire["canonicalSources"][0]["checksum"], "sha-up");
         assert_eq!(
             wire["canonicalSources"][0]["linkIds"],

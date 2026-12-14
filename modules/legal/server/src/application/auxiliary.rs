@@ -173,9 +173,7 @@ pub async fn read_auxiliary<P: LegalAuxiliaryReadPorts>(
             ports.inspection_source(actor, &document_id).await
         }
         LegalAuxiliaryRead::Trust => ports.trust(actor).await,
-        LegalAuxiliaryRead::RuntimeHealth => {
-            ports.runtime_health(actor, clock.now().get()).await
-        }
+        LegalAuxiliaryRead::RuntimeHealth => ports.runtime_health(actor, clock.now().get()).await,
         LegalAuxiliaryRead::ReleaseAcceptance => {
             ports.release_acceptance(actor, clock.now().get()).await
         }

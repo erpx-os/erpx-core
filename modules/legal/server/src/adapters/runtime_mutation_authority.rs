@@ -82,18 +82,16 @@ impl RuntimePreservationMutationFacts for PgRuntimeMutationAuthority<'_> {
     }
 
     async fn pending_owner(&mut self, key: &str) -> Result<bool, Error> {
-        let present_sql =
-            erpx_files_server::public::files_wave1b::sql(ORPHAN_PRESENT_KIND)
-                .ok_or_else(invalid)?;
+        let present_sql = erpx_files_server::public::files_wave1b::sql(ORPHAN_PRESENT_KIND)
+            .ok_or_else(invalid)?;
         let row = sqlx::query(present_sql).fetch_one(&mut *self.c).await?;
         // TS: `if (!present?.present) return false` — a NULL `to_regclass`
         // means the orphan-preservation table is absent, so no owner can pend.
         if row.try_get_raw(0)?.is_null() {
             return Ok(false);
         }
-        let pending_sql =
-            erpx_files_server::public::files_wave1b::sql(ORPHAN_PENDING_KIND)
-                .ok_or_else(invalid)?;
+        let pending_sql = erpx_files_server::public::files_wave1b::sql(ORPHAN_PENDING_KIND)
+            .ok_or_else(invalid)?;
         let row = sqlx::query(pending_sql)
             .bind(key)
             .fetch_optional(&mut *self.c)
@@ -103,8 +101,8 @@ impl RuntimePreservationMutationFacts for PgRuntimeMutationAuthority<'_> {
 
     async fn held(&mut self, key: &str) -> Result<bool, Error> {
         let values = vec![json!(key); 5];
-        let planned = plan_legal_read(LEGAL_RD_RUNTIME_MUTATION_HELD, &values)
-            .map_err(Error::Business)?;
+        let planned =
+            plan_legal_read(LEGAL_RD_RUNTIME_MUTATION_HELD, &values).map_err(Error::Business)?;
         let sql = positional(&planned.sql);
         let mut query = sqlx::query(AssertSqlSafe(sql.as_str()));
         for value in &planned.values {
@@ -124,10 +122,7 @@ impl RuntimePreservationMutationFacts for PgRuntimeMutationAuthority<'_> {
 /// entry for TS `runtimeMutationAuthority(db).assertMutation(keys)`
 /// (`adapters/runtime-mutation-authority.ts`,
 /// `public/runtime-mutation-authority.ts`).
-pub async fn assert_runtime_mutation(
-    c: &mut PgConnection,
-    keys: &[String],
-) -> Result<(), Error> {
+pub async fn assert_runtime_mutation(c: &mut PgConnection, keys: &[String]) -> Result<(), Error> {
     assert_mutation(&mut PgRuntimeMutationAuthority::new(c), keys).await
 }
 
@@ -170,8 +165,7 @@ mod tests {
     #[test]
     fn held_primitive_plans_five_key_binds() {
         let values = vec![json!("legal/co1/item1/original"); 5];
-        let planned =
-            plan_legal_read(LEGAL_RD_RUNTIME_MUTATION_HELD, &values).expect("held plan");
+        let planned = plan_legal_read(LEGAL_RD_RUNTIME_MUTATION_HELD, &values).expect("held plan");
         assert_eq!(
             planned.sql,
             legal_read_plan_sql(LEGAL_RD_RUNTIME_MUTATION_HELD).unwrap()

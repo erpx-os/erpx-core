@@ -10,7 +10,9 @@ use crate::domain::auxiliary::{
     require_independent_review, retention_assignable, retention_requestable, validate_reason,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, IdentifierSource};
+use erpx_platform_shared_server::public::{
+    BusinessError, CommandKey, FailureKind, IdentifierSource,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{future::Future, pin::Pin};
@@ -491,7 +493,9 @@ pub async fn execute_retention_command<P: LegalRetentionPorts>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use erpx_platform_shared_server::public::{AssignmentId, CompanyId, HoldingId, RecordId, UserId};
+    use erpx_platform_shared_server::public::{
+        AssignmentId, CompanyId, HoldingId, RecordId, UserId,
+    };
     use std::collections::VecDeque;
 
     fn actor(permissions: &[&str]) -> LegalAuxiliaryActor {

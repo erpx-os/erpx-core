@@ -188,7 +188,9 @@ mod tests {
             )]
         );
         // Empty requested keys are trivially in scope, as in TS `keys.some(...)`.
-        assert_destruction(&mut facts, &[], Some(&row)).await.unwrap();
+        assert_destruction(&mut facts, &[], Some(&row))
+            .await
+            .unwrap();
         assert_eq!(facts.calls.len(), 2);
     }
 

@@ -242,9 +242,7 @@ fn release_acceptance_payload(
     let gates: Vec<Value> = LEGAL_RELEASE_CRITERIA
         .iter()
         .map(|(id, label, owner, permission)| {
-            let review = reviews
-                .iter()
-                .find(|entry| entry.criterion_id == *id);
+            let review = reviews.iter().find(|entry| entry.criterion_id == *id);
             json!({
                 "id": id,
                 "label": label,
@@ -369,10 +367,7 @@ impl<'c> PgLegalAuxiliaryReads<'c> {
     /// the runtime-health capability probe. Without a pin the probe uses
     /// the development `TRUE` form, exactly as the retained read-plan
     /// statement; a pinned value is re-validated fail-closed at read time.
-    pub fn with_runtime_health_feature_predicate(
-        mut self,
-        predicate: impl Into<String>,
-    ) -> Self {
+    pub fn with_runtime_health_feature_predicate(mut self, predicate: impl Into<String>) -> Self {
         self.runtime_health_feature_predicate = Some(predicate.into());
         self
     }
@@ -535,11 +530,7 @@ fn dedupe_people(rows: Vec<Value>, self_id: &str, self_name: Option<&str>) -> Ve
     let mut seen = std::collections::BTreeSet::new();
     let mut people = Vec::with_capacity(rows.len());
     for mut row in rows {
-        let Some(id) = row
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-        else {
+        let Some(id) = row.get("id").and_then(Value::as_str).map(str::to_owned) else {
             continue;
         };
         if !seen.insert(id.clone()) {
@@ -1454,18 +1445,16 @@ impl LegalAuxiliaryReadPorts for PgLegalAuxiliaryReads<'_> {
                 ),
                 None => (0, false),
             };
-            let establishment_count =
-                sqlx::query_scalar::<_, i64>(RELEASE_BRANCHES_SQL)
-                    .bind(company)
-                    .fetch_one(&mut *self.connection)
-                    .await?;
+            let establishment_count = sqlx::query_scalar::<_, i64>(RELEASE_BRANCHES_SQL)
+                .bind(company)
+                .fetch_one(&mut *self.connection)
+                .await?;
             // Read for parity with the retained input-facts family; the
             // Legal scope is currency-compatible by definition.
-            let _currency_compatible =
-                sqlx::query_scalar::<_, bool>(RELEASE_CURRENCY_SQL)
-                    .bind(company)
-                    .fetch_one(&mut *self.connection)
-                    .await?;
+            let _currency_compatible = sqlx::query_scalar::<_, bool>(RELEASE_CURRENCY_SQL)
+                .bind(company)
+                .fetch_one(&mut *self.connection)
+                .await?;
             let mut reviews = Vec::new();
             if let Some(row) = &row {
                 let rows = sqlx::query(RELEASE_REVIEWS_SQL)
@@ -1805,7 +1794,7 @@ mod inspection_source_tests {
         AI_HISTORY_PURCHASE_SQL, INSPECTION_SOURCE_SQL, LEGAL_RELEASE_CRITERIA,
         LEGAL_RELEASE_SCOPE_VERSION, LegalReleaseReview, LegalReleaseRow, PEOPLE_ACTIVE_UNIT_SQL,
         PEOPLE_DEPARTMENT_IN_BRANCH_SQL, PEOPLE_SQL, RELEASE_AUTHORITY_SQL, RELEASE_BRANCHES_SQL,
-        RELEASE_CURRENCY_SQL, RELEASE_REVISION_SQL, RELEASE_REVIEWS_SQL, RELEASE_ROW_SQL,
+        RELEASE_CURRENCY_SQL, RELEASE_REVIEWS_SQL, RELEASE_REVISION_SQL, RELEASE_ROW_SQL,
         RELEASE_SETUP_SQL, RUNTIME_HEALTH_NOTICE, dedupe_people, release_acceptance_payload,
     };
     use serde_json::{Value, json};
@@ -1904,8 +1893,7 @@ mod inspection_source_tests {
     #[test]
     fn runtime_health_sql_is_the_retained_pair() {
         use crate::adapters::legal_runtime_gate_sources::{
-            legal_runtime_health_sql, render_legal_capability_probe,
-            render_legal_runtime_predicate,
+            legal_runtime_health_sql, render_legal_capability_probe, render_legal_runtime_predicate,
         };
         assert_eq!(
             legal_runtime_health_sql(),
@@ -1920,7 +1908,10 @@ mod inspection_source_tests {
         assert_eq!(dev.matches('$').count(), 1);
         assert!(!dev.contains('?'));
         for write in ["INSERT INTO", "DELETE ", "FOR UPDATE", "FOR SHARE"] {
-            assert!(!legal_runtime_health_sql().to_uppercase().contains(write), "{write}");
+            assert!(
+                !legal_runtime_health_sql().to_uppercase().contains(write),
+                "{write}"
+            );
             assert!(!dev.to_uppercase().contains(write), "{write}");
         }
     }
@@ -1964,14 +1955,18 @@ mod inspection_source_tests {
             "SELECT version,status FROM (SELECT \"company_id\",\"status\",\"version\" FROM company_business_acceptance) company_business_acceptance WHERE company_id=$1"
         );
         assert!(RELEASE_BRANCHES_SQL.contains("count(*) count FROM"));
-        assert!(RELEASE_BRANCHES_SQL
-            .contains("WHERE company_id=$1 AND kind='branch' AND status='active'"));
+        assert!(
+            RELEASE_BRANCHES_SQL
+                .contains("WHERE company_id=$1 AND kind='branch' AND status='active'")
+        );
         assert_eq!(RELEASE_CURRENCY_SQL.matches('$').count(), 1);
-        assert!(RELEASE_CURRENCY_SQL.contains("FROM (SELECT $1::text AS id) scope_company) AS compatible"));
+        assert!(
+            RELEASE_CURRENCY_SQL
+                .contains("FROM (SELECT $1::text AS id) scope_company) AS compatible")
+        );
         assert!(RELEASE_REVIEWS_SQL.contains("iam_same_person(g.reviewer_id,$1,g.company_id)"));
         assert!(RELEASE_REVIEWS_SQL.contains("authority_current"));
-        assert!(RELEASE_REVIEWS_SQL
-            .contains("WHERE g.company_id=$2 AND g.release_id=$3"));
+        assert!(RELEASE_REVIEWS_SQL.contains("WHERE g.company_id=$2 AND g.release_id=$3"));
         assert_eq!(RELEASE_REVIEWS_SQL.matches('$').count(), 3);
         assert!(RELEASE_AUTHORITY_SQL.contains("iam_role_allows(role,company_id,$3)"));
         assert!(RELEASE_AUTHORITY_SQL.contains("scope_kind='holding' AND revoked_at IS NULL"));
@@ -2028,7 +2023,10 @@ mod inspection_source_tests {
         let payload = release_acceptance_payload("unbuilt", 0, 0, false, 0, None, &[]);
         assert_eq!(payload["state"], json!("pending"));
         assert_eq!(payload["release"], Value::Null);
-        assert_eq!(payload["inputs"]["scopeVersion"], json!(LEGAL_RELEASE_SCOPE_VERSION));
+        assert_eq!(
+            payload["inputs"]["scopeVersion"],
+            json!(LEGAL_RELEASE_SCOPE_VERSION)
+        );
         assert_eq!(payload["inputs"]["currencyCompatible"], json!(true));
         assert_eq!(payload["gates"].as_array().unwrap().len(), 7);
         assert_eq!(
@@ -2045,8 +2043,7 @@ mod inspection_source_tests {
     fn release_acceptance_payload_passes_only_with_current_reviews() {
         let row = release_row();
         let reviews = passed_reviews(true);
-        let payload =
-            release_acceptance_payload("release-1", 3, 2, true, 1, Some(&row), &reviews);
+        let payload = release_acceptance_payload("release-1", 3, 2, true, 1, Some(&row), &reviews);
         assert_eq!(payload["state"], json!("passed"));
         assert_eq!(payload["blockers"], json!([]));
         assert_eq!(payload["release"]["id"], json!("release-1"));
@@ -2055,8 +2052,7 @@ mod inspection_source_tests {
         // A stale reviewer authority demotes every gate back to pending,
         // while still surfacing who reviewed.
         let stale = passed_reviews(false);
-        let payload =
-            release_acceptance_payload("release-1", 3, 2, true, 1, Some(&row), &stale);
+        let payload = release_acceptance_payload("release-1", 3, 2, true, 1, Some(&row), &stale);
         assert_eq!(payload["state"], json!("pending"));
         assert_eq!(payload["gates"][0]["state"], json!("pending"));
         assert_eq!(payload["gates"][0]["reviewerId"], json!("user-reviewer"));

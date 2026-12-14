@@ -2114,7 +2114,8 @@ mod tests {
             holding_slug: "acme".into(),
             company_id: CompanyId::new("company").unwrap(),
             user_id: UserId::new("user").unwrap(),
-            assignment_id: erpx_platform_shared_server::public::AssignmentId::new("assignment").unwrap(),
+            assignment_id: erpx_platform_shared_server::public::AssignmentId::new("assignment")
+                .unwrap(),
             branch_id: None,
             department_id: None,
             role: role.into(),
