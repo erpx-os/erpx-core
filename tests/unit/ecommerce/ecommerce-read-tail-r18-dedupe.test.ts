@@ -8,13 +8,22 @@ vi.mock('@erpx/workflow-server/public/command-assertions', () => ({
     captured.push(query);
     return { sql: query };
   },
-  assertionPlan: (_db: unknown, _id: string, _step: string, plan: { sql: string }) => {
+  assertionPlan: (_db: unknown, _id: string, _step: string, plan: { sql: string; values: readonly unknown[] }) => {
     captured.push(plan.sql);
-    return plan;
+    const descriptor = {
+      withContext: () => descriptor,
+      planStatement: async () => ({ sql: plan.sql, values: plan.values }),
+    };
+    return descriptor;
   },
 }));
-import contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.json' with { type: 'json' };
-import { OperationalAttachmentEcommerceFacts } from '../../../modules/ecommerce/server/src/adapters/attachments-operational-facts';
+const rust16 = readFileSync(resolve(__dirname, '../../../modules/ecommerce/server/src/adapters/ecommerce_read_tail_r16.rs'), 'utf8');
+import { setNativeEcommerceReadTransportForTest, OperationalAttachmentEcommerceFacts } from '../../../modules/ecommerce/server/src/adapters/attachments-operational-facts';
+process.env.ERPX_NATIVE_ECOMMERCE_READ_CONFIG = JSON.stringify({
+  privateBaseUrl: 'http://127.0.0.1:3999',
+  timeoutMs: 1000,
+  holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h1', companyId: 'company-1' }],
+});
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -31,16 +40,17 @@ describe('Ecommerce read-tail r18 EXISTS-head family', () => {
   test('the single shared frame rebuilds both guards byte-identically', () => {
     // r16: the listing guard is now the closed native GD_LISTING_VERSION kind;
     // the generic EXISTS oracle stays as the retired frame's byte record.
-    expect(contract.ecommerceListingVersionGuard).toBe(head.listing);
+    expect(rust16).toContain(head.listing);
     expect(`EXISTS(SELECT 1 FROM ecommerce_listings WHERE id=? AND company_id=? AND version=?)`).toBe(head.generic('ecommerce_listings'));
   });
 
   test('one canonical frame and one alias; the duplicate literal is gone', () => {
     // r16: TS EXISTS frame retired; the native contract owns the guard bytes.
     expect(shared).not.toContain('ecommerceExistsGuard');
-    expect(ao).toContain('GD_LISTING_VERSION');
-    expect(ao).toContain('ecommerceNativeListingGuard');
-    expect(ao.match(/ecommerceNativeListingGuard\(/g) ?? []).toHaveLength(1);
+    expect(ao).toContain('"ecommerce_guard_listing_version"');
+    expect(ao).not.toContain('GD_LISTING_VERSION');
+    expect(ao).not.toContain('ecommerceNativeListingGuard');
+    expect(ao.match(/return listingGuard\(/g) ?? []).toHaveLength(1);
     expect(ao).not.toContain('attachmentVersionGuardSql');
     expect(ao).not.toContain('versionOwners');
     expect(ao).not.toContain('`EXISTS(SELECT 1 FROM ${source} WHERE ${where})`');
@@ -64,10 +74,19 @@ describe('Ecommerce read-tail r18 EXISTS-head family', () => {
     expect(plans).toContain('LOCK TABLE command_receipts,audit_events,money_transaction_snapshots IN SHARE MODE');
   });
 
-  test('reachable versionGuard still emits the byte-identical listing guard', () => {
+  test('reachable versionGuard still emits the byte-identical listing guard', async () => {
+    setNativeEcommerceReadTransportForTest(async (_url, init) => {
+      const body = JSON.parse(init.body as string) as { values: unknown[] };
+      return new Response(
+        JSON.stringify({ data: { statements: [{ sql: head.listing, values: body.values }] } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
     captured.length = 0;
     const facts = OperationalAttachmentEcommerceFacts({} as any);
-    facts.versionGuard('cmd', 'ecommerce_listing', 'l1', 'c1', 3, 0);
+    const guard = facts.versionGuard('cmd', 'ecommerce_listing', 'l1', 'c1', 3, 0) as unknown as { planStatement(): Promise<unknown> } | null;
+    expect(guard).not.toBeNull();
+    await guard!.planStatement();
     expect(captured).toEqual([head.listing]);
     expect(facts.versionGuard('cmd', 'unsupported', 'x', 'c1', 1, 0)).toBeNull();
   });

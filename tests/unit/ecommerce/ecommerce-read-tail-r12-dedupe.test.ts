@@ -45,7 +45,7 @@ describe('Ecommerce read-tail r12 reviewer-scope read family', () => {
 
   test('r1-r11 helpers and checkout locks are untouched', () => {
     for (const token of [
-      'RD_LISTING_WITNESS',
+      "'ecommerce_rd_listing_witness'",
       'LOCK_COMMERCE_PRODUCTS', 'ecommerceNativeLock',
       'ecommerce-file-authority', 'ecommerce-file-module', 'ecommerce-file-source',
     ]) {

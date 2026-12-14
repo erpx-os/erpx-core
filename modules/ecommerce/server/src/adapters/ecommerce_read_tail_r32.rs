@@ -1,29 +1,30 @@
 //! Native-owned Ecommerce read-tail r32 statement contract.
 //!
-//! The attachment-owner listing version step was the last SQL statement literal
-//! left in the Ecommerce TypeScript owner. Its exact text now lives in this
-//! owner's JSON contract, bound into Rust with `include_str!` and imported by
-//! the TypeScript adapter. The target is a closed owner discriminator, never
-//! caller-supplied SQL or a caller-supplied relation name.
-use serde::Deserialize;
+//! The attachment-owner listing version step lives here as an inline owner
+//! const. The target is a closed owner discriminator, never caller-supplied
+//! SQL or a caller-supplied relation name. TypeScript consumers obtain the
+//! planned statement from the owner command-plan route.
 use std::sync::OnceLock;
 
-/// Native-owned r32 statement contract.
-pub const ECOMMERCE_READ_TAIL_R32_SOURCES_JSON: &str =
-    include_str!("ecommerce-read-tail-r32-sources.json");
+/// Frozen listing version step (3 binds).
+pub const LISTING_VERSION_STEP: &str =
+    "UPDATE ecommerce_listings SET version=version+1,updated_at=? WHERE id=? AND version=?";
 
-#[derive(Clone, Debug, Deserialize)]
+/// Native-owned r32 statement contract as JSON text. The parse test below
+/// pins this rendering byte-identically to the inline const above.
+pub const ECOMMERCE_READ_TAIL_R32_SOURCES_JSON: &str =
+    "{\"ecommerceListingVersionStep\":\"UPDATE ecommerce_listings SET version=version+1,updated_at=? WHERE id=? AND version=?\"}";
+
+#[derive(Clone, Debug)]
 pub struct EcommerceReadTailR32Sources {
-    #[serde(rename = "ecommerceListingVersionStep")]
     pub ecommerce_listing_version_step: String,
 }
 
 static SOURCES: OnceLock<EcommerceReadTailR32Sources> = OnceLock::new();
 
 pub fn ecommerce_read_tail_r32_sources() -> &'static EcommerceReadTailR32Sources {
-    SOURCES.get_or_init(|| {
-        serde_json::from_str(ECOMMERCE_READ_TAIL_R32_SOURCES_JSON)
-            .expect("ecommerce read-tail r32 SQL contract must be valid JSON")
+    SOURCES.get_or_init(|| EcommerceReadTailR32Sources {
+        ecommerce_listing_version_step: LISTING_VERSION_STEP.to_string(),
     })
 }
 
@@ -31,9 +32,7 @@ pub fn ecommerce_read_tail_r32_sources() -> &'static EcommerceReadTailR32Sources
 /// target type is a closed discriminator; unknown targets stay unsupported.
 pub fn attachment_version_step(target_type: &str) -> Option<&'static str> {
     match target_type {
-        "ecommerce_listing" => {
-            Some(&ecommerce_read_tail_r32_sources().ecommerce_listing_version_step)
-        }
+        "ecommerce_listing" => Some(LISTING_VERSION_STEP),
         _ => None,
     }
 }
@@ -58,6 +57,9 @@ mod tests {
 
     #[test]
     fn contract_is_a_single_cas_update_without_other_statement_tokens() {
+        let parsed: serde_json::Value =
+            serde_json::from_str(ECOMMERCE_READ_TAIL_R32_SOURCES_JSON).unwrap();
+        assert_eq!(parsed["ecommerceListingVersionStep"], LISTING_VERSION_STEP);
         let sources = ecommerce_read_tail_r32_sources();
         assert_eq!(sources.ecommerce_listing_version_step, RETIRED);
         assert_eq!(

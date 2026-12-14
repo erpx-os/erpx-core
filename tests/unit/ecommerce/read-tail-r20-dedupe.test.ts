@@ -44,7 +44,8 @@ describe('Ecommerce read-tail r20 C5-C9 dedupe', () => {
     expect(po).not.toContain('NOT EXISTS(SELECT 1 FROM money_transaction_snapshots captured');
     expect(po).not.toContain('EXISTS(SELECT 1 FROM (${commerce.deliveries}) delivery');
     expect(ar).not.toContain(head.workforceRow);
-    expect(ar).toContain('RD_LISTING_IMAGE');
+    expect(ar).toContain("'ecommerce_rd_listing_image'");
+    expect(ar).not.toContain('RD_LISTING_IMAGE');
     expect(ar).not.toContain('ecommerceListingEvidence');
     expect((ar.match(/ecommerceScopeRow\(/g) ?? []).length).toBe(0);
     expect(shared).not.toContain('ecommerceExistsGuard');

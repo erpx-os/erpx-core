@@ -5,7 +5,7 @@ vi.mock('server-only', () => ({}));
 const ecommerceScalar = (body: string) => 'SELECT ' + body;
 // The retired select-one frame survives only as this local byte oracle.
 const selectOne = (tail: string) => ecommerceScalar(`1 ${tail}`);
-import contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.json' with { type: 'json' };
+const rust16 = readFileSync(resolve(__dirname, '../../../modules/ecommerce/server/src/adapters/ecommerce_read_tail_r16.rs'), 'utf8');
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -75,12 +75,13 @@ describe('Ecommerce read-tail r30 scalar fold', () => {
     // r16: TS listing frame retired; prod statements are closed native kinds
     // and the detail row is the r3 RD_LISTING kind. The no-product image
     // oracle was frame-generic only (never a prod caller) and stays a record.
-    expect(contract.ecommerceListingImageRead).toBe(preR30.listingFrame_image);
-    expect(contract.ecommerceListingWitnessRead).toBe(preR30.listingFrame_witness);
-    expect(contract.ecommerceListingChannelRowRead).toBe("SELECT c.company_id,NULL::text branch_id,NULL::text department_id,l.version FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id WHERE l.id=? AND c.company_id=?");
+    const imageSql = preR30.listingFrame_image;
+    expect(rust16).toContain(imageSql.slice(0, imageSql.indexOf('\n')));
+    expect(rust16).toContain(imageSql.slice(imageSql.indexOf('\n') + 1));
+    expect(rust16).toContain(preR30.listingFrame_witness);
+    expect(rust16).toContain("SELECT c.company_id,NULL::text branch_id,NULL::text department_id,l.version FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id WHERE l.id=? AND c.company_id=?");
     expect(read('adapters/ecommerce-read-tail-r3-sources.json')).toContain(preR30.listingFrame_channelRow);
-    expect(preR30.listingFrame_image).toContain('image\n FROM ecommerce_listings l');
-    expect(contract.ecommerceListingImageRead).toContain('image\n FROM ecommerce_listings l');
+    expect(imageSql).toContain('image\n FROM ecommerce_listings l');
     for (const sql of [preR30.listingFrame_image, preR30.listingFrame_image_noProduct, preR30.listingFrame_witness, preR30.listingFrame_channelRow]) {
       expect(binds(sql)).toBe(2);
     }

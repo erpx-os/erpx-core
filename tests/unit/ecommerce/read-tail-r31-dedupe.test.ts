@@ -5,9 +5,15 @@ vi.mock('server-only', () => ({}));
 const ecommerceScalar = (body: string) => 'SELECT ' + body;
 // The retired select-one frame survives only as this local byte oracle.
 const selectOne = (tail: string) => ecommerceScalar(`1 ${tail}`);
-import contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.json' with { type: 'json' };
-import { ecommerceAttachmentVersionStep } from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r32-sources';
-import r32 from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r32-sources.json' with { type: 'json' };
+import {
+  setNativeEcommerceReadTransportForTest,
+  OperationalAttachmentEcommerceFacts,
+} from '../../../modules/ecommerce/server/src/adapters/attachments-operational-facts';
+process.env.ERPX_NATIVE_ECOMMERCE_READ_CONFIG = JSON.stringify({
+  privateBaseUrl: 'http://127.0.0.1:3999',
+  timeoutMs: 1000,
+  holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h1', companyId: 'company-1' }],
+});
 import r33contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r33-sources.json' with { type: 'json' };
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
@@ -16,6 +22,7 @@ const shared = existsSync(resolve(srcRoot, 'adapters/read-tail-sql.ts')) ? read(
 const src = read('adapters/ecommerce.ts');
 const af = read('adapters/attachments-operational-facts.ts');
 const r32rust = read('adapters/ecommerce_read_tail_r32.rs');
+const rust16 = read('adapters/ecommerce_read_tail_r16.rs');
 const po = read('adapters/package-obligations.ts');
 const emp = read('adapters/executive-metric-projections.ts');
 const client = read('adapters/native-exec-metric/client.ts');
@@ -56,17 +63,20 @@ describe('Ecommerce read-tail r31 head-token retirement', () => {
     expect(selectOne('FROM ecommerce_carts WHERE id=? FOR UPDATE')).toBe(preR31.selectOne_lock);
     expect(shared).not.toContain('export const ecommerceSelectOne = ');
     expect(ecommerceScalar('n.display_name FROM (<nodes>) n WHERE n.id=c.branch_id')).toBe(preR31.scalar);
-    // r16: listing frame and EXISTS guard retired to closed native kinds;
-    // the no-product image oracle was frame-generic only and stays a record.
-    expect(contract.ecommerceListingImageRead).toBe(preR31.listingFrame_image);
-    expect(contract.ecommerceListingWitnessRead).toBe(preR31.listingFrame_witness);
-    expect(contract.ecommerceListingChannelRowRead).toBe("SELECT c.company_id,NULL::text branch_id,NULL::text department_id,l.version FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id WHERE l.id=? AND c.company_id=?");
+    // r16: listing frame and EXISTS guard retired to closed native kinds
+    // owned as inline Rust consts; the no-product image oracle was
+    // frame-generic only and stays a record.
+    const imageSql = preR31.listingFrame_image;
+    expect(rust16).toContain(imageSql.slice(0, imageSql.indexOf('\n')));
+    expect(rust16).toContain(imageSql.slice(imageSql.indexOf('\n') + 1));
+    expect(rust16).toContain(preR31.listingFrame_witness);
+    expect(rust16).toContain("SELECT c.company_id,NULL::text branch_id,NULL::text department_id,l.version FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id WHERE l.id=? AND c.company_id=?");
     expect(read('adapters/ecommerce-read-tail-r3-sources.json')).toContain(preR31.listingFrame_channelRow);
     expect(shared).not.toContain('ecommerceSourceIdentity');
     expect(shared).not.toContain('ecommerceListingFrame');
     // r33 purchase-boundary: the bare module assignment is the native contract statement.
     expect(r33contract.ecommercePurchaseModuleAssignmentRead).toBe(preR31.moduleAssignment_bare);
-    expect(contract.ecommerceListingVersionGuard).toBe('EXISTS(SELECT 1 FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id WHERE l.id=? AND c.company_id=? AND l.version=?)');
+    expect(rust16).toContain('EXISTS(SELECT 1 FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id WHERE l.id=? AND c.company_id=? AND l.version=?)');
     expect(`EXISTS(SELECT 1 FROM t WHERE x=?)`).toBe('EXISTS(SELECT 1 FROM t WHERE x=?)');
     for (const sql of [preR31.selectOne_bare]) {
       expect(binds(sql)).toBe(1);
@@ -119,18 +129,44 @@ describe('Ecommerce read-tail r31 head-token retirement', () => {
 
 // Byte oracle copied verbatim from the pre-r32 owner source. The attachment
 // listing version step was the last SQL statement literal in owner TypeScript;
-// r32 moved its exact bytes into the native JSON contract.
+// r32 moved its exact bytes into the native Rust const.
 const preR32VersionStep =
   'UPDATE ecommerce_listings SET version=version+1,updated_at=? WHERE id=? AND version=?';
 
 describe('Ecommerce read-tail r32 attachment version-step contract', () => {
-  test('renders the pre-r32 byte oracle for the closed listing target only', () => {
-    expect(r32).toEqual({ ecommerceListingVersionStep: preR32VersionStep });
-    expect(ecommerceAttachmentVersionStep('ecommerce_listing')).toBe(preR32VersionStep);
-    expect(ecommerceAttachmentVersionStep('ecommerce_listings')).toBeNull();
-    expect(ecommerceAttachmentVersionStep("ecommerce_listings SET status='active'")).toBeNull();
-    expect(ecommerceAttachmentVersionStep('')).toBeNull();
-    expect((ecommerceAttachmentVersionStep('ecommerce_listing')!.match(/\?/g) ?? [])).toHaveLength(3);
+  test('renders the pre-r32 byte oracle for the closed listing target only', async () => {
+    expect(r32rust).toContain(preR32VersionStep);
+    expect(r32rust).toContain('pub const LISTING_VERSION_STEP');
+    const calls: { sql: string; values: unknown[] }[] = [];
+    const db = {
+      prepare(sql: string) {
+        return {
+          bind(...values: unknown[]) {
+            calls.push({ sql, values });
+            return {} as never;
+          },
+        };
+      },
+    };
+    const seen: Array<{ kind: string; values: unknown[] }> = [];
+    setNativeEcommerceReadTransportForTest(async (_url, init) => {
+      const body = JSON.parse(init.body as string) as { kind: string; values: unknown[] };
+      seen.push(body);
+      return new Response(
+        JSON.stringify({ data: { statements: [{ sql: preR32VersionStep, values: body.values }] } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    const facts = OperationalAttachmentEcommerceFacts(db as never);
+    const step = facts.versionStep('ecommerce_listing', 'listing-1', 3, 7) as unknown as { planStatement(): Promise<unknown> } | null;
+    expect(step).not.toBeNull();
+    await step!.planStatement();
+    expect(seen).toContainEqual({ kind: 'ecommerce_attachment_version_step', values: [7, 'listing-1', 3], now: expect.any(Number) });
+    expect(calls).toEqual([{ sql: preR32VersionStep, values: [7, 'listing-1', 3] }]);
+    expect(facts.versionStep('ecommerce_listings', 'listing-1', 3, 7)).toBeNull();
+    expect(facts.versionStep("ecommerce_listings SET status='active'", 'listing-1', 3, 7)).toBeNull();
+    expect(facts.versionStep('', 'listing-1', 3, 7)).toBeNull();
+    expect((preR32VersionStep.match(/\?/g) ?? [])).toHaveLength(3);
     expect(preR32VersionStep.match(/ SET /g)).toHaveLength(1);
     expect(preR32VersionStep.startsWith('UPDATE ecommerce_listings SET version=version+1,updated_at=?')).toBe(true);
     expect(preR32VersionStep.endsWith(' WHERE id=? AND version=?')).toBe(true);
@@ -140,13 +176,15 @@ describe('Ecommerce read-tail r32 attachment version-step contract', () => {
   test('the owner adapter plans the native statement and no longer owns the SQL', () => {
     expect(af).not.toContain('UPDATE ${table}');
     expect(af).not.toContain('UPDATE ');
-    expect(af).toContain('ecommerceAttachmentVersionStep(targetType)');
-    expect(af).toContain('nativeStatement(db, { sql, values: [now, targetId, expectedVersion] })');
-    expect(r32rust).toContain('include_str!("ecommerce-read-tail-r32-sources.json")');
+    expect(af).toContain('planStatements("ecommerce_attachment_version_step", bound)');
+    expect(af).toContain('nativeStatement(unit, await planStatements("ecommerce_attachment_version_step", bound))');
+    expect(af).not.toContain('ecommerceAttachmentVersionStep');
+    expect(r32rust).not.toContain('include_str!');
     expect(r32rust).toContain(preR32VersionStep);
-    expect(r32rust).toContain('"ecommerce_listing" => {');
-    expect(r32rust).toContain('Some(&ecommerce_read_tail_r32_sources().ecommerce_listing_version_step)');
+    expect(r32rust).toContain('"ecommerce_listing" => Some(LISTING_VERSION_STEP)');
     expect(r32rust).toContain('_ => None');
+    expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-read-tail-r32-sources.json'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-read-tail-r32-sources.ts'))).toBe(false);
   });
 
   test('retirement:ts-statements tail is 0 executable SQL statement tokens', () => {

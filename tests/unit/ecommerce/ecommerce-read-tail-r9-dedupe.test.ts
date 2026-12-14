@@ -8,12 +8,21 @@ vi.mock('@erpx/workflow-server/public/command-assertions', () => ({
     captured.push(query);
     return { sql: query };
   },
-  assertionPlan: (_db: unknown, _id: string, _step: string, plan: { sql: string }) => {
+  assertionPlan: (_db: unknown, _id: string, _step: string, plan: { sql: string; values: readonly unknown[] }) => {
     captured.push(plan.sql);
-    return plan;
+    const descriptor = {
+      withContext: () => descriptor,
+      planStatement: async () => ({ sql: plan.sql, values: plan.values }),
+    };
+    return descriptor;
   },
 }));
-import { OperationalAttachmentEcommerceFacts } from '../../../modules/ecommerce/server/src/adapters/attachments-operational-facts';
+import { setNativeEcommerceReadTransportForTest, OperationalAttachmentEcommerceFacts } from '../../../modules/ecommerce/server/src/adapters/attachments-operational-facts';
+process.env.ERPX_NATIVE_ECOMMERCE_READ_CONFIG = JSON.stringify({
+  privateBaseUrl: 'http://127.0.0.1:3999',
+  timeoutMs: 1000,
+  holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h1', companyId: 'company-1' }],
+});
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const src = readFileSync(resolve(srcRoot, 'adapters/attachments-operational-facts.ts'), 'utf8');
@@ -36,8 +45,10 @@ describe('Ecommerce read-tail r9 attachment-owner version-guard family', () => {
 
   test('family is defined once and composed at both call sites; literals are gone', () => {
     // r16: the guard is a closed native plan kind, composed once at its call site.
-    expect(src.match(/GD_LISTING_VERSION/g) ?? []).toHaveLength(2);
-    expect(src.match(/ecommerceNativeListingGuard\(/g) ?? []).toHaveLength(1);
+    expect(src).toContain('"ecommerce_guard_listing_version", [targetId, companyId, version]');
+    expect(src).not.toContain('GD_LISTING_VERSION');
+    expect(src).not.toContain('ecommerceNativeListingGuard');
+    expect(src.match(/return listingGuard\(/g) ?? []).toHaveLength(1);
     expect(src).not.toContain('attachmentVersionGuardSql');
     expect(src).not.toContain('attachmentVersionGuardSql(table');
     expect(src).not.toContain('versionOwners');
@@ -53,10 +64,19 @@ describe('Ecommerce read-tail r9 attachment-owner version-guard family', () => {
     }
   });
 
-  test('reachable versionGuard emits the byte-identical listing guard', () => {
+  test('reachable versionGuard emits the byte-identical listing guard', async () => {
+    setNativeEcommerceReadTransportForTest(async (_url, init) => {
+      const body = JSON.parse(init.body as string) as { values: unknown[] };
+      return new Response(
+        JSON.stringify({ data: { statements: [{ sql: head.listing, values: body.values }] } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
     captured.length = 0;
     const facts = OperationalAttachmentEcommerceFacts({} as any);
-    facts.versionGuard('cmd', 'ecommerce_listing', 'l1', 'c1', 3, 0);
+    const guard = facts.versionGuard('cmd', 'ecommerce_listing', 'l1', 'c1', 3, 0) as unknown as { planStatement(): Promise<unknown> } | null;
+    expect(guard).not.toBeNull();
+    await guard!.planStatement();
     expect(captured).toEqual([head.listing]);
     expect(facts.versionGuard('cmd', 'unsupported', 'x', 'c1', 1, 0)).toBeNull();
   });

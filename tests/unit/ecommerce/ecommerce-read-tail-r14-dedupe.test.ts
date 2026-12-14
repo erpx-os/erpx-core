@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.json' with { type: 'json' };
+const rust16 = readFileSync(resolve(__dirname, '../../../modules/ecommerce/server/src/adapters/ecommerce_read_tail_r16.rs'), 'utf8');
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -34,7 +34,7 @@ describe('Ecommerce read-tail r14 four-family dedupe', () => {
   test('exists row guard rebuilds the channel, cart and checkout callers byte-identically', () => {
     // r16: the TS EXISTS frame is retired; its last prod caller is the native
     // GD_LISTING_VERSION kind, and the generic oracles remain byte records.
-    expect(contract.ecommerceListingVersionGuard).toBe("EXISTS(SELECT 1 FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id WHERE l.id=? AND c.company_id=? AND l.version=?)");
+    expect(rust16).toContain("EXISTS(SELECT 1 FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id WHERE l.id=? AND c.company_id=? AND l.version=?)");
     expect(`EXISTS(SELECT 1 FROM ecommerce_channels WHERE id=? AND company_id=? AND status='active')`).toBe(head.channelGuard);
     expect(`EXISTS(SELECT 1 FROM ecommerce_carts WHERE id=? AND version=? AND status='open')`).toBe(head.cartGuard);
     expect(`EXISTS(SELECT 1 FROM ecommerce_checkouts WHERE id=? AND version=?)`).toBe(head.checkoutGuard);
@@ -44,7 +44,7 @@ describe('Ecommerce read-tail r14 four-family dedupe', () => {
     // Detail caller moved to the r3 RD_LISTING kind in lane 918; the
     // attachment caller is the native r16 channel-row kind now.
     expect(read('adapters/ecommerce-read-tail-r3-sources.json')).toContain(head.listingRow);
-    expect(contract.ecommerceListingChannelRowRead).toBe(head.attachmentRow);
+    expect(rust16).toContain(head.attachmentRow);
   });
 
   test('each family is defined once in the shared helper and composed at every call site; literals are gone', () => {
@@ -52,7 +52,8 @@ describe('Ecommerce read-tail r14 four-family dedupe', () => {
     for (const name of ['ecommerceExistsGuard', 'ecommerceListingChannelRow'] as const) {
       expect(shared.match(new RegExp(`export const ${name} = `, 'g')) ?? []).toHaveLength(0);
     }
-    expect(read('adapters/ecommerce-read-tail-r16-sources.json')).toContain('ecommerceListingVersionGuard');
+    expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-read-tail-r16-sources.json'))).toBe(false);
+    expect(rust16).toContain('ecommerceListingVersionGuard');
     expect(shared).not.toContain('ecommerceSourceIdentity');
     // Checkout, review, cart-line and listing guards moved to the native wave2 SQL.
     expect((src.match(/ecommerceExistsGuard\(/g) ?? []).length).toBe(0);
@@ -75,7 +76,8 @@ describe('Ecommerce read-tail r14 four-family dedupe', () => {
     // Lane 918 cut the listing detail read to the RD_LISTING r3 plan kind.
     expect((src.match(/ecommerceListingChannelRow\(/g) ?? []).length).toBe(0);
     expect(src).toContain('RD_LISTING');
-    expect((ao.match(/ecommerceNativeListingRead\(db,RD_LISTING_CHANNEL_ROW/g) ?? []).length).toBe(1);
+    expect(ao).toContain('nativeEcommerceReadFirst<TargetRow>(db, "ecommerce_rd_listing_channel_row", [facts.targetId, facts.companyId])');
+    expect(ao).not.toContain('ecommerceNativeListingRead');
     expect((pb.match(/ecommerceSourceIdentity\(/g) ?? []).length).toBe(0);
     expect(pb).toContain('ecommerceNativeRead(database,kind,[target.id])');
     const plans = read('adapters/ecommerce-read-tail-r3-sources.json');
@@ -126,7 +128,8 @@ describe('Ecommerce read-tail r14 four-family dedupe', () => {
     expect(native).toContain('UPDATE ecommerce_carts SET version=version+1');
     // r33 purchase-boundary: the module assignment retired to RD_PURCHASE_MODULE_ASSIGNMENT.
     expect(shared.match(/export const ecommerceModuleAssignment =/g) ?? []).toHaveLength(0);
-    expect(ao.match(/ecommerceNativeListingGuard\(/g) ?? []).toHaveLength(1);
+    expect(ao.match(/return listingGuard\(/g) ?? []).toHaveLength(1);
+    expect(ao).not.toContain('ecommerceNativeListingGuard');
     expect(ao).not.toContain('attachmentVersionGuardSql(table');
     expect(ao).not.toContain('versionOwners');
     expect(pb.match(/const childAgg=/g) ?? []).toHaveLength(0);

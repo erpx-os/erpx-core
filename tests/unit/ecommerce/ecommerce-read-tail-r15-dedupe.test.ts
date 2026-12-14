@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.json' with { type: 'json' };
+const rust16 = readFileSync(resolve(__dirname, '../../../modules/ecommerce/server/src/adapters/ecommerce_read_tail_r16.rs'), 'utf8');
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -20,19 +20,20 @@ const head = {
 
 describe('Ecommerce read-tail r15 listing-evidence dedupe', () => {
   test('parameterized frame rebuilds the attachment image read byte-identically', () => {
-    // r16: the image read is the closed native RD_LISTING_IMAGE kind.
-    expect(contract.ecommerceListingImageRead).toBe(head.image);
+    // r16: the image read is the closed native listing-image kind.
+    expect(rust16).toContain(head.image.slice(0, head.image.indexOf('\n')));
+    expect(rust16).toContain(head.image.slice(head.image.indexOf('\n') + 1));
   });
 
   test('parameterized frame rebuilds the purchase witness read byte-identically', () => {
-    expect(contract.ecommerceListingWitnessRead).toBe(head.witness);
+    expect(rust16).toContain(head.witness);
   });
 
   test('the family is defined once in the shared helper and composed at both callers; literals are gone', () => {
     // r16: TS listing-evidence frame retired to the native contract.
     expect(shared).not.toContain('ecommerceListingEvidence');
-    expect((ar.match(/ecommerceNativeListingRead\(database,RD_LISTING_IMAGE/g) ?? []).length).toBe(1);
-    expect((ap.match(/ecommerceNativeListingRead\(database,RD_LISTING_WITNESS/g) ?? []).length).toBe(1);
+    expect((ar.match(/nativeEcommerceReadFirst<string>\(database,'ecommerce_rd_listing_image'/g) ?? []).length).toBe(1);
+    expect((ap.match(/nativeEcommerceReadFirst<\{witness:string\}>\(database,'ecommerce_rd_listing_witness'/g) ?? []).length).toBe(1);
     for (const oracle of Object.values(head)) {
       expect(ar).not.toContain(oracle);
       expect(ap).not.toContain(oracle);
@@ -61,7 +62,8 @@ describe('Ecommerce read-tail r15 listing-evidence dedupe', () => {
     expect(shared).not.toContain('ecommerceListingChannelRow');
     expect(shared).not.toContain('ecommerceSourceIdentity');
     expect(shared.match(/export const ecommerceModuleAssignment =/g) ?? []).toHaveLength(0);
-    expect(ap).toContain('RD_LISTING_WITNESS');
+    expect(ap).toContain("'ecommerce_rd_listing_witness'");
+    expect(ap).not.toContain('RD_LISTING_WITNESS');
     expect(ap).toContain('ecommerceCommerceSourceReadLocks');
     // The retired cart lock now lives in the native owner adapter.
     const rust = read('adapters/wave2_postgres.rs');
@@ -73,7 +75,8 @@ describe('Ecommerce read-tail r15 listing-evidence dedupe', () => {
     expect(src).toContain('LOCK_CART');
     expect(src).toContain('LOCK_CHECKOUT');
     expect(ap).toContain('LOCK_COMMERCE_PRODUCTS');
-    expect(ao).toContain('GD_LISTING_VERSION');
+    expect(ao).toContain('"ecommerce_guard_listing_version"');
+    expect(ao).not.toContain('GD_LISTING_VERSION');
   });
 });
 

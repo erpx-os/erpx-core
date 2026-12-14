@@ -12,10 +12,10 @@ import {isTransactionalSqlDatabase,type SqlDatabase,type StoredFile} from '@erpx
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {attachmentReadSource,attachmentPrivateReadSourceLocks,assertAttachmentReadRoute,attachmentReadChanged,requirePrivateAttachmentReaderCurrent,bufferedAttachmentRead,type AttachmentReadRoute,type AttachmentReadSource} from '@erpx/files-server/public/private-attachment-reads';
 import {ecommerceCommerceSourceReadLocks} from '@erpx/ecommerce-server/adapters/commerce-source-locks';
-import {RD_LISTING_IMAGE,ecommerceNativeListingRead} from './ecommerce-read-tail-r16-sources';
+import {nativeEcommerceReadFirst} from './attachments-operational-facts';
 
 async function ecommerceImage(database:SqlDatabase,actor:WorkContext,id:string){
- return ecommerceNativeListingRead(database,RD_LISTING_IMAGE,[id,actor.companyId]).first<string>('image');
+ return nativeEcommerceReadFirst<string>(database,'ecommerce_rd_listing_image',[id,actor.companyId],'image');
 }
 /** Actual listing/channel/product sources remain leased through lazy bytes and
  * original current read policy. Listing media never grants a Sales/Stock role. */

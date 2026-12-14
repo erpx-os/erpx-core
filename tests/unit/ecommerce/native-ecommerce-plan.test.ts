@@ -27,7 +27,12 @@ import {
   ecommerceNativeGuardRead,
 } from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r33-sources';
 import { ecommerceCommerceSourceReadLocks } from '../../../modules/ecommerce/server/src/adapters/commerce-source-locks';
-import { OperationalAttachmentEcommerceFacts } from '../../../modules/ecommerce/server/src/adapters/attachments-operational-facts';
+import { setNativeEcommerceReadTransportForTest, OperationalAttachmentEcommerceFacts } from '../../../modules/ecommerce/server/src/adapters/attachments-operational-facts';
+process.env.ERPX_NATIVE_ECOMMERCE_READ_CONFIG = JSON.stringify({
+  privateBaseUrl: 'http://127.0.0.1:3999',
+  timeoutMs: 1000,
+  holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h1', companyId: 'company-1' }],
+});
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -187,11 +192,21 @@ describe('Ecommerce read-tail r3 native plan contract', () => {
     expect(() => ecommerceNativeLock(db, LOCK_ECOMMERCE_SOURCES, [1])).toThrow('ECOMMERCE_NATIVE_PLAN_BINDS_INVALID');
   });
 
-  test('the attachment version step is planned through the platform helper', () => {
+  test('the attachment version step is planned through the platform helper', async () => {
+    const stepSql = 'UPDATE ecommerce_listings SET version=version+1,updated_at=? WHERE id=? AND version=?';
+    setNativeEcommerceReadTransportForTest(async (_url, init) => {
+      const body = JSON.parse(init.body as string) as { values: unknown[] };
+      return new Response(
+        JSON.stringify({ data: { statements: [{ sql: stepSql, values: body.values }] } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
     const { db, calls } = recorder();
-    OperationalAttachmentEcommerceFacts(db).versionStep('ecommerce_listing', 'listing-1', 3, 7);
+    const step = OperationalAttachmentEcommerceFacts(db).versionStep('ecommerce_listing', 'listing-1', 3, 7) as unknown as { planStatement(): Promise<unknown> } | null;
+    expect(step).not.toBeNull();
+    await step!.planStatement();
     expect(calls).toEqual([{
-      sql: 'UPDATE ecommerce_listings SET version=version+1,updated_at=? WHERE id=? AND version=?',
+      sql: stepSql,
       values: [7, 'listing-1', 3],
     }]);
     expect(calls).toHaveLength(1);
