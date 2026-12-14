@@ -8,8 +8,8 @@ import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
-import {nativeStatement} from "@erpx/platform-runtime-server/public/native-plan";
-import {nativeTalentGuard,nativeTalentPlan,nativeTalentReadFirst} from "./native-talent-read";
+import {executeNativeFirst,nativeStatement} from "@erpx/platform-runtime-server/public/native-plan";
+import {nativeTalentGuard,nativeTalentPlan} from "./native-talent-read";
 import {talentHirePeopleSourceReadLocks} from "@erpx/people-payroll-server/public/hire-purchase-sources";
 import {readPurchasedAccesses, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {talentPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
@@ -25,7 +25,7 @@ const ownerImageKind=(target:TalentTarget,file:boolean)=>`talent_rd_${target.kin
 export async function talentOwnerSourceImage(database:SqlDatabase,actor:WorkContext,target:TalentTarget,file=false){
  const kind=ownerImageKind(target,file);
  const values=target.kind==="candidate"?[target.id,actor.companyId]:[target.id,actor.companyId,actor.branchId,actor.branchId,actor.departmentId,actor.departmentId];
- const row=await nativeTalentReadFirst<{image:string}>(kind,values,database);
+ const row=await executeNativeFirst<{image:string}>(database,await nativeTalentPlan(kind,values));
  return row?.image??null;
 }
 /** Deferred owner-source witness guard. The native owner port plans the
@@ -39,7 +39,7 @@ export function talentOwnerSourceWitnessAssertion(database:SqlDatabase,key:strin
 }
 export async function talentOwnerSourceReadLocks(database:SqlDatabase,companyId:string,handoff=false){const locks=companyPurchaseReadLocks(database,companyId);return [locks[0],nativeStatement(database,await nativeTalentPlan("talent_rd_owner_source_locks",[])),...(handoff?talentHirePeopleSourceReadLocks(database):[]),...locks.slice(1)];}
 export async function requireTalentCurrentAuthority(database:SqlDatabase,actor:WorkContext,permissions:readonly string[],key:string){
- for(const permission of permissions){const kind=authorityKinds[permission];if(!kind)throw new ApiError(422,"TALENT_AUTHORITY_PERMISSION_REQUIRED","Review the Recruitment authority permission.");const allowed=await nativeTalentReadFirst<{allowed:boolean}>(kind,[actor.assignmentId,actor.userId,actor.role,actor.companyId,actor.branchId,actor.departmentId],database);if(!allowed?.allowed)throw new ApiError(403,"TALENT_ACCESS_CHANGED","Choose a current authorized Recruitment work role.");}
+ for(const permission of permissions){const kind=authorityKinds[permission];if(!kind)throw new ApiError(422,"TALENT_AUTHORITY_PERMISSION_REQUIRED","Review the Recruitment authority permission.");const allowed=await executeNativeFirst<{allowed:boolean}>(database,await nativeTalentPlan(kind,[actor.assignmentId,actor.userId,actor.role,actor.companyId,actor.branchId,actor.departmentId]));if(!allowed?.allowed)throw new ApiError(403,"TALENT_ACCESS_CHANGED","Choose a current authorized Recruitment work role.");}
  await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
 }
 export async function talentPurchaseControls(actor:WorkContext,provided?:SqlDatabase){const mode=await talentPackageEnforcementMode();if(mode==="disabled")return undefined;const database=provided??(await holdingResources(actor.holdingId)).write;await requireTalentCurrentAuthority(database,actor,["records.read","records.review"],`talent-controls:${randomUUID()}`);const purchases=await readPurchasedAccesses(database,mode,actor.companyId,capabilities);return Object.fromEntries(Object.entries(purchases).map(([capability,access])=>[capability,{newWork:access.newWork,settleExisting:access.settleExisting,history:access.history,revision:access.revision}]));}

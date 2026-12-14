@@ -20,7 +20,7 @@ describe('talent read-tail r23 scoped-materialized CTE family dedupe', () => {
     expect(native).toContain('pub const RD_PACKAGE_OBLIGATION_FACTS: &str = "talent_rd_package_obligation_facts"');
     expect(native).toContain('WITH scope AS(SELECT ?::text company_id),requisitions AS MATERIALIZED');
     expect(native).toContain("'requisition' kind,r.id,r.version,r.status state");
-    expect(text).toContain('nativeTalentReadAll<{kind:string;id:string;version:number;state:string;pending:boolean}>("talent_rd_package_obligation_facts",[input.companyId],database)');
+    expect(text).toContain('executeNativeAll<{kind:string;id:string;version:number;state:string;pending:boolean}>(database,await nativeTalentPlan("talent_rd_package_obligation_facts",[input.companyId]))');
     expect(text).not.toContain('scopedMaterialized');
     expect(text).not.toContain('database.prepare');
     expect(text).not.toContain('LOCK TABLE');
@@ -29,7 +29,7 @@ describe('talent read-tail r23 scoped-materialized CTE family dedupe', () => {
   it('keeps source locks and consumers; the dead settlement sources are deleted', async () => {
     const text = await readFile(file, 'utf8');
     for (const ref of [
-      'nativeTalentReadAll("talent_rd_package_obligation_locks",[],database)',
+      'executeNativeAll(database,await nativeTalentPlan("talent_rd_package_obligation_locks",[]))',
       'talentSettlementPlacementReadLocks(database)',
       'export async function lockTalentPackageObligationSources',
       'export async function talentPackageObligations',

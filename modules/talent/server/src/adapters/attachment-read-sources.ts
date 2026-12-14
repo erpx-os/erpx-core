@@ -1,8 +1,8 @@
 import 'server-only';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
-import {nativeStatement} from '@erpx/platform-runtime-server/public/native-plan';
+import {executeNativeFirst,nativeStatement} from '@erpx/platform-runtime-server/public/native-plan';
 import {talentHirePeopleSourceReadLocks} from '@erpx/people-payroll-server/public/hire-purchase-sources';
-import {nativeTalentPlan,nativeTalentReadFirst} from './native-talent-read';
+import {nativeTalentPlan} from './native-talent-read';
 
 export function isTalentAttachmentReadTarget(target:string){return target==='talent_candidate'||target==='talent_offer';}
 export async function talentAttachmentReadSourceLocks(database:SqlDatabase){return [
@@ -14,6 +14,6 @@ export async function talentAttachmentReadSourceLocks(database:SqlDatabase){retu
 export async function talentAttachmentReadSourceImage(database:SqlDatabase,companyId:string,target:string,id:string){
  if(!isTalentAttachmentReadTarget(target))throw new Error('TALENT_FILE_SOURCE_TARGET_REQUIRED');
  const kind=target==='talent_candidate'?'talent_rd_attachment_read_candidate':'talent_rd_attachment_read_offer';
- const row=await nativeTalentReadFirst<{image:string}>(kind,[id,companyId],database);
+ const row=await executeNativeFirst<{image:string}>(database,await nativeTalentPlan(kind,[id,companyId]));
  return row?.image??null;
 }

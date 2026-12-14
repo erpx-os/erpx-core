@@ -42,7 +42,7 @@ describe('talent read-tail r29 assertion EXISTS guard family dedupe', () => {
       'guard9(key:string,value:"hire-source"',
       'guard10(key:string,value:"hire-not-consumed"',
       '[id,companyId]',
-      'nativeTalentReadFirst<Source>(\'talent_rd_hire_source_row\'',
+      'executeNativeFirst<Source>(database,await nativeTalentPlan(\'talent_rd_hire_source_row\'',
     ]) expect(text, ref).toContain(ref);
   });
 

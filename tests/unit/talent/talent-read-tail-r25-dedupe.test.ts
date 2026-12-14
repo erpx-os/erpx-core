@@ -39,7 +39,7 @@ describe('talent owner-source image head retirement (r25/r37)', () => {
     expect(purchases).not.toContain('compositeImageKind');
     expect(purchases).toContain('`talent_rd_${target.kind}_source_image${file?"_file":""}`');
     expect(purchases).toContain('nativeTalentPlan(');
-    expect(purchases).toContain('nativeTalentReadFirst<{image:string}>(');
+    expect(purchases).toContain('executeNativeFirst<{image:string}>(database,await nativeTalentPlan(kind,values))');
     await expect(access(new URL('talent-read-tail-r25-sources.ts', adapter))).rejects.toThrow();
   });
 

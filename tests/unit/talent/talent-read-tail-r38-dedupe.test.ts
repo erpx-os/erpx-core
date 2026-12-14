@@ -27,7 +27,7 @@ describe('Talent read-tail r38 package-obligations projection-universal family',
       'export const talentPackageSettlementSources',
     ]) expect(text, ref).not.toContain(ref);
     expect(text).not.toContain('selectProjection');
-    expect(text).toContain('"talent_rd_package_obligation_facts",[input.companyId],database');
+    expect(text).toContain('"talent_rd_package_obligation_facts",[input.companyId]))');
   });
 
   it('moves the union facts plan into the native registry', async () => {
@@ -43,7 +43,7 @@ describe('Talent read-tail r38 package-obligations projection-universal family',
       'FROM talent_proposals p JOIN applications a',
     ]) expect(native, anchor).toContain(anchor);
     const text = await readFile(file, 'utf8');
-    expect(text).toContain('"talent_rd_package_obligation_facts",[input.companyId],database');
+    expect(text).toContain('"talent_rd_package_obligation_facts",[input.companyId]))');
     expect(text.match(/SELECT/g) ?? []).toHaveLength(0);
   });
 

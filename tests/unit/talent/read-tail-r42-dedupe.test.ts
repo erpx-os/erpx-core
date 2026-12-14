@@ -17,11 +17,12 @@ const readOnly = (sql: string) => {
 describe('Talent read-tail r42 source-row select head family', () => {
   test('both product-entry gates are retired to the native registry kinds', () => {
     const callsite = src('product-entry.ts');
-    // Both former inline `database.prepare` literals now plan owner-side via
-    // nativeTalentReadFirst; the TS keeps only the exact positional binds
-    // (hire 7, candidate privacy 2 + 4 permissions x 3 + 2 assignment = 16).
-    expect(callsite).toContain('nativeTalentReadFirst("talent_rd_product_hire_entry",[scope.companyId,id,scope.assignmentId,scope.userId,scope.role,scope.assignmentId,scope.assignmentVersion],database)');
-    expect(callsite).toContain('nativeTalentReadFirst("talent_rd_product_candidate_privacy",[scope.companyId,id,...permissions.flatMap(()=>[scope.assignmentId,scope.userId,scope.role]),scope.assignmentId,scope.assignmentVersion],database)');
+    // Both former inline `database.prepare` literals now plan owner-side and
+    // execute directly on the caller unit; the TS keeps only the exact
+    // positional binds (hire 7, candidate privacy 2 + 4 permissions x 3 + 2
+    // assignment = 16).
+    expect(callsite).toContain('executeNativeFirst(database,await nativeTalentPlan("talent_rd_product_hire_entry",[scope.companyId,id,scope.assignmentId,scope.userId,scope.role,scope.assignmentId,scope.assignmentVersion]))');
+    expect(callsite).toContain('executeNativeFirst(database,await nativeTalentPlan("talent_rd_product_candidate_privacy",[scope.companyId,id,...permissions.flatMap(()=>[scope.assignmentId,scope.userId,scope.role]),scope.assignmentId,scope.assignmentVersion]))');
     expect(callsite).not.toContain('database.prepare(');
 
     // The Rust successors keep the former read gates: same source-row heads,
@@ -47,7 +48,7 @@ describe('Talent read-tail r42 source-row select head family', () => {
     expect(callsite.match(/selectSourceRow\(/g) ?? []).toHaveLength(0);
     expect(callsite.match(/talent-read-tail-r42-sources/g) ?? []).toHaveLength(0);
     expect(callsite.match(/\bSELECT (h|c)\.id FROM\b/g) ?? []).toHaveLength(0);
-    expect(callsite.match(/nativeTalentReadFirst\("talent_rd_product_(hire_entry|candidate_privacy)"/g) ?? []).toHaveLength(2);
+    expect(callsite.match(/executeNativeFirst\(database,await nativeTalentPlan\("talent_rd_product_(hire_entry|candidate_privacy)"/g) ?? []).toHaveLength(2);
   });
 
   test('locks, native reads, prior families and cross-owner literals stay untouched', () => {

@@ -46,7 +46,7 @@ describe('Talent read-tail r43 EXISTS source-witness head family', () => {
     expect(src('native_talent_read_sql.rs')).toContain('kind: RD_ATTACHMENT_READ_OFFER, sql: SQL_RD_ATTACHMENT_READ_OFFER, bind_count: 2');
     // The sibling branch and its binds stay local.
     expect(callsite).toContain("target==='talent_candidate'?'talent_rd_attachment_read_candidate':'talent_rd_attachment_read_offer'");
-    expect(callsite).toContain('nativeTalentReadFirst<{image:string}>(kind,[id,companyId],database)');
+    expect(callsite).toContain('executeNativeFirst<{image:string}>(database,await nativeTalentPlan(kind,[id,companyId]))');
   });
 
   test('locks, native reads, prior families and cross-owner literals stay untouched', () => {

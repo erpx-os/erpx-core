@@ -3,7 +3,8 @@ import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import {currentAssignmentReadScope} from '@erpx/identity-access-server/public/record-source-authority';
-import {nativeTalentReadFirst} from './native-talent-read';
+import {executeNativeFirst} from '@erpx/platform-runtime-server/public/native-plan';
+import {nativeTalentPlan} from './native-talent-read';
 
 /** Closed current-workforce actor-scope witnesses keyed by the scope helper's
  * bind count: base, authority, HR appointment, or both. An unexpected shape
@@ -20,5 +21,5 @@ const scopeKinds=new Map<number,string>([
 export async function nativeTalentActorScopeExists(database:SqlDatabase,actor:WorkContext):Promise<boolean>{
  const scope=currentAssignmentReadScope(actor,'workforce_actor_scope'),kind=scopeKinds.get(scope.args.length);
  if(!kind)throw new ApiError(503,'NATIVE_TALENT_READ_UNAVAILABLE','The native Talent read service is unavailable.');
- return !!(await nativeTalentReadFirst<Record<string,unknown>>(kind,[actor.companyId,actor.branchId,actor.departmentId,...scope.args],database));
+ return !!(await executeNativeFirst<Record<string,unknown>>(database,await nativeTalentPlan(kind,[actor.companyId,actor.branchId,actor.departmentId,...scope.args])));
 }

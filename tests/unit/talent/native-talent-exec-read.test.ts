@@ -192,9 +192,13 @@ describe('talent lane 892 exec evidence/metric native cutover', () => {
     for (const text of [evidence, projections, gate]) {
       expect(text).not.toContain('talent_rd_exec_');
       expect(text).not.toContain('nativeTalentReadAll');
-      expect(text).not.toContain('nativeTalentPlan');
       expect(text).not.toContain('talentMetricSourceFromNative');
     }
+    for (const text of [evidence, projections]) expect(text).not.toContain('nativeTalentPlan');
+    // The history gate keeps only its two metric planned reads, executed
+    // directly on the caller unit (R8W632 caller-unit conversion).
+    expect(gate.match(/executeNativeFirst(?:<[^>]*>)?\(database,await nativeTalentPlan\("talent_rd_metric_/g) ?? []).toHaveLength(2);
+    expect(gate).not.toContain('nativeTalentReadFirst');
     expect(evidence).toContain('nativeTalentEvidenceSearch');
     expect(projections).toContain('nativeTalentMetricRows');
     expect(projections).toContain('METRIC_UNSUPPORTED');

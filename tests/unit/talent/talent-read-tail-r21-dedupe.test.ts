@@ -32,7 +32,7 @@ describe('talent read-tail r21 jsonb sibling family native retirement', () => {
     expect(text).not.toContain('talentHirePeopleSources,');
     expect(text).toContain("'talent_rd_attachment_read_candidate'");
     expect(text).toContain("'talent_rd_attachment_read_offer'");
-    expect(text).toContain('nativeTalentReadFirst<{image:string}>(kind,[id,companyId],database)');
+    expect(text).toContain('executeNativeFirst<{image:string}>(database,await nativeTalentPlan(kind,[id,companyId]))');
     expect(text).toContain('row?.image??null');
   });
 
