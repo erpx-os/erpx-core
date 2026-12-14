@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41353,
+    "revision": 41356,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -429134,11 +429134,18 @@
       {
         "goalId": "G4",
         "owner": "agent",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:40:50.003Z",
+          "heartbeatAt": "2026-12-14T02:40:50.003Z",
+          "expiresAt": "2026-12-14T03:10:50.003Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -429146,7 +429153,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.agent.next-read-family-3",
         "title": "agent next read family 3 (zero-residual union guard)",
         "kind": "migration",
@@ -429312,6 +429319,49 @@
           "removalCondition": "Word-ruler SELECT count 0 and split-ruler SELECT count 0 over modules/people-payroll/server/src/**/*.ts at the claim base; the 9 file diffs are comment-only; r21 owner-walk guard (split and word totals) green.",
           "retainedLegacy": "None added. Rust contracts, native read/guard kinds, and registry lengths are untouched; lowercase prose and write-token word prose stay as ordinary English in comments unless the lead widens the guard."
         }
+      },
+      {
+        "goalId": "G4",
+        "owner": "ecommerce",
+        "status": "pending",
+        "dependsOn": [
+          "retire.ecommerce.next-read-family-3"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.ecommerce.next-read-family-4",
+        "title": "Ecommerce next read family 4: r33 purchase-boundary bridge retirement",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/ecommerce/server/src/adapters/ecommerce-read-tail-r33-sources.ts",
+          "modules/ecommerce/server/src/adapters/ecommerce-read-tail-r33-sources.json",
+          "modules/ecommerce/server/src/adapters/attachment-purchases.ts",
+          "modules/ecommerce/server/src/adapters/package-obligations.ts",
+          "modules/ecommerce/server/src/adapters/purchase-boundary.ts",
+          "modules/ecommerce/server/src/adapters/ecommerce_read_tail_r33.rs",
+          "modules/ecommerce/server/src/public/ecommerce_read_tail_r33.rs",
+          "tests/unit/ecommerce/native-ecommerce-plan.test.ts",
+          "tests/unit/ecommerce/read-tail-r31-dedupe.test.ts",
+          "tests/unit/ecommerce/ecommerce-read-tail-r5-dedupe.test.ts",
+          "tests/unit/ecommerce/read-tail-r22-dedupe.test.ts",
+          "tests/unit/ecommerce/read-tail-r23-dedupe.test.ts",
+          "tests/unit/ecommerce/read-tail-r24-dedupe.test.ts",
+          "tests/unit/ecommerce/read-tail-r20-dedupe.test.ts",
+          "tests/unit/ecommerce/read-tail-r28-dedupe.test.ts"
+        ],
+        "resources": [
+          "owner:ecommerce"
+        ],
+        "nextAction": "Stamp-ready ADD payload from R8W976 at HEAD 032e1ffb209a05d04186367f6ed232baa6a7611e (ledger read read-only in prep; committed revision 41314, 4022 tasks at final read, moving during prep; retire.ecommerce.next-read-family-4 absent, 0 rows; retire.ecommerce.next-read-family-3 present at index 4020 in_progress claimed by the lead with scopeRefinementRequired false and the R8W928 r16+r32 allowedPaths, so the fam3 row the brief expected missing is now added and claimed; fam1 index 2406 migrated, fam2 index 3931 migrated; ecommerce owner 43 tasks, 40 migrated, 1 done, 1 in_progress (fam3), 1 other not migrated (integrate.ecommerce.listing)). Census at HEAD over modules/ecommerce/server/src/**/*.ts: 27 files, 2294 lines, SELECT-space 0, word SELECT 0, substring SELECT 2 (comment plurals only, native-detail-links/client.ts:7 and native-lane-39/client.ts:7), executeCommand 0, INSERT INTO 0, DELETE FROM 0, UPDATE-set 0, .prepare( 0, audit case-insensitive 5 in attachment-read.ts only, TS_SQL_EXECUTION_AUDIT 0. This family retires the r33 purchase-boundary sync bridge beside the zero census, sequenced after fam3 (dependsOn retire.ecommerce.next-read-family-3): ecommerce-read-tail-r33-sources.ts (95 lines; 9 kinds, filled binds 3/9/1/2/5/1 reads and 6/9/3 guards; ecommerceNativeGuardRead at :74, ecommerceNativePurchaseGuard at :85) plus its JSON contract (9 entries; package-obligations template 7414 chars; token fills featurePredicate, assignment reads, commerce and finance fragments). Call sites: reads at attachment-purchases.ts:33-34, purchase-boundary.ts:32,34,54 and package-obligations.ts:22; guards at attachment-purchases.ts:46 on the same mega-line as the fam3 witness guard, so every line must be re-derived at the claim base after fam3 lands. External production callers of the two exports and nine consts: 0 files outside the three consumer files, the definition, the Rust successor and its public re-export, and tests (HEAD sweep, generated turbo and globals listings excluded); no package.json export entry for the bridge. Rust successor already exists: ecommerce_read_tail_r33 plan/is_read/is_guard (consts at :82-90, plan at :94, token consts at :53-62) with public re-export; production Rust callers 0 outside its own tests and no ecommerce command-plan route is mounted at HEAD (benefits command-plan precedent). Removal condition: sweep for ecommerceNativeGuardRead/ecommerceNativePurchaseGuard and the nine kind const names returns 0 production hits outside deletions; no TS file imports the r33 sources JSON; reads and guard descriptors served through the seam the lead stamps with filled SQL byte-identical, bind counts unchanged, lock order and caller transaction scope unchanged, token-fill substitution and error surface pinned per held items in the R8W976 report. Pin flips: native-ecommerce-plan r33 test, read-tail-r31 r33 contract line (rides the native-ecommerce-catalog-transport suite), ecommerce-read-tail-r5 core pins, read-tail-r22/r23/r24 JSON pins, plus conditional kind-token suites r20/r28 if const names leave call sites. Census guard at claim: SELECT rulers stay 0/0/2-comment-only, executeCommand 0, sync bridge exports 2-to-0, TS readers of the r33 JSON 1-to-0; expected 25 files before fam4 deletions once fam3 lands, re-derive all counts at claim HEAD. Widening if a composition plan route is stamped: the route file the lead names, lead-side. The r3 bridge, the four async native clients (native-wave2, native-detail-links/client, native-exec-metric/client, native-lane-39/client) and the public barrels stay out of this family (r3 sequenced next and async clients last per R8W928). Re-derive all counts at claim HEAD."
       }
     ],
     "migrationProgress": {
@@ -429320,11 +429370,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3518,
+      "totalPackets": 3519,
       "migratedPackets": 3304,
       "statusCounts": {
         "pending": 54,
-        "in_progress": 15,
+        "in_progress": 16,
         "ready_for_integration": 3,
         "integrating": 0,
         "migrated": 3304,
@@ -429334,7 +429384,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:40:22.335Z",
+    "updatedAt": "2026-12-14T02:40:50.018Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
