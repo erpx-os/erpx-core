@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43422,
+    "revision": 43430,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -430257,22 +430257,42 @@
       {
         "goalId": "G4",
         "owner": "commerce",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T11:17:43.027Z",
-          "heartbeatAt": "2026-12-14T11:17:43.027Z",
-          "expiresAt": "2026-12-14T11:47:43.027Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "0eb33ef887633a4e35e657178d184a38d8aadb24",
+        "lastPushedSha": "0eb33ef887633a4e35e657178d184a38d8aadb24",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-commerce-server --lib (254 passed; byte pins + routed SQL)",
+            "result": "passed",
+            "sourceSha": "0eb33ef887633a4e35e657178d184a38d8aadb24"
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit 17 touched commerce suites (165 passed; 3 pre-existing r22/r23 fails proven)",
+            "result": "passed",
+            "sourceSha": "0eb33ef887633a4e35e657178d184a38d8aadb24"
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src",
+            "result": "passed",
+            "sourceSha": "0eb33ef887633a4e35e657178d184a38d8aadb24",
+            "before": 11,
+            "after": 6,
+            "residual": [
+              {
+                "path": "modules/commerce/server/src",
+                "writes": 6,
+                "removalTaskId": "retire.commerce.next-read-family-27",
+                "removalCondition": "Fam27 converts crm-purchase-sources (1), owner-source-locks (1), quality-purchase-sources (4) to native plan shells, census 6->0."
+              }
+            ],
+            "note": "Bridge native-commerce-read.ts now 0 SELECT; posting-setup.ts caller awaits async helpers (lead fix in same commit)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -430287,7 +430307,7 @@
         "resources": [
           "owner:commerce"
         ],
-        "nextAction": "R8W596 census at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: native-commerce-read.ts 3 code occ (existsHead :54, engPrefix :55, engTail :56 fragment fields assembled into the engineering scheduled-form wrap) + 2 doc occ (:88-89 prose describing the same wrap). Family target code 3->0 occ (doc lines rewritten with the code). No public mirror file exists for this adapter. Owner guards at census HEAD: ts-sql-execution-audit TS_SQL_EXECUTION_AUDIT:0, KPI commerce 217 tsFiles/0 executeCommand call sites. Worker records per-family checks.json before/after with sourceSha=implementedCommit. Held commerce families (next-read-family, -2..-11, -13..-15, -20) hold the whole-tree glob modules/commerce/server/src/**; this draft names files only and is disjoint from sibling drafts -21..-26. Lead narrows/releases held tasks before claim and narrows the shared tests/unit/commerce/** glob to the pinning suites at claim."
+        "nextAction": "Verified landed; closed same wave"
       },
       {
         "goalId": "G4",
@@ -445021,24 +445041,42 @@
       {
         "goalId": "G4",
         "owner": "inventory",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.commerce.next-read-family-25"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T11:14:41.855Z",
-          "heartbeatAt": "2026-12-14T11:16:13.238Z",
-          "expiresAt": "2026-12-14T11:46:13.238Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "8cb793d69f72894588db4bae937172fbc1805845",
+        "lastPushedSha": "0eb33ef887633a4e35e657178d184a38d8aadb24",
+        "checks": [
+          {
+            "command": "bun scripts/testing/test.ts unit tests/unit/inventory/native-inventory-residual-reads.test.ts (14 passed)",
+            "result": "passed",
+            "sourceSha": "8cb793d69f72894588db4bae937172fbc1805845"
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit tests/unit/field_service/retained-cross-owner-tail.test.ts tests/unit/inventory/read-tail-r41-dedupe.test.ts tests/unit/finance/initial-stock-journal-filter.test.ts (22 passed)",
+            "result": "passed",
+            "sourceSha": "8cb793d69f72894588db4bae937172fbc1805845",
+            "note": "Finance journal-filter commerce command-plan stub added; all caller tests pass."
+          },
+          {
+            "command": "cargo test -p erpx-workflow-server --test command_ledger_postgres --no-run (compiles)",
+            "result": "passed",
+            "sourceSha": "8cb793d69f72894588db4bae937172fbc1805845"
+          },
+          {
+            "command": "retirement:ts-statements inventory initial-count source-sql",
+            "result": "passed",
+            "sourceSha": "8cb793d69f72894588db4bae937172fbc1805845",
+            "before": 2,
+            "after": 0,
+            "note": "Both count-source adapters + all callers (count-record-purchases, finance-record-sources lazy builders, support counts) await Rust-owned commerce fragments; sync embeds retired."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -445057,7 +445095,53 @@
         "resources": [
           "owner:inventory"
         ],
-        "nextAction": "Fam25 cut commerce posting-proof exports to async native plans; these two inventory count-source adapters embed them synchronously in template literals. Convert both to awaited planned fragments (Rust-owned bytes), update rust-command-ledger-postgres sync reader to the Rust fragment, land same wave as fam25 commit."
+        "nextAction": "Verified landed; closed same wave",
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
+      },
+      {
+        "goalId": "G4",
+        "owner": "commerce",
+        "status": "in_progress",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T11:24:41.668Z",
+          "heartbeatAt": "2026-12-14T11:24:41.668Z",
+          "expiresAt": "2026-12-14T11:54:41.668Z",
+          "generation": 357
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.commerce.next-read-family-27",
+        "title": "Retire commerce native bridge engineering fragments (native-commerce-read)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/commerce/server/src/adapters/crm-purchase-sources.ts",
+          "modules/commerce/server/src/adapters/owner-source-locks.ts",
+          "modules/commerce/server/src/adapters/quality-purchase-sources.ts",
+          "modules/commerce/server/src/adapters/native_commerce_read_sql.rs",
+          "modules/commerce/server/src/public/crm-purchase-sources.ts",
+          "modules/commerce/server/src/public/owner-source-locks.ts",
+          "modules/commerce/server/src/public/quality-purchase-sources.ts",
+          "tests/unit/commerce/**"
+        ],
+        "resources": [
+          "owner:commerce"
+        ],
+        "nextAction": "Fam26 left commerce SELECT census at 6: crm-purchase-sources.ts (1), owner-source-locks.ts (1), quality-purchase-sources.ts (4). Convert each to cached nativeCommerceReadPlan shells with Rust fragments in native_commerce_read_sql.rs (fam24-26 pattern), byte-pin cargo+bun tests, census pins 6->0 across tests/unit/commerce suites. Report outside-scope consumers needing awaits."
       }
     ],
     "migrationProgress": {
@@ -445066,21 +445150,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3665,
-      "migratedPackets": 3560,
+      "totalPackets": 3666,
+      "migratedPackets": 3562,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 7,
+        "in_progress": 6,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3560,
+        "migrated": 3562,
         "blocked": 95,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T11:21:18.489Z",
+    "updatedAt": "2026-12-14T11:24:41.676Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
