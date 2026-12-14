@@ -9,5 +9,6 @@ pub mod portal_enrollment;
 pub mod portal_invitation_delivery;
 pub mod portal_invitations;
 pub mod portal_session;
-pub mod sales_review_counts;
+pub mod portal_signup;
 pub mod portal_support_threads;
+pub mod sales_review_counts;

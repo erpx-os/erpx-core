@@ -59,14 +59,14 @@ struct PortalEnrollmentHttpState {
     targets: std::collections::BTreeMap<String, Arc<dyn PortalEnrollmentHttpBackend>>,
 }
 
-fn malformed() -> BusinessError {
+pub(crate) fn malformed() -> BusinessError {
     BusinessError::invalid(
         "CUSTOMER_PORTAL_ENROLLMENT_REQUEST_INVALID",
         "Provide a complete Customer Portal enrollment request.",
     )
 }
 
-fn missing() -> BusinessError {
+pub(crate) fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
 
@@ -89,7 +89,7 @@ fn error_response(error: BusinessError) -> Response {
         .into_response()
 }
 
-fn bounded(body: Value) -> Response {
+pub(crate) fn bounded(body: Value) -> Response {
     let mut response = (StatusCode::OK, Json(body)).into_response();
     for (name, value) in [
         (header::CACHE_CONTROL, "private, no-store"),
@@ -119,7 +119,7 @@ fn target<'a>(
         .ok_or_else(missing)
 }
 
-fn bounded_token(value: Option<&Value>) -> Result<String, BusinessError> {
+pub(crate) fn bounded_token(value: Option<&Value>) -> Result<String, BusinessError> {
     let token = value
         .and_then(Value::as_str)
         .filter(|token| !token.is_empty() && token.len() <= TOKEN_LIMIT)
@@ -155,7 +155,7 @@ fn session_cookie(headers: &HeaderMap) -> Result<String, BusinessError> {
         })
 }
 
-async fn body(request: Request) -> Result<Value, BusinessError> {
+pub(crate) async fn body(request: Request) -> Result<Value, BusinessError> {
     let content_type = request
         .headers()
         .get(header::CONTENT_TYPE)

@@ -94,6 +94,10 @@ path = "../../../tests/integration/customer_authority/rust-portal-enrollment-pos
 name = "portal_enrollment_http"
 path = "../../../tests/unit/customer_authority/rust-portal-enrollment-http.test.rs"
 
+[[test]]
+name = "portal_signup_http"
+path = "../../../tests/unit/customer_authority/rust-portal-signup-http.test.rs"
+
 [lints]
 workspace = true
 
