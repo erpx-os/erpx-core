@@ -18,7 +18,7 @@ export async function lockQueuedCommandAuthority(database:SqlDatabase){
 /** Read-only after the owner's deferred-effects flush. The caller retains the
  * source leases; no role is selected or fabricated for this queued identity. */
 async function queuedAuthority(database:SqlDatabase,actor:WorkContext,permission?:string){
- const scope=permission?{args:[actor.assignmentId,actor.userId,actor.role]}:currentAssignmentReadScope(actor,'workforce_actor_scope');
+ const scope=permission?{args:[actor.assignmentId,actor.userId,actor.role]}:await currentAssignmentReadScope(actor,'workforce_actor_scope');
  const kind=permission?'pc_queued_permission_authority':actor.authority?(actor.iam?.hrAppointmentVersion!==undefined?'pc_queued_account_context_hr':'pc_queued_account_authority_context'):(actor.iam?.hrAppointmentVersion!==undefined?'pc_queued_account_hr':'pc_queued_account_authority');
  const values=[...scope.args,...(permission?[permission]:[]),actor.userId,actor.authority?.sessionId??null,actor.iam?.queuedAssignmentVersion??null,actor.assignmentId,actor.iam?.queuedAssignmentVersion??null,actor.companyId,actor.branchId,actor.departmentId];
  const row=await executeNativeFirst<boolean>(database,await planIdentityControlRead(kind,values),'allowed');
