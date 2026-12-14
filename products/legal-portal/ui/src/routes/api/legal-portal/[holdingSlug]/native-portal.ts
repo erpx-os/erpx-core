@@ -194,6 +194,45 @@ export async function nativeLegalPortalUnknown(request:Request,holdingSlug:strin
  if(!response.ok)await fail(response);
  throw invalidReply();
 }
+/** Native enrollment-continuation recheck (wave-3
+ * PgPortalEnrollmentRecheck behind the native continue ingress): the
+ * verified central account is rechecked against the retained share
+ * owner-side; this bridge only forwards the session headers, maps the
+ * native error envelope through fail(), and shape-pins the reply to the
+ * exact retired target `/legal-portal/{slug}?share={id}` (slug
+ * encodeURIComponent, id URLSearchParams form-encoded, matching
+ * enrollment_recheck_target). A GET navigation carries no command key,
+ * exactly like the retired continuation. */
+export async function nativeLegalPortalEnrollmentRecheck(request:Request,holdingSlug:string,shareId:string){
+ const data=await call(request,holdingSlug,`/continue?share=${encodeURIComponent(shareId)}`,'GET');
+ const expected=`/legal-portal/${encodeURIComponent(holdingSlug)}?${new URLSearchParams({share:shareId})}`;
+ if(!data||typeof data!=='object'||Array.isArray(data)||Object.keys(data).sort().join(',')!=='target'||(data as {target?:unknown}).target!==expected)throw invalidReply();
+ return expected;
+}
+/** Native Legal portal enrollment (enroll_router ingress,
+ * POST /api/legal-portal/enroll): forwards the route-bounded raw body
+ * (16 KB, the retired bound and the native ENROLL_BODY_LIMIT) with the
+ * host/origin/cookie headers the native account-host and origin guards
+ * check owner-side; no command key (the retired enroll contract carries
+ * none). The reply is shape-pinned to {enrolled:true}; errors map
+ * through fail(). */
+export async function nativeLegalPortalEnroll(request:Request,body:Uint8Array){
+ const config=settings();
+ const out:Record<string,string>={accept:'application/json','cache-control':'no-cache','content-type':'application/json'};
+ const host=request.headers.get('host');if(host)out.host=host;
+ const origin=request.headers.get('origin');if(origin)out.origin=origin;
+ const cookie=request.headers.get('cookie');if(cookie)out.cookie=cookie;
+ let response:Response;
+ try{response=await nativeRequest(new URL('/api/legal-portal/enroll',config.privateBaseUrl),{method:'POST',headers:out,body},config.timeoutMs);}
+ catch{throw unavailable();}
+ if(!response.ok)await fail(response);
+ let value:unknown;
+ try{value=await response.json();}catch{throw invalidReply();}
+ if(!value||typeof value!=='object'||Array.isArray(value)||!('data' in value))throw invalidReply();
+ const data=(value as {data:unknown}).data;
+ if(!data||typeof data!=='object'||Array.isArray(data)||Object.keys(data).sort().join(',')!=='enrolled'||(data as {enrolled?:unknown}).enrolled!==true)throw invalidReply();
+ return data;
+}
 /** Native Legal portal quick-access read (no change) or write (change). */
 export async function nativeLegalPortalQuickAccess(request:Request,holdingSlug:string,change?:Change){
  const data=change===undefined

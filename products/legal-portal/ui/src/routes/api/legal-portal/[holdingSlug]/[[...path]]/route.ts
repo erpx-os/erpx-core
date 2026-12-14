@@ -2,13 +2,36 @@ import {canonicalDestinationLinks} from "@erpx/work-projection-ui/lib/destinatio
 import { boundedBody } from "@erpx/legal-server/public/legal/body";
 import { ApiError, errorResponse } from "@erpx/platform-runtime-server/public/http";
 import { requestPublicOrigin } from "@erpx/manage-erpx-server/public/public-origin";
-import {nativeLegalPortalDetail,nativeLegalPortalDownload,nativeLegalPortalList,nativeLegalPortalUpload,nativeLegalPortalCommand,nativeLegalPortalUnknown} from '../native-portal';
+import {nativeLegalPortalDetail,nativeLegalPortalDownload,nativeLegalPortalList,nativeLegalPortalUpload,nativeLegalPortalCommand,nativeLegalPortalUnknown,nativeLegalPortalEnrollmentRecheck,nativeLegalPortalEnroll} from '../native-portal';
 export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ holdingSlug: string; path?: string[] }> };
 export async function GET(req: Request, ctx: Context) {
   try {
     const p = await ctx.params,
       path = p.path ?? [];
+    if (path.length === 1 && path[0] === "continue") {
+      const share = new URL(req.url).searchParams.get("share");
+      if (!share)
+        throw new ApiError(
+          422,
+          "INVALID_INVITATION_RETURN",
+          "Invalid invitation return.",
+        );
+      const target = await nativeLegalPortalEnrollmentRecheck(
+        req,
+        p.holdingSlug,
+        share,
+      );
+      return new Response(null, {
+        status: 303,
+        headers: {
+          Location: target,
+          "Cache-Control": "private, no-store",
+          "Referrer-Policy": "no-referrer",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
     if (path.length === 2 && path[1] === "download")
       return await nativeLegalPortalDownload(req,p.holdingSlug,path[0]);
     if(path.length===1)return Response.json(canonicalDestinationLinks({data:await nativeLegalPortalDetail(req,p.holdingSlug,path[0])}),{headers:{'Cache-Control':'private, no-store'}});
@@ -26,6 +49,18 @@ export async function POST(req: Request, ctx: Context) {
         "ORIGIN_FORBIDDEN",
         "Use the application origin.",
       );
+    const params = await ctx.params;
+    if (params.path?.length === 1 && params.path[0] === "enroll") {
+      return Response.json(
+        canonicalDestinationLinks({
+          data: await nativeLegalPortalEnroll(
+            req,
+            await boundedBody(req, 16000),
+          ),
+        }),
+        { headers: { "Cache-Control": "private, no-store" } },
+      );
+    }
     const key = req.headers.get("Idempotency-Key");
     if (!key)
       throw new ApiError(
@@ -33,7 +68,6 @@ export async function POST(req: Request, ctx: Context) {
         "COMMAND_KEY_REQUIRED",
         "A command key is required.",
       );
-    const params = await ctx.params;
     if (params.path?.length === 2 && params.path[1] === "upload") {
       const name = decodeURIComponent(req.headers.get("X-File-Name") ?? "Document");
       return Response.json(canonicalDestinationLinks({
