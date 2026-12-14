@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41318,
+    "revision": 41334,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T02:33:56.314Z",
-      "expiresAt": "2026-12-14T03:03:56.314Z",
+      "heartbeatAt": "2026-12-14T02:35:13.476Z",
+      "expiresAt": "2026-12-14T03:05:13.476Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52314,8 +52314,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:28:47.222Z",
-          "heartbeatAt": "2026-12-14T02:33:56.314Z",
-          "expiresAt": "2026-12-14T03:03:56.314Z",
+          "heartbeatAt": "2026-12-14T02:35:13.476Z",
+          "expiresAt": "2026-12-14T03:05:13.476Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289763,8 +289763,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T02:33:56.314Z",
-          "expiresAt": "2026-12-14T03:03:56.314Z",
+          "heartbeatAt": "2026-12-14T02:35:13.476Z",
+          "expiresAt": "2026-12-14T03:05:13.476Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423290,8 +423290,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:31.450Z",
-          "heartbeatAt": "2026-12-14T02:33:56.314Z",
-          "expiresAt": "2026-12-14T03:03:56.314Z",
+          "heartbeatAt": "2026-12-14T02:35:13.476Z",
+          "expiresAt": "2026-12-14T03:05:13.476Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424352,8 +424352,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:34.213Z",
-          "heartbeatAt": "2026-12-14T02:33:56.314Z",
-          "expiresAt": "2026-12-14T03:03:56.314Z",
+          "heartbeatAt": "2026-12-14T02:35:13.476Z",
+          "expiresAt": "2026-12-14T03:05:13.476Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424523,8 +424523,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:33:01.958Z",
-          "heartbeatAt": "2026-12-14T02:33:56.314Z",
-          "expiresAt": "2026-12-14T03:03:56.314Z",
+          "heartbeatAt": "2026-12-14T02:35:13.476Z",
+          "expiresAt": "2026-12-14T03:05:13.476Z",
           "generation": 356
         },
         "baseSha": null,
@@ -425667,11 +425667,18 @@
       {
         "goalId": "G4",
         "owner": "learning",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:35:10.216Z",
+          "heartbeatAt": "2026-12-14T02:35:13.476Z",
+          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -425679,7 +425686,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.learning.next-read-family-3",
         "title": "learning next read family 3 (caller-unit native plan bridge delegations)",
         "kind": "migration",
@@ -425703,12 +425710,14 @@
           "modules/learning/server/src/public/package-obligations.ts",
           "modules/learning/server/src/public/people-evaluation-facts.ts",
           "modules/learning/server/src/public/purchases.ts",
+          "modules/learning/server/src/adapters/learning_http.rs",
+          "modules/learning/server/src/adapters/native_plan_sql.rs",
           "tests/unit/learning/**"
         ],
         "resources": [
           "owner:learning"
         ],
-        "nextAction": "Next-read family 3 of R8W602 learning census at bc3e0a99e448: 0 SELECT literals on split and word rulers in all 35 learning TS files (true executed literal 0); this family tracks the caller-unit delegations through adapters/native-learning-plan.ts: 21 nativeLearningReadFirst/ReadAll/Guard/Lock/Write invocation sites (excl. imports and definitions) across 9 adapters, plus the 6 bridge definitions in native-learning-plan.ts. All 62 full kind literals referenced from learning TS exist in learning-plan-sources.json (103 keys, 864 stored SELECT occurrences; the same file is bound into Rust by native_plan_sql.rs include_str! and stays with the Rust registry, held out of the TS census). The bridge validator reconstructs SELECT tokens from a split definition (native-learning-plan.ts:89, 8 interpolations at lines 102, 153, 155, 161, 168) and people-evaluation-facts.ts:42 rebuilds one prefix; those strings only identity-validate the scheduled segment that plannedRead splices into the JSON-template statement, and nativeLearningPlan has no production caller at HEAD. Retire per consumer only after its caller cuts to a composition-owned native unit and the TS wrapper and barrel delete; keep exported shapes (SensitiveAttachmentLearningFacts, peopleEvaluationLearningFacts, learningPurchaseControls). Re-derive counts at claim HEAD."
+        "nextAction": "Refined by R8W932 census at a07b5eb21ae19f4fdcbf52b7a6717b3b5fa0ff07 (fam2 migrated at 1d72d6cdca56; evidence .scratch/dev/lanes/R8W932/census.json). Census modules/learning/server/src/**/*.ts: 34 files, 2924 lines, split 0, word 0, substring 0, executeCommand 0; fam3 residual is delivery shape only: 21 bridge invocation sites across 9 adapters plus 6 bridge definitions (native-learning-plan.ts:278,295,303,314,326,336), 10 assembled SEL sites (definition :89, interpolations :102 twice, :153, :155, :161, :168 three times, people-evaluation-facts.ts:42), 66 distinct kind literals with 64 full names in learning-plan-sources.json (103 keys, 864 stored SELECT; the JSON stays bound into Rust by native_plan_sql.rs include_str!). Design: extend learning_http.rs plan_read_body (:539, route :580, handler :671; today sourceScope-only via plan_source_scope :496, generic kind body rejected at internal test :1486) with a {kind, values} branch routed by prefix to native_plan_sql statement resolvers (:32-63) and scheduled planners plan_learning_scheduled_compiled / plan_people_evaluation_scheduled_compiled (:709-722, eng validator :493), replying in the fam2 {statements:[{sql, values}]} shape; replace planning in native-learning-plan.ts with a thin owner-transport client mirroring record-purchases.ts:20-115 (ERPX_NATIVE_LEARNING_OWNER_READ_CONFIG, fail-closed 503, strict reply checks) while execution stays on the caller unit (executeNativeFirst/All, assertionPlan, nativeStatement); delete the TS validator span and nativeLearningPlan (no production caller; only negative pin tests/unit/learning/native-lane-31.test.ts:493); cut the 9 adapters per consumer keeping exported shapes (SensitiveAttachmentLearningFacts, peopleEvaluationLearningFacts, learningPurchaseControls); delete bridge and 8 barrels only when all consumers cut. Pins: flip tests/unit/learning/native-learning-plan-literals.test.ts (per-consumer literals, dispatch containment, bridge scheduled pins retire with the bridge), extend tests/unit/learning/rust-learning-http.test.rs:1074 and learning_http.rs internal tests :1434/:1460/:1491 with kind-plan cases. Guards at claim: split/word/substring/executeCommand 0 to 0, assembled SEL 10 to 0, bridge 21+6 to 0, ts-sql-execution-audit global 0, cargo test learning_http and native_plan_sql, vitest tests/unit/learning, typecheck, structure:check. Held: people-evaluation built-kind pick at :40-42 (keep TS artifact segment construction unless lead chooses Rust-side pick); empty-string bind parity (TS planned() admits, native_plan_sql.rs:554 rejects; mirror TS or record divergence with pin); error parity (TS 500 LEARNING_NATIVE_PLAN_INVALID vs transport 503; record mapping in pins); evaluation-source-policy.ts (0 bridge sites) deletes only if its people-evaluation caller cuts over; cross-owner callers (files, people-payroll, workplace) keep wrapper signatures in this slice, resources stay owner:learning. Re-derive counts at claim HEAD. Worker: no composition, register, ledger or Git edits."
       },
       {
         "goalId": "G4",
@@ -425928,7 +425937,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.inventory.next-read-family-6-projection-sources",
         "title": "Retire inventory owner-projection source SQL (commercial projections and ledger projection)",
         "kind": "migration",
@@ -425936,12 +425945,29 @@
           "modules/inventory/server/src/adapters/commercial-owner-projection-sources.ts",
           "modules/inventory/server/src/adapters/inventory-read-projections.ts",
           "modules/inventory/server/src/public/commercial-owner-projection-sources.ts",
-          "tests/unit/inventory/**"
+          "tests/unit/inventory/**",
+          "modules/inventory/server/src/adapters/owner-projection-head-sources.json",
+          "modules/inventory/server/src/adapters/owner_projection_head.rs",
+          "modules/inventory/server/src/public/owner_projection_head.rs",
+          "modules/inventory/server/src/adapters/mod.rs",
+          "modules/inventory/server/src/public/mod.rs"
         ],
         "resources": [
           "owner:inventory"
         ],
-        "nextAction": "Next-read family draft from R8W588 census at fc38014c7d18: 6 SELECT literals in 2 files (commercial-owner-projection-sources 5, inventory-read-projections 1), all pure projection string constants with no execution in the defining file. Exact-string check against HEAD inventory native rs/sql (251 files): commerce_stock projection occurs verbatim 5 times (reuse candidate); the other five projections have no verbatim native match and the ledger file comment states the native registry states the same fixed ledger selection, so byte-check each at claim and add native fragment kinds or prove whole-kind equivalence per consumer. Keep the exported commercialOwnerProjectionSources map shape for cross-module owner-projection consumers. Depends on held retire.inventory.commerce-stock-owner-effects, to which both files are retainedLegacy removal-bound; lead may reassign at stamp time. Re-derive counts at claim HEAD."
+        "nextAction": "Refined by prep R8W919 at pinned HEAD ce75d0336db99a579d06e598873ccd4d22c49691 (census.py, census.json and REPORT.md beside this file in .scratch/dev/lanes/R8W919/; lead pins baseSha at claim and re-derives every count from committed blobs there). Ledger verified at that blob: revision 41252, sourceHead 4516ca047dc6f149594d1f0ed5be46680600dbcf, 4016 tasks. The exact id retire.inventory.next-read-family-6 has no ledger row; the fam6 row is retire.inventory.next-read-family-6-projection-sources at index 3965, pending, unclaimed, G4, owner inventory, resource owner:inventory, scopeRefinementRequired true. Neighbours: fam7 retire.inventory.next-read-family-7-finance-record-sources index 3966 pending, fam8 retire.inventory.next-read-family-8-read-tail-purchase-guards index 3967 pending, fam9 retire.inventory.next-read-family-9-service-count-outbox index 3968 pending; all four depend only on held retire.inventory.commerce-stock-owner-effects (index 139, held). Do not mint the plain fam6 id as a duplicate; refine the suffixed row. Census at pinned HEAD over modules/inventory/server/src/**/*.ts: 158 files, 4658 lines, split SELECT-space 49, word 49, substring 198, executeCommand lines 0. Split decomposes exactly as fam6 6 (commercial-owner-projection-sources 5, inventory-read-projections 1) plus fam7 12 (finance-record-sources 6, supply-terminal-receipts 6) plus fam8 27 plus fam9 4 (public/service-count-outbox-predicate.generated.ts), with no other file carrying a split token. Fam6 exports: commercialOwnerProjectionSources at adapters/commercial-owner-projection-sources.ts:4 (keys commerce_stock :5, inventory_counts :6, inventory_ledger :7 bound to the imported literal, inventory_lot_balances :8, inventory_lots :9, inventory_order_reservations :10) and inventoryLedgerProjectionSql at adapters/inventory-read-projections.ts:4; public barrel re-exports the commercial object only. Production callers at HEAD: commerce inventory-read-projection.ts imports the barrel at :1 and splices commerce_stock into lineStock at :7 (sole production splice of the commercial object); hospitality-owner-projection-sources.ts imports inventoryLedgerProjectionSql at :2 and :5; commercial file itself at :2 and :7. No other production importer of the inventory specifier and no dynamic bracket access. inventory_counts, inventory_lot_balances, inventory_lots and inventory_ledger through the commercial object have no production TS splice at HEAD. Same-named commercialOwnerProjectionSources objects in commerce, finance (async function), identity-access and people-payroll are distinct owners and out of scope. Test consumers: tests/unit/commerce/native-commerce-read.test.ts:35 and :452, tests/support/inventory/reservation-alert-notice-fixture.ts:14 and :31 (fixture-only, tracked by migrate.inventory.reservation-alert-worker), tests/support/manufacturing/legacy-count/inventory-counts.ts:317 via lineStock, and tests/unit/inventory/native-inventory-ledger-projection.test.ts pinning the ledger literal. Rust successors: no inventory owner_projection_head exists at HEAD. Landed precedent is the JSON contract shape in files (113-line adapter, 5-line JSON, 7-line public), procurement (114, 5, 7; its commerce-final TS file is the template) and records (106, 4, 6): bytes live in owner-projection-head-sources.json, Rust binds them with include_str! plus sha256 tests, TS imports the JSON and no statement token remains in TS. The records_search precedent (inventory count/transfer/landed-cost record-purchase ports at 773/370/400 lines consumed from platform/composition/src/records_search.rs:891, :959, :972) serves enforced Rust callers only and cannot retire TS splices, so fam6 proposes the JSON contract shape with the same adapter-plus-public wiring and no composition edit. Exact Rust byte probes at HEAD cover only commerce_stock, inventory_ledger and inventory_lot_balances; the other three keys appear in no Rust file, so the contract must carry all six strings. Design at claim: re-derive at the claim base; create adapters/owner-projection-head-sources.json with all six strings byte-identical, adapters/owner_projection_head.rs accessors with sha256 tests, public/owner_projection_head.rs re-export wired via adapters/mod.rs and public/mod.rs; rewrite the two TS literal files JSON-backed with exported shapes and ledger identity unchanged; hospitality sibling and commerce lineStock need no edit. Branch B only if the lead rejects the JSON shape: widen to modules/commerce/server/src/adapters/inventory-read-projections.ts and read owner:commerce before any caller edit. Test pins to restamp in the same commit: 16 suites pin the owner split total at 49 (native-lane-17:309, native-lane-18 OWNER_SELECT_PIN:21 asserted :90, native-inventory-landed-cost-detail-reads:160, native-inventory-transit-reads:178, read-tail-r45:103, r46:138, r47:174, r52:85, r53:115, r54:136, r55:108, r56:74, r57:117, r58:67, r59:127, r60:118); expected owner split after fam6 alone is 43, and after fam7 (12) and fam8 (27) land is 4 (the fam9 remainder), subject to the lead stamping the live pair at claim. Held lead decisions at insert: mint no plain fam6 duplicate and refine the suffixed row; adopt the JSON contract shape or fall to branch B widening; keep all six keys including unspliced ones or prune with a recorded shape break; keep the tests/unit/inventory glob with scopeRefinementRequired true or exact-pin the pin suites at claim. removalCondition: split count over the two fam6 literal files is 0 (6 before, 0 after), owner total stamped to the landing pair, no TS literal string remains for the six keys, exported shapes and ledger identity are unchanged for retained callers, and Rust contract bytes are sha256-checked against the retired TS literals. Guards at claim: split, word and substring rulers over modules/inventory/server/src/**/*.ts, bun scripts/testing/ts-sql-execution-audit.ts (global 0), cargo test -p erpx-inventory-server --lib, native-inventory-ledger-projection and the pin-49 inventory suites named above, then bun run structure:check. Worker: no composition, catalogue, ledger, plan or VCS edits.",
+        "scope": "Inventory fam6 residual at pinned HEAD: 6 split SELECT-space tokens in two literal files (commercial-owner-projection-sources 5 at lines 5, 6, 8, 9, 10; inventory-read-projections 1 at line 4) plus the one-line public barrel. The commercial object carries six fixed keys (commerce_stock, inventory_counts, inventory_ledger bound to the ledger literal, inventory_lot_balances, inventory_lots, inventory_order_reservations); only commerce_stock is spliced by production TS (commerce lineStock through the barrel) and the ledger literal is shared with the hospitality sibling, so retirement moves all six strings byte-identical into a Rust-owned JSON contract (files, procurement and records owner_projection_head precedent) and keeps every exported TS shape. Owner total 49 at census decomposes fam6 6 plus fam7 12 plus fam8 27 plus fam9 4.",
+        "deliverables": [
+          "Split SELECT count 0 over the two fam6 literal files (6 before) and owner total stamped to the landing pair (49 at census HEAD; 43 if fam6 lands alone, 4 after fam7 and fam8 land with fam9 remainder)",
+          "Rust-owned owner-projection-head contract (JSON plus adapters/owner_projection_head.rs plus public re-export) with sha256 byte-exact tests for all six keys",
+          "Exported TS shapes unchanged: commercialOwnerProjectionSources with all six keys, inventoryLedgerProjectionSql identity shared by commercial and hospitality objects, public barrel unchanged",
+          "Owner pin-49 suites restamped in the same commit; no production caller file edited"
+        ],
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "goalId": "G4",
@@ -426369,8 +426395,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:34:09.591Z",
-          "heartbeatAt": "2026-12-14T02:34:09.591Z",
-          "expiresAt": "2026-12-14T03:04:09.591Z",
+          "heartbeatAt": "2026-12-14T02:35:13.476Z",
+          "expiresAt": "2026-12-14T03:05:13.476Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426557,8 +426583,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:36.450Z",
-          "heartbeatAt": "2026-12-14T02:33:56.314Z",
-          "expiresAt": "2026-12-14T03:03:56.314Z",
+          "heartbeatAt": "2026-12-14T02:35:13.476Z",
+          "expiresAt": "2026-12-14T03:05:13.476Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426667,13 +426693,20 @@
       {
         "goalId": "G4",
         "owner": "legal",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.legal.next-read-family-22"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:35:08.013Z",
+          "heartbeatAt": "2026-12-14T02:35:13.476Z",
+          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -426681,7 +426714,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.legal.next-read-family-23",
         "title": "legal next read family 23 (native-legal-read planner file retirement)",
         "kind": "migration",
@@ -426970,24 +427003,33 @@
       {
         "goalId": "G4",
         "owner": "talent",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.talent.caller-unit-planned-reads"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:25:46.528Z",
-          "heartbeatAt": "2026-12-14T02:33:56.314Z",
-          "expiresAt": "2026-12-14T03:03:56.314Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "f946c803594bf96ba83bb2fcc3c1688cf9d87502",
+        "implementedCommit": "193a274da0cf6c4fe9e2007bb60bfc0ea3a874e3",
+        "lastPushedSha": "193a274da0cf6c4fe9e2007bb60bfc0ea3a874e3",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/talent/server/src",
+            "result": "passed",
+            "sourceSha": "193a274da0cf6c4fe9e2007bb60bfc0ea3a874e3",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "FlatZero (R8W941): two bridge reads swapped to nativeTalentPlan+executeNativeAll/First byte-identical binds; SELECT/executeCommand 0. Sibling talent after=0 stamps satisfy flatZeroOk."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit tests/unit/talent/native-talent-exec-read.test.ts",
+            "result": "passed",
+            "sourceSha": "193a274da0cf6c4fe9e2007bb60bfc0ea3a874e3",
+            "note": "Flipped exec-read assertions pass (packet baseline 49+4 pre-existing; lead rerun: 11 passed, 1 pre-existing lane892 failure identical to baseline)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -427002,7 +427044,12 @@
         "resources": [
           "owner:talent"
         ],
-        "nextAction": "Lead: stamped paths suffice per R8W923 (detail-page file + tests glob); swap two bridge reads to nativeTalentPlan+executeNativeAll/First, binds unchanged; flip exec-read assertions only."
+        "nextAction": "Migrated at 193a274da0cf6c4fe9e2007bb60bfc0ea3a874e3 pushed 193a274da0cf6c4fe9e2007bb60bfc0ea3a874e3; see checks.",
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "goalId": "G4",
@@ -427341,8 +427388,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:32:26.285Z",
-          "heartbeatAt": "2026-12-14T02:33:56.314Z",
-          "expiresAt": "2026-12-14T03:03:56.314Z",
+          "heartbeatAt": "2026-12-14T02:35:13.476Z",
+          "expiresAt": "2026-12-14T03:05:13.476Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427518,21 +427565,24 @@
         ],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.files.next-read-family-9",
-        "title": "files zero-literal plan channels: Rust-returned statement text executed on caller units",
+        "title": "files owner-projection TS barrel: delete dead helper and retarget test consumers to the JSON contract (family-9 split slice, revised)",
         "kind": "migration",
         "allowedPaths": [
-          "modules/files/server/src/adapters/native-files-command.ts",
-          "modules/files/server/src/adapters/native-files-lock.ts",
-          "modules/files/server/src/adapters/native-files-commit.ts",
           "modules/files/server/src/adapters/owner-projection-dedupe-sql.ts",
-          "tests/unit/files/**"
+          "modules/files/server/src/adapters/owner_projection_head.rs",
+          "tests/unit/files/owner-projection-native-head.test.ts",
+          "tests/unit/legal/read-tail-r47-dedupe.test.ts",
+          "tests/unit/legal/read-tail-r48-dedupe.test.ts",
+          "tests/unit/people_payroll/read-tail-r55-dedupe.test.ts",
+          "tests/support/operations/staff-tasks-fixture.ts"
         ],
         "resources": [
           "owner:files"
         ],
-        "nextAction": "Census R8W698 at c562cc193884a587f15a9ce016313ff3314ae0cd: zero-literal guard family. True executed TS SQL literals are 0 (strict audit TS_SQL_EXECUTION_AUDIT:0; SELECT-space 0; .query( and .execute( and executeCommand and String.fromCharCode and fetch( all 0), yet Rust-returned statement text still executes on caller units through four channels held in retainedLegacy: native-files-command plan returns, native-files-lock JSON plans, owner-projection JSON heads, native-files-commit passthrough batch (owner .batch( occurrences 40, mostly descriptor batches). Stamp task budgets no deletion at this bound: re-derive every ruler at claim HEAD from committed blobs, confirm true union 0 and audit 0, then record retirement:ts-statements 0-to-0 with sourceSha set to the implementing commit. Each retained row dies only under its removalCondition; if the re-derive finds any TS literal or a channel whose consumers already cut, split that row into its own family before editing and refine scope. Lead adds claim and baseSha before editing."
+        "nextAction": "Lead first, in order: (L1) add successor retire.files.next-read-family-10 carrying the native-files-command, native-files-lock and native-files-commit retained rows with their removalConditions verbatim, repoint those three rows to it, and drop the owner-projection row from family-9 retainedLegacy (the refine CLI accepted-key set cannot move retained rows); (L2) apply this refine (scopeRefinementRequired false, paths and owner:files resource as listed); (L3) claim family-9 after a fresh conflict scan over the widened paths, noting tests/support/operations/staff-tasks-fixture.ts carries a retire.operations.fixture-oracle removal note in its header. Worker sequence after claim: (1) re-derive all rulers over modules/files/server/src/**/*.ts from committed blobs and save before counts in the lane packet (prep values in scope), and re-prove the consumer set by repo-wide sweeps for the three constant names and the barrel path excluding apps/*/turbo.json and the ledger (prep result: barrel, Rust test module, pin suite, legal r47 and r48 suites, people r55 suite, staff fixture); on any drift stop and hand back instead of editing. (2) Delete modules/files/server/src/adapters/owner-projection-dedupe-sql.ts only; do not delete or edit owner-projection-head-sources.json. (3) Edit owner_projection_head.rs test module only: remove the TS_HELPER include_str of the barrel (line 52) and the typescript_helper_carries_no_statement_token test (lines 92-103) with its asserts; leave the storage code (include_str of the JSON at lines 11-12 and the three projection functions) byte-identical. (4) Replace tests/unit/files/owner-projection-native-head.test.ts in place (keep the file and its suite registration): drop barrel imports and the two barrel tests, hash the JSON contract values directly against the same three hashes and lengths (f6866e2, 083488e, 3b9871e prefixes; 415, 244, 412), keep the Rust-contract, absent-consumers and ruler tests with barrel-absence asserted. (5) Retarget the remaining consumers from the barrel import to a JSON contract import of owner-projection-head-sources.json with the same value bindings (legal r47 and r48: attachments and attachmentLinks; people r55: all three; staff fixture: attachments for its line-79 fixture SQL); oracle literals and runtime bytes stay identical, and never write a counted statement substring into edited comments or strings under modules/files/server/src. (6) Checks: re-run the owner rulers (all SELECT measures, executeCommand and broad union stay 0 over modules/files/server/src/**/*.ts), bun scripts/testing/ts-sql-execution-audit.ts expecting 0, bunx vitest run --config tests/config/vitest.unit.config.mts on the pin suite plus legal r47, legal r48 and people r55 suites, and cargo test -p erpx-files-server --lib; the staff fixture importers at prep HEAD are eight integration suites, so the lead runs one targeted importer suite after the worker if the claim harness is not already green. (7) Stamp retirement:ts-statements 0-to-0 flatZero for TS over modules/files/server/src/**/*.ts with sourceSha set to the implementing commit; the handoff records the barrel deletion (16 lines), the Rust test-module-only edit, JSON retained (0 texts deleted), and the apps/*/turbo.json input sweep held for the lead. Do not edit native-files-command.ts, native-files-lock.ts, native-files-commit.ts, files-lock-plans.json, owner-projection-head-sources.json, or any lock, command or commit consumer in this claim. Lead owns claim, baseSha, ledger rows and the final stamp.",
+        "scope": "Revised split slice of retire.files.next-read-family-9 narrowed to the owner-projection TS barrel only (prep R8W930 at HEAD a07b5eb21ae19f4fdcbf52b7a6717b3b5fa0ff07, ledger revision 41269; supersedes the path list in R8W845 version B at its wider consumer proof). Census over modules/files/server/src/**/*.ts at this HEAD: 182 files, 11090 lines (splitlines count; 11089 newlines, domain/attachments/migration.ts has no trailing newline). SELECT measures all 0: substring SELECT-space 0, split-derived SELECT-space 0, substring SELECT-all 0, split-derived SELECT-token 0, bare SELECT lines 0, word SELECT 0, broad word union 0; also INSERT-space 0, bare INSERT lines 0, .query( 0, .execute( 0, executeCommand 0, String.fromCharCode 0, fetch( 0, .prepare( 1 comment mention at adapters/native-lane-21/client.ts:518, .batch( 40 across 8 files, statement.sql 4 all in native-files-command.ts. Slice target: owner-projection-dedupe-sql.ts (16 lines, exports at lines 14-16) re-exporting owner-projection-head-sources.json (3 keys attachments, attachmentLinks, attachmentSets; 3 SELECT-space, 0 binds each, 415/244/412 bytes). The JSON contract stays in this slice: owner_projection_head.rs binds it with include_str at lines 11-12 as Rust storage, so deleting the JSON would force a wider Rust storage edit plus inlining its texts into four TS consumers. Production consumers of the three constants in modules/files/server/src: zero. Complete non-generated consumer set at this HEAD: the barrel itself, owner_projection_head.rs test module only (TS_HELPER include_str of the barrel at line 52, token and export asserts at lines 92-103), tests/unit/files/owner-projection-native-head.test.ts (suite files.owner-projection-native-head.unit, imports lines 5-9, hash pins lines 23-25), tests/unit/legal/read-tail-r47-dedupe.test.ts (import line 6), tests/unit/legal/read-tail-r48-dedupe.test.ts (import line 6), tests/unit/people_payroll/read-tail-r55-dedupe.test.ts (import line 3), and tests/support/operations/staff-tasks-fixture.ts (import line 13, executed in fixture SQL at line 79). Generated apps/*/turbo.json input lists also name the barrel path; that sweep is held for the lead after deletion. The other three family-9 channels stay untouched here: native-files-command.ts (fetchPlan line 122, statement.sql returns lines 152-154 and 328-330, executeNativeBatch line 171, executeNativePlan line 332; nativeFilesRead 161 and nativeFilesReadAll 86 word occurrences over src plus tests/unit/files), native-files-lock.ts (nativeStatement line 26 over files-lock-plans.json, 7 keys, 1 SELECT-space with 2 binds; six consumer adapters), native-files-commit.ts (runEffects db.batch line 38; callers adapters/attachments/service.ts and adapters/document-derivatives.ts). Re-derive every ruler, anchor, hash and consumer at claim HEAD before editing; if the consumer set grows, stop and hand back."
       },
       {
         "goalId": "G4",
@@ -427608,8 +427658,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:32:18.911Z",
-          "heartbeatAt": "2026-12-14T02:33:56.314Z",
-          "expiresAt": "2026-12-14T03:03:56.314Z",
+          "heartbeatAt": "2026-12-14T02:35:13.476Z",
+          "expiresAt": "2026-12-14T03:05:13.476Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427898,8 +427948,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:32.856Z",
-          "heartbeatAt": "2026-12-14T02:33:56.314Z",
-          "expiresAt": "2026-12-14T03:03:56.314Z",
+          "heartbeatAt": "2026-12-14T02:35:13.476Z",
+          "expiresAt": "2026-12-14T03:05:13.476Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428276,24 +428326,33 @@
       {
         "goalId": "G4",
         "owner": "customer_authority",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.customer_authority.next-read-family-4"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:25:45.036Z",
-          "heartbeatAt": "2026-12-14T02:33:56.314Z",
-          "expiresAt": "2026-12-14T03:03:56.314Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "f946c803594bf96ba83bb2fcc3c1688cf9d87502",
+        "implementedCommit": "d8215984e8386ca011cb3f534f8aeb0f32b607c8",
+        "lastPushedSha": "193a274da0cf6c4fe9e2007bb60bfc0ea3a874e3",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/customer-authority/server/src",
+            "result": "passed",
+            "sourceSha": "d8215984e8386ca011cb3f534f8aeb0f32b607c8",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "FlatZero (R8W940): read-head TS adapter + public barrel + JSON contract (3 SELECT) + read_head.rs deleted; word SELECT 0 both sides; sibling portal-tail 0->0 satisfies flatZeroOk. native-owner-read-history.test.ts fam3-era WIP deliberately excluded (preserved dirty)."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit tests/unit/customer_authority (33 suites)",
+            "result": "passed",
+            "sourceSha": "d8215984e8386ca011cb3f534f8aeb0f32b607c8",
+            "note": "128 tests (packet); cargo lib 91 passed."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -428314,7 +428373,12 @@
         "resources": [
           "owner:customer_authority"
         ],
-        "nextAction": "Refined by prep R8W854 (census.py and census.json beside REPORT.md in this lane; ledger executionPlan revision 41206 at last read, 4016 tasks, sourceHead 4516ca047dc6f149594d1f0ed5be46680600dbcf; HEAD ref read directly from .git/refs/heads/codex/rust-backend-migration as 817d4b15fe656c5dd9f4f97085a2723937b9726b, so the lead pins baseSha at claim and re-derives the census from committed blobs then; counts below are working-tree counts at that ref). Ledger entry verified: tasks[4010], status pending, claim empty, baseSha empty, checks empty, retainedLegacy empty, scopeRefinementRequired true, goalId G4, owner customer_authority, resources [owner:customer_authority], dependsOn [retire.customer_authority.next-read-family-4]. Chain at last read: fam1 (tasks[2400]) migrated, fam2 (tasks[3930]) migrated, fam3 (tasks[4008]) migrated, fam4 (tasks[4009]) pending with scopeRefinementRequired true, fam5 pending; fam5 is the sole task listing fam4 in dependsOn and no task lists fam5. Census at HEAD: owner TS (modules/customer-authority/server/src/**/*.ts, 39 files, 978 lines) reads split SELECT-space 0, word SELECT 0, case-insensitive word 0 on every file (identical to the R8W685 census at a6521153a4e94d5980b3a756d9434c360d607ec4 and the R8W888 re-read). Fam2 freeze intact: adapters/read-head-sources.json holds 3 SELECT occurrences (selectHead template 25 bytes, customerAccessBindings 195 bytes, customerAccessIdentities 80 bytes); adapters/last-audit-owner-projection-sources.ts is 15 lines, imports the JSON contract, exports the two-value map, and assembles no statement text (0 replace sites); its public barrel is 1 line; package.json carries 36 export subpaths including the 2 fam5 entries (./adapters/last-audit-owner-projection-sources, ./public/last-audit-owner-projection-sources); Rust adapters/read_head.rs is 166 lines (select_head, render_select, customer_access_bindings_projection, customer_access_identities_projection, CA_READ_HEAD_SOURCES_JSON, 5 in-file tests) re-exported by public/owner_read.rs lines 21-24 and declared at adapters/mod.rs. Consumer re-proof at HEAD: production TS consumers of lastAuditOwnerProjectionSources outside the owner are 0 files (7 lines total: the defining adapter, its public barrel, and same-named finance/marketing owner symbols; the sole package-path import of the customer subpath is its own barrel); production consumers of customerAccessBindings and customerAccessIdentities outside the owner are 0 files (hits are the owner adapter, the JSON contract, read_head.rs, and read-tail dedupe pins under tests/unit/customer_authority/**); production Rust references to the two projection functions and CA_READ_HEAD_SOURCES_JSON outside the owner are 0 files (hits are read_head.rs, its owner_read.rs re-export, the adapters/mod.rs declaration, and the r47 dedupe pin); render_select and select_head production hits outside the owner are other owners' own same-named helpers (platform-administration, maintenance, assets, marketing, workflow, crm); no file outside tests/unit/customer_authority/** pins a fam5 path (4 external test files reference other customer-authority paths only). removalCondition: Delete the TS fragment map, public barrel, its 2 package.json entries, the read-head JSON contract, the Rust head helpers and their owner_read.rs re-exports, and the adapters/mod.rs read_head declaration only after claim-time re-proof from committed blobs confirms zero production consumers in TS and Rust; if a consumer surfaces, convert the two values to Rust-rendered fragment kinds and narrow this scope instead. Scope widening vs the ledger copy: adapters/mod.rs is added because its pub(crate) mod read_head declaration must leave with read_head.rs or the crate stops compiling; the lead stamps this widening at refinement. Held notes: (1) sequencing - fam5 dependsOn fam4 in the ledger; fam5 files are disjoint from fam4 scope (HTTP transport), so the lead may stamp fam5 in parallel with fam4 since the consumer proof already reads zero, or keep the chain. (2) The pending retire.customer_authority.lock-plan-json-leases entry (tasks[3929]) duplicates migrated fam3 per R8W888; the lead closes it as such and fam5 does not absorb lock scope. (3) Test pins to flip or delete at claim sit under tests/unit/customer_authority/** (r25, r31, r32, r38, r40, r43, r46 and r47 dedupe files name the fragments or the Rust helpers); the 5 in-file read_head.rs tests leave with the file. (4) The package.json edit stays entry-scoped: remove only the 2 fam5 entries, keep the other 34. Packet: .scratch/dev/lanes/R8W854/REPORT.md."
+        "nextAction": "Migrated at d8215984e8386ca011cb3f534f8aeb0f32b607c8 pushed 193a274da0cf6c4fe9e2007bb60bfc0ea3a874e3; see checks.",
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "goalId": "G4",
@@ -428689,8 +428753,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:34.925Z",
-          "heartbeatAt": "2026-12-14T02:33:56.314Z",
-          "expiresAt": "2026-12-14T03:03:56.314Z",
+          "heartbeatAt": "2026-12-14T02:35:13.476Z",
+          "expiresAt": "2026-12-14T03:05:13.476Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428751,8 +428815,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:31:48.386Z",
-          "heartbeatAt": "2026-12-14T02:33:56.314Z",
-          "expiresAt": "2026-12-14T03:03:56.314Z",
+          "heartbeatAt": "2026-12-14T02:35:13.476Z",
+          "expiresAt": "2026-12-14T03:05:13.476Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428799,8 +428863,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:33:00.562Z",
-          "heartbeatAt": "2026-12-14T02:33:56.314Z",
-          "expiresAt": "2026-12-14T03:03:56.314Z",
+          "heartbeatAt": "2026-12-14T02:35:13.476Z",
+          "expiresAt": "2026-12-14T03:05:13.476Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428891,12 +428955,19 @@
         "owner": "runtime",
         "kind": "migration",
         "title": "runtime next read family 4: dead external-token builder retirement and report suffix segments to the read-tail contract",
-        "status": "pending",
-        "scopeRefinementRequired": true,
+        "status": "in_progress",
+        "scopeRefinementRequired": false,
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:35:11.730Z",
+          "heartbeatAt": "2026-12-14T02:35:13.476Z",
+          "expiresAt": "2026-12-14T03:05:13.476Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -428938,20 +429009,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3512,
-      "migratedPackets": 3301,
+      "migratedPackets": 3303,
       "statusCounts": {
-        "pending": 51,
-        "in_progress": 15,
+        "pending": 48,
+        "in_progress": 16,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3301,
+        "migrated": 3303,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:34:39.089Z",
+    "updatedAt": "2026-12-14T02:36:06.936Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
