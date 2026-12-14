@@ -40,19 +40,15 @@ describe('Projects read-tail r36 package-actual source and event-fact arm dedupe
     expect(src('social-purchase-sources.ts')).toContain('projects_lock_project_members_share');
     expect(src('social-purchase-sources.ts')).toContain('projects_lock_project_members_share_exclusive');
     expect(src('people-evaluation-facts.ts')).toContain('projects_lock_project_members_share_exclusive');
-    const scheduled = src('scheduled-tasks.ts');
-    expect(scheduled).not.toContain('PROJECTS_LOCK_ALERT_SOURCE');
-    expect(scheduled).not.toContain('PROJECTS_LOCK_PROJECT_SHARE');
+    expect(() => src('scheduled-tasks.ts')).toThrow();
     expect(src('task-purchases.ts')).toContain('projects_lock_task_source');
     expect(() => src('executive-evidence-chains.ts')).toThrow();
     // Prior r2-r35 helpers remain present.
-    for (const [file, symbol] of [
-      ['read-tail-r32.ts', 'projectPurchaseSourceHead'],
-    ] as const) expect(src(file)).toContain(symbol);
+    expect(() => src('read-tail-r32.ts')).toThrow(); // fam3 retired
     for (const gone of ['read-tail-r23.ts', 'read-tail-r27.ts', 'read-tail-r28.ts', 'read-tail-r29.ts', 'read-tail-r33.ts']) {
       expect(() => src(gone)).toThrow();
     }
-    expect(src('read-tail-r34.ts')).not.toContain('staffTaskPointHead');
+    expect(() => src('read-tail-r34.ts')).toThrow();
     // Native owner sources are reference material only and are not edited here.
     expect(readFileSync(resolve(srcRoot, 'adapters/project_actuals.rs'), 'utf8')).toContain('FROM staff_project_cost_allocations');
   });

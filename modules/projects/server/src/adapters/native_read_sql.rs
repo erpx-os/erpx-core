@@ -3576,6 +3576,75 @@ const READ_RD_FRAGMENT_AUDIENCE_HEAD: NativeReadStatement = NativeReadStatement 
 pub const RD_FRAGMENT_AUDIENCE_TAIL: &str = "projects_rd_fragment_audience_tail";
 const SQL_RD_FRAGMENT_AUDIENCE_TAIL: &str = r#"))"#;
 const READ_RD_FRAGMENT_AUDIENCE_TAIL: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_AUDIENCE_TAIL, sql: SQL_RD_FRAGMENT_AUDIENCE_TAIL, bind_count: 0 };
+
+/// Closed fragment texts for the retired fam3 TypeScript fill renderers
+/// (`projectPurchaseSourceHead` via `projectsClockCte`/`clockNowMsHead`/
+/// `selectBodySql`, `nativeSourceIdentity` over `nativeSources`, and the
+/// `recordRelevantExists` fill): every production instantiation is
+/// registered byte-exact here and fetched by kind through the native
+/// bridge. The purchased-capability predicate inside the task scope stays
+/// interpolated by its owning commercial TypeScript helper at the caller.
+/// No binds: every alias and id slot is a closed column expression.
+
+pub const RD_FRAGMENT_TASK_PURCHASE_HEAD: &str = "projects_rd_fragment_task_purchase_head";
+const SQL_RD_FRAGMENT_TASK_PURCHASE_HEAD: &str = r#"WITH project_task_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM staff_projects project_task CROSS JOIN project_task_clock WHERE "#;
+const READ_RD_FRAGMENT_TASK_PURCHASE_HEAD: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_TASK_PURCHASE_HEAD, sql: SQL_RD_FRAGMENT_TASK_PURCHASE_HEAD, bind_count: 0 };
+
+const SQL_RD_FRAGMENT_RECORD_SOURCES: &str = concat!(
+    "SELECT id,id project_id,company_id,'project' kind,'projects.wbs' capability,NULL::text source_user_id FROM staff_projects\n",
+    " UNION ALL SELECT id,project_id,company_id,'milestone','projects.wbs',NULL::text FROM staff_project_milestones\n",
+    " UNION ALL SELECT id,project_id,company_id,'work_log','projects.time',user_id FROM staff_project_work_logs\n",
+    " UNION ALL SELECT id,project_id,company_id,'allocation','projects.costs',NULL::text FROM staff_project_cost_allocations\n",
+    " UNION ALL SELECT id,project_id,company_id,'handoff','projects.handover',NULL::text FROM staff_project_handoffs\n",
+    " UNION ALL SELECT id,project_id,company_id,'task','projects.tasks',NULL::text FROM staff_tasks WHERE project_id IS NOT NULL",
+);
+
+pub const RD_FRAGMENT_RECORD_IDENTITY_RECORDS: &str = "projects_rd_fragment_record_identity_records";
+const SQL_RD_FRAGMENT_RECORD_IDENTITY_RECORDS: &str = concat!(
+        "SELECT 1 FROM (",
+        "SELECT id,id project_id,company_id,'project' kind,'projects.wbs' capability,NULL::text source_user_id FROM staff_projects\n",
+        " UNION ALL SELECT id,project_id,company_id,'milestone','projects.wbs',NULL::text FROM staff_project_milestones\n",
+        " UNION ALL SELECT id,project_id,company_id,'work_log','projects.time',user_id FROM staff_project_work_logs\n",
+        " UNION ALL SELECT id,project_id,company_id,'allocation','projects.costs',NULL::text FROM staff_project_cost_allocations\n",
+        " UNION ALL SELECT id,project_id,company_id,'handoff','projects.handover',NULL::text FROM staff_project_handoffs\n",
+        " UNION ALL SELECT id,project_id,company_id,'task','projects.tasks',NULL::text FROM staff_tasks WHERE project_id IS NOT NULL",
+        ") project_source_identity WHERE project_source_identity.id=workspace_records.id"
+    );
+const READ_RD_FRAGMENT_RECORD_IDENTITY_RECORDS: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_RECORD_IDENTITY_RECORDS, sql: SQL_RD_FRAGMENT_RECORD_IDENTITY_RECORDS, bind_count: 0 };
+
+pub const RD_FRAGMENT_RECORD_IDENTITY_STAFF: &str = "projects_rd_fragment_record_identity_staff";
+const SQL_RD_FRAGMENT_RECORD_IDENTITY_STAFF: &str = concat!(
+        "SELECT 1 FROM (",
+        "SELECT id,id project_id,company_id,'project' kind,'projects.wbs' capability,NULL::text source_user_id FROM staff_projects\n",
+        " UNION ALL SELECT id,project_id,company_id,'milestone','projects.wbs',NULL::text FROM staff_project_milestones\n",
+        " UNION ALL SELECT id,project_id,company_id,'work_log','projects.time',user_id FROM staff_project_work_logs\n",
+        " UNION ALL SELECT id,project_id,company_id,'allocation','projects.costs',NULL::text FROM staff_project_cost_allocations\n",
+        " UNION ALL SELECT id,project_id,company_id,'handoff','projects.handover',NULL::text FROM staff_project_handoffs\n",
+        " UNION ALL SELECT id,project_id,company_id,'task','projects.tasks',NULL::text FROM staff_tasks WHERE project_id IS NOT NULL",
+        ") project_source_identity WHERE project_source_identity.id=staff_notifications.record_id"
+    );
+const READ_RD_FRAGMENT_RECORD_IDENTITY_STAFF: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_RECORD_IDENTITY_STAFF, sql: SQL_RD_FRAGMENT_RECORD_IDENTITY_STAFF, bind_count: 0 };
+
+pub const RD_FRAGMENT_RECORD_IDENTITY_INBOX: &str = "projects_rd_fragment_record_identity_inbox";
+const SQL_RD_FRAGMENT_RECORD_IDENTITY_INBOX: &str = concat!(
+        "SELECT 1 FROM (",
+        "SELECT id,id project_id,company_id,'project' kind,'projects.wbs' capability,NULL::text source_user_id FROM staff_projects\n",
+        " UNION ALL SELECT id,project_id,company_id,'milestone','projects.wbs',NULL::text FROM staff_project_milestones\n",
+        " UNION ALL SELECT id,project_id,company_id,'work_log','projects.time',user_id FROM staff_project_work_logs\n",
+        " UNION ALL SELECT id,project_id,company_id,'allocation','projects.costs',NULL::text FROM staff_project_cost_allocations\n",
+        " UNION ALL SELECT id,project_id,company_id,'handoff','projects.handover',NULL::text FROM staff_project_handoffs\n",
+        " UNION ALL SELECT id,project_id,company_id,'task','projects.tasks',NULL::text FROM staff_tasks WHERE project_id IS NOT NULL",
+        ") project_source_identity WHERE project_source_identity.id=e.source_id"
+    );
+const READ_RD_FRAGMENT_RECORD_IDENTITY_INBOX: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_RECORD_IDENTITY_INBOX, sql: SQL_RD_FRAGMENT_RECORD_IDENTITY_INBOX, bind_count: 0 };
+
+pub const RD_FRAGMENT_RECORD_RELEVANT_STAFF: &str = "projects_rd_fragment_record_relevant_staff";
+const SQL_RD_FRAGMENT_RECORD_RELEVANT_STAFF: &str = r#"EXISTS(SELECT 1 FROM staff_tasks owned_task WHERE owned_task.id=staff_notifications.record_id AND owned_task.project_id IS NOT NULL)"#;
+const READ_RD_FRAGMENT_RECORD_RELEVANT_STAFF: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_RECORD_RELEVANT_STAFF, sql: SQL_RD_FRAGMENT_RECORD_RELEVANT_STAFF, bind_count: 0 };
+
+pub const RD_FRAGMENT_RECORD_RELEVANT_INBOX: &str = "projects_rd_fragment_record_relevant_inbox";
+const SQL_RD_FRAGMENT_RECORD_RELEVANT_INBOX: &str = r#"EXISTS(SELECT 1 FROM staff_tasks owned_task WHERE owned_task.id=e.source_id AND owned_task.project_id IS NOT NULL)"#;
+const READ_RD_FRAGMENT_RECORD_RELEVANT_INBOX: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_RECORD_RELEVANT_INBOX, sql: SQL_RD_FRAGMENT_RECORD_RELEVANT_INBOX, bind_count: 0 };
 const READS: &[NativeReadStatement] = &[
     READ_FINAL_ROOT_MEMBERS,
     READ_FINAL_ROOT_PROJECTS,
@@ -3744,6 +3813,12 @@ const READS: &[NativeReadStatement] = &[
     READ_RD_FRAGMENT_OWNER_MEMBER_PR,
     READ_RD_FRAGMENT_AUDIENCE_HEAD,
     READ_RD_FRAGMENT_AUDIENCE_TAIL,
+    READ_RD_FRAGMENT_TASK_PURCHASE_HEAD,
+    READ_RD_FRAGMENT_RECORD_IDENTITY_RECORDS,
+    READ_RD_FRAGMENT_RECORD_IDENTITY_STAFF,
+    READ_RD_FRAGMENT_RECORD_IDENTITY_INBOX,
+    READ_RD_FRAGMENT_RECORD_RELEVANT_STAFF,
+    READ_RD_FRAGMENT_RECORD_RELEVANT_INBOX,
 ];
 
 /// Whether a kind is an allow-listed owner read (never a write command).
@@ -4121,7 +4196,7 @@ mod tests {
         assert!(read_statement(RD_PEOPLE_EVALUATION_PROJECT_IMAGE_RECORDS_FINANCE).unwrap().sql.contains("AND TRUE AND EXISTS(SELECT 1 FROM assignments g"));
         assert!(read_statement(RD_PEOPLE_EVALUATION_PROJECT_IMAGE_NONE).unwrap().sql.contains("AND FALSE AND EXISTS(SELECT 1 FROM assignments g"));
         assert!(read_statement(RD_PEOPLE_EVALUATION_PROJECT_ROWS_OPEN).unwrap().sql.ends_with("AND TRUE ORDER BY evaluation_project.updated_at DESC LIMIT 100"));
-        assert_eq!(READS.len(), 167);
+        assert_eq!(READS.len(), 173);
     }
 
     #[test]
@@ -4180,7 +4255,7 @@ mod tests {
         assert!(read_statement(RD_EXEC_MILESTONE_SEARCH_ENFORCED).unwrap().sql.contains("project_metric_owned"));
         assert!(read_statement(RD_EXEC_POSTED_COST_READ_ENFORCED).unwrap().sql.contains("finance.read"));
         assert!(read_statement(RD_EXEC_POSTED_COST_READ_OPEN).unwrap().sql.contains("j.journal_number"));
-        assert_eq!(READS.len(), 167);
+        assert_eq!(READS.len(), 173);
     }
 
     #[test]
@@ -4220,7 +4295,7 @@ mod tests {
         assert!(read_statement(RD_SOCIAL_AUDIENCE_SOURCE_ENF).unwrap().sql.ends_with("AND p.id=?"));
         assert!(read_statement(RD_SOCIAL_AUDIENCE_OPTIONS_OPEN_AUTH).unwrap().sql.contains("active_work_contexts"));
         assert!(read_statement(RD_SOCIAL_AUDIENCE_OPTIONS_OPEN_HR).unwrap().sql.contains("s.kind='hr'"));
-        assert_eq!(READS.len(), 167);
+        assert_eq!(READS.len(), 173);
     }
 
     #[test]
@@ -4260,7 +4335,7 @@ mod tests {
         assert!(read_statement(RD_EXEC_METRIC_OVERDUE_MILESTONES_OPEN_OTHER).unwrap().sql.contains("GROUP BY 1 ORDER BY 1 LIMIT 101"));
         assert!(read_statement(RD_EXEC_METRIC_DEPENDENCY_BLOCKERS_OPEN_PROJECT).unwrap().sql.contains("GROUP BY p.id"));
         assert!(read_statement(RD_EXEC_METRIC_ACTUAL_HOURS_OPEN_MONTH).unwrap().sql.contains("substring(l.work_date::text,1,7)"));
-        assert_eq!(READS.len(), 167);
+        assert_eq!(READS.len(), 173);
     }
 
     #[test]
@@ -4285,7 +4360,7 @@ mod tests {
         for forged in ["projects_write_unknown", "projects_rd_unknown", "planning_write_unknown", ""] {
             assert!(write_statement(forged).is_none(), "forged write kind must fail closed: {forged}");
         }
-        assert_eq!(READS.len(), 167);
+        assert_eq!(READS.len(), 173);
     }
 
     #[test]
@@ -4310,7 +4385,7 @@ mod tests {
         assert!(read_statement(RD_EXEC_METRIC_POSTED_COST_ENFORCED_DEFAULT).unwrap().sql.contains("'finance.read'"));
         assert!(read_statement(RD_EXEC_METRIC_POSTED_COST_OPEN_MONTH).unwrap().sql.contains("substring(j.entry_date::text,1,7)"));
         assert!(read_statement(RD_EXEC_METRIC_POSTED_COST_OPEN_PROJECT).unwrap().sql.contains("GROUP BY p.id"));
-        assert_eq!(READS.len(), 167);
+        assert_eq!(READS.len(), 173);
     }
 
     #[test]
@@ -4331,7 +4406,7 @@ mod tests {
             assert_eq!(read.sql.matches("WHEN ?-m.due_at<2592000000 THEN '8-30 days'").count(), 2, "{kind}");
             assert!(read.sql.contains("'0-7 days'"), "{kind}");
         }
-        assert_eq!(READS.len(), 167);
+        assert_eq!(READS.len(), 173);
     }
     #[test]
     fn exec_metric_prod_reads_match_the_retired_renders() {
@@ -4362,7 +4437,7 @@ mod tests {
         assert!(read_statement(RD_EXEC_METRIC_PROJECTS_ENFORCED_PROD).unwrap().sql.contains("project_metric_owned"));
         assert!(read_statement(RD_EXEC_METRIC_OVERDUE_MILESTONES_ENFORCED_AGE_BAND_PROD).unwrap().sql.contains("CASE WHEN ?-m.due_at<604800000"));
         assert!(read_statement(RD_EXEC_METRIC_POSTED_COST_ENFORCED_DEFAULT_PROD).unwrap().sql.contains("'finance.read'"));
-        assert_eq!(READS.len(), 167);
+        assert_eq!(READS.len(), 173);
     }
 
     #[test]
@@ -4387,7 +4462,7 @@ mod tests {
         }
         assert!(read_statement(RD_SOCIAL_AUDIENCE_OPTIONS_ENF_PROD).unwrap().sql.contains("AND TRUE AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=p.company_id"));
         assert!(read_statement(RD_SOCIAL_AUDIENCE_OPTIONS_ENF_NOPERM_PROD).unwrap().sql.contains("AND FALSE AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=p.company_id"));
-        assert_eq!(READS.len(), 167);
+        assert_eq!(READS.len(), 173);
     }
 
     #[test]
@@ -4413,13 +4488,17 @@ mod tests {
         }
         assert!(read_statement(RD_SOCIAL_AUDIENCE_SOURCE_ENF_PROD).unwrap().sql.contains("AND TRUE AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=p.company_id"));
         assert!(read_statement(RD_SOCIAL_AUDIENCE_SOURCE_ENF_NOPERM_PROD).unwrap().sql.contains("AND FALSE AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=p.company_id"));
-        assert_eq!(READS.len(), 167);
+        assert_eq!(READS.len(), 173);
     }
 
 
     #[test]
     fn fragment_reads_match_the_retired_renders() {
-        use crate::adapters::canonical_read_heads::staff_project_by_ref_head;
+        use crate::adapters::canonical_read_heads::{
+            purchase_source_head, record_native_identity, record_relevant_exists, select_body,
+            staff_project_by_ref_head,
+        };
+        use crate::adapters::evaluation_read_sources::native_sources;
         use crate::adapters::project_read_projections::{
             handover_source, owner_or_member_column, social_audience, task_member, task_owner,
         };
@@ -4435,9 +4514,15 @@ mod tests {
             (RD_FRAGMENT_OWNER_MEMBER_PR, 138),
             (RD_FRAGMENT_AUDIENCE_HEAD, 488),
             (RD_FRAGMENT_AUDIENCE_TAIL, 2),
+            (RD_FRAGMENT_TASK_PURCHASE_HEAD, 192usize),
+            (RD_FRAGMENT_RECORD_IDENTITY_RECORDS, 789),
+            (RD_FRAGMENT_RECORD_IDENTITY_STAFF, 798),
+            (RD_FRAGMENT_RECORD_IDENTITY_INBOX, 780),
+            (RD_FRAGMENT_RECORD_RELEVANT_STAFF, 132),
+            (RD_FRAGMENT_RECORD_RELEVANT_INBOX, 114),
         ];
         for (kind, len) in cases {
-            let read = read_statement(kind).expect("fam2 fragment read");
+            let read = read_statement(kind).expect("fam2/fam3 fragment read");
             assert_eq!(read.kind, kind);
             assert_eq!(read.sql.len(), len, "{kind}");
             assert_eq!(read.bind_count, 0, "{kind}");
@@ -4453,7 +4538,27 @@ mod tests {
         assert_eq!(SQL_RD_FRAGMENT_OWNER_MEMBER_PR, owner_or_member_column("pr", "a.user_id", "pm", "id", "\n        "));
         assert_eq!(SQL_RD_FRAGMENT_AUDIENCE_HEAD, format!("(p.audience_kind IS DISTINCT FROM 'project' OR EXISTS({}\n      AND {}\n      AND iam_role_allows(social_purchase_actor.role,p.company_id,'records.read')\n      AND ", staff_project_by_ref_head("1", "audience_project", "p.audience_id", "p.company_id", "\n      ", " "), owner_or_member_column("audience_project", "social_purchase_actor.user_id", "m", "id", "")));
         assert_eq!(SQL_RD_FRAGMENT_AUDIENCE_TAIL, "))");
-        assert_eq!(READS.len(), 167);
+        // Fam3: the retired TS fill renders, rebuilt through the Rust
+        // canonical-head renderers over the same JSON contracts.
+        assert_eq!(
+            SQL_RD_FRAGMENT_TASK_PURCHASE_HEAD,
+            purchase_source_head(
+                &format!(
+                    "WITH project_task_clock AS MATERIALIZED ({})",
+                    select_body("floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms")
+                ),
+                "1",
+                "project_task",
+                "project_task_clock",
+            )
+        );
+        assert_eq!(SQL_RD_FRAGMENT_RECORD_SOURCES, native_sources());
+        assert_eq!(SQL_RD_FRAGMENT_RECORD_IDENTITY_RECORDS, record_native_identity(native_sources(), "project_source_identity", "project_source_identity.id=workspace_records.id"));
+        assert_eq!(SQL_RD_FRAGMENT_RECORD_IDENTITY_STAFF, record_native_identity(native_sources(), "project_source_identity", "project_source_identity.id=staff_notifications.record_id"));
+        assert_eq!(SQL_RD_FRAGMENT_RECORD_IDENTITY_INBOX, record_native_identity(native_sources(), "project_source_identity", "project_source_identity.id=e.source_id"));
+        assert_eq!(SQL_RD_FRAGMENT_RECORD_RELEVANT_STAFF, record_relevant_exists("staff_notifications.record_id"));
+        assert_eq!(SQL_RD_FRAGMENT_RECORD_RELEVANT_INBOX, record_relevant_exists("e.source_id"));
+        assert_eq!(READS.len(), 173);
     }
 
 }

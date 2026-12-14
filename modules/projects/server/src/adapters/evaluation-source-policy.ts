@@ -6,12 +6,6 @@ import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/typ
 import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {projectsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {nativeOperationsReadSql} from '@erpx/operations-server/public/native-operations-read';
-import contract from './evaluation-read-sources.json' with {type:'json'};
-
-/** Native-owned source identity UNION. The exact bytes live in the Rust-owned
- * `evaluation-read-sources.json` contract; callers still use the rendered text
- * as a read-only source projection with no binds. */
-export const nativeSources=contract.nativeSources;
 async function visibleSource(actor:WorkContext,kind:'project'|'task'){
  const records=hasPermission(actor,'records.read'),finance=hasPermission(actor,'finance.read');
  const kinds=kind==='task'?{RECORDS_FINANCE:'operations_rd_evaluation_visible_source_task_records_finance',RECORDS:'operations_rd_evaluation_visible_source_task_records',FINANCE:'operations_rd_evaluation_visible_source_task_finance',NONE:'operations_rd_evaluation_visible_source_task_none'}:{RECORDS_FINANCE:'operations_rd_evaluation_visible_source_project_records_finance',RECORDS:'operations_rd_evaluation_visible_source_project_records',FINANCE:'operations_rd_evaluation_visible_source_project_finance',NONE:'operations_rd_evaluation_visible_source_project_none'};

@@ -4,6 +4,23 @@ import { resolve } from 'node:path';
 import { projectOwnerOrMemberColumnSql, socialProjectAudienceSql } from '../../../modules/projects/server/src/adapters/project-read-projections';
 import { socialProjectAudienceReadPredicate } from '../../../modules/projects/server/src/adapters/collaboration-home-sources';
 
+import { setNativeProjectReadTransportForTest } from '../../../modules/projects/server/src/adapters/native-projects-read';
+process.env.ERPX_NATIVE_PROJECTS_CONFIG = JSON.stringify({ privateBaseUrl: 'http://127.0.0.1:3198', timeoutMs: 1000, holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h001' }] });
+const FRAG_ORACLE: Record<string, string> = {
+  "projects_rd_fragment_owner_member_audience": "(audience_project.owner_user_id=social_purchase_actor.user_id OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=audience_project.id AND m.user_id=social_purchase_actor.user_id))",
+  "projects_rd_fragment_owner_member_pr": "(pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))",
+  "projects_rd_fragment_social_audience_p": "SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))",
+  "projects_rd_fragment_social_audience_social_stories": "SELECT 1 FROM staff_projects pr WHERE pr.id=social_stories.audience_id AND pr.company_id=social_stories.company_id\n      AND (pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))",
+  "projects_rd_fragment_audience_head": "(p.audience_kind IS DISTINCT FROM 'project' OR EXISTS(SELECT 1 FROM staff_projects audience_project\n      WHERE audience_project.id=p.audience_id AND audience_project.company_id=p.company_id\n      AND (audience_project.owner_user_id=social_purchase_actor.user_id OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=audience_project.id AND m.user_id=social_purchase_actor.user_id))\n      AND iam_role_allows(social_purchase_actor.role,p.company_id,'records.read')\n      AND ",
+  "projects_rd_fragment_audience_tail": "))",
+};
+setNativeProjectReadTransportForTest(async (_url, init) => {
+  const body = JSON.parse(String(init.body)) as { kind: string; values: unknown[] };
+  const sql = FRAG_ORACLE[body.kind];
+  if (!sql) throw new Error(`unstubbed fragment kind ${body.kind}`);
+  return new Response(JSON.stringify({ data: { statements: [{ sql, values: body.values }] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+});
+
 const srcRoot = resolve(__dirname, '../../../modules/projects/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
 
@@ -12,27 +29,26 @@ describe('Projects read-tail r25 byte-identical FROM/JOIN family dedupe', () => 
     expect(() => src('executive-evidence-chains.ts')).toThrow();
   });
 
-  test('owner-or-member column helper reproduces all four former inline scopes byte for byte', () => {
-    expect(projectOwnerOrMemberColumnSql('audience_project', 'social_purchase_actor.user_id', 'm')).toBe(
+  test('owner-or-member column helper fetches the two closed production tuples byte for byte (fam2)', async () => {
+    await expect(projectOwnerOrMemberColumnSql('audience_project', 'social_purchase_actor.user_id', 'm')).resolves.toBe(
       '(audience_project.owner_user_id=social_purchase_actor.user_id OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=audience_project.id AND m.user_id=social_purchase_actor.user_id))');
-    expect(projectOwnerOrMemberColumnSql('social_project_source', 'social_purchase_actor.user_id', 'member', 'project_id')).toBe(
-      '(social_project_source.owner_user_id=social_purchase_actor.user_id OR EXISTS(SELECT 1 FROM staff_project_members member WHERE member.project_id=social_project_source.project_id AND member.user_id=social_purchase_actor.user_id))');
-    expect(projectOwnerOrMemberColumnSql('p', 'project_source_viewer.user_id', 'm')).toBe(
-      '(p.owner_user_id=project_source_viewer.user_id OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=project_source_viewer.user_id))');
-    expect(projectOwnerOrMemberColumnSql('pr', 'a.user_id', 'pm', 'id', '\n        ')).toBe(`(pr.owner_user_id=a.user_id OR EXISTS(
+    await expect(projectOwnerOrMemberColumnSql('pr', 'a.user_id', 'pm', 'id', '\n        ')).resolves.toBe(`(pr.owner_user_id=a.user_id OR EXISTS(
         SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))`);
+    await expect(projectOwnerOrMemberColumnSql('social_project_source', 'social_purchase_actor.user_id', 'member', 'project_id')).rejects.toMatchObject({ code: 'PROJECTS_NATIVE_READ_UNAVAILABLE' });
+    await expect(projectOwnerOrMemberColumnSql('p', 'project_source_viewer.user_id', 'm')).rejects.toMatchObject({ code: 'PROJECTS_NATIVE_READ_UNAVAILABLE' });
   });
 
-  test('public predicates keep their byte-identical rendered SQL', () => {
-    expect(socialProjectAudienceReadPredicate()).toContain(
+  test('public predicates keep their byte-identical rendered SQL', async () => {
+    expect(await socialProjectAudienceReadPredicate()).toContain(
       `      WHERE audience_project.id=p.audience_id AND audience_project.company_id=p.company_id
       AND (audience_project.owner_user_id=social_purchase_actor.user_id OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=audience_project.id AND m.user_id=social_purchase_actor.user_id))
       AND iam_role_allows(`);
     expect(src('social-purchase-sources.ts')).not.toContain('OPERATIONS_RD_PROJECT_SOCIAL_SOURCE_READ_POLICY');
     expect(src('social-purchase-sources.ts')).not.toContain('membersJsonSql');
-    expect(socialProjectAudienceSql('audience')).toBe(`SELECT 1 FROM staff_projects pr WHERE pr.id=audience.audience_id AND pr.company_id=audience.company_id
+    await expect(socialProjectAudienceSql('p')).resolves.toBe(`SELECT 1 FROM staff_projects pr WHERE pr.id=p.audience_id AND pr.company_id=p.company_id
       AND (pr.owner_user_id=a.user_id OR EXISTS(
         SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))`);
+    await expect(socialProjectAudienceSql('audience')).rejects.toMatchObject({ code: 'PROJECTS_NATIVE_READ_UNAVAILABLE' });
   });
 
   test('locks, r2-r24 helpers and groupedMetricSelect/projectDependencyBlockerLateral stay untouched', () => {
@@ -114,11 +130,11 @@ describe('Projects read-tail r25 byte-identical FROM/JOIN family dedupe', () => 
     expect(collab).not.toContain('SELECT ');
   });
 
-  test('audience read predicate bytes are pinned until the fragment cutover (OCW927)', () => {
+  test('audience read predicate bytes stay pinned through the native fragment fetch (fam2)', async () => {
     // Sole caller: collaboration work-social-read-policy.ts projectRead
-    // (embeds this text). Byte-parity target for the follow-up fragment
-    // registry; delete this pin together with the TS export.
-    expect(socialProjectAudienceReadPredicate()).toBe(`(p.audience_kind IS DISTINCT FROM 'project' OR EXISTS(SELECT 1 FROM staff_projects audience_project
+    // (embeds this text). Head/tail are fetched from the native planner;
+    // the purchased and scheduled texts stay interpolated from their owners.
+    expect(await socialProjectAudienceReadPredicate()).toBe(`(p.audience_kind IS DISTINCT FROM 'project' OR EXISTS(SELECT 1 FROM staff_projects audience_project
       WHERE audience_project.id=p.audience_id AND audience_project.company_id=p.company_id
       AND (audience_project.owner_user_id=social_purchase_actor.user_id OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=audience_project.id AND m.user_id=social_purchase_actor.user_id))
       AND iam_role_allows(social_purchase_actor.role,p.company_id,'records.read')

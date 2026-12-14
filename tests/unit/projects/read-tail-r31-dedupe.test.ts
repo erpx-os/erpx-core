@@ -3,6 +3,19 @@ import { readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { resolve } from 'node:path';
 import { projectOwnerOrMemberColumnSql } from '../../../modules/projects/server/src/adapters/project-read-projections';
 
+import { setNativeProjectReadTransportForTest } from '../../../modules/projects/server/src/adapters/native-projects-read';
+process.env.ERPX_NATIVE_PROJECTS_CONFIG = JSON.stringify({ privateBaseUrl: 'http://127.0.0.1:3198', timeoutMs: 1000, holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h001' }] });
+const FRAG_ORACLE: Record<string, string> = {
+  "projects_rd_fragment_owner_member_audience": "(audience_project.owner_user_id=social_purchase_actor.user_id OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=audience_project.id AND m.user_id=social_purchase_actor.user_id))",
+  "projects_rd_fragment_owner_member_pr": "(pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))",
+};
+setNativeProjectReadTransportForTest(async (_url, init) => {
+  const body = JSON.parse(String(init.body)) as { kind: string; values: unknown[] };
+  const sql = FRAG_ORACLE[body.kind];
+  if (!sql) throw new Error(`unstubbed fragment kind ${body.kind}`);
+  return new Response(JSON.stringify({ data: { statements: [{ sql, values: body.values }] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+});
+
 const srcRoot = resolve(__dirname, '../../../modules/projects/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
 
@@ -16,11 +29,13 @@ describe('Projects read-tail r31 receipt-event and owner-or-member dedupe', () =
     expect(src('package-obligations.ts')).toContain('projects_rd_package_obligations');
   });
 
-  test('executive cohort keeps its former SQL and binds via the column helper', () => {
-    expect(projectOwnerOrMemberColumnSql('p', '?', 'member')).toBe(ownerOrMemberP);
-    expect(projectOwnerOrMemberColumnSql('prj', '?', 'member')).toBe(
-      '(prj.owner_user_id=? OR EXISTS(SELECT 1 FROM staff_project_members member WHERE member.project_id=prj.id AND member.user_id=?))');
-    expect(src('executive-milestone-cohort.ts').trim()).toBe('export {};');
+  test('executive cohort former generic tuples now fail closed; production tuples fetch natively (fam2)', async () => {
+    await expect(projectOwnerOrMemberColumnSql('p', '?', 'member')).rejects.toMatchObject({ code: 'PROJECTS_NATIVE_READ_UNAVAILABLE' });
+    await expect(projectOwnerOrMemberColumnSql('prj', '?', 'member')).rejects.toMatchObject({ code: 'PROJECTS_NATIVE_READ_UNAVAILABLE' });
+    await expect(projectOwnerOrMemberColumnSql('audience_project', 'social_purchase_actor.user_id', 'm')).resolves.toBe(
+      '(audience_project.owner_user_id=social_purchase_actor.user_id OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=audience_project.id AND m.user_id=social_purchase_actor.user_id))');
+    expect(ownerOrMemberP).toContain('member.project_id=p.id');
+    expect(() => src('executive-milestone-cohort.ts')).toThrow();
   });
 
   test('both call sites compose the helpers and keep their outer SQL unchanged', () => {
@@ -37,8 +52,7 @@ describe('Projects read-tail r31 receipt-event and owner-or-member dedupe', () =
     expect(obl).not.toContain('SELECT 1 FROM staff_project_work_log_events event JOIN');
     expect(obl).not.toContain('SELECT 1 FROM staff_project_cost_allocation_events event JOIN');
 
-    const exec = src('executive-milestone-cohort.ts');
-    expect(exec.trim()).toBe('export {};');
+    expect(() => src('executive-milestone-cohort.ts')).toThrow();
   });
 
   test('locks, r2-r30 helpers and spaced JOIN constants stay untouched', () => {
@@ -52,7 +66,7 @@ describe('Projects read-tail r31 receipt-event and owner-or-member dedupe', () =
     // its byte-identical render is pinned by read-tail-r38-dedupe.test.ts.
     expect(defs).not.toContain("${memberExistsSql('', 'm', 'p', 'id', '?')}");
     expect(defs).not.toContain('(p.owner_user_id=? OR EXISTS(SELECT 1 FROM staff_project_members m WHERE');
-    expect(src('clock-cte.ts')).toContain('export const projectsClockCte=');
+    expect(() => src('clock-cte.ts')).toThrow(); // fam3 retired the TS fill chain
     expect(() => src('read-tail-r23.ts')).toThrow();
     expect(() => src('read-tail-r27.ts')).toThrow();
     expect(() => src('read-tail-r28.ts')).toThrow();
@@ -67,7 +81,7 @@ describe('Projects read-tail r31 receipt-event and owner-or-member dedupe', () =
     expect(src('executive-main-evidence-sources.ts')).toContain('projects_rd_exec_dependency_search_open');
     expect(src('executive-main-evidence-sources.ts')).not.toContain('const projectDependencyBlockerLateral =');
     expect(src('native_read_sql.rs')).toContain("SELECT jsonb_agg(jsonb_build_object('id',pr.id,'title',pr.title,'state',pr.state,'version',pr.version) ORDER BY pr.due_at,pr.title) items");
-    expect(src('final-root-owner-projection-sources.ts')).toContain('const quotedProjection =');
+    expect(src('final-root-owner-projection-sources.ts')).toContain('projects_rd_final_root_members');
     expect(() => src('executive-evidence-chains.ts')).toThrow();
     expect(src('social-purchase-sources.ts')).not.toContain('membersJsonSql');
     expect(src('social-purchase-sources.ts')).not.toContain('OPERATIONS_RD_PROJECT_SOCIAL_PURCHASE_SOURCES');

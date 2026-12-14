@@ -2,12 +2,24 @@ import { describe, expect, test } from 'vitest';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { resolve } from 'node:path';
-import { selectProjectionFrom } from '../../../modules/projects/server/src/adapters/read-tail-r40';
 import { finalRootOwnerProjectionSources } from '../../../modules/projects/server/src/adapters/final-root-owner-projection-sources';
-import { clockNowMsHead } from '../../../modules/projects/server/src/adapters/read-tail-r41';
-import { selectBodySql } from '../../../modules/projects/server/src/adapters/read-tail-r45';
-import { nativeSources } from '../../../modules/projects/server/src/adapters/evaluation-source-policy';
-import { staffProjectByRefHead } from '../../../modules/projects/server/src/adapters/read-tail-r34';
+
+import { setNativeProjectReadTransportForTest } from '../../../modules/projects/server/src/adapters/native-projects-read';
+process.env.ERPX_NATIVE_PROJECTS_CONFIG = JSON.stringify({ privateBaseUrl: 'http://127.0.0.1:3198', timeoutMs: 1000, holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h001' }] });
+const FRAG_ORACLE: Record<string, string> = {
+  "projects_rd_final_root_members": "SELECT \"project_id\",\"user_id\",\"added_by\",\"created_at\" FROM staff_project_members",
+  "projects_rd_final_root_projects": "SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"title\",\"description\",\"owner_user_id\",\"version\",\"created_at\",\"updated_at\",\"lifecycle_status\" FROM staff_projects",
+};
+setNativeProjectReadTransportForTest(async (_url, init) => {
+  const body = JSON.parse(String(init.body)) as { kind: string; values: unknown[] };
+  const sql = FRAG_ORACLE[body.kind];
+  if (!sql) throw new Error(`unstubbed fragment kind ${body.kind}`);
+  return new Response(JSON.stringify({ data: { statements: [{ sql, values: body.values }] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+});
+// Fam3 retired the r41/r45 TS fill helpers and the nativeSources
+// re-export; the oracles below pin the same bytes as literals/contract.
+const selectBodySql = (body: string) => `SELECT ${body}`;
+const clockNowMsHead = () => 'SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms';
 
 const srcRoot = resolve(__dirname, '../../../modules/projects/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
@@ -37,43 +49,32 @@ const oracleSha = {
 } as const;
 
 describe('Projects read-tail r40 universal projection head family', () => {
-  test('one closed universal head renders the shared SELECT prefix', () => {
-    expect(selectProjectionFrom('1', 'staff_projects')).toBe('SELECT 1 FROM staff_projects');
-    expect(selectProjectionFrom('a,b', 'staff_tasks t')).toBe('SELECT a,b FROM staff_tasks t');
-    const helper = src('read-tail-r40.ts');
-    expect(helper.match(/SELECT /g) ?? []).toHaveLength(0);
-    expect(helper.match(/export const selectProjectionFrom/g)).toHaveLength(1);
-    expect(helper).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
+  test('universal head retired: renders live in the Rust contract (fam2)', () => {
+    expect(() => src('read-tail-r40.ts')).toThrow();
+    const rs = src('canonical_read_heads.rs');
+    expect(rs).toContain('pub fn select_projection_from');
+    expect(rs).toContain('pub fn staff_project_by_ref_head');
   });
 
-  test('surviving by-ref wrapper reproduces every pre-r40 render byte for byte', () => {
-    const pairs: Array<[string, string]> = [
-      [staffProjectByRefHead('to_jsonb(p)', 'p', 't.project_id', 't.company_id'), b1],
-      [staffProjectByRefHead('p.owner_user_id', 'p', 't.project_id', 't.company_id'), b2],
-      [`(${staffProjectByRefHead('pr.title', 'pr', 'p.audience_id', 'p.company_id')})`, b3],
-      [staffProjectByRefHead('1', 'audience_project', 'p.audience_id', 'p.company_id', '\n      '), b4],
-      [staffProjectByRefHead('1', 'hp', '${task}.project_id', '${task}.company_id', ' ', '\n      '), b5],
-      [staffProjectByRefHead('1', 'hp', 'hs.source_id', '${post}.company_id'), b6],
-      [staffProjectByRefHead('1', 'pr', '${alias}.audience_id', '${alias}.company_id'), b7],
-    ];
-    for (const [rendered, oracle] of pairs) expect(rendered).toBe(oracle);
+  test('surviving by-ref oracles stay byte-pinned against the native registry (fam2)', () => {
     for (const key of Object.keys(oracles) as Array<keyof typeof oracles>) {
       expect(sha256(oracles[key]), key).toBe(oracleSha[key]);
     }
+    const native = src('native_read_sql.rs');
+    expect(native).toContain(b4);
+    expect(native).toContain('projects_rd_fragment_task_owner_ht');
+    expect(native).toContain('projects_rd_fragment_handover_p');
+    expect(native).toContain('projects_rd_fragment_social_audience_p');
   });
 
-  test('named wrappers delegate and keep their export names with no inline SELECT', () => {
+  test('named wrappers retired with the fill renderers; callers fetch kinds (fam2)', () => {
     expect(() => src('read-tail-r33.ts')).toThrow();
-    const text = src('read-tail-r34.ts');
-    expect(text.match(/SELECT /g) ?? []).toHaveLength(0);
-    expect(text).toContain("from './read-tail-r40'");
-    expect(text).toContain('selectProjectionFrom(');
-    expect(text).toContain('export const staffProjectByRefHead');
-    expect(text).not.toContain('staffTaskPointHead');
-    expect(text).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
-    // The whitespace-gap defaults survive the fold.
-    expect(text).toContain("whereGap = ' '");
-    expect(text).toContain("andGap = ' '");
+    expect(() => src('read-tail-r34.ts')).toThrow();
+    const prp = src('project-read-projections.ts');
+    expect(prp.match(/SELECT /g) ?? []).toHaveLength(0);
+    expect(prp).toContain('projects_rd_fragment_task_owner_ht');
+    expect(prp).not.toContain('staffProjectByRefHead');
+    expect(prp).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
   });
 
   test('callers keep their locks, binds and trailing SQL', () => {
@@ -92,15 +93,15 @@ describe('Projects read-tail r40 universal projection head family', () => {
     expect(() => src('project-id-source.ts')).toThrow();
   });
 
-  test('cross-owner final-root projections now delegate to the universal head', () => {
+  test('cross-owner final-root projections fetch native kinds (fam2)', () => {
     const fr = src('final-root-owner-projection-sources.ts');
-    expect(fr).toContain("import {selectProjectionFrom} from './read-tail-r40';");
-    expect(fr).toContain('const quotedProjection = (columns: string, relation: string) => selectProjectionFrom(columns, relation);');
-    expect(fr).not.toContain('`SELECT ${columns} FROM ${relation}`');
+    expect(fr).toContain('nativeProjectFragment');
+    expect(fr).toContain('projects_rd_final_root_members');
+    expect(fr).toContain('projects_rd_final_root_projects');
+    expect(fr).not.toContain('quotedProjection');
+    expect(fr).not.toContain('selectProjectionFrom');
     expect(fr.match(/SELECT /g)).toBeNull();
     expect(fr).toContain('finalRootOwnerProjectionSources');
-    expect(fr).toContain('staff_project_members: quotedProjection(');
-    expect(fr).toContain('staff_projects: quotedProjection(');
     expect(src('../public/final-root-owner-projection-sources.ts')).toContain('finalRootOwnerProjectionSources');
     for (const file of [
       'executive-main-evidence-sources.ts', 'package-obligations.ts', 'product-entry.ts',
@@ -138,11 +139,10 @@ describe('Projects read-tail r44 final-root projection family', () => {
     projects: 'ef76ea1ac381d082bfe4a8559f4b6d5e036af68cb5ff4a152d3de622decf9e04',
   } as const;
 
-  test('the universal head reproduces both retired final-root statements byte for byte', () => {
-    expect(selectProjectionFrom('"project_id","user_id","added_by","created_at"', 'staff_project_members')).toBe(members);
-    expect(selectProjectionFrom('"id","company_id","branch_id","department_id","title","description","owner_user_id","version","created_at","updated_at","lifecycle_status"', 'staff_projects')).toBe(projects);
-    expect(finalRootOwnerProjectionSources.staff_project_members).toBe(members);
-    expect(finalRootOwnerProjectionSources.staff_projects).toBe(projects);
+  test('the native fetch reproduces both retired final-root statements byte for byte (fam2)', async () => {
+    const sources = await finalRootOwnerProjectionSources();
+    expect(sources.staff_project_members).toBe(members);
+    expect(sources.staff_projects).toBe(projects);
     for (const [name, sql] of [['members', members], ['projects', projects]] as const) {
       expect(sql.match(/SELECT /g), name).toHaveLength(1);
       expect(sql.toUpperCase(), name).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
@@ -152,11 +152,9 @@ describe('Projects read-tail r44 final-root projection family', () => {
 
   test('the final-root source delegates and owns no inline SELECT literal', () => {
     const fr = src('final-root-owner-projection-sources.ts');
-    expect(fr).toContain("import {selectProjectionFrom} from './read-tail-r40';");
-    expect(fr).toContain('selectProjectionFrom(columns, relation)');
+    expect(fr).toContain('nativeProjectFragment');
+    expect(fr).toContain('projects_rd_final_root_members');
     expect(fr.match(/SELECT /g)).toBeNull();
-    expect(fr).toContain('staff_project_members: quotedProjection(');
-    expect(fr).toContain('staff_projects: quotedProjection(');
     expect(src('../public/final-root-owner-projection-sources.ts')).toContain('finalRootOwnerProjectionSources');
   });
 
@@ -202,7 +200,7 @@ describe('Projects read-tail r45 bare-projection head family', () => {
     expect(() => src('read-tail-r28.ts')).toThrow();
     expect(src('native_read_sql.rs')).toContain('jsonb_agg(to_jsonb(d) ORDER BY d.id)');
     expect(clockNowMsHead()).toBe(clock);
-    expect(nativeSources).toContain(sourceColumns);
+    expect((JSON.parse(readFileSync(resolve(srcRoot, 'adapters', 'evaluation-read-sources.json'), 'utf8')) as { nativeSources: string }).nativeSources).toContain(sourceColumns);
     for (const sql of [viewer, image, clock]) {
       expect(sql.match(/SELECT /g)).toHaveLength(1);
       expect(sql.toUpperCase()).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
@@ -211,23 +209,18 @@ describe('Projects read-tail r45 bare-projection head family', () => {
 
   test('the three remaining heads delegate and own no inline projection literal', () => {
     expect(() => src('read-tail-r29.ts')).toThrow();
-    for (const name of ['read-tail-r41.ts']) {
-      const text = src(name);
-      expect(text.match(/SELECT /g) ?? [], name).toHaveLength(0);
-      expect(text, name).toContain("from './read-tail-r45'");
-      expect(text, name).toContain('selectBodySql(');
-    }
+    // Fam3: the r41/r45/clock-cte fill chain retired with its last caller;
+    // the bare-projection and clock heads live in Rust fragment/read texts.
+    expect(() => src('read-tail-r41.ts')).toThrow();
+    expect(() => src('read-tail-r45.ts')).toThrow();
+    expect(() => src('clock-cte.ts')).toThrow();
     expect(() => src('read-tail-r28.ts')).toThrow();
     const policy = src('evaluation-source-policy.ts');
     expect(policy.match(/SELECT /g) ?? []).toHaveLength(0);
     expect(policy).not.toContain('selectBodySql(');
     expect(policy).not.toContain('nativeSourceColumns');
-    expect(policy).toContain("from './evaluation-read-sources.json'");
-    expect(policy).toContain('export const nativeSources=contract.nativeSources;');
-    const head = src('read-tail-r45.ts');
-    expect(head.match(/SELECT /g) ?? []).toHaveLength(0);
-    expect(head).toContain('export const selectBodySql = (body: string) => fill(contract.selectBody');
-    expect(head).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
+    expect(policy).not.toContain("from './evaluation-read-sources.json'");
+    expect(policy).not.toContain('export const nativeSources=contract.nativeSources;');
   });
 
   test('the Rust owner records the four retired bare-projection literals', () => {
@@ -270,7 +263,8 @@ describe('Projects r46 native evaluation read family', () => {
       " UNION ALL SELECT id,project_id,company_id,'task','projects.tasks',NULL::text FROM staff_tasks WHERE project_id IS NOT NULL",
     ].join('\n');
     expect(contract.nativeSources).toBe(expected);
-    expect(contract.nativeSources).toBe(nativeSources);
+    // Fam3: no TS nativeSources export remains; the UNION feeds the
+    // registered record-identity fragments in Rust (pinned in Rust).
     expect(contract.nativeSources).toHaveLength(695);
     expect(contract.nativeSources.match(/SELECT /g)).toHaveLength(6);
     expect(contract.nativeSources).not.toContain('?');
@@ -303,7 +297,7 @@ describe('Projects r46 native evaluation read family', () => {
     const policy = src('evaluation-source-policy.ts');
     expect(policy).not.toContain('nativeSourceColumns');
     expect(policy).not.toContain("capability,NULL::text source_user_id FROM staff_projects");
-    expect(policy).toContain('nativeSources');
+    expect(policy).not.toContain('nativeSources');
   });
 
   test('the Rust owner binds the contract and exposes the public port', () => {

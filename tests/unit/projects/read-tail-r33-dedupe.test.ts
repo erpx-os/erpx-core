@@ -47,13 +47,13 @@ describe('Projects read-tail r33 point-read head and owner-or-member dedupe', ()
   });
 
   test('locks, spaced JOINs and r2-r32 helpers stay untouched', () => {
-    expect(src('clock-cte.ts')).toContain('export const projectsClockCte=');
+    expect(() => src('clock-cte.ts')).toThrow(); // fam3 retired the TS fill chain
     expect(() => src('read-tail-r23.ts')).toThrow();
     expect(() => src('read-tail-r27.ts')).toThrow();
     expect(() => src('read-tail-r28.ts')).toThrow();
     expect(() => src('read-tail-r29.ts')).toThrow();
     expect(src('native_lane_27/postgres.rs')).toContain('const VISIBLE_PROJECT: &str');
-    expect(src('read-tail-r32.ts')).toContain('projectPurchaseSourceHead');
+    expect(() => src('read-tail-r32.ts')).toThrow(); // fam3 retired
     expect(() => src('project-id-source.ts')).toThrow();
     expect(src('package-obligations.ts')).not.toContain('tableRowsSql');
     expect(src('package-obligations.ts')).toContain('projects_lock_package_obligations');

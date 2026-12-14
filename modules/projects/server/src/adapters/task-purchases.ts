@@ -8,13 +8,12 @@ import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {projectsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {purchasedCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
-import {projectPurchaseSourceHead} from './read-tail-r32';
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {deferProjectOwnerCheck,inProjectOwnerUnit,projectPurchaseControls,readReceiptOperation,requireProjectPurchasedRead,withProjectPurchasedCommand} from "@erpx/projects-server/adapters/purchases";
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
-import {nativeProjectLock,nativeProjectReadFirst} from './native-projects-read';
+import {nativeProjectFragment,nativeProjectLock,nativeProjectReadFirst} from './native-projects-read';
 
 type TaskSource={id:string;company_id:string;branch_id:string|null;department_id:string|null;creator_user_id:string;assignee_user_id:string;project_id:string|null;template_id:string|null;schedule_id:string|null;state:string;version:number};
 
@@ -35,7 +34,9 @@ export async function projectTaskPurchaseAccess(database:SqlDatabase,actor:Staff
 export async function projectTaskReadScope(database:SqlDatabase,actor:StaffActor){
  const mode=await projectsPackageEnforcementMode();if(mode==='disabled')return {where:'TRUE'};
  await projectPurchaseControls(database,actor);
- return {where:mode==='enforced'?`(t.project_id IS NULL OR EXISTS(${projectPurchaseSourceHead('project_task_clock','project_task','1')}project_task.id=t.project_id AND project_task.company_id=t.company_id AND ${purchasedCapabilityPredicate('project_task.company_id','projects.tasks','history','project_task_clock.now_ms')}))`:'TRUE'};
+ if(mode!=='enforced')return {where:'TRUE'};
+ const head=await nativeProjectFragment('projects_rd_fragment_task_purchase_head');
+ return {where:`(t.project_id IS NULL OR EXISTS(${head}project_task.id=t.project_id AND project_task.company_id=t.company_id AND ${purchasedCapabilityPredicate('project_task.company_id','projects.tasks','history','project_task_clock.now_ms')}))`};
 }
 export async function projectTaskWorkState(database:SqlDatabase,actor:StaffActor,id:string,state:TaskWorkState){
  const access=await projectTaskPurchaseAccess(database,actor,id);if(!access)return state;

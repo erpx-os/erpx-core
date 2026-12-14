@@ -29,21 +29,17 @@ describe('Projects read-tail r35 point-read family merge', () => {
   });
 
   test('locks, spaced JOINs and every r2-r34 helper stay untouched', () => {
-    for (const [file, symbol] of [
-      ['read-tail-r32.ts', 'projectPurchaseSourceHead'],
-      ['clock-cte.ts', 'export const projectsClockCte='],
-    ] as const) expect(src(file)).toContain(symbol);
+    expect(() => src('read-tail-r32.ts')).toThrow(); // fam3 retired
+    expect(() => src('clock-cte.ts')).toThrow();
     for (const gone of ['read-tail-r23.ts', 'read-tail-r27.ts', 'read-tail-r28.ts', 'read-tail-r29.ts', 'read-tail-r33.ts']) {
       expect(() => src(gone)).toThrow();
     }
-    expect(src('read-tail-r34.ts')).not.toContain('staffTaskPointHead');
+    expect(() => src('read-tail-r34.ts')).toThrow();
     expect(src('package-obligations.ts')).toContain('projects_lock_package_obligations');
     expect(src('purchases.ts')).toContain('projects_lock_project_members_share_exclusive');
     expect(src('social-purchase-sources.ts')).toContain('projects_lock_project_members_share');
     expect(src('people-evaluation-facts.ts')).toContain('projects_lock_project_members_share_exclusive');
-    expect(src('scheduled-tasks.ts')).not.toContain('PROJECTS_LOCK_ALERT_SOURCE');
-    expect(src('scheduled-tasks.ts')).not.toContain('PROJECTS_LOCK_PROJECT_SHARE');
-    expect(src('scheduled-tasks.ts')).not.toContain('PROJECTS_LOCK_ASSIGNMENT_SHARE');
+    expect(() => src('scheduled-tasks.ts')).toThrow();
     expect(src('task-purchases.ts')).toContain('projects_lock_task_source');
     expect(() => src('executive-evidence-chains.ts')).toThrow();
   });

@@ -112,8 +112,10 @@ mod tests {
         assert!(!policy.contains("SELECT id,id project_id"));
         assert!(!policy.contains("UNION ALL ${nativeSourceColumns}"));
         assert!(!policy.contains("selectBodySql("));
-        assert!(policy.contains("evaluation-read-sources.json"));
-        assert!(policy.contains("contract.nativeSources"));
+        // Fam3: the TS nativeSources re-export retired with its last
+        // consumer; the UNION stays Rust-owned contract data.
+        assert!(!policy.contains("evaluation-read-sources.json"));
+        assert!(!policy.contains("contract.nativeSources"));
         assert_eq!(policy.matches("SELECT ").count(), 0);
         assert!(!policy.contains("heads.evaluationCurrent"));
         assert!(!policy.contains("heads.evaluationVisibleHead"));

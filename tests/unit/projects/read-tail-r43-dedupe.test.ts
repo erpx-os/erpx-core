@@ -71,18 +71,15 @@ describe('Projects read-tail r43 closed dependency-head family', () => {
     expect(() => src('scheduled-tasks.ts')).toThrow();
     expect(src('purchases.ts')).toContain('projects_lock_project_members_share_exclusive');
     expect(src('social-purchase-sources.ts')).toContain('projects_lock_project_members_share');
-    // Cross-owner final-root projections delegate to r40 and do not import r43.
-    expect(src('final-root-owner-projection-sources.ts')).toContain(
-      'const quotedProjection = (columns: string, relation: string) => selectProjectionFrom(columns, relation);');
+    // Cross-owner final-root projections fetch native kinds (fam2) and do not import r43.
+    expect(src('final-root-owner-projection-sources.ts')).toContain('projects_rd_final_root_members');
     expect(src('final-root-owner-projection-sources.ts')).not.toContain('read-tail-r43');
     for (const f of ['project_actuals.rs', 'project_attachment.rs', 'project_graph_read.rs']) {
       expect(readFileSync(resolve(srcRoot, 'adapters', f), 'utf8')).not.toContain('projectDependencyRowsHead');
     }
     // Prior r23-r42 head families keep their own definitions.
-    for (const [file, symbol] of [
-      ['read-tail-r38.ts', 'memberExistsSql'],
-      ['read-tail-r41.ts', 'clockNowMsHead'],
-    ] as const) expect(src(file)).toContain(symbol);
+    expect(() => src('read-tail-r38.ts')).toThrow();
+    expect(() => src('read-tail-r41.ts')).toThrow(); // fam3 retired
     expect(() => src('read-tail-r37.ts')).toThrow();
     expect(() => src('read-tail-r23.ts')).toThrow();
     expect(() => src('read-tail-r43.ts')).toThrow();

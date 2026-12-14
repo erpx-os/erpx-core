@@ -30,7 +30,7 @@ describe('Projects read-tail r30 visible project rows retired to native Rust', (
     }
     expect(defs).not.toContain("${memberExistsSql('', 'm', 'p', 'id', '?')}");
     expect(defs).not.toContain('(p.owner_user_id=? OR EXISTS(SELECT 1 FROM staff_project_members m WHERE');
-    expect(src('clock-cte.ts')).toContain('export const projectsClockCte=');
+    expect(() => src('clock-cte.ts')).toThrow(); // fam3 retired the TS fill chain
     expect(() => src('read-tail-r23.ts')).toThrow();
     expect(() => src('read-tail-r27.ts')).toThrow();
     expect(() => src('read-tail-r28.ts')).toThrow();
@@ -42,7 +42,7 @@ describe('Projects read-tail r30 visible project rows retired to native Rust', (
     expect(src('executive-main-evidence-sources.ts')).toContain('projects_rd_exec_dependency_search_open');
     expect(src('executive-main-evidence-sources.ts')).not.toContain('const projectDependencyBlockerLateral =');
     expect(src('native_read_sql.rs')).toContain("SELECT jsonb_agg(jsonb_build_object('id',pr.id,'title',pr.title,'state',pr.state,'version',pr.version) ORDER BY pr.due_at,pr.title) items");
-    expect(src('final-root-owner-projection-sources.ts')).toContain('const quotedProjection =');
+    expect(src('final-root-owner-projection-sources.ts')).toContain('projects_rd_final_root_members');
     expect(() => src('executive-evidence-chains.ts')).toThrow();
     expect(src('social-purchase-sources.ts')).not.toContain('membersJsonSql');
     expect(src('social-purchase-sources.ts')).not.toContain('OPERATIONS_RD_PROJECT_SOCIAL_PURCHASE_SOURCES');

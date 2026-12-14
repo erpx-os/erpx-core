@@ -1,11 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { resolve } from 'node:path';
-import { projectPurchaseSourceHead } from '../../../modules/projects/server/src/adapters/read-tail-r32';
-import { memberExistsSql } from '../../../modules/projects/server/src/adapters/read-tail-r38';
-import { selectProjectionFrom } from '../../../modules/projects/server/src/adapters/read-tail-r40';
-import { selectBodySql } from '../../../modules/projects/server/src/adapters/read-tail-r45';
-import { projectsClockCte } from '../../../modules/projects/server/src/adapters/clock-cte';
 
 const srcRoot = resolve(__dirname, '../../../modules/projects/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
@@ -46,48 +41,62 @@ describe('Projects read-tail r19 canonical-head native contract', () => {
 
   test('renders reproduce every retired canonical head byte for byte', () => {
     expect(() => src('read-tail-r23.ts')).toThrow();
-    expect(projectPurchaseSourceHead('project_metric_clock', 'project_metric_owned', 'project_metric_owned.*'))
-      .toBe(`${projectsClockCte('project_metric_clock')} SELECT project_metric_owned.* FROM staff_projects project_metric_owned CROSS JOIN project_metric_clock WHERE `);
-    expect(projectPurchaseSourceHead('project_task_clock', 'project_task', '1'))
-      .toBe(`${projectsClockCte('project_task_clock')} SELECT 1 FROM staff_projects project_task CROSS JOIN project_task_clock WHERE `);
+    // Fam3 retired the r32/r41/r45/clock-cte TS fill chain: the metric head
+    // lives inside its native reads and the task instantiation is the
+    // registered fragment kind, both pinned byte-exact in Rust.
+    expect(() => src('read-tail-r32.ts')).toThrow();
+    expect(() => src('read-tail-r41.ts')).toThrow();
+    expect(() => src('read-tail-r45.ts')).toThrow();
+    expect(() => src('clock-cte.ts')).toThrow();
+    const clockCte = (name: string) => `WITH ${name} AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)`;
+    expect(src('native_read_sql.rs')).toContain(`${clockCte('project_metric_clock')} SELECT project_metric_owned.* FROM staff_projects project_metric_owned CROSS JOIN project_metric_clock WHERE `);
+    expect(src('native_read_sql.rs')).toContain(`${clockCte('project_task_clock')} SELECT 1 FROM staff_projects project_task CROSS JOIN project_task_clock WHERE `);
+    expect(src('task-purchases.ts')).toContain("nativeProjectFragment('projects_rd_fragment_task_purchase_head')");
     expect(contract.notExistsRow.split('{relation}').join('staff_project_task_packages').split('{alias}').join('b').split('{predicate}').join('b.task_id=t.id'))
       .toBe('NOT EXISTS(SELECT 1 FROM staff_project_task_packages b WHERE b.task_id=t.id)');
     expect(() => src('read-tail-r37.ts')).toThrow();
-    expect(memberExistsSql('', 'pm', 't', 'project_id', '?'))
+    // Fam2 retired the r38/r40 fill renderers: the contract templates stay
+    // as Rust renderer data and every production instantiation is a
+    // registered fragment kind in the native planner.
+    expect(() => src('read-tail-r38.ts')).toThrow();
+    expect(contract.memberExists.split('{gap}').join('').split('{member}').join('pm').split('{project}').join('t').split('{id}').join('project_id').split('{user}').join('?'))
       .toBe('EXISTS(SELECT 1 FROM staff_project_members pm WHERE pm.project_id=t.project_id AND pm.user_id=?)');
-    expect(memberExistsSql('\n        ', 'pm', 'pr', 'id', 'a.user_id'))
+    expect(contract.memberExists.split('{gap}').join('\n        ').split('{member}').join('pm').split('{project}').join('pr').split('{id}').join('id').split('{user}').join('a.user_id'))
       .toBe('EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id)');
-    expect(src('read-tail-r38.ts')).not.toContain('evidenceProjectionHead');
     expect(contract.scopeBind.split('{columns}').join('?::text company_id').split('{suffix}').join(' project_reference')).toBe('(SELECT ?::text company_id) project_reference');
     // The r39 point-read filler retired with its dead member-guard caller;
     // the pointRead head remains only as a Rust-owned contract witness.
     expect(() => src('read-tail-r39.ts')).toThrow();
     expect(src('project-read-projections.ts')).not.toContain('projectMemberScopeGuard');
     expect(src('project-read-projections.ts')).not.toContain('projectPointReadSql');
-    expect(selectProjectionFrom('a,b', 'staff_tasks t')).toBe('SELECT a,b FROM staff_tasks t');
-    expect(selectBodySql('jsonb_agg(to_jsonb(d) ORDER BY d.id)')).toBe('SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id)');
+    expect(() => src('read-tail-r40.ts')).toThrow();
+    expect(contract.selectProjectionFrom.split('{columns}').join('a,b').split('{from}').join('staff_tasks t')).toBe('SELECT a,b FROM staff_tasks t');
+    expect(contract.selectBody.split('{body}').join('jsonb_agg(to_jsonb(d) ORDER BY d.id)')).toBe('SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id)');
   });
 
   test('TS adapters carry no retired fragment token and import the contract', () => {
-    for (const [file, ref] of [
-      ['read-tail-r32.ts', 'contract.purchaseSourceHead'],
-      ['read-tail-r38.ts', 'contract.memberExists'],
-      ['read-tail-r40.ts', 'contract.selectProjectionFrom'],
-      ['read-tail-r45.ts', 'contract.selectBody'],
-      ['record-purchases.ts', 'heads.recordNativeIdentity'],
-    ] as const) {
-      const text = src(file);
-      expect(text.match(/SELECT /g) ?? [], file).toHaveLength(0);
-      expect(text, file).toContain("from './canonical-read-heads.json'");
-      expect(text, file).toContain(ref);
+    // Fam3: r32/r45 fill renderers retired; the templates stay as Rust
+    // renderer data and production instantiations are fragment kinds.
+    for (const file of ['read-tail-r32.ts', 'read-tail-r45.ts'] as const) {
+      expect(() => src(file)).toThrow();
     }
+    const record = src('record-purchases.ts');
+    expect(record.match(/SELECT /g) ?? []).toHaveLength(0);
+    expect(record).not.toContain('canonical-read-heads.json');
+    expect(record).not.toContain('heads.recordNativeIdentity');
+    expect(record).toContain('projects_rd_fragment_record_identity_records');
+    expect(record).toContain('projects_rd_fragment_record_relevant_inbox');
     expect(() => src('read-tail-r23.ts')).toThrow();
+    expect(() => src('read-tail-r38.ts')).toThrow();
+    expect(() => src('read-tail-r40.ts')).toThrow();
     expect(src('evaluation-source-policy.ts')).not.toContain('heads.evaluationVisibleHead');
     expect(src('evaluation-source-policy.ts')).not.toContain('heads.evaluationCurrent');
+    expect(src('evaluation-source-policy.ts')).not.toContain('evaluation-read-sources.json');
+    expect(src('evaluation-source-policy.ts')).not.toContain('nativeSources');
     expect(src('evaluation-source-policy.ts')).toContain('nativeOperationsReadSql');
     expect(src('evaluation-source-policy.ts')).toContain('operations_rd_evaluation_visible_source_task_records_finance');
-    expect(src('record-purchases.ts')).toContain('heads.recordRelevantExists');
-    expect(src('record-purchases.ts')).toContain('const nativeSourceIdentity =');
+    expect(src('record-purchases.ts')).not.toContain('heads.recordRelevantExists');
+    expect(src('record-purchases.ts')).not.toContain('const nativeSourceIdentity =');
     expect(src('record-purchases.ts')).toContain('nativeOperationsReadSql');
     expect(src('record-purchases.ts')).toContain('operations_rd_project_visible_source_records_records_finance');
     expect(src('record-purchases.ts')).not.toContain('visibleSource');

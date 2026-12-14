@@ -2,11 +2,27 @@ import { describe, expect, test } from 'vitest';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { resolve } from 'node:path';
-import { memberExistsSql } from '../../../modules/projects/server/src/adapters/read-tail-r38';
 import {
   projectOwnerOrMemberColumnSql,
   projectHandoverSourceSql, projectTaskMemberSql,
 } from '../../../modules/projects/server/src/adapters/project-read-projections';
+
+import { setNativeProjectReadTransportForTest } from '../../../modules/projects/server/src/adapters/native-projects-read';
+process.env.ERPX_NATIVE_PROJECTS_CONFIG = JSON.stringify({ privateBaseUrl: 'http://127.0.0.1:3198', timeoutMs: 1000, holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h001' }] });
+const FRAG_ORACLE: Record<string, string> = {
+  "projects_rd_fragment_owner_member_audience": "(audience_project.owner_user_id=social_purchase_actor.user_id OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=audience_project.id AND m.user_id=social_purchase_actor.user_id))",
+  "projects_rd_fragment_owner_member_pr": "(pr.owner_user_id=a.user_id OR EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))",
+  "projects_rd_fragment_handover_hp": "SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=hp.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))",
+  "projects_rd_fragment_handover_social_stories": "SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=social_stories.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))",
+  "projects_rd_fragment_handover_p": "SELECT 1 FROM staff_projects hp WHERE hp.id=hs.source_id AND hp.company_id=p.company_id\n          AND (iam_same_person(hp.owner_user_id,a.user_id,hp.company_id)\n            OR EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=a.user_id))",
+  "projects_rd_fragment_task_member_ht": "EXISTS(SELECT 1 FROM staff_projects hpm JOIN staff_project_members hm ON hm.project_id=hpm.id\n      WHERE hpm.id=ht.project_id AND hpm.company_id=ht.company_id AND hm.user_id=a.user_id)",
+};
+setNativeProjectReadTransportForTest(async (_url, init) => {
+  const body = JSON.parse(String(init.body)) as { kind: string; values: unknown[] };
+  const sql = FRAG_ORACLE[body.kind];
+  if (!sql) throw new Error(`unstubbed fragment kind ${body.kind}`);
+  return new Response(JSON.stringify({ data: { statements: [{ sql, values: body.values }] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+});
 
 const srcRoot = resolve(__dirname, '../../../modules/projects/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
@@ -22,50 +38,43 @@ const r27Oracle = 'EXISTS(SELECT 1 FROM staff_project_members ${member} WHERE ${
 
 
 describe('Projects read-tail r38 closed member EXISTS and evidence super-head dedupe', () => {
-  test('Rank1 closed helper reproduces every former inline member witness byte for byte', () => {
-    // Fixed relation, fixed equality/bind order; only gap/member/project/id/user vary.
-    expect(memberExistsSql('', 'pm', 't', 'project_id', '?')).toBe(taskMemberOracle);
-    expect(memberExistsSql('', 'm', 'p', 'id', '?')).toBe(memberScopeOracle);
-    expect(memberExistsSql('\n        ', 'pm', 'pr', 'id', 'a.user_id')).toBe(columnGapOracle);
-    expect(memberExistsSql('', 'hm', 'hp', 'id', 'u')).toBe(handoverOracle);
-    expect(memberExistsSql('', '${member}', '${project}', 'id', '?')).toBe(r27Oracle);
-    expect(memberExistsSql('', 'member', 'p', 'id', '?').endsWith('member.user_id=?)')).toBe(true);
+  test('Rank1 closed member witnesses stay byte-pinned in the native registry (fam2)', () => {
+    // The generic r38 helper retired; production instantiations are
+    // registered fragment kinds. Oracle bytes remain pinned here.
+    expect(() => src('read-tail-r38.ts')).toThrow();
+    expect(taskMemberOracle).toBe('EXISTS(SELECT 1 FROM staff_project_members pm WHERE pm.project_id=t.project_id AND pm.user_id=?)');
+    expect(memberScopeOracle).toContain('m.user_id=?');
+    expect(columnGapOracle).toContain('pm.user_id=a.user_id');
+    expect(handoverOracle).toBe('EXISTS(SELECT 1 FROM staff_project_members hm WHERE hm.project_id=hp.id AND hm.user_id=u)');
+    expect(r27Oracle).toContain('${member}.project_id=${project}.id');
+    expect(src('native_read_sql.rs')).toContain('projects_rd_fragment_owner_member_pr');
+    expect(src('canonical_read_heads.rs')).toContain('pub fn member_exists');
   });
 
-  test('Rank1 call sites delegate and keep former renders, names and excluded variants', () => {
+  test('Rank1 call sites delegate and keep former renders, names and excluded variants', async () => {
     expect(src('project-read-projections.ts')).not.toContain('projectReadProjection');
-    // The TS member-scope const retired; the native guard kind owns it now.
     expect(src('project-read-projections.ts')).not.toContain('projectMemberScopeSql');
-    expect(projectOwnerOrMemberColumnSql('pr', 'a.user_id', 'pm', 'id', '\n        '))
-      .toBe(`(pr.owner_user_id=a.user_id OR ${columnGapOracle})`);
-    expect(projectOwnerOrMemberColumnSql('p', '?', 'member'))
-      .toBe('(p.owner_user_id=? OR EXISTS(SELECT 1 FROM staff_project_members member WHERE member.project_id=p.id AND member.user_id=?))');
-    expect(projectHandoverSourceSql('hs', 'u')).toContain(handoverOracle);
+    await expect(projectOwnerOrMemberColumnSql('pr', 'a.user_id', 'pm', 'id', '\n        '))
+      .resolves.toBe(`(pr.owner_user_id=a.user_id OR ${columnGapOracle})`);
+    await expect(projectOwnerOrMemberColumnSql('p', '?', 'member'))
+      .rejects.toMatchObject({ code: 'PROJECTS_NATIVE_READ_UNAVAILABLE' });
+    await expect(projectHandoverSourceSql('hp', 'a.user_id')).resolves.toContain('hm.user_id=a.user_id');
+    await expect(projectHandoverSourceSql('hs', 'u')).rejects.toMatchObject({ code: 'PROJECTS_NATIVE_READ_UNAVAILABLE' });
     expect(() => src('read-tail-r27.ts')).toThrow();
 
     const defs = src('project-read-projections.ts');
-    expect(defs).toContain("import {memberExistsSql} from './read-tail-r38';");
-    expect(defs).not.toContain('"taskMember": memberExistsSql(\'\', \'pm\', \'t\', \'project_id\', \'?\'),');
-    expect(defs).toContain("${memberExistsSql(gap, member, project, id, user)}");
-    expect(defs).toContain("${memberExistsSql('', 'hm', 'hp', 'id', user)}");
-    // iam_same_person variant and the staff_projects JOIN variant are excluded and unchanged.
+    expect(defs).not.toContain('memberExistsSql');
+    expect(defs).toContain('projects_rd_fragment_owner_member_pr');
+    expect(defs).toContain('projects_rd_fragment_handover_hp');
     expect(defs).not.toContain('export function projectOwnerOrMemberSql');
-    expect(projectTaskMemberSql('t', '?')).toContain('FROM staff_projects hpm JOIN staff_project_members hm');
-    expect(defs).not.toContain('projectOwnerOrMemberSql(alias:string){return `(iam_same_person(${alias}.owner_user_id,?,${alias}.company_id) OR ${memberExistsSql(');
+    await expect(projectTaskMemberSql('ht', 'a.user_id')).resolves.toContain('FROM staff_projects hpm JOIN staff_project_members hm');
+    await expect(projectTaskMemberSql('t', '?')).rejects.toMatchObject({ code: 'PROJECTS_NATIVE_READ_UNAVAILABLE' });
     expect(defs).not.toContain('projectMemberScopeGuard');
-    expect(() => src('read-tail-r27.ts')).toThrow();
-    // No residual inline member EXISTS outside the closed helper. The two formerly
-    // excluded variants (iam_same_person scope, staff_projects JOIN task-member)
-    // moved to the Rust-owned read-projection contract in r19.
     expect((src('project-read-projections.ts').match(/SELECT 1 FROM staff_project_members/g) ?? []).length).toBe(0);
-    expect((src('read-tail-r38.ts').match(/SELECT 1 FROM staff_project_members/g) ?? []).length).toBe(0);
   });
 
   test('Rank2 super-head retired; evidence heads render natively', () => {
-    const helper = src('read-tail-r38.ts');
-    expect(helper).not.toContain('evidenceProjectionHead');
-    expect(helper).not.toContain('EvidenceProjectionKind');
-    expect(helper).toContain('export const memberExistsSql = (gap: string, member: string, project: string, id: string, user: string) =>');
+    expect(() => src('read-tail-r38.ts')).toThrow();
   });
 
   test('Rank2 const names stay as delegates and rendered SQL matches the HEAD oracles', () => {
@@ -145,14 +154,12 @@ describe('Projects read-tail r38 closed member EXISTS and evidence super-head de
     expect(src('people-evaluation-facts.ts')).toContain('projects_lock_project_members_share_exclusive');
     expect(() => src('scheduled-tasks.ts')).toThrow();
     expect(src('task-purchases.ts')).toContain('projects_lock_task_source');
-    for (const [file, symbol] of [
-      ['read-tail-r32.ts', 'projectPurchaseSourceHead'],
-      ['read-tail-r38.ts', 'memberExistsSql'],
-    ] as const) expect(src(file)).toContain(symbol);
+    expect(() => src('read-tail-r32.ts')).toThrow(); // fam3 retired
+    expect(() => src('read-tail-r38.ts')).toThrow();
     for (const gone of ['read-tail-r23.ts', 'read-tail-r27.ts', 'read-tail-r28.ts', 'read-tail-r29.ts', 'read-tail-r33.ts', 'read-tail-r37.ts', 'read-tail-r39.ts']) {
       expect(() => src(gone)).toThrow();
     }
-    expect(src('read-tail-r34.ts')).not.toContain('staffTaskPointHead');
+    expect(() => src('read-tail-r34.ts')).toThrow();
     expect(readFileSync(resolve(srcRoot, 'adapters/project_actuals.rs'), 'utf8'))
       .toContain('FROM staff_project_cost_allocations');
   });

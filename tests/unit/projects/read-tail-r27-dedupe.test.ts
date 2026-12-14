@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { resolve } from 'node:path';
-import { memberExistsSql } from '../../../modules/projects/server/src/adapters/read-tail-r38';
 
 const srcRoot = resolve(__dirname, '../../../modules/projects/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
@@ -13,17 +12,19 @@ const attachmentGuard = `iam_same_person(p.owner_user_id,?,p.company_id) OR EXIS
 const guardHead = `EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=?)`;
 
 describe('Projects read-tail r27 member EXISTS family dedupe', () => {
-  test('helper reproduces both former inline member guards byte for byte', () => {
-    expect(memberExistsSql('', 'm', 'p', 'id', '?')).toBe(guardHead);
-    expect(`NOT ?::boolean OR p.owner_user_id=? OR ${memberExistsSql('', 'm', 'p', 'id', '?')}`).toBe(purchaseGuard);
-    expect(`iam_same_person(p.owner_user_id,?,p.company_id) OR ${memberExistsSql('', 'm', 'p', 'id', '?')}`).toBe(attachmentGuard);
-    // Only aliases vary; relation, equality and bind order stay identical.
-    expect(memberExistsSql('', 'pm', 'pr', 'id', '?')).toBe(
-      `EXISTS(SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=?)`);
-    expect(guardHead).toContain('m.project_id=p.id AND m.user_id=?');
+  test('former inline member guards stay byte-pinned in the native registry (fam2)', () => {
+    // The r38 fill helper retired; the generic guard bytes remain pinned
+    // here as oracles and their production instantiations are registered
+    // fragment kinds in the Rust planner.
+    expect(() => src('read-tail-r38.ts')).toThrow();
+    expect(guardHead).toBe('EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=?)');
+    expect(`NOT ?::boolean OR p.owner_user_id=? OR ${guardHead}`).toBe(purchaseGuard);
+    expect(`iam_same_person(p.owner_user_id,?,p.company_id) OR ${guardHead}`).toBe(attachmentGuard);
+    expect(src('native_read_sql.rs')).toContain('projects_rd_fragment_owner_member_audience');
+    expect(src('canonical_read_heads.rs')).toContain('pub fn member_exists');
   });
 
-  test('purchase and attachment point reads delegate to native kinds while the shared helper remains', () => {
+  test('purchase and attachment point reads delegate to native kinds', () => {
     const purchases = src('purchases.ts');
     expect(purchases).toContain('projects_rd_purchase_source');
     expect(purchases).not.toContain("projectPointReadSql('purchase-source'");
@@ -49,7 +50,7 @@ describe('Projects read-tail r27 member EXISTS family dedupe', () => {
     // its byte-identical render is pinned by read-tail-r38-dedupe.test.ts.
     expect(defs).not.toContain("${memberExistsSql('', 'm', 'p', 'id', '?')}");
     expect(defs).not.toContain('(p.owner_user_id=? OR EXISTS(SELECT 1 FROM staff_project_members m WHERE');
-    expect(src('clock-cte.ts')).toContain('export const projectsClockCte=');
+    expect(() => src('clock-cte.ts')).toThrow(); // fam3 retired the TS fill chain
     expect(() => src('read-tail-r23.ts')).toThrow();
     expect(src('package-obligations.ts')).not.toContain('export const projectPackageActualProof=');
     expect(src('package-obligations.ts')).not.toContain('export const projectAssignmentScopeSql=');

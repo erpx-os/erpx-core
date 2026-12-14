@@ -620,13 +620,9 @@ it('keeps one fixed Projects executive-evidence projection for the search and by
  expect(source).toContain('projects_rd_exec_dependency_search_open');
  expect(source).not.toContain('const milestoneEvidenceSelect');
  expect(source).not.toContain('const dependencyEvidenceSelect');
- const helper=await readFile(new URL('../../../modules/projects/server/src/adapters/read-tail-r38.ts',import.meta.url),'utf8');
+ await expect(readFile(new URL('../../../modules/projects/server/src/adapters/read-tail-r38.ts',import.meta.url),'utf8')).rejects.toThrow();
  expect(source).not.toContain("const milestoneEvidenceSelect = evidenceProjectionHead('milestone');");
  expect(source).not.toContain("const dependencyEvidenceSelect = evidenceProjectionHead('dependency');");
- expect(helper).not.toContain("'milestone' | 'dependency' | 'actual-hours' | 'posted-cost'");
- expect(helper).not.toContain('evidenceProjectionHead');
- expect(helper.split('m.title,m.due_at,m.owner_user_id,').length-1).toBe(0);
- expect(helper.split('m.title,m.due_at,m.state,m.version,').length-1).toBe(0);
  expect(source).not.toContain('SELECT m.id,m.project_id,p.title project_title');
  expect(source.match(/projects_rd_exec_milestone_search_/g)).toHaveLength(8);
  expect(source.match(/projects_rd_exec_dependency_search_/g)).toHaveLength(8);
@@ -635,7 +631,7 @@ it('keeps one byte-identical literal per Projects actual-evidence and blocker fa
  const {readFile}=await import('node:fs/promises');
  const source=await readFile(new URL('../../../modules/projects/server/src/adapters/executive-main-evidence-sources.ts',import.meta.url),'utf8');
  const count=(token:string)=>source.split(token).length-1;
- const helper=await readFile(new URL('../../../modules/projects/server/src/adapters/read-tail-r38.ts',import.meta.url),'utf8');
+ await expect(readFile(new URL('../../../modules/projects/server/src/adapters/read-tail-r38.ts',import.meta.url),'utf8')).rejects.toThrow();
  expect(count('const projectActualHoursEvidenceFrom =')).toBe(0);
  expect(count('projectActualHoursEvidenceFrom(projectSource.sql)')).toBe(0);
  expect(count('const projectPostedCostEvidenceHead =')).toBe(0);
@@ -644,8 +640,6 @@ it('keeps one byte-identical literal per Projects actual-evidence and blocker fa
  expect(source).toContain('projects_rd_exec_posted_cost_search_open');
  expect(count('const projectDependencyBlockerLateral =')).toBe(0);
  expect(count('projectDependencyBlockerLateral(projectSource.sql)')).toBe(0);
- expect(helper.split('l.work_date::text work_date,l.work_date::text sort_date').length-1).toBe(0);
- expect(helper.split('j.entry_date::text entry_date,j.entry_date::text sort_date').length-1).toBe(0);
  expect(source).not.toContain('SELECT l.id,l.project_id,p.title project_title');
  expect(source).not.toContain('SELECT a.id,a.project_id,p.title project_title');
  expect(count("SELECT jsonb_agg(jsonb_build_object('id',pr.id")).toBe(0);
@@ -713,13 +707,18 @@ it('retires the TS row-source prefix with the native settlement read (lane 902)'
 
 it('keeps one byte-identical alias-parameterized family for the Projects closed root-owner projections',async()=>{
  const {readFile}=await import('node:fs/promises');
+ process.env.ERPX_NATIVE_PROJECTS_CONFIG=JSON.stringify({privateBaseUrl:'http://127.0.0.1:3198',timeoutMs:1000,holdings:[{origin:'https://acme.example.com',holdingSlug:'acme',holdingId:'h001'}]});
+ const {setNativeProjectReadTransportForTest}=await import('../../../modules/projects/server/src/adapters/native-projects-read');
+ const oracle:Record<string,string>={projects_rd_final_root_members:"SELECT \"project_id\",\"user_id\",\"added_by\",\"created_at\" FROM staff_project_members",projects_rd_final_root_projects:"SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"title\",\"description\",\"owner_user_id\",\"version\",\"created_at\",\"updated_at\",\"lifecycle_status\" FROM staff_projects"};
+ setNativeProjectReadTransportForTest(async(_url,init)=>{const body=JSON.parse(String(init.body)) as {kind:string;values:unknown[]};const sql=oracle[body.kind];if(!sql)throw new Error(`unstubbed fragment kind ${body.kind}`);return new Response(JSON.stringify({data:{statements:[{sql,values:body.values}]}}),{status:200,headers:{'content-type':'application/json'}});});
  const {finalRootOwnerProjectionSources}=await import('../../../modules/projects/server/src/adapters/final-root-owner-projection-sources');
- expect(finalRootOwnerProjectionSources.staff_project_members).toBe('SELECT "project_id","user_id","added_by","created_at" FROM staff_project_members');
- expect(finalRootOwnerProjectionSources.staff_projects).toBe('SELECT "id","company_id","branch_id","department_id","title","description","owner_user_id","version","created_at","updated_at","lifecycle_status" FROM staff_projects');
+ const sources=await finalRootOwnerProjectionSources();
+ expect(sources.staff_project_members).toBe('SELECT "project_id","user_id","added_by","created_at" FROM staff_project_members');
+ expect(sources.staff_projects).toBe('SELECT "id","company_id","branch_id","department_id","title","description","owner_user_id","version","created_at","updated_at","lifecycle_status" FROM staff_projects');
  const source=await readFile(new URL('../../../modules/projects/server/src/adapters/final-root-owner-projection-sources.ts',import.meta.url),'utf8');
  const count=(token:string)=>source.split(token).length-1;
- expect(count('const quotedProjection =')).toBe(1);
- expect(count('quotedProjection(')).toBe(2);
+ expect(count('const quotedProjection =')).toBe(0);
+ expect(count('projects_rd_final_root_')).toBe(2);
  expect(count('SELECT "project_id"')).toBe(0);
  expect(count('SELECT "id"')).toBe(0);
 });
@@ -727,9 +726,16 @@ it('keeps one byte-identical native-source identity probe for the Projects recor
  const {readFile}=await import('node:fs/promises');
  const source=await readFile(new URL('../../../modules/projects/server/src/adapters/record-purchases.ts',import.meta.url),'utf8');
  const count=(token:string)=>source.split(token).length-1;
- expect(count('const nativeSourceIdentity =')).toBe(1);
- expect(count('nativeSourceIdentity(')).toBe(1);
+ // Fam3: the TS nativeSourceIdentity fill retired; each surface fetches
+ // its byte-identical registered fragment kind exactly once.
+ expect(count('const nativeSourceIdentity =')).toBe(0);
+ expect(count('nativeSourceIdentity(')).toBe(0);
  expect(count('projects_rd_native_source_identity')).toBe(0);
+ expect(count('projects_rd_fragment_record_identity_records')).toBe(1);
+ expect(count('projects_rd_fragment_record_identity_staff')).toBe(1);
+ expect(count('projects_rd_fragment_record_identity_inbox')).toBe(1);
+ expect(count('projects_rd_fragment_record_relevant_staff')).toBe(1);
+ expect(count('projects_rd_fragment_record_relevant_inbox')).toBe(1);
  expect(source).not.toContain('EXISTS(SELECT 1 FROM (${nativeSources}) project_source_identity WHERE project_source_identity.id=${id})');
  expect(source).not.toContain('database.prepare(`SELECT 1 FROM (${nativeSources}) native WHERE id=?`)');
 });

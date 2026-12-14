@@ -23,8 +23,7 @@ describe('Projects read-tail r42 closed row-source head family', () => {
     const obl = src('package-obligations.ts');
     expect(obl).toContain('projects_lock_package_obligations');
     expect(() => src('scheduled-tasks.ts')).toThrow();
-    expect(src('final-root-owner-projection-sources.ts')).toContain(
-      'const quotedProjection = (columns: string, relation: string) => selectProjectionFrom(columns, relation);');
+    expect(src('final-root-owner-projection-sources.ts')).toContain('projects_rd_final_root_members');
     // The folded head region emits no write, lock or native text.
     const head = obl.slice(0, obl.indexOf('export async function projectPackageObligations'));
     expect(head).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
@@ -32,16 +31,10 @@ describe('Projects read-tail r42 closed row-source head family', () => {
     // head families keep their own definitions. Only the row-source prefix is
     // folded here.
     expect(() => src('read-tail-r29.ts')).toThrow();
-    for (const helper of ['read-tail-r41.ts']) {
-      expect(src(helper)).toContain("from './read-tail-r45'");
-      expect(src(helper).match(/SELECT /g)).toBeNull();
-    }
+    expect(() => src('read-tail-r41.ts')).toThrow(); // fam3 retired
     expect(() => src('read-tail-r39.ts')).toThrow();
     expect(() => src('read-tail-r37.ts')).toThrow();
-    for (const helper of ['read-tail-r40.ts']) {
-      expect(src(helper).match(/SELECT /g)).toBeNull();
-      expect(src(helper)).toContain('canonical-read-heads.json');
-    }
+    expect(() => src('read-tail-r40.ts')).toThrow();
     expect(obl).not.toContain("from './read-tail-r42'");
   });
 

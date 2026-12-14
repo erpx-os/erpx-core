@@ -1,4 +1,3 @@
-import{nativeSources}from '@erpx/projects-server/adapters/evaluation-source-policy';
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {nativeOperationsReadSql} from '@erpx/operations-server/public/native-operations-read';
 import "server-only";
@@ -12,14 +11,9 @@ import {projectsPackageEnforcementMode} from "@erpx/commercial-server/adapters/d
 
 import {projectPurchaseControls} from "@erpx/projects-server/adapters/purchases";
 import {projectTaskPurchaseAccess} from "@erpx/projects-server/adapters/task-purchases";
-import heads from './canonical-read-heads.json' with {type:'json'};
+import {nativeProjectFragment} from './native-projects-read';
 
 const sourceKinds="('project','staff_project','project_milestone','project_work_log','project_actual_time','project_cost_allocation','project_handoff')";
-/** Byte-identical native-source identity probe shared by the records/staff/inbox
- * read scope and the workspace-record read. Only the source alias and id predicate
- * vary; the joined native source relation stays as in both former inline copies. */
-const fill = (template: string, slot: string, value: string) => template.split(slot).join(value);
-const nativeSourceIdentity = (alias: string, predicate: string) => fill(fill(fill(heads.recordNativeIdentity,'{sources}',nativeSources),'{alias}',alias),'{predicate}',predicate);
 
 /** Fixed Evaluation reference aliases retain the ordinary Project/Task source
  * authority. The consumer still proves the employee's actual participation. */
@@ -31,9 +25,13 @@ export async function projectSourceReadScope(database:SqlDatabase,actor:WorkCont
   if(mode==='shadow')await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability:'projects.wbs'});
   return {where:'TRUE',args:[] as unknown[]};
  }
- const id=surface==='records'?'workspace_records.id':surface==='staff'?'staff_notifications.record_id':'e.source_id';
- const native=`EXISTS(${nativeSourceIdentity('project_source_identity',`project_source_identity.id=${id}`)})`,kind=surface==='staff'?'staff_notifications.record_type':'e.source_type';
- const relevant=surface==='records'?native:`(${kind} IN ${sourceKinds} OR ${kind} IN ('task','staff_task','staff_task_alert') AND ${fill(heads.recordRelevantExists,'{id}',id)})`;
+ const fragments=surface==='records'
+  ? {identity:await nativeProjectFragment('projects_rd_fragment_record_identity_records'),relevant:undefined}
+  : surface==='staff'
+   ? await Promise.all([nativeProjectFragment('projects_rd_fragment_record_identity_staff'),nativeProjectFragment('projects_rd_fragment_record_relevant_staff')]).then(([identity,relevant])=>({identity,relevant}))
+   : await Promise.all([nativeProjectFragment('projects_rd_fragment_record_identity_inbox'),nativeProjectFragment('projects_rd_fragment_record_relevant_inbox')]).then(([identity,relevant])=>({identity,relevant}));
+ const native=`EXISTS(${fragments.identity})`,kind=surface==='staff'?'staff_notifications.record_type':'e.source_type';
+ const relevant=surface==='records'?native:`(${kind} IN ${sourceKinds} OR ${kind} IN ('task','staff_task','staff_task_alert') AND ${fragments.relevant})`;
  const records=hasPermission(actor,'records.read'),finance=hasPermission(actor,'finance.read');
  const kinds=surface==='records'?{RECORDS_FINANCE:'operations_rd_project_visible_source_records_records_finance',RECORDS:'operations_rd_project_visible_source_records_records',FINANCE:'operations_rd_project_visible_source_records_finance',NONE:'operations_rd_project_visible_source_records_none'}:surface==='staff'?{RECORDS_FINANCE:'operations_rd_project_visible_source_staff_records_finance',RECORDS:'operations_rd_project_visible_source_staff_records',FINANCE:'operations_rd_project_visible_source_staff_finance',NONE:'operations_rd_project_visible_source_staff_none'}:{RECORDS_FINANCE:'operations_rd_project_visible_source_inbox_records_finance',RECORDS:'operations_rd_project_visible_source_inbox_records',FINANCE:'operations_rd_project_visible_source_inbox_finance',NONE:'operations_rd_project_visible_source_inbox_none'};
  const suffix=records&&finance?'RECORDS_FINANCE':records?'RECORDS':finance?'FINANCE':'NONE';

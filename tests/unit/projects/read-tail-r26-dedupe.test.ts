@@ -44,7 +44,7 @@ describe('Projects read-tail r26 package-actual proof guard family dedupe', () =
       'projectHandoverSourceSql', 'socialProjectAudienceSql']) {
       expect(defs).toContain(kept);
     }
-    expect(src('clock-cte.ts')).toContain('export const projectsClockCte=');
+    expect(() => src('clock-cte.ts')).toThrow(); // fam3 retired the TS fill chain
     expect(() => src('read-tail-r23.ts')).toThrow();
     expect(src('executive-metric-projections.ts')).not.toContain('const groupedMetricSelect =');
     expect(src('executive-main-evidence-sources.ts')).toContain('projects_rd_exec_dependency_search_open');

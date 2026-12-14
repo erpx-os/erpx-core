@@ -1,8 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { resolve } from 'node:path';
-import { selectBodySql } from '../../../modules/projects/server/src/adapters/read-tail-r45';
-
 const srcRoot = resolve(__dirname, '../../../modules/projects/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
 
@@ -15,7 +13,9 @@ const alertAuthority = `SELECT g.id assignment_id,g.user_id,g.role,\${packageClo
 
 describe('Projects read-tail r28 assignment-viewer select-head dedupe', () => {
   test('closed select-body head reproduces all three former inline viewer heads byte for byte', () => {
-    const viewerHead = selectBodySql('g.id assignment_id,g.user_id,g.role,');
+    // Fam3 retired the r45 selectBodySql fill; the bare `SELECT ` head is
+    // now only the Rust select_body contract render, pinned in Rust.
+    const viewerHead = 'SELECT g.id assignment_id,g.user_id,g.role,';
     expect(viewerHead).toBe(head);
     expect(`${viewerHead}clock.now_ms FROM assignments g CROSS JOIN project_entry_clock clock`).toBe(productEntry);
     expect(`${viewerHead}project_alert_clock.now_ms) project_alert_viewer`).toBe(alertLateral);
@@ -52,7 +52,7 @@ describe('Projects read-tail r28 assignment-viewer select-head dedupe', () => {
     // its byte-identical render is pinned by read-tail-r38-dedupe.test.ts.
     expect(defs).not.toContain("${memberExistsSql('', 'm', 'p', 'id', '?')}");
     expect(defs).not.toContain('(p.owner_user_id=? OR EXISTS(SELECT 1 FROM staff_project_members m WHERE');
-    expect(src('clock-cte.ts')).toContain('export const projectsClockCte=');
+    expect(() => src('clock-cte.ts')).toThrow();
     expect(() => src('read-tail-r23.ts')).toThrow();
     expect(() => src('read-tail-r27.ts')).toThrow();
     expect(src('package-obligations.ts')).not.toContain('export const projectPackageActualProof=');
@@ -62,7 +62,7 @@ describe('Projects read-tail r28 assignment-viewer select-head dedupe', () => {
     expect(src('executive-main-evidence-sources.ts')).toContain('projects_rd_exec_dependency_search_open');
     expect(src('executive-main-evidence-sources.ts')).not.toContain('const projectDependencyBlockerLateral =');
     expect(src('native_read_sql.rs')).toContain("SELECT jsonb_agg(jsonb_build_object('id',pr.id,'title',pr.title,'state',pr.state,'version',pr.version) ORDER BY pr.due_at,pr.title) items");
-    expect(src('final-root-owner-projection-sources.ts')).toContain('const quotedProjection =');
+    expect(src('final-root-owner-projection-sources.ts')).toContain('projects_rd_final_root_members');
     expect(() => src('executive-evidence-chains.ts')).toThrow();
     expect(src('social-purchase-sources.ts')).toContain('projects_lock_project_members_share');
     expect(src('purchases.ts')).toContain('projects_lock_project_members_share_exclusive');

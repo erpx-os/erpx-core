@@ -429,10 +429,15 @@ mod tests {
         let r23_port = include_str!("canonical_read_heads.rs");
         assert!(r23_port.contains("CANONICAL_READ_HEADS_JSON"));
         assert!(r23_port.contains("assignment_authority_read"));
-        let r32 = include_str!("read-tail-r32.ts");
-        assert!(!r32.contains("SELECT "));
-        assert!(r32.contains("contract.purchaseSourceHead"));
+        // Fam3: the r32/r41/r45/clock-cte TS fill renderers retired; the
+        // purchaseSourceHead template stays Rust renderer data and every
+        // production instantiation is a registered fragment kind.
         assert!(include_str!("canonical-read-heads.json").contains("\"evidenceHead\""));
+        let task = include_str!("task-purchases.ts");
+        assert!(!task.contains("SELECT "));
+        assert!(!task.contains("purchaseSourceHead"));
+        assert!(!task.contains("read-tail-r32"));
+        assert!(task.contains("projects_rd_fragment_task_purchase_head"));
         // The r39 point-read filler retired with its last (dead) member-guard
         // caller; the member-scope guard is the native Rust guard kind and
         // the pointRead head stays a Rust-owned contract witness only.
@@ -441,17 +446,21 @@ mod tests {
         assert!(!projections.contains("projectPointReadSql"));
         assert!(!projections.contains("projectMemberScopeGuard"));
         assert!(!projections.contains("projectMemberScopeSql"));
-        let r45 = include_str!("read-tail-r45.ts");
-        assert!(!r45.contains("SELECT "));
-        assert!(r45.contains("contract.selectBody"));
         let policy = include_str!("evaluation-source-policy.ts");
         assert!(!policy.contains("SELECT "));
-        assert!(policy.contains("contract.nativeSources"));
+        assert!(!policy.contains("contract.nativeSources"));
+        assert!(!policy.contains("evaluation-read-sources.json"));
         assert!(policy.contains("operations_rd_evaluation_visible_source_project_records_finance"));
         let record = include_str!("record-purchases.ts");
         assert!(!record.contains("SELECT "));
-        assert!(record.contains("heads.recordNativeIdentity"));
-        assert!(record.contains("heads.recordRelevantExists"));
+        assert!(!record.contains("recordNativeIdentity"));
+        assert!(!record.contains("recordRelevantExists"));
+        assert!(!record.contains("nativeSources"));
+        assert!(record.contains("projects_rd_fragment_record_identity_records"));
+        assert!(record.contains("projects_rd_fragment_record_identity_staff"));
+        assert!(record.contains("projects_rd_fragment_record_identity_inbox"));
+        assert!(record.contains("projects_rd_fragment_record_relevant_staff"));
+        assert!(record.contains("projects_rd_fragment_record_relevant_inbox"));
 
         // Lock-bearing remainder stays at its owners, untouched by r19.
         let obligations = include_str!("package-obligations.ts");

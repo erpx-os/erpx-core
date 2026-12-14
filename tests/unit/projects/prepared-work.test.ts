@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { preparedPostFields, preparedTaskFields } from "@erpx/platform-shared-ui/lib/ai/prepared-work";
-import { projectsClockCte } from "../../../modules/projects/server/src/adapters/clock-cte";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 describe("guided intake details in owning forms", () => {
   it("only maps an unambiguous task owner and a real Gregorian date", () => {
@@ -29,14 +30,17 @@ describe("guided intake details in owning forms", () => {
 });
 
 describe("projectsClockCte byte-identical read guards", () => {
+  // Fam3 retired the TS projectsClockCte fill; the guard CTEs survive
+  // byte-exact inside their registered native reads/fragments.
   const clock = "floor(extract(epoch FROM clock_timestamp())*1000)::bigint";
+  const native = readFileSync(resolve(__dirname, "../../../modules/projects/server/src/adapters/native_read_sql.rs"), "utf8");
   it("preserves the metric guard CTE", () => {
-    expect(projectsClockCte("project_metric_clock")).toBe(
+    expect(native).toContain(
       `WITH project_metric_clock AS MATERIALIZED (SELECT ${clock} now_ms)`
     );
   });
   it("preserves the product-entry guard CTE", () => {
-    expect(projectsClockCte("project_entry_clock")).toBe(
+    expect(native).toContain(
       `WITH project_entry_clock AS MATERIALIZED (SELECT ${clock} now_ms)`
     );
   });
