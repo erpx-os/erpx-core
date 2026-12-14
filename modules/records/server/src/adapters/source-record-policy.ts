@@ -69,7 +69,8 @@ async function nativeMaintenanceSourceRecord(actor: WorkContext, kind: Maintenan
     const settings = maintConfig(raw);
     const target = settings.holdings.find(h => h.holdingSlug === actor.holdingSlug && h.holdingId === actor.holdingId);
     if (!target || !actor.authority || !actor.iam) return maintFail(409, 'WORK_CONTEXT_CHANGED');
-    const incoming = await headers();
+    let incoming: Awaited<ReturnType<typeof headers>>;
+    try { incoming = await headers(); } catch { return maintFail(503, 'NATIVE_MAINTENANCE_SOURCE_RECORD_UNAVAILABLE'); }
     const host = incoming.get('host');
     if (!host || new URL(target.origin).host !== host) return maintFail(409, 'WORK_CONTEXT_CHANGED');
     const h = new Headers({ host, accept: 'application/json', 'cache-control': 'no-cache' });
@@ -232,7 +233,8 @@ async function nativeAssetSourceRecord(actor: WorkContext, id: string, version?:
     const raw = process.env.ERPX_NATIVE_ASSETS_CONFIG;
     if (raw === undefined) return undefined;
     const settings = assetConfig(raw);
-    const incoming = await headers();
+    let incoming: Awaited<ReturnType<typeof headers>>;
+    try { incoming = await headers(); } catch { return assetFail(503, 'NATIVE_ASSET_SOURCE_RECORD_UNAVAILABLE'); }
     const first = await readAssetDetail(settings, actor, incoming, id);
     if (first === undefined) return undefined;
     // Recheck the source facts through a second native read: a changed digest
@@ -289,7 +291,8 @@ export async function nativeFieldSourceRecord(actor: WorkContext, id: string, ve
     const settings = fieldConfig(raw);
     const target = settings.holdings.find(h => h.holdingSlug === actor.holdingSlug && h.holdingId === actor.holdingId);
     if (!target || !actor.authority || !actor.iam) return fieldFail(409, 'WORK_CONTEXT_CHANGED');
-    const incoming = await headers();
+    let incoming: Awaited<ReturnType<typeof headers>>;
+    try { incoming = await headers(); } catch { return fieldFail(503, 'NATIVE_FIELD_SOURCE_RECORD_UNAVAILABLE'); }
     const host = incoming.get('host');
     if (!host || new URL(target.origin).host !== host) return fieldFail(409, 'WORK_CONTEXT_CHANGED');
     const h = new Headers({ host, accept: 'application/json', 'cache-control': 'no-cache' });

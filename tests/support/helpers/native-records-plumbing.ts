@@ -1,4 +1,5 @@
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+import type { readSourceRecord } from "@erpx/records-server/public/source-record-policy";
 import { fixtureNativeSession } from "./expense-fixture";
 
 /** Live plumbing for the native Records detail/registry clients in
@@ -62,4 +63,60 @@ export function richRecordsActor(actor: WorkContext): Promise<{ actor: WorkConte
     enriched.set(cacheKey, pending);
   }
   return pending;
+}
+
+type SourceInput = Parameters<typeof readSourceRecord>[1];
+const sourcePermission: Record<string, string> = {
+  commerce_order: "commerce.read",
+  pms_record: "pms.read",
+  pos_sale: "pos.read",
+};
+
+/** Republish one native source-record config (proxy base URL, the Holding
+ * origin read from the proxy publication) keyed by the fixture actor: the
+ * proxy publication carries the registered slug, which never matches a
+ * fixture actor slug, so the bridge would find no target Holding. Returns
+ * the origin whose host the request-headers holder must carry. */
+function publishSourceConfig(actor: WorkContext, key: string): string {
+  const fallback = FALLBACK_ORIGINS[String(actor.holdingId)] ?? "https://acme.jesadakorn.com";
+  const raw = process.env[key];
+  if (!raw) return fallback;
+  let config: { privateBaseUrl?: unknown; holdings?: unknown };
+  try {
+    config = JSON.parse(raw) as typeof config;
+  } catch {
+    return fallback;
+  }
+  if (typeof config.privateBaseUrl !== "string" || !Array.isArray(config.holdings)) return fallback;
+  const hit = config.holdings.find(
+    (item): item is { origin?: unknown } =>
+      typeof item === "object" && item !== null && (item as { holdingId?: unknown }).holdingId === actor.holdingId && typeof (item as { origin?: unknown }).origin === "string",
+  );
+  const origin = typeof hit?.origin === "string" ? hit.origin : fallback;
+  process.env[key] = JSON.stringify({
+    privateBaseUrl: config.privateBaseUrl,
+    timeoutMs: 10_000,
+    holdings: [{ origin, holdingSlug: actor.holdingSlug, holdingId: actor.holdingId }],
+  });
+  return origin;
+}
+
+/** Source-record read through the rich plumbing above: republish the native
+ * source configs for the actor, carry the minted cookie in the headers
+ * holder the suite's `next/headers` mock reads, and keep only the one
+ * permission the application layer checks locally (Rust re-derives the
+ * full authority from the cookie). */
+export async function richReadSourceRecord(actor: WorkContext, input: SourceInput) {
+  const origin = publishSourceConfig(actor, "ERPX_NATIVE_ASSETS_CONFIG");
+  publishSourceConfig(actor, "ERPX_NATIVE_MAINTENANCE_CONFIG");
+  publishSourceConfig(actor, "ERPX_NATIVE_FIELD_SERVICE_SOURCE_RECORD_CONFIG");
+  const rich = await richRecordsActor(actor);
+  (globalThis as { __recordsHeaders?: Headers }).__recordsHeaders = new Headers({
+    host: new URL(origin).host,
+    cookie: rich.cookie,
+  });
+  const permissions = actor.iam?.permissions?.length ? actor.iam.permissions : [sourcePermission[input.kind] ?? "records.read"];
+  const richActor = { ...rich.actor, iam: { ...(actor.iam ?? {}), permissions } } as unknown as WorkContext;
+  const native = (await import("@erpx/records-server/public/source-record-policy")).readSourceRecord;
+  return native(richActor, input);
 }
