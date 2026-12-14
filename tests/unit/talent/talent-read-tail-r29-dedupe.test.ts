@@ -39,8 +39,8 @@ describe('talent read-tail r29 assertion EXISTS guard family dedupe', () => {
     for (const ref of [
       'guard9(...args) { return nativeTalentGuard(database,args[0],args[1],"talent_gd_hire_source",args.slice(2)); }',
       'guard10(...args) { return nativeTalentGuard(database,args[0],args[1],"talent_gd_hire_not_consumed",args.slice(2)); }',
-      "nativeTalentReadFirst<Source>('talent_rd_hire_source_row',args,database)",
-      "nativeTalentReadAll<Record<string,unknown>>('talent_rd_hire_handoff_queue',args,database)",
+      "executeNativeFirst<Source>(database,await nativeTalentPlan('talent_rd_hire_source_row',args))",
+      "(await executeNativeAll<Record<string,unknown>>(database,await nativeTalentPlan('talent_rd_hire_handoff_queue',args))).results",
       "nativeTalentWriteStatement(database,'talent_write_hire_consumption_receipt',args)",
     ]) expect(text, ref).toContain(ref);
   });

@@ -4,10 +4,10 @@ import { executeWithNativeEffects } from '@erpx/workflow-server/public/native-wo
 import { iamMutationGuards } from "@erpx/identity-access-server/public/iam-store";
 import { workContextGuards, financialConstraintError } from '@erpx/workflow-server/public/command-guards';
 import { flushFinanceDeferredEffects } from "@erpx/finance-server/public/finance-transactions";
-import { nativeStatement } from "@erpx/platform-runtime-server/public/native-plan";
+import { executeNativeAll, executeNativeFirst, nativeStatement } from "@erpx/platform-runtime-server/public/native-plan";
 import {checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {talentPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
-import { nativeTalentGuard, nativeTalentPlan, nativeTalentReadAll, nativeTalentReadFirst, nativeTalentStatement, nativeTalentWriteStatement } from '@erpx/talent-server/public/native-talent-read';
+import { nativeTalentGuard, nativeTalentPlan, nativeTalentStatement, nativeTalentWriteStatement } from '@erpx/talent-server/public/native-talent-read';
 import { talentHirePeopleSourceReadLocks } from '@erpx/people-payroll-server/public/hire-purchase-sources';
 import { randomUUID } from "node:crypto";
 import "server-only";
@@ -32,9 +32,9 @@ import { createPeopleHandoffApplication, type PeopleHandoffRepository } from '@e
 export { hireConsumptionSchema } from '@erpx/people-payroll-server/domain/people-handoffs';
 function application(provided?:SqlDatabase) {
     let database: SqlDatabase;
-    const repository: PeopleHandoffRepository<SqlStatement> = { readHireSourceRow(...args) { return nativeTalentReadFirst<Source>('talent_rd_hire_source_row',args,database); },
-        async readHireHandoffQueueEffect(...args) { const results=await nativeTalentReadAll<Record<string,unknown>>('talent_rd_hire_handoff_queue',args,database); return {results}; },
-        readConsumeHireHandoffReceipt(...args) { return nativeTalentReadFirst<Record<string,unknown>>('talent_rd_consume_hire_handoff_receipt',args,database); },
+    const repository: PeopleHandoffRepository<SqlStatement> = { async readHireSourceRow(...args) { return executeNativeFirst<Source>(database,await nativeTalentPlan('talent_rd_hire_source_row',args)); },
+        async readHireHandoffQueueEffect(...args) { const results=(await executeNativeAll<Record<string,unknown>>(database,await nativeTalentPlan('talent_rd_hire_handoff_queue',args))).results; return {results}; },
+        async readConsumeHireHandoffReceipt(...args) { return executeNativeFirst<Record<string,unknown>>(database,await nativeTalentPlan('talent_rd_consume_hire_handoff_receipt',args)); },
         readConsumeHireHandoffGroup(payGroupId: string, companyId: string) { return hirePayGroup<{
             id: string;
             currency: string;
@@ -77,7 +77,7 @@ catch (error) {
 const cap = "recruit.offers" as const, op = "people.hire-handoff.consume";
 const comps = new WeakMap<SqlDatabase, { companyId: string; checks: (() => Promise<void>)[] }>();
 async function authority(database: SqlDatabase, actor: WorkContext, key: string) {
-    const row = await nativeTalentReadFirst<{ allowed: boolean }>("talent_rd_scope_people_manage", [actor.assignmentId, actor.userId, actor.role, actor.companyId, actor.branchId, actor.departmentId], database);
+    const row = await executeNativeFirst<{ allowed: boolean }>(database, await nativeTalentPlan("talent_rd_scope_people_manage", [actor.assignmentId, actor.userId, actor.role, actor.companyId, actor.branchId, actor.departmentId]));
     if (!row?.allowed) throw new ApiError(403, "TALENT_ACCESS_CHANGED", "Choose a current authorized Recruitment work role.");
     await executeWithNativeEffects(database, [...workContextGuards(database, actor, key), ...iamMutationGuards(database, actor, key), await nativeClearCommandAssertions(database, actor.companyId, key)], { db: database, companyId: actor.companyId, key, now: Date.now() });
 }
@@ -92,7 +92,7 @@ export async function hirePurchasedRead<Result>(actor: WorkContext, run: (databa
     await checkPurchasedCapability(database, mode, { companyId: actor.companyId, capability: cap, purpose: "history" });
     return run(database);
 }
-const image = async (database: SqlDatabase, actor: WorkContext, id: string) => (await nativeTalentReadFirst<{ image: string }>("talent_rd_handoff_source_image", [id, actor.companyId, actor.branchId, actor.branchId, actor.departmentId, actor.departmentId], database))?.image ?? null;
+const image = async (database: SqlDatabase, actor: WorkContext, id: string) => (await executeNativeFirst<{ image: string }>(database, await nativeTalentPlan("talent_rd_handoff_source_image", [id, actor.companyId, actor.branchId, actor.branchId, actor.departmentId, actor.departmentId])))?.image ?? null;
 async function hireCommand<Result>(actor: WorkContext, handoffId: string, key: string, run: (database?: SqlDatabase) => Promise<Result>) {
     const mode = await talentPackageEnforcementMode();
     if (mode === "disabled") return run(undefined);
@@ -100,7 +100,7 @@ async function hireCommand<Result>(actor: WorkContext, handoffId: string, key: s
     const execute = async (database: SqlDatabase) => {
         const comp = comps.get(database);
         if (!comp || comp.companyId !== actor.companyId) throw new ApiError(503, "TALENT_COMPOSITION_REQUIRED", "Use the original owned Recruitment transaction.");
-        const receipt = await nativeTalentReadFirst<Record<string, unknown>>("talent_rd_command_receipt", [key, op, actor.userId, actor.companyId], database);
+        const receipt = await executeNativeFirst<Record<string, unknown>>(database, await nativeTalentPlan("talent_rd_command_receipt", [key, op, actor.userId, actor.companyId]));
         const purchase = { companyId: actor.companyId, capability: cap, purpose: receipt ? "history" as const : "settle-existing" as const }, pkey = `talent-purchase:${randomUUID()}`;
         await authority(database, actor, pkey);
         if (!await image(database, actor, handoffId)) throw new ApiError(404, "HIRE_HANDOFF_NOT_FOUND", "The actual Recruitment source is unavailable in this workspace.");
