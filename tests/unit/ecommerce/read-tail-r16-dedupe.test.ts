@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 import contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.json' with { type: 'json' };
@@ -18,7 +18,7 @@ const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
 const ar = read('adapters/attachment-read.ts');
 const ap = read('adapters/attachment-purchases.ts');
 const ao = read('adapters/attachments-operational-facts.ts');
-const shared = read('adapters/read-tail-sql.ts');
+const shared = existsSync(resolve(srcRoot, 'adapters/read-tail-sql.ts')) ? read('adapters/read-tail-sql.ts') : '';
 const rust = read('adapters/ecommerce_read_tail_r16.rs');
 const bridge = read('adapters/ecommerce-read-tail-r16-sources.ts');
 
@@ -64,7 +64,7 @@ describe('Ecommerce read-tail r16 listing-evidence native cutover', () => {
     // r33 purchase-boundary: both fragments retired to native r33 kinds.
     expect(shared).not.toContain('ecommerceModuleAssignment');
     expect(shared).not.toContain('ecommerceRowProbe');
-    expect(shared).toContain('ecommerceScalar');
+    expect(shared).not.toContain('ecommerceScalar');
   });
 
   test('bridge and Rust registry agree on closed kinds and binds', () => {

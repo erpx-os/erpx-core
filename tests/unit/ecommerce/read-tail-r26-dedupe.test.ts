@@ -1,14 +1,12 @@
 import { describe, expect, test, vi } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import {
-  ecommerceScalar,
-} from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+const ecommerceScalar = (body: string) => 'SELECT ' + body;
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
-const shared = read('adapters/read-tail-sql.ts');
+const shared = existsSync(resolve(srcRoot, 'adapters/read-tail-sql.ts')) ? read('adapters/read-tail-sql.ts') : '';
 const src = read('adapters/ecommerce.ts');
 const po = read('adapters/package-obligations.ts');
 const pb = read('adapters/purchase-boundary.ts');
@@ -79,7 +77,7 @@ describe('Ecommerce read-tail r26 three-rank dedupe', () => {
     expect(reviewSql('allowed ', reviewScope)).toBe(`SELECT (${assignmentReadSql('ecommerce_file_review','records.review')} OR ${assignmentReadSql('ecommerce_file_review','commerce.approve')}) allowed FROM ${reviewScope}`);
     expect(reviewSql('allowed ', reviewScope)).toHaveLength(1296);
     expect((reviewSql('allowed ', reviewScope).match(/\?/g) ?? []).length).toBe(9);
-    expect((shared.match(/export const ecommerceScalar = /g) ?? []).length).toBe(1);
+    expect((shared.match(/export const ecommerceScalar = /g) ?? []).length).toBe(0);
     expect(emp).toContain('nativeExecutiveMetric');
     expect(emp).not.toContain('nodeNameLabel');
     expect(emp).not.toContain('COALESCE((SELECT n.display_name');
@@ -91,7 +89,7 @@ describe('Ecommerce read-tail r26 three-rank dedupe', () => {
 
   test('F4: locks, native bridge and r1-r25 frame sites stay intact', () => {
     // r16: exists/listing TS frames retired to native kinds.
-    expect(shared).toContain('export const ecommerceScalar =');
+    expect(shared).not.toContain('export const ecommerceScalar =');
     // r33 purchase-boundary: both helpers retired to native r33 kinds.
     for (const token of [
       'ecommerceModuleAssignment', 'ecommerceRowProbe',

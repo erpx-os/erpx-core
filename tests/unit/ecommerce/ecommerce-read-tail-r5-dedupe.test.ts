@@ -1,11 +1,11 @@
 import { describe, expect, test, vi } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const adapters = resolve(srcRoot, 'adapters');
-const shared = readFileSync(resolve(adapters, 'read-tail-sql.ts'), 'utf8');
+const shared = existsSync(resolve(adapters, 'read-tail-sql.ts')) ? readFileSync(resolve(adapters, 'read-tail-sql.ts'), 'utf8') : '';
 const pb = readFileSync(resolve(adapters, 'purchase-boundary.ts'), 'utf8');
 const ap = readFileSync(resolve(adapters, 'attachment-purchases.ts'), 'utf8');
 // r33 purchase-boundary: the bare module assignment is the native contract statement.

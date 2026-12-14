@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 // r16: TS EXISTS frame retired; local stub rebuilds the retired frame bytes.
@@ -13,7 +13,7 @@ const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
 const src = read('adapters/ecommerce.ts');
 const po = read('adapters/package-obligations.ts');
-const shared = read('adapters/read-tail-sql.ts');
+const shared = existsSync(resolve(srcRoot, 'adapters/read-tail-sql.ts')) ? read('adapters/read-tail-sql.ts') : '';
 
 // Pre-dedupe SQL copied verbatim from HEAD (r18), kept only as byte-identity oracles.
 const head = {

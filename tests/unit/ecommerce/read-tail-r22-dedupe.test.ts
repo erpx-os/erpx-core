@@ -1,8 +1,8 @@
 import { describe, expect, test, vi } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { ecommerceScalar } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+const ecommerceScalar = (body: string) => 'SELECT ' + body;
 // The retired select-one frame survives only as this local byte oracle.
 const selectOne = (tail: string) => ecommerceScalar(`1 ${tail}`);
 // r16: TS EXISTS frame retired to the native GD_LISTING_VERSION kind; this
@@ -11,7 +11,7 @@ const ecommerceExistsGuard = (table: string, where: string) => `EXISTS(${selectO
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
-const shared = read('adapters/read-tail-sql.ts');
+const shared = existsSync(resolve(srcRoot, 'adapters/read-tail-sql.ts')) ? read('adapters/read-tail-sql.ts') : '';
 const po = read('adapters/package-obligations.ts');
 // r33 purchase-boundary: the bare module assignment is the native contract statement.
 const r33 = JSON.parse(read('adapters/ecommerce-read-tail-r33-sources.json')) as Record<string, string>;

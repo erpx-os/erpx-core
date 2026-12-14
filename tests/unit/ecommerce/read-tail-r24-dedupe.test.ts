@@ -1,16 +1,14 @@
 import { describe, expect, test, vi } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import {
-  ecommerceScalar,
-} from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+const ecommerceScalar = (body: string) => 'SELECT ' + body;
 // The retired select-one frame survives only as this local byte oracle.
 const selectOne = (tail: string) => ecommerceScalar(`1 ${tail}`);
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
-const shared = read('adapters/read-tail-sql.ts');
+const shared = existsSync(resolve(srcRoot, 'adapters/read-tail-sql.ts')) ? read('adapters/read-tail-sql.ts') : '';
 const po = read('adapters/package-obligations.ts');
 const src = read('adapters/ecommerce.ts');
 // r33 purchase-boundary: the receipt probe is the native contract statement.

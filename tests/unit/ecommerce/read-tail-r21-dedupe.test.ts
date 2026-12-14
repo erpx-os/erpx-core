@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 
@@ -8,7 +8,7 @@ const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
 const po = read('adapters/package-obligations.ts');
 const ap = read('adapters/attachment-purchases.ts');
 const pb = read('adapters/purchase-boundary.ts');
-const shared = read('adapters/read-tail-sql.ts');
+const shared = existsSync(resolve(srcRoot, 'adapters/read-tail-sql.ts')) ? read('adapters/read-tail-sql.ts') : '';
 
 // Deterministic stubs resolve every interpolation on both sides of each byte oracle.
 const reviewReceiptGuard = (entity: string) => `<review ${entity}>`;

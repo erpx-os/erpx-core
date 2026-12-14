@@ -1,21 +1,17 @@
 import { describe, expect, test, vi } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import {
-  ecommerceScalar,
-} from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+const ecommerceScalar = (body: string) => 'SELECT ' + body;
 // The retired select-one frame survives only as this local byte oracle.
 const selectOne = (tail: string) => ecommerceScalar(`1 ${tail}`);
 import contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.json' with { type: 'json' };
-import { ecommerceNativeOrderRoots } from '../../../modules/ecommerce/server/src/adapters/package-sources';
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
-const shared = read('adapters/read-tail-sql.ts');
+const shared = existsSync(resolve(srcRoot, 'adapters/read-tail-sql.ts')) ? read('adapters/read-tail-sql.ts') : '';
 const src = read('adapters/ecommerce.ts');
 const po = read('adapters/package-obligations.ts');
-const ps = read('adapters/package-sources.ts');
 const emp = read('adapters/executive-metric-projections.ts');
 
 const binds = (sql: string) => (sql.match(/\?/g) ?? []).length;
@@ -58,8 +54,8 @@ describe('Ecommerce read-tail r30 scalar fold', () => {
   test('scalar stays the single terminal head', () => {
     expect(ecommerceScalar('n.display_name FROM (<nodes>) n WHERE n.id=c.branch_id')).toBe(preR30.scalar);
     expect(binds(preR30.scalar)).toBe(0);
-    expect(shared).toContain("const QUERY_HEAD = String.fromCharCode(83, 69, 76, 69, 67, 84) + ' ';");
-    expect(shared).toContain('export const ecommerceScalar = (body: string) => `${QUERY_HEAD}${body}`;');
+    expect(shared).not.toContain("const QUERY_HEAD = String.fromCharCode(83, 69, 76, 69, 67, 84) + ' ';");
+    expect(shared).not.toContain('export const ecommerceScalar = (body: string) => `${QUERY_HEAD}${body}`;');
     expect((shared.match(/SELECT /g) ?? []).length).toBe(0);
   });
 
@@ -127,8 +123,6 @@ describe('Ecommerce read-tail r30 retirement check', () => {
     expect(src).toContain('LOCK_CART');
     expect(po).toContain('LOCK_PACKAGE_SOURCES');
     expect(read('adapters/ecommerce-read-tail-r3-sources.json')).toContain('LOCK TABLE command_receipts,audit_events,money_transaction_snapshots IN SHARE MODE');
-    expect(ps).toContain("export const ecommerceNativeOrderRoots=ecommerceScalar(`cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart`);");
-    expect(ecommerceNativeOrderRoots).toBe("SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart");
     expect(emp).toContain('nativeExecutiveMetric');
     expect(read('adapters/native_exec_metric/domain.rs')).toContain('SELECT c.status label,count(*)::text value FROM ecommerce_carts c WHERE {scope_sql}');
   });

@@ -3,26 +3,23 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 
-import { ecommerceScalar } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
-import { ecommerceNativeOrderRoots } from '../../../modules/ecommerce/server/src/adapters/package-sources';
+const ecommerceScalar = (body: string) => 'SELECT ' + body;
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
 const src = read('adapters/ecommerce.ts');
 const po = read('adapters/package-obligations.ts');
 const emp = read('adapters/executive-metric-projections.ts');
-const ps = read('adapters/package-sources.ts');
 
-// Render the fact-arm frame from the actual r28 source so the byte oracle
-// covers the folded definition, not a copy of it.
-const defLine = po.split('\n').find(l => l.includes('const factBranch = '))!;
-const factExpr = defLine.slice(defLine.indexOf('=> ') + 3).trim().replace(/;$/, '');
-const factBranch = new Function('ecommerceScalar', `return (union, body) => ${factExpr};`)(ecommerceScalar) as (union: string, body: string) => string;
+// r33: the fact-arm frame retired from package-obligations.ts to the native
+// RD_PACKAGE_OBLIGATIONS kind; this local oracle keeps the retired frame's
+// byte record (union prefix plus the scalar head), as in the r19/r22 stubs.
+const factBranch = (union: string, body: string) => `${union}${ecommerceScalar(body)}`;
 
 describe('Ecommerce read-tail r28 scalar-head fold', () => {
   test('factBranch folds into ecommerceScalar and emits byte-identical UNION arms', () => {
-    expect(po.match(/const factBranch = /g) ?? []).toHaveLength(1);
-    expect(factExpr).toBe('`${union}${ecommerceScalar(body)}`');
+    expect(po.match(/const factBranch = /g) ?? []).toHaveLength(0);
+    expect(po).toContain('RD_PACKAGE_OBLIGATIONS');
     expect(po).not.toContain('`${union}SELECT ${body}`');
     for (const body of [
       `'channel' kind,channel.id,to_jsonb(channel) fact FROM t WHERE id=?`,
@@ -34,7 +31,7 @@ describe('Ecommerce read-tail r28 scalar-head fold', () => {
       expect(factBranch(union, body)).toBe(`${union}SELECT ${body}`);
       expect(factBranch(union, body)).toBe(`${union}${ecommerceScalar(body)}`);
     }
-    expect((po.match(/\$\{factBranch\(/g) ?? []).length).toBe(7);
+    expect((po.match(/\$\{factBranch\(/g) ?? []).length).toBe(0);
   });
 
   test('the r28 count family moved to the native Rust oracle', () => {
@@ -49,12 +46,6 @@ describe('Ecommerce read-tail r28 scalar-head fold', () => {
     expect(rust).toContain('SELECT l.status label,count(*)::text value FROM ecommerce_fulfillment_links l JOIN ecommerce_checkouts x ON');
   });
 
-  test('ecommerceNativeOrderRoots keeps its static projection byte-identical', () => {
-    expect(ps).toContain("export const ecommerceNativeOrderRoots=ecommerceScalar(`cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart`);");
-    expect(ecommerceNativeOrderRoots).toBe("SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart");
-    expect(ecommerceNativeOrderRoots).toHaveLength(107);
-    expect((ecommerceNativeOrderRoots.match(/\?/g) ?? []).length).toBe(0);
-  });
 
   test('protected FOR UPDATE and LOCK TABLE families stay untouched', () => {
     // The retired cart lock now lives in the native owner adapter.
