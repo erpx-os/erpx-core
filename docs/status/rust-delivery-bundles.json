@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43339,
+    "revision": 43341,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -435300,13 +435300,20 @@
       {
         "goalId": "G4",
         "owner": "sales",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.sales.next-read-family-14"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T10:15:43.764Z",
+          "heartbeatAt": "2026-12-14T10:15:43.764Z",
+          "expiresAt": "2026-12-14T10:45:43.764Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -435314,7 +435321,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.sales.next-read-family-15",
         "title": "sales next read family 15: lane-30 HTTP clients and notification worker bridge to mounted routes",
         "kind": "migration",
@@ -435332,9 +435339,9 @@
           "tests/unit/sales/sales-services.test.ts"
         ],
         "resources": [
-          "owner:sales"
+          "lane:sales-fam15"
         ],
-        "nextAction": "Draft from R8W694 census, re-measured at HEAD ce75d0336db99a579d06e598873ccd4d22c49691 (51 TS files and 1567 lines under modules/sales/server/src; SELECT split/word/true/substring 0/0/0/0; INSERT/UPDATE/DELETE split 0/0/0; executeCommand 0; strict audit TS_SQL_EXECUTION_AUDIT:0; beside the .ts glob sales-guard-plans.json 1 SELECT split over 180 chars and sales-lock-plans.json 0 over 528 chars stay fam13 scope). Removal condition: every production caller of readCustomerNotes (native-lane-30/client.ts:296), readPriceListWorkspace (pricing-client.ts:269) and deliverCustomerNotification (notifications.ts:29 execFile worker bridge, the sole execFile site in the sales tree) reaches the mounted native route (sales/customer-notes at native_lane_30/http.rs:154; sales/price-list-workspace at pricing_http.rs:108) or the native job runtime directly, both lane-30 client files and the execFile bridge are deleted, and a repo-wide caller grep for the three symbols returns only deletions in this family. Resolve the headers-absent fallback at customers.ts:66 inside this family or retain it as classified permanent with a pin flip. Keep the census check at before 0 / after 0 / residual []. At refine, widen allowedPaths for the fallback file and, if the workflow projector port moves, modules/workflow/server/src/adapters/job-projector.ts and modules/workflow/server/src/application/job-projector.ts with an owner:workflow resource. Re-derive caller sets at claim HEAD."
+        "nextAction": "Land fam15 at HEAD census: notes/notifications/pricing clients switch to enrolled native read-execute kinds with bounded 500-row paging where packets allow (locked-transaction callers stay plan-only S4); flip pins in stamped suites; run cargo read_execute/native_sales_read_sql filters plus stamped bun suites."
       },
       {
         "goalId": "G4",
@@ -444471,8 +444478,8 @@
       "totalPackets": 3657,
       "migratedPackets": 3548,
       "statusCounts": {
-        "pending": 14,
-        "in_progress": 0,
+        "pending": 13,
+        "in_progress": 1,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3548,
@@ -444482,7 +444489,7 @@
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T10:15:13.524Z",
+    "updatedAt": "2026-12-14T10:15:43.773Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
