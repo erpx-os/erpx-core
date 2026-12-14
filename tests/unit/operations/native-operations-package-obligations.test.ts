@@ -146,7 +146,7 @@ describe('operations work-package-obligations native cutover', () => {
     expect(generator).toContain("new Set(['files','finance','operations'])");
     const literal = jobs.match(/const operationsOutbox=("(?:[^"\\]|\\.)*");/)?.[1];
     expect(literal).toBeDefined();
-    const sql = await readFile(new URL('../../../modules/operations/server/src/public/field_outbox_quarantine.sql', import.meta.url), 'utf8');
+    const sql = (await readFile(new URL('../../../modules/operations/server/src/public/field_outbox.rs', import.meta.url), 'utf8')).match(/pub const QUARANTINE: &str = r##"([\s\S]*?)"##;/)![1];
     expect(sha(JSON.parse(literal!))).toBe(sha(sql));
   });
 });
