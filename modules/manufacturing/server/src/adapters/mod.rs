@@ -24,3 +24,4 @@ pub mod native_r3_posting_prereq_read;
 pub mod production_order_command_http;
 pub mod production_order_command_postgres;
 pub mod production_order_command_executor;
+pub mod production_root_http;
