@@ -1,12 +1,13 @@
 import 'server-only';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
+import { executeNativeAll, executeNativeFirst } from '@erpx/platform-runtime-server/public/native-plan';
 import { holdingResources } from '@erpx/platform-runtime-server/public/runtime';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import { requirePermission } from '@erpx/identity-access-server/public/iam-permissions';
 import { hasPermission } from '@erpx/platform-contracts/permissions';
 import { hasModuleAccess } from '@erpx/platform-catalogue/module-access';
-import { nativeTalentReadAll, nativeTalentReadFirst } from '../adapters/native-talent-read';
+import { nativeTalentPlan } from '../adapters/native-talent-read';
 import { talentPurchaseControls } from './purchases';
 type TalentRow = Record<string, string | number | null>;
 
@@ -159,16 +160,15 @@ export async function nativeTalentDetailPage(actor: WorkContext, id: string): Pr
   const offer = data.offer as TalentRow | null;
   const handoff = data.handoff as TalentRow | null;
   const database = (await holdingResources(actor.holdingId)).write;
-  const owners = await nativeTalentReadAll<TalentRow>(
+  const owners = (await executeNativeAll<TalentRow>(database, await nativeTalentPlan(
     'talent_rd_recruiter_references',
     [actor.companyId, Date.now(), Date.now()],
-    database,
-  );
+  ))).results;
   const purchases = await talentPurchaseControls(actor, database);
   const offerDocumentsEditable =
     !offer || offer.status !== 'accepted' || !handoff
       ? true
-      : (await nativeTalentReadFirst('talent_rd_consume_hire_handoff_receipt', [String(handoff.id), actor.companyId], database)) !== null;
+      : (await executeNativeFirst(database, await nativeTalentPlan('talent_rd_consume_hire_handoff_receipt', [String(handoff.id), actor.companyId]))) !== null;
   return {
     application: data.application as TalentRow,
     history: data.history as TalentRow[],
