@@ -21,6 +21,7 @@ pub(crate) mod project_members_postgres;
 pub(crate) mod project_members_http;
 pub(crate) mod project_read_postgres;
 pub(crate) mod project_read_http;
+pub(crate) mod project_catchall_http;
 
 pub(crate) mod staff_facts;
 pub mod canonical_read_heads;
