@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41109,
+    "revision": 41112,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -427094,6 +427094,58 @@
           "owner:procurement"
         ],
         "nextAction": "Census bound at HEAD a6521153a4e94d5980b3a756d9434c360d607ec4 (lane R8W686): no SELECT cluster remains post-fam2 (0 true-executed in 74 TS files; audit TS_SQL_EXECUTION_AUDIT:0). Two bespoke transports stay outside the bridge pattern and are this family's whole scope: executive-metric-projections.ts:21-22 is the sole outside-bridge nativeProcurementReadPlan consumer (needs planned.values for nativeMetricSources attribution; sole importer is the platform dispatcher metrics.ts via the public barrel) and native-supplier-bill-policy-read.ts:144 is a bespoke row GET against the mounted owner policy route (verify.procurement.supplier-bill-policy-public done). Close as zero-census closure (before 0 / after 0) with both entries retained-live under the removalConditions in retainedLegacy, or split a descriptor-port follow-up id at insert: lead decision. No other procurement TS statement path sits outside the bridge (nativeStatement( occurs only bridge-internal at native-procurement-read.ts:130,146). Re-derive at claim HEAD."
+      },
+      {
+        "id": "retire.legal.next-read-family-21-pin-sweep",
+        "goalId": "G4",
+        "owner": "legal",
+        "status": "in_progress",
+        "dependsOn": [
+          "retire.legal.next-read-family-21"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T01:28:23.834Z",
+          "heartbeatAt": "2026-12-14T01:28:23.834Z",
+          "expiresAt": "2026-12-14T01:58:23.834Z",
+          "generation": 356
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "title": "Legal family-21 read-tail census pin sweep (14 to 3)",
+        "kind": "migration",
+        "allowedPaths": [
+          "tests/unit/legal/read-tail-r25-dedupe.test.ts",
+          "tests/unit/legal/read-tail-r29-dedupe.test.ts",
+          "tests/unit/legal/read-tail-r31-dedupe.test.ts",
+          "tests/unit/legal/read-tail-r33-ordered-history-dedupe.test.ts",
+          "tests/unit/legal/read-tail-r38-dedupe.test.ts",
+          "tests/unit/legal/read-tail-r39-dedupe.test.ts",
+          "tests/unit/legal/read-tail-r42-dedupe.test.ts",
+          "tests/unit/legal/read-tail-r44-dedupe.test.ts",
+          "tests/unit/legal/read-tail-r46-dedupe.test.ts",
+          "tests/unit/legal/read-tail-r48-dedupe.test.ts",
+          "tests/unit/legal/read-tail-r63-dedupe.test.ts",
+          "tests/unit/legal/read-tail-r64-dedupe.test.ts",
+          "tests/unit/legal/read-tail-r65-dedupe.test.ts",
+          "tests/unit/legal/read-tail-r66-dedupe.test.ts",
+          "tests/unit/legal/read-tail-r67-dedupe.test.ts",
+          "tests/unit/legal/read-tail-r68-dedupe.test.ts",
+          "tests/unit/legal/read-tail-r69-disposed-document-dedupe.test.ts"
+        ],
+        "resources": [
+          "owner:legal"
+        ],
+        "nextAction": "Apply the 17 single-line edits in .scratch/dev/lanes/R8W762/edits.json: each listed file changes expect(total).toBe(14); to expect(total).toBe(3); at the exact line given (assert one occurrence per file before editing; census is 3 after retire.legal.next-read-family-21). Then re-run the 17 suites (vitest unit config); the 17 census failures must clear. Note: read-tail-r31-dedupe.test.ts still has one pre-existing bind-pin failure (INSPECTION_SOURCE_SQL not-contain '?') that predates family-21 and is out of scope here; do not edit beyond the census line in that file. Source packet: .scratch/dev/lanes/R8W628/REPORT.md (Held items)."
       }
     ],
     "migrationProgress": {
@@ -427102,11 +427154,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3503,
+      "totalPackets": 3504,
       "migratedPackets": 3268,
       "statusCounts": {
         "pending": 78,
-        "in_progress": 11,
+        "in_progress": 12,
         "ready_for_integration": 3,
         "integrating": 0,
         "migrated": 3268,
@@ -427116,7 +427168,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:28:11.560Z",
+    "updatedAt": "2026-12-14T01:28:23.845Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
