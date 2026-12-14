@@ -1,13 +1,13 @@
 {
  "version": 1,
  "planRef": "docs/production-plan.md#rust-migration-current",
- "sourceSha": "49068c87cd9ad42cc9fbcce555150088fcb8fb97",
- "generatedAt": "2026-12-14T01:10:56Z",
+ "sourceSha": "a4ce5301635a9b75014d9b74e31d98c7905e5716",
+ "generatedAt": "2026-12-14T03:31:20Z",
  "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
  "counts": {
   "handlers": 248,
-  "retired": 110,
-  "remaining": 138,
+  "retired": 111,
+  "remaining": 137,
   "deleteReady": 0,
   "catchAlls": 35,
   "R3-ts-read": 122,
@@ -7357,21 +7357,27 @@
    "class": "R3-ts-read",
    "catchAll": false,
    "deleteReady": false,
-   "rust": [],
-   "consumers": [
-    "apps/pms/src/app/api/v1/holdings/[holdingSlug]/pms/booking-changes/route.ts"
+   "rust": [
+    {
+     "path": "/api/v1/holdings/{holding_slug}/pms/booking-changes",
+     "methods": [
+      "POST"
+     ],
+     "executesSql": true,
+     "planOnly": false,
+     "handler": "modules/pms/server/src/adapters/pms_http.rs:2332 staff_booking_change_command"
+    }
    ],
-   "blockers": [
-    "nativeRefs 0; no Rust route for /pms/booking-changes; staffBookingChange is a TS writer",
-    "No gateway entry and no retirement test"
+   "consumers": [],
+   "blockers": [],
+   "gatewayEntries": [
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pms/booking-changes"
    ],
-   "gatewayEntries": [],
    "deletionPlan": [
-    "Port staff booking change command to Rust with real SQL",
-    "Rewire browser clients, then delete handler and both app re-exports"
+    "Retired: POST rewired to gateway-native Holding paths; TS booking-changes route + apps/pms re-export deleted; Rust pms_http staff_booking_change_command owns quote/confirm (proposal/token data envelope) via composition PmsBackend. TS staffBookingChange writer chain retained for the front catch-all (L03) and guest settle/confirm lanes, outside this entry."
    ],
    "estimatedEffort": "medium",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L10",
@@ -12916,16 +12922,16 @@
   }
  ],
  "routeFiles": {
-  "current": 527,
-  "app": 420,
-  "handlers": 107,
+  "current": 525,
+  "app": 419,
+  "handlers": 106,
   "baseline": {
    "app": 1044,
    "handlers": 181,
    "total": 1225
   },
-  "retired": 698,
-  "retiredApp": 624,
-  "retiredHandlers": 74
+  "retired": 700,
+  "retiredApp": 625,
+  "retiredHandlers": 75
  }
 }
