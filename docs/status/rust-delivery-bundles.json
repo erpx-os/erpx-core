@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41317,
+    "revision": 41318,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -428884,6 +428884,51 @@
           "owner:commercial"
         ],
         "nextAction": "Stamp-ready ADD payload from R8W938 at HEAD 19e4f2d2e212f8aa15898d840d0f29cc2bf9393f (ledger read read-only in prep; revision 41302, 4020 tasks, updatedAt 2026-12-14T02:32:18.922Z at final read, moving during prep; retire.commercial.next-read-family-2 absent, 0 rows; dependsOn entry retire.commercial.next-read-family-1 migrated, implemented and pushed c4e1d32c3d4eaca8f1a10aafbba6173276826ef7). Census at HEAD over modules/commercial/server/src/**/*.ts: 56 files, 3724 lines, split SELECT-space 2, word SELECT 5, substring SELECT 7, executeCommand 0, nativeExecuteCommand 0, INSERT INTO 0, DELETE FROM 0, prepare 0; commercial scope clean in the worktree and identical across the prep pins, re-derive at claim. Residual chain after fam1 (fam1 ruler 7 to 7, residual bound to retire.commercial.purchase-boundary): commercial-read-tail-r10-sources.ts (11 lines, packageSourceProbe at :9, code hits split 1 word 1 at :10 EXISTS(SELECT 1 FROM ...) 4 calls from purchased-capability-sql.ts:21,23,29,31) -> commercial-read-tail-r27-sources.ts (13 lines, packageSourceSelect at :11, split 1 code at :12 plus word 1 comment at :5, sole caller commercial-read-tail-r11-sources.ts:14 packageSourceProjection) -> commercial-read-tail-r11-sources.ts (15 lines, packageSourceProjection at :13, 2 calls from purchased-capability-sql.ts history branch) -> adapters/purchased-capability-sql.ts (33 lines, purchasedCapabilityPredicate sync renderer at :13 and packageClockSql const at :8, public barrel src/public/purchased-capability-sql.ts, package.json exports ./adapters/purchased-capability-sql and ./public/purchased-capability-sql; r10/r11/r27 have no package.json export). External reach at HEAD: 31 importer files use the purchased-capability-sql specifier from 11 non-commercial owners (finance 7, inventory 5, legal 3, projects 3, pms 3, people-payroll 3, commerce 2, marketing 2, manufacturing 1, operations 1, collaboration 1) and 29 prod files mention purchasedCapabilityPredicate; all are sync callers. The async native client nativeCommercialCapabilityPredicate (adapters/native-owner-read.ts:253, kind purchase.capability-predicate-eval at :134) has 0 prod callers at HEAD, only tests/unit/commercial/native-owner-read.test.ts:140,162,169,173. Rust successors already exist: domain/owner_read.rs source_probe and source_projection helpers, render_capability_predicate and plan_capability_predicate with PURCHASE_CAPABILITY_PREDICATE_EVAL const at :178 dispatched in plan_dynamic at :186-187 and byte-pin test capability_predicate_eval_matches_typescript_renders at :660, public re-export in public/owner_read.rs:6, and adapters/purchased_capability_sql.rs push_capability_predicate for native-side composition. Remaining substring hits outside the chain: adapters/native-owner-read.ts (298 lines) word 2 at :193 and :240 startsWith response validators, and adapters/native-lane-37/client.ts (503 lines) substring 2 in doc comments at :7 and :417 (bridge already native, no code SELECT). Removal condition: split SELECT 2 to 0 and substring SELECT 7 to 0 for modules/commercial/server/src/**/*.ts; packageSourceProbe, packageSourceSelect, packageSourceProjection and the sync purchasedCapabilityPredicate renderer leave no prod hits in the commercial scope; predicate fragments byte-identical to the Rust renders for every purpose (history, new-work, settle-existing) with identifier validation unchanged; public barrel and package.json entries deleted only after the lead stamps the cross-owner sync-to-async conversion for the 31 importer files (held item 1) or retains packageClockSql alone under held item 2. Suite pins in allowedPaths: tests/unit/commercial/read-tail-r10-dedupe.test.ts, read-tail-r11-dedupe.test.ts, read-tail-r27-dedupe.test.ts, native-owner-read.test.ts, native-lane-37.test.ts. Guard at claim: re-derive census at claim HEAD, cargo test -p erpx-commercial-server owner_read capability_predicate, bunx vitest run tests/unit/commercial/read-tail-r10-dedupe.test.ts tests/unit/commercial/read-tail-r11-dedupe.test.ts tests/unit/commercial/read-tail-r27-dedupe.test.ts tests/unit/commercial/native-owner-read.test.ts tests/unit/commercial/native-lane-37.test.ts, and retirement:ts-statements for the commercial scope moving 7 to 0 with sourceSha set to the implementing commit. Widening only if the lead stamps external conversion in this entry: the 31 importer files above plus owner resources for their owners; otherwise external files stay lead-side and this entry lands only the owner-local chain. Held rows overlapping this roster at snapshot: retire.commercial.purchase-command-boundary (exact purchased-capability-sql.ts), retire.commercial.purchase-boundary (public/**), retire.commercial.read-tail-r2 and retire.commercial.read-tail-r10 (src/**); lead supersedes or repoints them at stamp time. No composition, catalogue or register edits by the worker."
+      },
+      {
+        "id": "retire.runtime.next-read-family-4",
+        "goalId": "G4",
+        "owner": "runtime",
+        "kind": "migration",
+        "title": "runtime next read family 4: dead external-token builder retirement and report suffix segments to the read-tail contract",
+        "status": "pending",
+        "scopeRefinementRequired": true,
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "resources": [
+          "owner:runtime"
+        ],
+        "allowedPaths": [
+          "platform/runtime/server/src/adapters/read-tail-sources.json",
+          "platform/runtime/server/src/adapters/read-tail-sql.ts",
+          "platform/runtime/server/src/adapters/read_tail.rs",
+          "platform/runtime/server/src/public/read_tail.rs",
+          "platform/runtime/server/src/adapters/executive/reports.ts",
+          "platform/runtime/server/src/adapters/executive/access.ts",
+          "platform/runtime/server/src/adapters/executive/mcp.ts",
+          "tests/unit/runtime/read-tail-r18-dedupe.test.ts",
+          "tests/unit/runtime/read-tail-r19-dedupe.test.ts",
+          "tests/unit/runtime/read-tail-r20-dedupe.test.ts",
+          "tests/unit/runtime/read-tail-r4-dedupe.test.ts",
+          "tests/unit/runtime/read-tail-r14-dedupe.test.ts",
+          "tests/unit/runtime/read-tail-r15-dedupe.test.ts"
+        ],
+        "scope": "Retire the dead executiveExternalTokensSql builder (zero production callers), its executiveExternalTokens contract key, and its Rust accessor, and move the fixed report suffix fragments still authored inline in executive/reports.ts, executive/access.ts, and executive/mcp.ts into read-tail-sources.json as named segments beside the projection shapes. Extend read_tail.rs and public/read_tail.rs with segment accessors and rewrite the three caller modules to pass contract segments under existing builder names. Every render stays byte-identical, bind order is unchanged, and the two EXISTS wraps plus the guard34 COALESCE composition in reports.ts stay at the call site.",
+        "deliverables": [
+          "read-tail-sources.json carries no executiveExternalTokens key and carries the fam4 suffix segments; read_tail.rs drops executive_external_tokens() and its sha-table entry and exposes the segments with byte tests; public/read_tail.rs re-exports match.",
+          "read-tail-sql.ts carries no executiveExternalTokensSql export and no inline suffix literals; reports.ts, access.ts, and mcp.ts pass contract segments under the existing builder names with renders unchanged.",
+          "Named runtime dedupe suites stay green with byte oracles unchanged; only dead-export and source-containment pins flip. Census over platform/runtime/server/src stays split 0, executeCommand 0 true, word 2 (held regex probes)."
+        ],
+        "nextAction": "Add-payload drafted in R8W939 (no pending retire.shared, retire.platform*, or retire.runtime row exists to refine: 5 of 5, 30 of 30, and 30 of 30 migrated at pin a29733773ad4633e2ccc8808805cca720e31730b, ledger revision 41283; literal modules/shared/server/src is absent and platform/shared/server/src is 6 pure contract files with zero SQL). Census at pin over platform/runtime/server/src/**/*.ts: 175 files, 13558 lines, split SELECT-space 0, word 2 (regex probes at native-runtime-control-plane.ts:200 and runtime/postgres.ts:224), substring 2, wordCI 7 prose and probes, executeCommand 0, true executed 0. Lead stamps claim and baseSha, re-censuses at base, rechecks ledger revision and holders, decides held items H1-H8 in the R8W939 packet (naming and owner, reports.ts overlap with the held recovery row, guard probes, jobs.ts, CRM-stamped public files, projection columns, shared contracts, generic builders), then claims owner:runtime for the thirteen allowed paths."
       }
     ],
     "migrationProgress": {
@@ -428892,10 +428937,10 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3511,
+      "totalPackets": 3512,
       "migratedPackets": 3301,
       "statusCounts": {
-        "pending": 50,
+        "pending": 51,
         "in_progress": 15,
         "ready_for_integration": 3,
         "integrating": 0,
@@ -428906,7 +428951,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:34:09.604Z",
+    "updatedAt": "2026-12-14T02:34:39.089Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
