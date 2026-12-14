@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "1ccd8397e60de15a26ee03507cb61c874f194779",
-  "generatedAt": "2026-12-14T12:43:40Z",
+  "sourceSha": "680cab5eb1a0a8589d36511284f8e25aa491b91c",
+  "generatedAt": "2026-12-14T14:04:19Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 148,
-    "remaining": 100,
+    "retired": 149,
+    "remaining": 99,
     "deleteReady": 0,
     "catchAlls": 35,
     "R3-ts-read": 122,
@@ -1382,6 +1382,15 @@
       "deleteReady": false,
       "rust": [
         {
+          "path": "/api/v1/holdings/{holding_slug}/learning",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
           "path": "/api/v1/holdings/{holding_slug}/learning/workspace",
           "methods": [
             "GET"
@@ -1399,7 +1408,55 @@
           "planOnly": false
         },
         {
+          "path": "/api/v1/holdings/{holding_slug}/learning/eligibility/{person_id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/learning/executive-metric",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
           "path": "/api/v1/holdings/{holding_slug}/learning/courses",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/learning/courses/{course_id}",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/learning/assignments",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/learning/certificates/{certificate_id}/revoke",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/learning/benefits/consumption",
           "methods": [
             "POST"
           ],
@@ -1408,22 +1465,14 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "No exact Rust route for /learning root; native routes are /learning/workspace, /learning/assignments/{id}, etc.",
-        "TS purchase preflight still executes SQL and redacts native payload in TypeScript",
-        "No gateway entry for bare /learning"
-      ],
+      "blockers": [],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/learning",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/learning"
       ],
-      "deletionPlan": [
-        "complete Rust route for every subpath/method",
-        "remove TS SQL/business fallback",
-        "add gateway entry and cutover test, then delete handler and app re-exports"
-      ],
+      "deletionPlan": [],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L02",
@@ -12664,16 +12713,16 @@
     }
   ],
   "routeFiles": {
-    "current": 462,
+    "current": 461,
     "app": 364,
-    "handlers": 98,
+    "handlers": 97,
     "baseline": {
       "app": 1044,
       "handlers": 181,
       "total": 1225
     },
-    "retired": 702,
+    "retired": 703,
     "retiredApp": 675,
-    "retiredHandlers": 78
+    "retiredHandlers": 79
   }
 }

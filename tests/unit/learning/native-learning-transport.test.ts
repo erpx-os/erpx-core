@@ -16,7 +16,6 @@ import {readExecutiveMetricProjection, learningMetricHistoryAccess, completionsM
 import {readFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {resolve} from 'node:path';
-import {nativeLearningCommandRoute} from '../../../products/learn/ui/src/lib/native-learning-command';
 import {nativeLearningDetailPage,nativeLearningWorkspacePage} from '../../../platform/workplace/src/lib/native-learning';
 import type {NativeLearningPageContext} from '../../../modules/learning/server/src/public/native-learning';
 
@@ -394,13 +393,10 @@ describe('native Learning transport',()=>{
   await expect(unknownHost.workspace(incoming({host:'evil.example.com'}),actor,input)).rejects.toMatchObject({code:'NATIVE_LEARNING_AUTHORITY_INVALID'});
  });
 
- it('fails closed when native Learning configuration is absent and retains attached completion only when unconfigured',async()=>{
+ it('reports native Learning unavailable when configuration is absent',async()=>{
   delete process.env.ERPX_NATIVE_LEARNING_CONFIG;
   expect(nativeLearningAvailable()).toBe(false);
-  expect(await nativeLearningCommandRoute(actor as never,{entity:'course',title:'Native course'},'learning-course-command-9',incoming())).toBeUndefined();
   process.env.ERPX_NATIVE_LEARNING_CONFIG=config();
-  await expect(nativeLearningCommandRoute(actor as never,{entity:'assignment',id:'learning-assignment-1',action:'complete',attachmentSetIds:['set-1']},'learning-assignment-command-9',incoming()))
-    .rejects.toMatchObject({status:422,code:'LEARNING_ATTACHMENTS_UNAVAILABLE'});
  });
 
  it('rejects a configured native page read instead of falling back when configuration is absent',async()=>{
@@ -411,19 +407,6 @@ describe('native Learning transport',()=>{
     .rejects.toMatchObject({status:503,code:'NATIVE_LEARNING_UNAVAILABLE'});
   process.env.ERPX_NATIVE_LEARNING_CONFIG='{not-json';
   await expect(nativeLearningWorkspacePage(actor as never,false))
-    .rejects.toMatchObject({status:503,code:'NATIVE_LEARNING_UNAVAILABLE'});
- });
-
- it('enforces the retained package preflight before a configured native command',async()=>{
-  process.env.ERPX_NATIVE_LEARNING_CONFIG=config();
-  controls.mockResolvedValue({'learn.courses':{newWork:false,settleExisting:false,history:true,revision:'1'}});
-  await expect(nativeLearningCommandRoute(actor as never,{entity:'course',title:'Native course',description:'Native course description',provider:'Academy',durationMinutes:30},'learning-course-command-10',incoming()))
-    .rejects.toMatchObject({status:403,code:'LEARNING_PURCHASE_REQUIRED'});
- });
-
- it('maps a malformed configured native selector to a bounded 503 without fallback',async()=>{
-  process.env.ERPX_NATIVE_LEARNING_CONFIG='{not-json';
-  await expect(nativeLearningCommandRoute(actor as never,{entity:'course'},'learning-course-command-11',incoming()))
     .rejects.toMatchObject({status:503,code:'NATIVE_LEARNING_UNAVAILABLE'});
  });
 
