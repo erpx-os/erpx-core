@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43551,
+    "revision": 43591,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T20:26:55.239Z",
-      "expiresAt": "2026-12-14T20:56:55.239Z",
+      "heartbeatAt": "2026-12-14T23:07:08.253Z",
+      "expiresAt": "2026-12-14T23:37:08.253Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -47153,8 +47153,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T17:11:31.337Z",
-          "heartbeatAt": "2026-12-14T20:26:55.239Z",
-          "expiresAt": "2026-12-14T20:56:55.239Z",
+          "heartbeatAt": "2026-12-14T23:07:08.253Z",
+          "expiresAt": "2026-12-14T23:37:08.253Z",
           "generation": 357
         },
         "baseSha": null,
@@ -368544,8 +368544,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T17:19:33.308Z",
-          "heartbeatAt": "2026-12-14T20:26:55.239Z",
-          "expiresAt": "2026-12-14T20:56:55.239Z",
+          "heartbeatAt": "2026-12-14T23:07:08.253Z",
+          "expiresAt": "2026-12-14T23:37:08.253Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444896,24 +444896,71 @@
       {
         "goalId": "G4",
         "owner": "commercial",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "c143e23afb21db4b165e3999bdcad1c8f1d6bdce",
+        "lastPushedSha": "c143e23afb21db4b165e3999bdcad1c8f1d6bdce",
+        "checks": [
+          {
+            "command": "retirement:ts-statements",
+            "result": "passed",
+            "sourceSha": "c143e23afb21db4b165e3999bdcad1c8f1d6bdce",
+            "before": 5,
+            "after": 5,
+            "note": "Owner SQL-mention lines unchanged by handler deletions (flat bound, retire-task rule). Residual classified per file below; deletions were route entrypoints, not owner SQL.",
+            "residual": [
+              {
+                "path": "modules/commercial/server/src/adapters/commercial-read-tail-r10-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commercial.read-tail-r1",
+                "removalCondition": "Native commercial read-tail replaces the TS EXISTS statement builder."
+              },
+              {
+                "path": "modules/commercial/server/src/adapters/commercial-read-tail-r11-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commercial.read-tail-r1",
+                "removalCondition": "Native commercial read-tail replaces the TS package source select import."
+              },
+              {
+                "path": "modules/commercial/server/src/adapters/commercial-read-tail-r27-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commercial.read-tail-r1",
+                "removalCondition": "Native commercial read-tail replaces the TS SELECT statement builder."
+              },
+              {
+                "path": "modules/commercial/server/src/adapters/package-grants.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commercial.purchase-boundary",
+                "removalCondition": "Native package-grant command replaces the TS grant upsert comment path."
+              },
+              {
+                "path": "modules/commercial/server/src/adapters/provider-commercial.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commercial.purchase-boundary",
+                "removalCondition": "Native provider commercial transport replaces false-positive Select UI copy site."
+              }
+            ]
+          },
+          {
+            "command": "tests/unit/commercial/usage-routes.test.ts + native-platform-billing-usage-route-gone.test.ts",
+            "result": "passed",
+            "sourceSha": "c143e23afb21db4b165e3999bdcad1c8f1d6bdce",
+            "note": "8/8 route-gone/native-evidence tests pass at clean HEAD. Live: PDA 422 backstop, gateway 403 FORBIDDEN parity; authenticated owner/branch cases waived (no mintable session)."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
-          "at": "2026-12-14T16:46:44.987Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Lead handoff 2026-12-14: claims released to unblock composition-overlapping stamps (social/inbox parents); WIP and next actions preserved in task record and audit reports .scratch/dev/lanes/r9/audit-*/REPORT.md; re-claim when resuming this slice"
+          "at": "2026-12-14T23:14:15.222Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "Ready: idx71+idx79 deletions landed and remote-verified; route-gone tests pass."
         },
         "scopeRefinementRequired": false,
         "id": "retire.commercial.usage-handlers",
@@ -444928,7 +444975,7 @@
         "resources": [
           "owner:commercial"
         ],
-        "nextAction": "Lead handoff 2026-12-14: claims released to unblock composition-overlapping stamps (social/inbox parents); WIP and next actions preserved in task record and audit reports .scratch/dev/lanes/r9/audit-*/REPORT.md; re-claim when resuming this slice"
+        "nextAction": "Migrated: both TS usage handlers deleted (idx71 platform billing usage in ef6c16be4b, idx79 holding usage in c143e23afb). Waiver: authenticated owner/branch live cases unverified (no mintable holding-owner session in dev); unauthenticated matrix proven (PDA 422 without scope, gateway 403 FORBIDDEN parity). Register 166 retired / 82 present at 40c4e3166d."
       },
       {
         "goalId": "G4",
@@ -445620,20 +445667,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3669,
-      "migratedPackets": 3572,
+      "migratedPackets": 3573,
       "statusCounts": {
         "pending": 2,
         "in_progress": 1,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3572,
-        "blocked": 94,
+        "migrated": 3573,
+        "blocked": 93,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T20:32:19.573Z",
+    "updatedAt": "2026-12-14T23:14:16.631Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
