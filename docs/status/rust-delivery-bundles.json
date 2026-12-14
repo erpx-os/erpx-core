@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43334,
+    "revision": 43339,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T10:06:07.604Z",
-      "expiresAt": "2026-12-14T10:36:07.604Z",
+      "heartbeatAt": "2026-12-14T10:09:51.114Z",
+      "expiresAt": "2026-12-14T10:39:51.114Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -435241,7 +435241,7 @@
       {
         "goalId": "G4",
         "owner": "sales",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [
           "retire.sales.next-read-family-11"
         ],
@@ -435249,9 +435249,25 @@
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "4868736f80e1a13a4fe748074a81153f655fa00c",
+        "lastPushedSha": "4868736f80e1a13a4fe748074a81153f655fa00c",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-sales-server --lib -- read_execute native_sales_read_sql (55 passed) + bun literals/execute/followup-metric (27 passed)",
+            "result": "passed",
+            "sourceSha": "4868736f80e1a13a4fe748074a81153f655fa00c",
+            "note": "Price-list kinds already enrolled (46); commerce-facts switches to nativeSalesReadRows pool paging on every handle; metric dead sql field deleted (sole consumer reads args only)."
+          },
+          {
+            "command": "retirement:ts-statements modules/sales/server/src/adapters/commerce-facts.ts nativeSalesReadAll",
+            "result": "passed",
+            "sourceSha": "4868736f80e1a13a4fe748074a81153f655fa00c",
+            "before": 3,
+            "after": 0,
+            "residual": [],
+            "note": "nativeSalesReadAll occurrences in commerce-facts TS: 3 at b72d8a477e, 0 at 4868736f80e1a13a4fe748074a81153f655fa00c; settlement locked caller in package-obligations.ts untouched (S4)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -435273,8 +435289,13 @@
         "resources": [
           "owner:sales"
         ],
-        "nextAction": "Refined R8W1000: lead applies refine-ready.json to retire.sales.next-read-family-14 (fields limited to the refine-allowed set in rust-migration-work.ts:465; flipping scopeRefinementRequired to false rides with the nine allowedPaths and owner:sales resource above), then claims only after retire.sales.next-read-family-11 is terminal, no live claim holds owner:sales (fam13 stamps commerce-facts.ts:14 and must not be live), and a fresh census at the claim HEAD re-confirms the pinned counts (51 TS files, SELECT split 0, strict audit 0; re-derive the transaction-arm caller set, expected sole owned-transaction caller sales-editor.ts:45 plus the autocommit overview arm at commerce.ts:119-120). Implement in one commit: commerce-facts.ts pool arm on every handle with binds, cursor loops and return shapes unchanged; metric-purchases.ts {args}-only return; pin flips at native-sales-read-literals.test.ts:47 and :58 plus comment :53-55, native-followup-metric.test.ts:30 and sales-services.test.ts:467; optional read_execute.rs:594-596 comment refresh only. Verify: scoped vitest over native-sales-read-literals, native-sales-read-execute, native-followup-metric and the sales-services metric test; cargo test price_list_family_kinds_are_bounded_by_limit_bind in the sales server crate; strict audit stays 0; removal proof by caller grep (nativeSalesReadAll for either price-list kind in production TS 2 to 0, both sites in commerce-facts.ts; sql empty-string field in the sales metric adapter 1 to 0); census check retirement:ts-statements over modules/sales/server/src/**/*.ts at before 0, after 0, residual [], sourceSha equal to implementedCommit. Hand off held-by-packet with the census pair, caller-grep proof and the pool-arm visibility note in the lane REPORT; fam15 stays held on this row until fam14 is terminal.",
-        "scope": "Refined by R8W1000 from the pending ledger row for retire.sales.next-read-family-14, census pinned at HEAD c45063b261d491eb4f619bc07581e94140a76f23 (sales tree byte-identical since 49068c87cd9ad42cc9fbcce555150088fcb8fb97; re-verified empty sales diff through a41af96da236eac3de319bc71d6b3afb5e831fd5, HEAD at packet write). Census: 51 TS files under modules/sales/server/src, split counts SELECT/INSERT/UPDATE/DELETE 0/0/0/0, strict audit TS_SQL_EXECUTION_AUDIT:0; beside the .ts glob sales-guard-plans.json holds 1 SELECT over 180 chars and sales-lock-plans.json 0 over 528 chars (both fam13 scope, untouched). Registry arithmetic unchanged before and after: READS 56 kinds (native_sales_read_sql.rs:1573), READ_EXECUTE_KINDS 41 of 56 (read_execute.rs:75) already including sales_rd_price_list_active and sales_rd_price_list_items_active (:107-108), transport cap MAX_ROWS 500 (read_execute.rs:220) enforced TS-side at native-sales-read.ts:186. Exactly two production edits. (1) modules/sales/server/src/adapters/commerce-facts.ts lines 4-13: delete the isOwnedTransactionDatabase import and the nativeSalesReadAll import, and route both price-list reads on every handle to nativeSalesReadRows pool execution (lists binds [facts.companyId,cust,cust,name,id,cust,500], items binds [facts.companyId,guard,list,ord,500]); keep the 500-row cursor loops, cursor fields and return shapes byte-identical. Successor for the owned-transaction plan arm is the Rust read-execute pool over HTTP, a separate connection pool from the TS transaction client, so the locked editor at modules/commerce/server/src/adapters/sales-editor.ts:45 needs no edit and stays out of the stamp. Pool-arm visibility decision recorded: the editor unit writes no price-list rows before the read at :45 (locks and the current() gate at :40 precede it, the re-gate current() at :46 follows it), so pool execution observes the same committed price-list state as the plan arm did, and purchase capability, current authority and module enablement are re-checked after the reads. (2) modules/sales/server/src/adapters/metric-purchases.ts:24: return {args:...} only, deleting the dead sql field, with the enforced/legacy expression, the 403 gate at :22 and salesFollowupMetricHistoryAccess unchanged; sole production consumer executive-followup-evidence-sources.ts:20-22 reads only purchased.args (length test :21, spread :22) and never purchased.sql, so no consumer edit; the bare-array shape is rejected because it would force a consumer edit for no gain. No-change stamp paths kept for in-stamp verification: native-sales-read.ts (nativeSalesReadAll keeps fam11 production callers; nativeSalesReadFirst deletion is fam13 scope) and the Rust pair (both kinds already registered; optional comment-only refresh of the stale owned-transaction wording at read_execute.rs:594-596). Out of scope: guardRule18 at commerce-facts.ts:14 (fam13 owns that line; fam13 also stamps this file, so claims serialize on owner:sales), the CRM metric-purchases sql field sites under owner:crm, and modules/commerce/server/src/adapters/sales-editor.ts. Pins: flip tests/unit/sales/native-sales-read-literals.test.ts:47 (metric return literal) and :58 (isOwnedTransactionDatabase containment to not.toContain), rewrite the comment at :53-55 to pool-only wording, keep :56-57 and :59-61, add whole-file not.toContain('nativeSalesReadAll') for commerce-facts; flip the widened exact-literal pins at tests/unit/sales/native-followup-metric.test.ts:30 and tests/unit/sales/sales-services.test.ts:467 in the same commit. Sequencing: dependsOn stays on retire.sales.next-read-family-11 (pending, itself held on three plan rows), so fam14 claims only after fam11 is terminal and no live claim holds owner:sales; fam15 depends on fam14 and shares tests/unit/sales/sales-services.test.ts, which lands its pin flip here first."
+        "nextAction": "done; fam15 next",
+        "scope": "Refined by R8W1000 from the pending ledger row for retire.sales.next-read-family-14, census pinned at HEAD c45063b261d491eb4f619bc07581e94140a76f23 (sales tree byte-identical since 49068c87cd9ad42cc9fbcce555150088fcb8fb97; re-verified empty sales diff through a41af96da236eac3de319bc71d6b3afb5e831fd5, HEAD at packet write). Census: 51 TS files under modules/sales/server/src, split counts SELECT/INSERT/UPDATE/DELETE 0/0/0/0, strict audit TS_SQL_EXECUTION_AUDIT:0; beside the .ts glob sales-guard-plans.json holds 1 SELECT over 180 chars and sales-lock-plans.json 0 over 528 chars (both fam13 scope, untouched). Registry arithmetic unchanged before and after: READS 56 kinds (native_sales_read_sql.rs:1573), READ_EXECUTE_KINDS 41 of 56 (read_execute.rs:75) already including sales_rd_price_list_active and sales_rd_price_list_items_active (:107-108), transport cap MAX_ROWS 500 (read_execute.rs:220) enforced TS-side at native-sales-read.ts:186. Exactly two production edits. (1) modules/sales/server/src/adapters/commerce-facts.ts lines 4-13: delete the isOwnedTransactionDatabase import and the nativeSalesReadAll import, and route both price-list reads on every handle to nativeSalesReadRows pool execution (lists binds [facts.companyId,cust,cust,name,id,cust,500], items binds [facts.companyId,guard,list,ord,500]); keep the 500-row cursor loops, cursor fields and return shapes byte-identical. Successor for the owned-transaction plan arm is the Rust read-execute pool over HTTP, a separate connection pool from the TS transaction client, so the locked editor at modules/commerce/server/src/adapters/sales-editor.ts:45 needs no edit and stays out of the stamp. Pool-arm visibility decision recorded: the editor unit writes no price-list rows before the read at :45 (locks and the current() gate at :40 precede it, the re-gate current() at :46 follows it), so pool execution observes the same committed price-list state as the plan arm did, and purchase capability, current authority and module enablement are re-checked after the reads. (2) modules/sales/server/src/adapters/metric-purchases.ts:24: return {args:...} only, deleting the dead sql field, with the enforced/legacy expression, the 403 gate at :22 and salesFollowupMetricHistoryAccess unchanged; sole production consumer executive-followup-evidence-sources.ts:20-22 reads only purchased.args (length test :21, spread :22) and never purchased.sql, so no consumer edit; the bare-array shape is rejected because it would force a consumer edit for no gain. No-change stamp paths kept for in-stamp verification: native-sales-read.ts (nativeSalesReadAll keeps fam11 production callers; nativeSalesReadFirst deletion is fam13 scope) and the Rust pair (both kinds already registered; optional comment-only refresh of the stale owned-transaction wording at read_execute.rs:594-596). Out of scope: guardRule18 at commerce-facts.ts:14 (fam13 owns that line; fam13 also stamps this file, so claims serialize on owner:sales), the CRM metric-purchases sql field sites under owner:crm, and modules/commerce/server/src/adapters/sales-editor.ts. Pins: flip tests/unit/sales/native-sales-read-literals.test.ts:47 (metric return literal) and :58 (isOwnedTransactionDatabase containment to not.toContain), rewrite the comment at :53-55 to pool-only wording, keep :56-57 and :59-61, add whole-file not.toContain('nativeSalesReadAll') for commerce-facts; flip the widened exact-literal pins at tests/unit/sales/native-followup-metric.test.ts:30 and tests/unit/sales/sales-services.test.ts:467 in the same commit. Sequencing: dependsOn stays on retire.sales.next-read-family-11 (pending, itself held on three plan rows), so fam14 claims only after fam11 is terminal and no live claim holds owner:sales; fam15 depends on fam14 and shares tests/unit/sales/sales-services.test.ts, which lands its pin flip here first.",
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "goalId": "G4",
@@ -444448,20 +444469,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3547,
+      "migratedPackets": 3548,
       "statusCounts": {
-        "pending": 15,
+        "pending": 14,
         "in_progress": 0,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3547,
+        "migrated": 3548,
         "blocked": 95,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T10:08:00.136Z",
+    "updatedAt": "2026-12-14T10:15:13.524Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
