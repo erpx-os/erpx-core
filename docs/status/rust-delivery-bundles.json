@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41722,
+    "revision": 41725,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -430792,35 +430792,45 @@
         "resources": [
           "owner:crm"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T03:43:42.002Z",
-          "heartbeatAt": "2026-12-14T03:48:15.553Z",
-          "expiresAt": "2026-12-14T04:18:15.553Z",
-          "generation": 356
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
-        "retainedLegacy": [
+        "implementedCommit": "b93861a3bed394427e675cbe1e01f1ef57146074",
+        "lastPushedSha": "b93861a3bed394427e675cbe1e01f1ef57146074",
+        "checks": [
           {
-            "path": "modules/crm/server/src/adapters/metric-purchases.ts",
-            "removalTaskId": "retire.crm.next-read-family-20",
-            "removalCondition": "Removed when crmMetricSource returns args only and no consumer reads a sql field."
+            "command": "retirement:ts-statements modules/crm/server/src",
+            "result": "passed",
+            "sourceSha": "b93861a3bed394427e675cbe1e01f1ef57146074",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Fam20 (W1183): sql field dropped from crmMetricSource returns in metric-purchases.ts:23,26,27; purchased.sql reads 0 in crm sources+tests; args-length dispatch 0 legacy / 4 enforced unchanged; record-purchases retained row cleared (condition met at fam19: args-only return, crm.where reads 0)."
           },
           {
-            "path": "modules/crm/server/src/adapters/record-purchases.ts",
-            "removalTaskId": "retire.crm.next-read-family-20",
-            "removalCondition": "Removed when crmLeadProjectionScope returns args only for the analytics path and no consumer reads its where field."
+            "command": "retirement:ts-statements modules/crm/server/src",
+            "result": "passed",
+            "sourceSha": "b93861a3bed394427e675cbe1e01f1ef57146074",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Fam20 (W1183): sql field dropped from crmMetricSource returns in metric-purchases.ts:23,26,27; purchased.sql reads 0 in crm sources+tests; args-length dispatch 0 legacy / 4 enforced unchanged; record-purchases retained row cleared (condition met at fam19: args-only return, crm.where reads 0)."
+          },
+          {
+            "command": "retirement:ts-statements modules/crm/server/src",
+            "result": "passed",
+            "sourceSha": "b93861a3bed394427e675cbe1e01f1ef57146074",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Fam20 (W1183): sql field dropped from crmMetricSource returns in metric-purchases.ts:23,26,27; purchased.sql reads 0 in crm sources+tests; args-length dispatch 0 legacy / 4 enforced unchanged; record-purchases retained row cleared (condition met at fam19: args-only return, crm.where reads 0)."
           }
         ],
+        "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
         "scopeRefinementRequired": false,
-        "nextAction": "Successor prep R8W1140 at HEAD 3ef66b951d99bfd6b84cd6999a29893a64e9f1bf (crm tree identical to fam19 landing 957549b0b2f99df971ce93c8b3be5b40e5ee5d6c; committed-HEAD revision 41557, worktree revision 41560 at generation read, generation 356, run run-20261213-muse-lead-r8, validate true, strict audit 0): task retire.crm.next-read-family-20 is pending and unclaimed at index 4005, dependsOn fam19 (migrated), resources [owner:crm] free in both reads. Census at HEAD over modules/crm/server/src (49 files, 3071 lines): split, word and substring rulers 0, case-insensitive word 5 prose only, String.fromCharCode 0, executeCommand 0. Minus landed fam19 (args-only crmLeadProjectionScope, collaboration scope cutover, oracle pins flipped), the remainder is exactly three return edits in metric-purchases.ts:23,26,27, executive consumer guards with no edit predicted, one new negative pin in native-crm-read-plan.test.ts, and four literal pin flips in three files outside the current stamp (witness :94-95, r35 :88, r40 :122) that R8W1040 missed. Removal condition: no sql field on the crmMetricSource return, purchased.sql reads 0 in crm sources and tests, args-length dispatch (0 legacy / 4 enforced) and bind order unchanged, scoped suites green. Lead stamps at claim: widen allowedPaths 4 to 7 per this packet (explicit files proposed; a tests/unit/crm/** widening is the wider alternative), clear the record-purchases retained row via the update path (retainedLegacy is not a refine key), baseSha at integrated HEAD, and sequence after fam21 only with disjoint native-crm-read-plan.test.ts hunks confirmed (owner:crm serializes either way); re-derive symbol sites and pin lines at claim HEAD.",
+        "nextAction": "fam20 landed (W1183); crm owner split stays 0",
         "scope": "R8W1140 successor prep for retire.crm.next-read-family-20 at HEAD 3ef66b951d99bfd6b84cd6999a29893a64e9f1bf (crm tree byte-identical to the fam19 landing commit 957549b0b2f99df971ce93c8b3be5b40e5ee5d6c by empty diff; ledger index 4005, pending and unclaimed, scopeRefinementRequired false with scope, deliverables and cutover already stamped from R8W1040; committed-HEAD revision 41557, worktree revision 41560 at generation read, generation 356, run run-20261213-muse-lead-r8; validate true, strict audit TS_SQL_EXECUTION_AUDIT:0). Fam19 migrated at 957549b0b2f99df971ce93c8b3be5b40e5ee5d6c (6 checks, no retained rows), so the dependsOn edge holds and the fam19 stamp paths are released. Census over modules/crm/server/src/**/*.ts at HEAD (49 files, 3071 lines, recomputed from HEAD blobs; pre-fam19 base ad1c950c876c84bec8a13f12c56ae6fb5ab3c79c re-derives 49 files, 3071 lines): split SELECT-space 0, word SELECT 0, substring SELECT 0, String.fromCharCode 0, executeCommand 0, word case-insensitive 5 prose only (analytics.ts:18, purchases.ts:156, leads.ts:19, plus fam19 comments record-purchases.ts:15 and :22; pre-fam19 count 3, delta +2 comment verbs, no statement text). Minus the landed fam19 slice (analytics.ts, record-purchases.ts, public/record-purchases.ts, collaboration inbox.ts and staff-notifications.ts, tests/unit/crm/** and tests/unit/collaboration/**; crmLeadProjectionScope args-only at record-purchases.ts:23-26 with no where field, analytics.ts 7 calls at 30,38,41,44,45,47,48 with crm.where reads 0 and 6 crm.args.length gates, native-crm-read-plan.test.ts oracle flipped at :626-635 and read-tail-r33-dedupe.test.ts:72 flipped): the fam20 analytics and record-purchases arms and the former where-oracle pins are consumed, and the fam20 retained row for record-purchases.ts is satisfied early (lead clears it via the update path at claim; refine cannot edit retained rows). Remaining fam20 residue is one dead return shape: crmMetricSource in metric-purchases.ts:22-28 returns {sql:\"\",args} at :23 (overdue delegation), :26 (legacy empty) and :27 (enforced four binds) under the comment at :20-21 admitting the composed sql was dead, while both consumers read args only (executive-evidence-sources.ts import :2, call :11, spread :12, length gates :19 and :22, purchased.sql reads 0; executive-metric-projections.ts import :1, union call :24, length gate :28, spread :33, gate re-call :49 with return ignored). Sibling crmOverdueFollowupMetricSource at :15-19 already returns {enforced,args} with no sql field and is the shape precedent in the same file; binds stay 0 legacy / 4 enforced (assignmentId, userId, role, assignmentId). Pin delta found this lane beyond the stamped test file (unchanged since the R8W1040 base a41af96da236eac3de319bc71d6b3afb5e831fd5, missed there): crm-purchase-opportunity-witness-dedupe.test.ts:94-95 plus comment :88-89, read-tail-r35-dedupe.test.ts:88 and read-tail-r40-dedupe.test.ts:122 assert the literal sql:\"\" returns and fail on the edit, so the stamp widens 4 to 7 paths in this packet. Guard surfaces with named consumers stay untouched: attachment-read.ts:40 spreads currentAssignmentReadScope(...).args into crm_rd_attachment_current_* kinds and never reads a where text; nativeCrmReadPlan in native-crm-read.ts:179-184 returns {sql,values} whose sql is executed by executive-metric-projections.ts:47-48 through executeNativeAll; sales-server metric sql pins in tests/unit/sales assert a distinct file and stay. Resources: owner:crm free in both reads at generation (fam20 needs only this resource).",
         "deliverables": [
           "crmMetricSource in modules/crm/server/src/adapters/metric-purchases.ts returns args only: the dead sql:\"\" field drops from all three returns (:23 overdue delegation keeping the crmOverdueFollowupMetricSource args passthrough, :26 legacy empty, :27 enforced four binds) with gates, throws, delegation and bind order byte-unchanged (0 legacy binds, 4 enforced binds assignmentId, userId, role, assignmentId); comment :20-21 stays or is trimmed without behavior change",
@@ -430830,9 +430840,9 @@
           "Fam20 retained row for metric-purchases.ts clears at landing when no consumer reads a sql field; the record-purchases.ts retained row is cleared by the lead via the update path at claim since fam19 already satisfied its condition (args-only return, crm.where reads 0); analytics.ts, record-purchases.ts, attachment-read.ts and native-crm-read.ts carry no fam20 edit"
         ],
         "cutover": {
-          "clientParity": false,
-          "routeAuthority": false,
-          "presenterParity": false
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
         }
       },
       {
@@ -434452,20 +434462,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3553,
-      "migratedPackets": 3373,
+      "migratedPackets": 3374,
       "statusCounts": {
         "pending": 57,
-        "in_progress": 11,
+        "in_progress": 10,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3373,
+        "migrated": 3374,
         "blocked": 109,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T03:48:31.847Z",
+    "updatedAt": "2026-12-14T03:49:09.576Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
