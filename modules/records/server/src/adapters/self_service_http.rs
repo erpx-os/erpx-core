@@ -134,6 +134,204 @@ async fn ensure_empty_body(request: Request) -> Result<(), BusinessError> {
     }
 }
 
+/// Legacy source prefixes and their registered workspace path. Mirrors the
+/// work-projection Rust port of `canonicalDestinationLinks` for work
+/// attention hrefs; the full `canonicalUiHref` record routing remains a
+/// composition presentation fact.
+const ROUTE_PREFIXES: &[(&str, &str)] = &[
+    ("manage-erpx/billing/usage", "erpx-management/usage"),
+    ("manage-erpx/iam", "erpx-management/iam"),
+    ("manage-erpx", "erpx-management"),
+    ("finance/group-editions", "finance/reports/group-editions"),
+    (
+        "finance/hospitality-settings",
+        "finance/setup/hospitality-settings",
+    ),
+    (
+        "finance/book-adjustments",
+        "finance/accounting/book-adjustments",
+    ),
+    ("finance/supplier-batches", "finance/cash/supplier-batches"),
+    ("finance/accounting", "finance/accounting/journals"),
+    ("finance/thai-documents", "finance/setup/thai-documents"),
+    (
+        "finance/hotel-documents",
+        "finance/accounting/hotels/documents",
+    ),
+    (
+        "finance/hotel-accounts",
+        "finance/accounting/hotels/accounts",
+    ),
+    (
+        "finance/statement-packages",
+        "finance/reports/statement-packages",
+    ),
+    ("finance/invoices", "finance/documents/invoices"),
+    ("finance/payments", "finance/cash/payments"),
+    ("finance/refunds", "finance/cash/refunds"),
+    ("finance/collections", "finance/cash/collections"),
+    ("finance/restaurants", "finance/accounting/restaurants"),
+    ("finance/hotels", "finance/accounting/hotels"),
+    ("finance/engines", "finance/accounting/engines"),
+    ("finance/assets", "finance/accounting/assets"),
+    ("finance/reports", "finance/reports/company"),
+    ("finance/sales", "finance/documents/sales"),
+    ("finance/contracts", "finance/documents/contracts"),
+    ("finance/due-drafts", "finance/documents/due-drafts"),
+    ("finance/hospitality", "finance/setup/hospitality-settings"),
+    ("finance/journal", "finance/accounting/journals"),
+    ("finance", "finance/today"),
+    ("people/settings", "people-organization/people/hr-settings"),
+    ("people/payslips", "people-organization/people/payslips"),
+    (
+        "people/organization",
+        "people-organization/people/organization",
+    ),
+    ("people/clearance", "people-organization/people/clearance"),
+    (
+        "people/hire-handoffs",
+        "people-organization/people/hire-handoffs",
+    ),
+    ("people/evaluation", "people-organization/people/evaluation"),
+    ("people/directory", "people-organization/people/directory"),
+    ("people/payroll", "people-organization/people/payroll"),
+    ("people/roster", "people-organization/people/roster"),
+    ("people/access", "people-organization/people/users-access"),
+    ("people/move", "people-organization/people/move"),
+    ("people", "people-organization/people/directory"),
+    ("payroll", "people-organization/people/payroll"),
+    ("talent", "people-organization/talent"),
+    ("benefits", "people-organization/benefits"),
+    ("customer-followups", "customers-sales/sales/followups"),
+    (
+        "customer-duplicates",
+        "customers-sales/customers/reviews/duplicates",
+    ),
+    (
+        "customer-identity",
+        "customers-sales/customers/reviews/identity",
+    ),
+    (
+        "support/ticket-portal",
+        "customers-sales/customers/service/portal",
+    ),
+    (
+        "support/incidents",
+        "customers-sales/customers/service/incidents",
+    ),
+    (
+        "support/sessions",
+        "customers-sales/customers/service/sessions",
+    ),
+    ("support/sla", "customers-sales/customers/service/sla"),
+    ("support", "customers-sales/customers/service/cases"),
+    ("customers", "customers-sales/customers/directory"),
+    ("marketing", "customers-sales/marketing"),
+    ("ecommerce", "customers-sales/ecommerce"),
+    ("crm", "customers-sales/sales/pipeline"),
+    ("sales", "customers-sales/sales/pipeline"),
+    ("procurement-rfqs", "purchasing/rfqs"),
+    ("supplier-bills", "purchasing/supplier-bills"),
+    ("landed-costs", "purchasing/landed-costs"),
+    ("stock-counts", "inventory-quality/counts"),
+    ("stock-transfers", "inventory-quality/transfers"),
+    ("stock-transit", "inventory-quality/transit"),
+    ("maintenance/plans", "services/assets/plans"),
+    ("maintenance", "services/assets/maintenance"),
+    ("field-service", "services/field-service"),
+    ("quality", "inventory-quality/quality"),
+    ("routine-templates", "projects-routines/routines"),
+    ("staff-tasks", "projects-routines/tasks"),
+    ("projects", "projects-routines/projects"),
+    ("operations", "projects-routines/operations"),
+    ("requests", "services/desk"),
+    ("assets", "services/assets/register"),
+    ("legal", "services/legal"),
+    ("planning", "production/planning"),
+    ("manufacturing", "production/manufacturing"),
+    ("hospitality/setup", "pms/setup"),
+    ("handbook", "knowledge/handbook/published"),
+    ("knowledge", "knowledge/handbook/published"),
+    ("learning", "knowledge/learning/assignments"),
+    ("future-features", "knowledge/roadmap"),
+    ("executive", "insights/executive"),
+    ("technology", "administration/technology"),
+    ("settings", "administration"),
+    ("agents", "administration/agents"),
+    ("usage", "administration/usage"),
+    ("feed", "home"),
+];
+
+fn word_chars(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+/// `^(?:href|\w*Href|\w*_href)$`, restricted to ASCII word characters.
+fn is_destination_key(key: &str) -> bool {
+    key == "href"
+        || key
+            .strip_suffix("Href")
+            .is_some_and(|prefix| prefix.is_empty() || word_chars(prefix))
+        || key
+            .strip_suffix("_href")
+            .is_some_and(|prefix| prefix.is_empty() || word_chars(prefix))
+}
+
+/// Mirrors `canonicalDestinationLink` for native owner hrefs.
+fn canonical_destination_link(href: &str) -> String {
+    if href.starts_with("/api/") {
+        return href.to_owned();
+    }
+    if href.starts_with("/holdings/")
+        || href.starts_with("/platform")
+        || href.starts_with("http://")
+        || href.starts_with("https://")
+    {
+        return href.to_owned();
+    }
+    let rest = href.strip_prefix('/').unwrap_or(href);
+    let source = rest.split(['?', '#']).next().unwrap_or("");
+    let matched = ROUTE_PREFIXES
+        .iter()
+        .filter(|(prefix, _)| source == *prefix || source.starts_with(&format!("{prefix}/")))
+        .max_by_key(|(prefix, _)| prefix.len());
+    let Some((prefix, path)) = matched else {
+        return href.to_owned();
+    };
+    let tail = &rest[prefix.len()..];
+    format!("/holdings/__route_scope/{path}{tail}")
+        .strip_prefix("/holdings/__route_scope")
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Port of the retained handler's `canonicalDestinationLinks({data})`:
+/// only string values under destination keys change.
+fn canonical_destination_links(value: &mut Value) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                canonical_destination_links(item);
+            }
+        }
+        Value::Object(map) => {
+            for (key, item) in map.iter_mut() {
+                if is_destination_key(key)
+                    && let Value::String(href) = item
+                {
+                    *href = canonical_destination_link(href);
+                } else {
+                    canonical_destination_links(item);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Pure target check, exercised without a live pool.
 pub fn validate_targets(targets: &[SelfServiceHttpTarget]) -> Result<(), BusinessError> {
     let mut seen = BTreeMap::new();
@@ -191,7 +389,9 @@ async fn read_summary(
     match result {
         Ok(summary) => {
             let work_count = summary.work_count;
-            bounded(summary.value(), work_count)
+            let mut value = summary.value();
+            canonical_destination_links(&mut value);
+            bounded(value, work_count)
         }
         Err(error) => error_response(error),
     }
@@ -547,5 +747,41 @@ mod tests {
             assert_eq!(body, expected_body, "{raw}");
         }
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn destination_links_rewrite_href_fields_only() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let router = self_service_http_router(vec![fake_target(
+            "acme.example.test",
+            "acme",
+            seen,
+            Outcome::Ok(SelfServiceSummary {
+                data: serde_json::json!({
+                    "attention": [{
+                        "href": "/finance/invoices/inv-1",
+                        "apiHref": "/api/v1/holdings/acme/work/items/w1",
+                        "path": "/finance/invoices/inv-1",
+                    }],
+                    "recentRequests": [{"detail_href": "/requests/req-9"}],
+                }),
+                work_count: Some(1),
+            }),
+        )])
+        .unwrap();
+        let addr = start(router).await;
+        let (status, body, _) = http(
+            addr,
+            &get(
+                "/api/v1/holdings/acme/self-service/summary",
+                "acme.example.test",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body,
+            r#"{"data":{"attention":[{"apiHref":"/api/v1/holdings/acme/work/items/w1","href":"/finance/documents/invoices/inv-1","path":"/finance/invoices/inv-1"}],"recentRequests":[{"detail_href":"/services/desk/req-9"}]}}"#
+        );
     }
 }

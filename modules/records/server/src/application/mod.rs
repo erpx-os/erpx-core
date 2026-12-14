@@ -10,5 +10,6 @@ pub(crate) mod record_context;
 pub(crate) mod record_details;
 pub(crate) mod record_registry;
 pub(crate) mod record_search;
+pub(crate) mod self_service;
 
 pub(crate) mod source_record;

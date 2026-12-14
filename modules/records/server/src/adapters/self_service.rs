@@ -8,7 +8,11 @@
 //! (`TRUE` in open mode), mirroring the retained owner statement
 //! `people_payroll_rd_records_self_service_summary_*`.
 
+use crate::application::self_service::{SelfServiceFuture, ShiftPort};
 use crate::domain::self_service::{NextShift, unavailable};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::{AssertSqlSafe, PgConnection, Row};
 
@@ -64,6 +68,61 @@ pub async fn read_next_shift(
             })
         })
         .transpose()
+}
+
+/// Pool-backed [`ShiftPort`] over [`read_next_shift`]. Composition owns
+/// the people-payroll package predicate fragment (open `TRUE` or the
+/// enforced commercial predicate); this adapter only slots it in.
+pub struct PgNextShiftRead {
+    pool: DatabasePool,
+    package_predicate: String,
+}
+
+impl PgNextShiftRead {
+    pub fn new(pool: DatabasePool, package_predicate: &str) -> Self {
+        Self {
+            pool,
+            package_predicate: package_predicate.to_owned(),
+        }
+    }
+}
+
+impl ShiftPort for PgNextShiftRead {
+    fn next_shift<'a>(
+        &'a self,
+        company_id: &'a str,
+        engagement_id: &'a str,
+        now_ms: i64,
+    ) -> SelfServiceFuture<'a, Option<NextShift>> {
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let company_id = company_id.to_owned();
+        let engagement_id = engagement_id.to_owned();
+        let predicate = self.package_predicate.clone();
+        Box::pin(async move {
+            next_shift_statement(&predicate)?;
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let company_id = company_id.clone();
+                let engagement_id = engagement_id.clone();
+                let predicate = predicate.clone();
+                Box::pin(async move {
+                    read_next_shift(
+                        &mut *connection,
+                        &company_id,
+                        &engagement_id,
+                        now_ms,
+                        &predicate,
+                    )
+                    .await
+                    .map_err(PgTransactionError::Business)
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })
+        })
+    }
 }
 
 #[cfg(test)]
