@@ -40,7 +40,7 @@ export async function commerceSourceReadScope(database:SqlDatabase,actor:WorkCon
  const type=surface==="staff"?"staff_notifications.record_type":"e.source_type";
  const actual=`o.id=${id} AND o.company_id=${company}`;
  const kinds=["quote","sales","purchase"] as const,fragments=await Promise.all(kinds.map(kind=>nativeCommercialCapabilityPredicate("o.company_id",commerceKindCapability(kind),"history","commerce_source_clock.now_ms")));const purchase=kinds.map((kind,index)=>`(o.kind='${kind}' AND ${fragments[index]})`).join(" OR ");
- const visible=`EXISTS(WITH commerce_source_clock AS MATERIALIZED (SELECT ${packageClockSql} now_ms) SELECT 1 FROM commerce_orders o CROSS JOIN commerce_source_clock WHERE ${actual} AND (${purchase}) AND (?::text IS NULL OR o.branch_id=?) AND (?::text IS NULL OR o.department_id=?) AND ${assignmentReadSql("o","commerce.read")})`;
+ const visible=`EXISTS(WITH commerce_source_clock AS MATERIALIZED (SELECT ${packageClockSql} now_ms) SELECT 1 FROM commerce_orders o CROSS JOIN commerce_source_clock WHERE ${actual} AND (${purchase}) AND (?::text IS NULL OR o.branch_id=?) AND (?::text IS NULL OR o.department_id=?) AND ${await assignmentReadSql("o","commerce.read")})`;
  const relevant=surface==="records"?`(module_id IN ('sales','procurement') AND EXISTS(SELECT 1 FROM commerce_orders o WHERE o.id=${id}))`:`${type}='commerce_order'`;
  if(!hasPermission(actor,"commerce.read"))return {where:`NOT (${relevant})`,args:[]};
  return {where:`(NOT (${relevant}) OR ${visible})`,args:[actor.branchId,actor.branchId,actor.departmentId,actor.departmentId,actor.assignmentId,actor.userId,actor.role]};
