@@ -18,7 +18,6 @@ import {assertionPlan} from "@erpx/workflow-server/public/command-assertions";
 import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {purchasedCapabilityPredicate,packageClockSql} from "@erpx/commercial-server/public/purchased-capability-sql";
-import {posFinanceRecordSources} from "@erpx/pos-server/public/finance-record-sources";
 import {pmsFinanceRecordSources} from "@erpx/pms-server/public/finance-record-sources";
 import {payrollFinanceRecordSources} from "@erpx/people-payroll-server/public/finance-record-sources";
 import {commerceFinanceRecordSources,commerceSalesFinanceOrdinaryRecordSources,commercePurchaseFinanceOrdinaryRecordSources,commerceFinanceSourceReadLocks} from "@erpx/commerce-server/public/finance-record-sources";
@@ -57,6 +56,17 @@ function commerceOwnerPredicate(kind:FinanceDocumentKind,capability:string,comme
   const standalone=`(d.kind='receivable' AND d.source_type='standalone' AND d.source_id IS NULL AND EXISTS(${standaloneSalesCompletionReceiptQuery("d")}))`;
   return `(${linked} OR ${standalone})`;
 }
+/** POS record sources for the pos-posting foundation are Finance-owned
+ * zero-bind fragments (retire.pos.next-read-family-8 G2), planned once
+ * through the native Finance read registry and spliced into the owner
+ * predicate; the cached promise evicts on rejection. */
+const posRecordSourceCache=new Map<string,Promise<string>>();
+function posRecordSource(kind:"invoice"|"journal"|"payment"){
+  const kindName=kind==="invoice"?"finance_rd_document_notification_pos_invoice_source":kind==="journal"?"finance_rd_document_notification_pos_journal_source":"finance_rd_document_notification_pos_payment_source";
+  let sql=posRecordSourceCache.get(kindName);
+  if(!sql){sql=nativeFinanceReadStatement(kindName,[]).then(s=>s.sql);sql.catch(()=>posRecordSourceCache.delete(kindName));posRecordSourceCache.set(kindName,sql);}
+  return sql;
+}
 async function ownerPredicate(kind:FinanceDocumentKind,capability:string,commerceProof?:CommerceProof,retainedJournalSource?:(capability:string)=>Promise<string>){
   if(capability==="finance.service-invoice")return kind==="journal"?serviceInitialStockJournalPredicate("d"):"FALSE";
   if(capability==="finance.sales-posting"||capability==="finance.inventory-valuation"){
@@ -67,11 +77,11 @@ async function ownerPredicate(kind:FinanceDocumentKind,capability:string,commerc
   if(capability==="assets.parts-costs")return kind==="journal"?`${rootOwnerExistsSql(roots(kind), (await maintenanceFinanceJournalSourceStatement()).sql, 'owner_source')}`:"FALSE";
   if(capability==="finance.production-costing")return kind==="journal"?`(${rootOwnerExistsSql(roots(kind), (await manufacturingFinanceJournalSourceStatement()).sql, 'owner_source')} OR ${manufacturingInitialStockJournalPredicate("d")})`:"FALSE";
   if(kind==="refund"||kind==="supplier-batch")return "FALSE";
-  const source=capability==="finance.pos-posting"?posFinanceRecordSources[kind]:capability==="finance.hotel-posting"?pmsFinanceRecordSources[kind]:null;
+  const source=capability==="finance.pos-posting"?await posRecordSource(kind):capability==="finance.hotel-posting"?pmsFinanceRecordSources[kind]:null;
   if(source){
     const direct=`${rootOwnerExistsSql(roots(kind), source, 'owner_source')}`;
     if(kind!=="payment")return kind==='journal'&&capability==='finance.pos-posting'?`(${direct} OR ${posInitialStockJournalPredicate('d')})`:direct;
-    const journals=capability==="finance.pos-posting"?posFinanceRecordSources.journal:pmsFinanceRecordSources.journal;
+    const journals=capability==="finance.pos-posting"?await posRecordSource("journal"):pmsFinanceRecordSources.journal;
     return `(${direct} OR EXISTS(SELECT 1 FROM (${journals}) owner_journal WHERE owner_journal.company_id=d.company_id AND owner_journal.id=d.journal_id))`;
   }
   if(kind==="journal"&&capability==="finance.asset-recognition")return `EXISTS(SELECT 1 FROM (${roots(kind)}) root JOIN finance_assets a ON a.activation_journal_id=root.id AND a.company_id=root.company_id)`;

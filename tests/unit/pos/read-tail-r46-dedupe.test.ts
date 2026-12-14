@@ -122,10 +122,11 @@ describe('POS read-tail r46 existence-guard head dedupe', () => {
     expect(existsSync(resolve(adapters, 'read-tail-r43-scope-sql.ts'))).toBe(false);
     expect(existsSync(resolve(adapters, 'read-tail-r44-catalog-aggregate-sql.ts'))).toBe(false);
     expect(read('read_tail_r34_reads.rs')).toContain('SELECT jsonb_agg(to_jsonb(c) ORDER BY c.product_id) FROM pos_catalog c WHERE c.company_id=?');
-    // Fam3 deleted the r45 head renderer (zero production callers); head
-    // bytes remain only in the JSON/Rust contract.
+    // Fam3 deleted the r45 head renderer (zero production callers); fam8
+    // G3 retired the head-only fragment from the contract, and the full
+    // payment source now lives in the Finance zero-bind kind.
     expect(existsSync(resolve(adapters, 'read-tail-r45-finance-record-payment-head-sql.ts'))).toBe(false);
-    expect(JSON.parse(read('owner-projection-fragments.json')).financeRecordPaymentHead).toBe('SELECT company_id,finance_payment_id id');
+    expect(JSON.parse(read('owner-projection-fragments.json')).financeRecordPaymentHead).toBeUndefined();
     expect(read('native-pos-day-report.ts')).toContain("'pos_day_report_");
     expect(read('native-pos-stripe-reads.ts')).toContain("'pos_stripe_");
     expect(read('owner_writes.rs')).toContain('assert_eq!(KINDS.len(), 278)');

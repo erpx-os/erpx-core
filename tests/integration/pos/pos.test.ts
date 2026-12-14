@@ -171,7 +171,7 @@ describe('POS committed business flows',()=>{
  });
  it('package POS source identifiers match record visibility without granting cached or revoked authority',async()=>{
   const sale=await createSale(),row=(await one(db,'SELECT version FROM pos_sales WHERE id=?',sale))!;
-  const ids=async()=>{const projection=await readableRecordSourceIds(actor);return(await db.prepare(projection.sql).bind(...projection.bindings).all<{id:string}>()).results.map(item=>item.id);};
+  const ids=async()=>{const projection=await readableRecordSourceIds(actor);if(projection.denied)return [] as string[];return(await db.prepare(projection.sql).bind(...projection.bindings).all<{id:string}>()).results.map(item=>item.id);};
   const visible=()=>visibleSourceRecord(actor,{kind:'pos_sale',id:sale,version:Number(row.version)},db);
   vi.stubEnv('ERPX_POS_PACKAGE_ENFORCEMENT','enforced');expect(await visible()).toBeNull();expect(await ids()).not.toContain(sale);
   await packageGrant();expect(await visible()).toMatchObject({id:sale,kind:'pos_sale'});expect(await ids()).toContain(sale);

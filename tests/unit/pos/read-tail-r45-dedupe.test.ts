@@ -17,11 +17,13 @@ const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 // source-image projection (both POS-owned, SELECT-only, lock-free). The zero-arg
 // owner-local renderer preserved the exact rendered byte sequence, bind count
 // and locks; the Finance payment source's own FROM/WHERE tail moved into the
-// Rust-owned contract in r48, and the renderer itself was deleted in fam3
-// (retire.pos.next-read-family-3) once it had zero production callers — the
-// head bytes remain only in the JSON/Rust contract. No r35-r44
-// native/lock/renderer head, registry, advisory lock, PMS fragment, settlement
-// mirror or cross-owner projection is touched.
+// Rust-owned contract in r48, the renderer itself was deleted in fam3
+// (retire.pos.next-read-family-3) once it had zero production callers, and in
+// fam8 (retire.pos.next-read-family-8 G2/G3) the invoice, journal and full
+// payment sources moved to Finance zero-bind kinds while the head-only
+// fragment retired with them. No r35-r44 native/lock/renderer head, registry,
+// advisory lock, PMS fragment, settlement mirror or cross-owner projection
+// is touched.
 const HEAD = 'SELECT company_id,finance_payment_id id';
 const HEAD_SHA = 'b152c819bf5e8b8e126389e7666a0460da82f17825031dd1b805f34dfee7935b';
 const TAIL_SOURCE = ' FROM pos_payments WHERE finance_payment_id IS NOT NULL';
@@ -35,16 +37,20 @@ const RENDERER_FILE = 'read-tail-r45-finance-record-payment-head-sql.ts';
 const CALL = '${posFinanceRecordPaymentHeadSql()}';
 
 describe('POS read-tail r45 finance payment identity head dedupe', () => {
-  test('fold: byte-identical head is authored once in the Rust-owned contract (r45 renderer deleted in fam3)', () => {
+  test('fold: byte-identical head is authored once in the Finance kind (r45 renderer deleted in fam3, head retired in fam8 G3)', () => {
     // Fam3 (retire.pos.next-read-family-3): after r48 the zero-arg renderer
     // had zero production callers in modules/pos/server/src (its only hits
     // were these pin suites) and no public/package export, so it is deleted.
-    // The head bytes survive only as `financeRecordPaymentHead` in the
-    // JSON contract and `finance_record_payment_head()` in Rust.
+    // Fam8 G3: the head-only fragment is retired from the POS contract and
+    // Rust port; the full payment source bytes live in the Finance
+    // zero-bind payment kind (pinned in the Finance suites).
     expect(existsSync(resolve(adapters, RENDERER_FILE))).toBe(false);
     const contract = JSON.parse(read('owner-projection-fragments.json')) as Record<string, string>;
-    expect(contract.financeRecordPaymentHead).toBe(HEAD);
-    expect(read('owner_projection_fragments.rs')).toContain('pub fn finance_record_payment_head()');
+    expect(contract.financeRecordPaymentHead).toBeUndefined();
+    expect(read('owner_projection_fragments.rs')).not.toContain('finance_record_payment_head');
+    const financeRust = readFileSync(resolve(__dirname, '../../../modules/finance/server/src/adapters/native_finance_read_sql.rs'), 'utf8');
+    expect(financeRust).toContain('SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_PAYMENT_SOURCE');
+    expect(financeRust).toContain(`${HEAD}${TAIL_SOURCE}`);
     expect(sha(HEAD)).toBe(HEAD_SHA);
     expect(HEAD.length).toBe(39);
     expect(selects(HEAD)).toBe(1);
@@ -58,19 +64,20 @@ describe('POS read-tail r45 finance payment identity head dedupe', () => {
     expect(HEAD.endsWith('\n')).toBe(false);
   });
 
-  test('the remaining site delegates; rendered SQL stays byte-identical with 1/0 SELECT/binds', () => {
-    // Superseded by r48 (retire.pos.next-read-family-2): the fully rendered
-    // payment source now lives in the Rust-owned contract, so the adapter
-    // delegates to `contract.financeRecordPaymentSource` instead of composing
-    // the head renderer with its FROM/WHERE tail in TypeScript. The r45 head
-    // renderer itself was deleted in fam3 (zero production callers).
+  test('the remaining site is lease-only; the payment bytes stay byte-identical in the Finance kind', () => {
+    // Fam8 G2 (retire.pos.next-read-family-8): the invoice, journal and
+    // fully rendered payment sources moved from the POS contract to
+    // Finance zero-bind kinds, so the POS adapter carries only the source
+    // lease. The rendered payment bytes stay byte-identical with 1/0
+    // SELECT/binds, pinned against the Finance Rust text here and planned
+    // through the Finance suites.
     const sources = read('finance-record-sources.ts');
     expect(occurrences(sources, CALL)).toBe(0);
     expect(occurrences(sources, HEAD)).toBe(0);
     expect(occurrences(sources, TAIL_SOURCE)).toBe(0);
-    expect(sources).toContain('payment: contract.financeRecordPaymentSource');
-    const contract = JSON.parse(read('owner-projection-fragments.json')) as Record<string, string>;
-    const source = contract.financeRecordPaymentSource!;
+    expect(sources).not.toContain('posFinanceRecordSources');
+    expect(sources).not.toContain('owner-projection-fragments.json');
+    const source = `${HEAD}${TAIL_SOURCE}`;
     expect(source.length).toBe(ORACLE_SOURCE.len);
     expect(sha(source)).toBe(ORACLE_SOURCE.sha);
     expect(selects(source)).toBe(ORACLE_SOURCE.selects);
@@ -84,9 +91,12 @@ describe('POS read-tail r45 finance payment identity head dedupe', () => {
     expect(sources).toContain('nativePosLock("pos_lock_finance_record_sources",database)');
     expect(sources).not.toContain("prepare('LOCK TABLE pos_sales,pos_postings");
     expect(read('pos-lock-plans.json')).toContain('"pos_lock_finance_record_sources": "LOCK TABLE pos_sales,pos_postings,pos_settlements,pos_payments IN SHARE ROW EXCLUSIVE MODE"');
-    expect(sources).toContain('invoice: contract.financeRecordInvoice');
-    expect(sources).toContain('journal: contract.financeRecordJournal');
-    expect(sources).toContain('owner-projection-fragments.json');
+    const financeRust = readFileSync(resolve(__dirname, '../../../modules/finance/server/src/adapters/native_finance_read_sql.rs'), 'utf8');
+    expect(financeRust).toContain('SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_INVOICE_SOURCE');
+    expect(financeRust).toContain('SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_JOURNAL_SOURCE');
+    const purchases = readFileSync(resolve(__dirname, '../../../modules/finance/server/src/adapters/document-purchases.ts'), 'utf8');
+    expect(purchases).not.toContain('posFinanceRecordSources');
+    expect(purchases).toContain('finance_rd_document_notification_pos_payment_source');
   });
 
   test('protected r35-r44 renderers, registries, advisory locks, PMS fragments, settlement mirrors and lock tails stay untouched', () => {

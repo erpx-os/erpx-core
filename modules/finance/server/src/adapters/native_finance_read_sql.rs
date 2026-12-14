@@ -11616,6 +11616,22 @@ const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_JOURNAL_INVENTORY_RETAINED_SOURCE: &s
 const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_JOURNAL_INVENTORY_RETAINED_SOURCE: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_JOURNAL_INVENTORY_RETAINED_SOURCE, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_JOURNAL_INVENTORY_RETAINED_SOURCE, bind_count: 0, scope: "holding" };
 
 
+/// POS record source relations for the notification scope in
+/// document-purchases (pos-posting foundation, retire.pos.next-read-family-8
+/// G2). Byte-identical to the retired POS contract fragments; planned as
+/// zero-bind fragments for the Finance consumer to splice into its
+/// owner-existence predicate. The payment head fragment was
+/// composition-only and is retired with them (G3).
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_POS_INVOICE_SOURCE: &str = "finance_rd_document_notification_pos_invoice_source";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_INVOICE_SOURCE: &str = r#"SELECT company_id,invoice_id id FROM pos_sales WHERE invoice_id IS NOT NULL"#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_INVOICE_SOURCE: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_POS_INVOICE_SOURCE, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_INVOICE_SOURCE, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_POS_JOURNAL_SOURCE: &str = "finance_rd_document_notification_pos_journal_source";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_JOURNAL_SOURCE: &str = r#"SELECT company_id,journal_id id FROM pos_postings WHERE journal_id IS NOT NULL UNION SELECT company_id,journal_id FROM pos_settlements WHERE journal_id IS NOT NULL"#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_JOURNAL_SOURCE: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_POS_JOURNAL_SOURCE, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_JOURNAL_SOURCE, bind_count: 0, scope: "holding" };
+pub const FINANCE_RD_DOCUMENT_NOTIFICATION_POS_PAYMENT_SOURCE: &str = "finance_rd_document_notification_pos_payment_source";
+const SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_PAYMENT_SOURCE: &str = r#"SELECT company_id,finance_payment_id id FROM pos_payments WHERE finance_payment_id IS NOT NULL"#;
+const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_PAYMENT_SOURCE: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_NOTIFICATION_POS_PAYMENT_SOURCE, sql: SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_PAYMENT_SOURCE, bind_count: 0, scope: "holding" };
+
 /// Owner-projection source fragments (retire.finance.projection-sources-sql):
 /// the closed explicit-column SELECT text formerly held as TypeScript string
 /// constants in the finance dedupe and owner-projection source files. Each
@@ -15821,6 +15837,9 @@ const READS: &[NativeReadStatement] = &[
     READ_FINANCE_RD_DOCUMENT_NOTIFICATION_JOURNAL_PRODUCTION_COSTING,
     READ_FINANCE_RD_DOCUMENT_NOTIFICATION_JOURNAL_SALES_RETAINED_SOURCE,
     READ_FINANCE_RD_DOCUMENT_NOTIFICATION_JOURNAL_INVENTORY_RETAINED_SOURCE,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_INVOICE_SOURCE,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_JOURNAL_SOURCE,
+    READ_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_PAYMENT_SOURCE,
     READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_CHARTS,
     READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNAL_LINES,
     READ_FINANCE_RD_OWNER_PROJECTION_FINANCE_JOURNALS,
@@ -17469,7 +17488,7 @@ mod tests {
             assert_eq!(read.sql.matches('?').count(), read.bind_count, "{kind}");
             assert_eq!(read.scope, "holding", "{kind}");
         }
-        assert_eq!(READS.len(), 1104);
+        assert_eq!(READS.len(), 1107);
         assert!(!is_read("finance_stmt_1"));
         assert!(read_statement("finance_stmt_1").is_none());
     }
@@ -19686,6 +19705,52 @@ mod tests {
         let start = citizen.find(") root JOIN (").expect("root join") + ") root JOIN (".len();
         let end = citizen[start..].find(") owner_source ON owner_source.id=root.id").expect("owner end") + start;
         assert_eq!(inventory.sql, &citizen[start..end]);
+    }
+
+    /// POS record source fragments (retire.pos.next-read-family-8 G2):
+    /// zero-bind plans byte-identical to the retired POS contract bytes
+    /// (invoice 75, journal 163 with one UNION, payment 94).
+    #[test]
+    fn notification_pos_record_source_fragments_match_retired_contract_bytes() {
+        use sha2::{Digest, Sha256};
+        for (kind, sql, len, hash) in [
+            (
+                FINANCE_RD_DOCUMENT_NOTIFICATION_POS_INVOICE_SOURCE,
+                SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_INVOICE_SOURCE,
+                75,
+                "71b6b234e0e97fed3ff22164c2a7a6d807b365b4ae176dd4677ca1b4431683d2",
+            ),
+            (
+                FINANCE_RD_DOCUMENT_NOTIFICATION_POS_JOURNAL_SOURCE,
+                SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_JOURNAL_SOURCE,
+                163,
+                "b107991e1b3855db2f3a79003d21b89b047c1e37b23f1f72f80632c800d927b7",
+            ),
+            (
+                FINANCE_RD_DOCUMENT_NOTIFICATION_POS_PAYMENT_SOURCE,
+                SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_PAYMENT_SOURCE,
+                94,
+                "ce30f681fb2a9c5c4acfe8dab54aad2de5360f61f78b6b74dda22c7b6195038e",
+            ),
+        ] {
+            let stmt = read_statement(kind).expect("read kind");
+            assert!(is_read(kind));
+            assert_eq!(stmt.bind_count, 0);
+            assert_eq!(stmt.sql.matches('?').count(), 0);
+            assert_eq!(stmt.sql, sql);
+            assert_eq!(sql.len(), len);
+            let sha = Sha256::digest(sql.as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            assert_eq!(sha, hash);
+        }
+        assert_eq!(
+            SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_JOURNAL_SOURCE
+                .matches("SELECT ")
+                .count(),
+            2
+        );
     }
 
     /// Owner-projection source fragments: zero-bind plans carrying the

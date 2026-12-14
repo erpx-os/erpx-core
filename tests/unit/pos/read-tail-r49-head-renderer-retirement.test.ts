@@ -4,8 +4,6 @@ import { resolve } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 
-import { posFinanceRecordSources } from '../../../modules/pos/server/src/adapters/finance-record-sources';
-
 const root = resolve(__dirname, '../../..');
 const srcRoot = resolve(root, 'modules/pos/server/src');
 const adapters = resolve(srcRoot, 'adapters');
@@ -24,8 +22,9 @@ const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
 // `posFinanceRecordPaymentHeadSql` had no caller in
 // modules/pos/server/src, no public re-export and no package.json export
 // (only pin suites referenced it). Fam3 deletes that renderer file;
-// the head fragment bytes remain only in the JSON/Rust contract, where
-// Finance's native readers pin the same bytes independently.
+// fam8 (G2/G3) then retired the head-only contract fragment and moved
+// the full payment source to the Finance zero-bind kind, where Finance's
+// native readers pin the same bytes independently.
 const HEAD = 'SELECT company_id,finance_payment_id id';
 const HEAD_SHA = 'b152c819bf5e8b8e126389e7666a0460da82f17825031dd1b805f34dfee7935b';
 const SOURCE = 'SELECT company_id,finance_payment_id id FROM pos_payments WHERE finance_payment_id IS NOT NULL';
@@ -50,19 +49,23 @@ describe('POS read-tail r49 head renderer retirement (fam3)', () => {
     expect(existsSync(resolve(srcRoot, 'public/read-tail-r45-finance-record-payment-head-sql.ts'))).toBe(false);
   });
 
-  test('head and fully rendered payment source stay byte-identical in the contract', () => {
+  test('head and fully rendered payment source bytes live in the Finance kind (POS contract retired in fam8 G2/G3)', () => {
     const contract = JSON.parse(read('owner-projection-fragments.json')) as Record<string, string>;
-    expect(contract.financeRecordPaymentHead).toBe(HEAD);
-    expect(contract.financeRecordPaymentHead).toHaveLength(39);
+    expect(contract.financeRecordPaymentHead).toBeUndefined();
+    expect(contract.financeRecordPaymentSource).toBeUndefined();
+    expect(HEAD).toHaveLength(39);
     expect(sha(HEAD)).toBe(HEAD_SHA);
-    expect(contract.financeRecordPaymentSource).toBe(SOURCE);
     expect(sha(SOURCE)).toBe(SOURCE_SHA);
-    expect(posFinanceRecordSources.payment).toBe(SOURCE);
-    expect(posFinanceRecordSources.payment).toBe(contract.financeRecordPaymentSource);
+    expect(SOURCE.startsWith(HEAD)).toBe(true);
     const rust = read('owner_projection_fragments.rs');
-    expect(rust).toContain('pub fn finance_record_payment_head()');
-    expect(rust).toContain('pub fn finance_record_payment_source()');
+    expect(rust).not.toContain('finance_record_payment_head');
+    expect(rust).not.toContain('finance_record_payment_source');
     expect(rust).not.toContain(RENDERER);
+    expect(read('finance-record-sources.ts')).not.toContain('posFinanceRecordSources');
+    expect(read('finance-record-sources.ts')).toContain('nativePosLock("pos_lock_finance_record_sources",database)');
+    const financeRust = readFileSync(resolve(root, 'modules/finance/server/src/adapters/native_finance_read_sql.rs'), 'utf8');
+    expect(financeRust).toContain(SOURCE);
+    expect(financeRust).toContain('SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_PAYMENT_SOURCE');
   });
 
   test('the named Stripe settlement journal guard is already native (156->155 landed upstream)', () => {

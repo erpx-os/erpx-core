@@ -1,2 +1,1 @@
-export {posFinanceRecordSources,posFinanceRecordSourceReadLocks} from "@erpx/pos-server/adapters/finance-record-sources";
-
+export {posFinanceRecordSourceReadLocks} from "@erpx/pos-server/adapters/finance-record-sources";
