@@ -1,8 +1,10 @@
 //! Native HTTP ingress for the retained beta reads: `GET home`,
-//! `GET posts/{id}/task-source` and `POST posts/{id}/task`.
+//! `GET posts/{id}/task-source`, `POST posts/{id}/task` and
+//! `POST posts/{id}/ai-drafts`.
 //!
 //! Routes are the exact browser paths the TS `betaHandler` still serves
-//! (`beta/[[...path]]` plus `posts/[id]/task-source` and `posts/[id]/task`).
+//! (`beta/[[...path]]` plus `posts/[id]/task-source`, `posts/[id]/task`
+//! and `posts/[id]/ai-drafts`).
 //! Transport mirrors TS: GETs read the query with first-value semantics;
 //! the POST runs the `betaBody` order first (origin-if-present, 24000-byte
 //! cap with `413 INPUT_TOO_LARGE`, `422 INVALID_JSON`), then the
@@ -10,13 +12,14 @@
 //! `private, no-store` like the TS wrapper, and success payloads pass
 //! through the same `canonicalDestinationLinks` rewriting. Session and actor facts stay
 //! behind [`BetaBackend`]; [`crate::adapters::beta_pg::PgBetaBackend`] is
-//! the Postgres owner implementation. `ai-drafts` has no route here: it
-//! stays in TypeScript (provider-adjacent AI draft creation).
+//! the Postgres owner implementation. The `ai-drafts` port keeps the
+//! fail-closed default until composition binds the agent provider port
+//! (provider capture plus usage reservation are cross-owner).
 use crate::adapters::collaboration_work_http::canonical_destination_links;
 use crate::adapters::http_ingress::{bounded, error_response, unique_header, valid_origin};
 use crate::domain::beta_reads::{
-    BetaHomeQuery, MAX_BODY, command_key_required, parse_home_query, parse_task_source_query,
-    valid_command_key,
+    AiDraftRequest, BetaHomeQuery, MAX_BODY, command_key_required, parse_ai_request,
+    parse_home_query, parse_task_source_query, valid_command_key,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
@@ -30,8 +33,7 @@ use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
 const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
 
-pub type BetaFuture<'a, T> =
-    Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+pub type BetaFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 /// Actor facts the gateway injects for one registered Holding. The router
 /// never mints a Company, user or assignment from wire data alone beyond
@@ -69,15 +71,37 @@ pub struct BetaTaskRequest<'a> {
     pub input: Value,
 }
 
+/// One AI draft creation (`POST posts/{post_id}/ai-drafts`). `input` is the
+/// already-validated [`AiDraftRequest`], mirroring the TS application order
+/// (key rule, then schema parse, then the service call).
+pub struct BetaAiDraftRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub post_id: &'a str,
+    pub key: &'a str,
+    pub input: AiDraftRequest,
+}
+
 /// Composition-owned session, scope and owner-unit adapter. The router
 /// never resolves a session or invents Company/member authority.
 pub trait BetaBackend: Send + Sync {
     fn home<'a>(&'a self, request: BetaHomeRequest<'a>) -> BetaFuture<'a, Value>;
-    fn task_source<'a>(
-        &'a self,
-        request: BetaTaskSourceRequest<'a>,
-    ) -> BetaFuture<'a, Value>;
+    fn task_source<'a>(&'a self, request: BetaTaskSourceRequest<'a>) -> BetaFuture<'a, Value>;
     fn task<'a>(&'a self, request: BetaTaskRequest<'a>) -> BetaFuture<'a, Value>;
+
+    /// AI draft creation for `POST posts/{post_id}/ai-drafts`. The default
+    /// stays fail-closed: provider capture and usage reservation belong to
+    /// the agent owner port, which composition binds before this can serve.
+    fn ai_draft<'a>(&'a self, _request: BetaAiDraftRequest<'a>) -> BetaFuture<'a, Value> {
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "SOCIAL_AI_DRAFT_PORT_UNAVAILABLE",
+                "The native Social AI draft service is unavailable.",
+            ))
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -151,9 +175,16 @@ fn ensure_origin(target: &BetaHttpTarget, headers: &HeaderMap) -> Result<(), Bus
 
 fn beta_error(error: BusinessError) -> Response {
     // TS betaBody answers 413 INPUT_TOO_LARGE; no FailureKind maps to 413.
-    if error.code == "INPUT_TOO_LARGE" {
+    // TS reserve phase answers 429 AI_LIMIT (social-ai.ts); reserve_failure
+    // carries it as InvalidInput, which would otherwise map to 422.
+    let status = match error.code {
+        "INPUT_TOO_LARGE" => Some(StatusCode::PAYLOAD_TOO_LARGE),
+        "AI_LIMIT" => Some(StatusCode::TOO_MANY_REQUESTS),
+        _ => None,
+    };
+    if let Some(status) = status {
         return (
-            StatusCode::PAYLOAD_TOO_LARGE,
+            status,
             Json(serde_json::json!({"error": {"code": error.code, "message": error.message}})),
         )
             .into_response();
@@ -212,10 +243,7 @@ fn query_pairs(request: &Request) -> Vec<(String, String)> {
 pub fn beta_router(targets: Vec<BetaHttpTarget>) -> Result<Router, BusinessError> {
     let state = BetaHttpState::new(targets)?;
     Ok(Router::new()
-        .route(
-            "/api/v1/holdings/{holding_slug}/beta/home",
-            get(read_home),
-        )
+        .route("/api/v1/holdings/{holding_slug}/beta/home", get(read_home))
         .route(
             "/api/v1/holdings/{holding_slug}/posts/{post_id}/task-source",
             get(read_task_source),
@@ -223,6 +251,10 @@ pub fn beta_router(targets: Vec<BetaHttpTarget>) -> Result<Router, BusinessError
         .route(
             "/api/v1/holdings/{holding_slug}/posts/{post_id}/task",
             post(create_task),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/posts/{post_id}/ai-drafts",
+            post(create_ai_draft),
         )
         .with_state(Arc::new(state)))
 }
@@ -331,6 +363,54 @@ async fn create_task(
     }
 }
 
+/// AI draft creation. Mirrors the TS `betaHandler("ai-drafts")` order:
+/// `betaBody` (origin-if-present, 24000-byte cap, JSON) first, then the
+/// Idempotency-Key rule, then the `aiRequestSchema` parse, then the port.
+async fn create_ai_draft(
+    State(state): State<Arc<BetaHttpState>>,
+    Path((slug, post_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let result = async move {
+        let target = target(&state, request.headers(), &slug)?;
+        ensure_origin(target, request.headers())?;
+        if let Some(length) = unique_header(request.headers(), header::CONTENT_LENGTH)?
+            && length.parse::<usize>().is_ok_and(|value| value > MAX_BODY)
+        {
+            return Err(too_large());
+        }
+        let headers = request.headers().clone();
+        let bytes = to_bytes(request.into_body(), MAX_BODY)
+            .await
+            .map_err(|_| too_large())?;
+        let raw: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| BusinessError::invalid("INVALID_JSON", "Provide a JSON request."))?;
+        let key = unique_header(&headers, KEY_HEADER)?
+            .unwrap_or("")
+            .to_owned();
+        if !valid_command_key(&key) {
+            return Err(command_key_required());
+        }
+        let input = parse_ai_request(&raw)?;
+        target
+            .backend
+            .ai_draft(BetaAiDraftRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                post_id: &post_id,
+                key: &key,
+                input,
+            })
+            .await
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(canonical_destination_links(&data)),
+        Err(error) => beta_error(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,10 +444,7 @@ mod tests {
             })
         }
 
-        fn task_source<'a>(
-            &'a self,
-            request: BetaTaskSourceRequest<'a>,
-        ) -> BetaFuture<'a, Value> {
+        fn task_source<'a>(&'a self, request: BetaTaskSourceRequest<'a>) -> BetaFuture<'a, Value> {
             let seen = self.seen.clone();
             Box::pin(async move {
                 seen.lock().unwrap().push(format!(
@@ -386,6 +463,24 @@ mod tests {
                     .unwrap()
                     .push(format!("task:{}:{}", request.post_id, request.key));
                 Ok(serde_json::json!({"id": "t1", "state": "open", "existing": true}))
+            })
+        }
+
+        fn ai_draft<'a>(&'a self, request: BetaAiDraftRequest<'a>) -> BetaFuture<'a, Value> {
+            let seen = self.seen.clone();
+            Box::pin(async move {
+                let kind = match request.input.kind {
+                    crate::domain::beta_reads::AiDraftKind::Summary => "summary",
+                    crate::domain::beta_reads::AiDraftKind::Task => "task",
+                };
+                seen.lock().unwrap().push(format!(
+                    "ai:{}:{}:{}:{}",
+                    request.post_id,
+                    kind,
+                    request.input.comment_ids.len(),
+                    request.key
+                ));
+                Ok(serde_json::json!({"id": "d1", "state": "ready", "kind": kind}))
             })
         }
     }
@@ -552,11 +647,7 @@ mod tests {
         .await;
         assert_eq!(status, 200);
         assert_eq!(raw_body(&text), "{\"data\":[{\"id\":\"p1\"}]}");
-        let (status, _, text) = http(
-            addr,
-            &get("/api/v1/holdings/acme/beta/home?post=p9"),
-        )
-        .await;
+        let (status, _, text) = http(addr, &get("/api/v1/holdings/acme/beta/home?post=p9")).await;
         assert_eq!(status, 200);
         assert_eq!(raw_body(&text), "{\"data\":[{\"id\":\"p9\"}]}");
         let (status, body, _) = http(
@@ -620,11 +711,7 @@ mod tests {
             "{\"error\":{\"code\":\"ORIGIN_FORBIDDEN\",\"message\":\"Use the application origin.\"}}"
         );
 
-        let (status, _, text) = http(
-            addr,
-            &get("/api/v1/holdings/other/beta/home"),
-        )
-        .await;
+        let (status, _, text) = http(addr, &get("/api/v1/holdings/other/beta/home")).await;
         assert_eq!(status, 404);
         assert_eq!(
             raw_body(&text),
@@ -636,8 +723,11 @@ mod tests {
             ("limit=0", "Number must be greater than or equal to 1"),
             ("limit=abc", "Expected number, received nan"),
         ] {
-            let (status, _, text) =
-                http(addr, &get(&format!("/api/v1/holdings/acme/beta/home?{query}"))).await;
+            let (status, _, text) = http(
+                addr,
+                &get(&format!("/api/v1/holdings/acme/beta/home?{query}")),
+            )
+            .await;
             assert_eq!(status, 422, "{query}");
             assert_eq!(
                 raw_body(&text),
@@ -692,10 +782,7 @@ mod tests {
             })
         }
 
-        fn task_source<'a>(
-            &'a self,
-            request: BetaTaskSourceRequest<'a>,
-        ) -> BetaFuture<'a, Value> {
+        fn task_source<'a>(&'a self, request: BetaTaskSourceRequest<'a>) -> BetaFuture<'a, Value> {
             Box::pin(async move {
                 Ok(serde_json::json!({
                     "post": {"id": request.post_id, "href": "/projects/p9"},
@@ -720,11 +807,7 @@ mod tests {
         // href-like keys change, and the owner record paths the Postgres
         // backend emits gain their routed prefix and default section.
         let addr = start_backend(Arc::new(LinkBackend)).await;
-        let (status, body, _) = http(
-            addr,
-            &get("/api/v1/holdings/acme/beta/home?post=p9"),
-        )
-        .await;
+        let (status, body, _) = http(addr, &get("/api/v1/holdings/acme/beta/home?post=p9")).await;
         assert_eq!(status, 200);
         assert_eq!(
             body,
@@ -740,11 +823,8 @@ mod tests {
                 "apiHref": "/api/v1/holdings/acme/beta/home",
             }]})
         );
-        let (status, body, _) = http(
-            addr,
-            &get("/api/v1/holdings/acme/posts/p1/task-source"),
-        )
-        .await;
+        let (status, body, _) =
+            http(addr, &get("/api/v1/holdings/acme/posts/p1/task-source")).await;
         assert_eq!(status, 200);
         assert_eq!(
             body,
@@ -770,10 +850,7 @@ mod tests {
             Box::pin(async move { Err(conflict()) })
         }
 
-        fn task_source<'a>(
-            &'a self,
-            _request: BetaTaskSourceRequest<'a>,
-        ) -> BetaFuture<'a, Value> {
+        fn task_source<'a>(&'a self, _request: BetaTaskSourceRequest<'a>) -> BetaFuture<'a, Value> {
             Box::pin(async move { Err(conflict()) })
         }
 
@@ -804,5 +881,95 @@ mod tests {
             "{\"error\":{\"code\":\"SOURCE_CHANGED\",\"message\":\"A selected comment is unavailable. Review the conversation again.\"}}"
         );
     }
-}
 
+    fn post_ai(body: &str, key: Option<&str>) -> String {
+        let mut raw = format!(
+            "POST /api/v1/holdings/acme/posts/p1/ai-drafts HTTP/1.1\r\nHost: acme.example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
+        if let Some(key) = key {
+            raw.push_str(&format!("Idempotency-Key: {key}\r\n"));
+        }
+        raw.push_str("\r\n");
+        raw.push_str(body);
+        raw
+    }
+
+    #[tokio::test]
+    async fn ai_draft_route_validates_body_then_key_then_schema() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let addr = start(seen.clone()).await;
+        // Invalid JSON wins over the missing key (betaBody order).
+        let (status, body, _) = http(addr, &post_ai("not-json", None)).await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "INVALID_JSON");
+        // Valid JSON without a key: the key rule fires before the schema.
+        let (status, body, _) = http(addr, &post_ai("{\"kind\":\"bogus\"}", None)).await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "COMMAND_KEY_REQUIRED");
+        // With a key, the schema decides.
+        let (status, body, _) =
+            http(addr, &post_ai("{\"kind\":\"bogus\"}", Some("ai-key-00001"))).await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "VALIDATION_FAILED");
+        assert_eq!(
+            body["error"]["message"],
+            "Invalid enum value. Expected 'summary' | 'task'."
+        );
+        let payload = "{\"kind\":\"task\",\"commentIds\":[\"c2\",\"c1\"]}";
+        let (status, body, text) = http(addr, &post_ai(payload, Some("ai-key-00001"))).await;
+        assert_eq!(status, 200, "{text}");
+        assert_eq!(body["data"]["state"], "ready");
+        assert_eq!(body["data"]["kind"], "task");
+        assert!(text.contains("private, no-store"));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["ai:p1:task:2:ai-key-00001".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn ai_draft_default_port_fails_closed() {
+        let addr = start_backend(Arc::new(ConflictBackend)).await;
+        let payload = "{\"kind\":\"summary\"}";
+        let (status, body, _) = http(addr, &post_ai(payload, Some("ai-key-00001"))).await;
+        assert_eq!(status, 503);
+        assert_eq!(body["error"]["code"], "SOCIAL_AI_DRAFT_PORT_UNAVAILABLE");
+    }
+
+    struct LimitBackend;
+
+    impl BetaBackend for LimitBackend {
+        fn home<'a>(&'a self, _request: BetaHomeRequest<'a>) -> BetaFuture<'a, Value> {
+            Box::pin(async move { Err(crate::public::social_ai::reserve_failure()) })
+        }
+
+        fn task_source<'a>(&'a self, _request: BetaTaskSourceRequest<'a>) -> BetaFuture<'a, Value> {
+            Box::pin(async move { Err(crate::public::social_ai::reserve_failure()) })
+        }
+
+        fn task<'a>(&'a self, _request: BetaTaskRequest<'a>) -> BetaFuture<'a, Value> {
+            Box::pin(async move { Err(crate::public::social_ai::reserve_failure()) })
+        }
+
+        fn ai_draft<'a>(&'a self, _request: BetaAiDraftRequest<'a>) -> BetaFuture<'a, Value> {
+            Box::pin(async move { Err(crate::public::social_ai::reserve_failure()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn ai_draft_limit_error_maps_to_429() {
+        // TS reserve phase: BusinessRuleError(429, "AI_LIMIT", ...). The
+        // Rust reserve_failure carries InvalidInput, so beta_error must
+        // map the code to 429 instead of the InvalidInput 422.
+        let addr = start_backend(Arc::new(LimitBackend)).await;
+        let payload = "{\"kind\":\"summary\"}";
+        let (status, body, text) = http(addr, &post_ai(payload, Some("ai-key-00001"))).await;
+        assert_eq!(status, 429);
+        assert_eq!(body["error"]["code"], "AI_LIMIT");
+        assert_eq!(
+            raw_body(&text),
+            "{\"error\":{\"code\":\"AI_LIMIT\",\"message\":\"AI quota or request limit reached, or the source changed. Continue manually or try again later.\"}}"
+        );
+    }
+}

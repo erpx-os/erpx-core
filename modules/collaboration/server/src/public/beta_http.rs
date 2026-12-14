@@ -1,14 +1,19 @@
-//! Native beta read ingress (`home`/`task`/`task-source`). Composition
-//! mounts [`beta_router`] with [`PgBetaBackend`] targets; `ai-drafts`
-//! stays in TypeScript (provider-adjacent).
+//! Native beta read ingress (`home`/`task`/`task-source`/`ai-drafts`).
+//! Composition mounts [`beta_router`] with [`PgBetaBackend`] targets; the
+//! `ai-drafts` execution stays fail-closed until composition binds a
+//! [`BetaAiDraftPort`] (see [`PgBetaBackend::with_ai_port`]).
 pub const CONTRACT_VERSION: &str = "collaboration.beta.http.v1";
 
 pub use crate::adapters::beta_http::{
-    BetaActor, BetaBackend, BetaFuture, BetaHomeRequest, BetaHttpState, BetaHttpTarget,
-    BetaTaskRequest, BetaTaskSourceRequest, beta_router,
+    BetaActor, BetaAiDraftRequest, BetaBackend, BetaFuture, BetaHomeRequest, BetaHttpState,
+    BetaHttpTarget, BetaTaskRequest, BetaTaskSourceRequest, beta_router,
 };
-pub use crate::adapters::beta_pg::{BetaTaskCreator, BetaTaskCreatorFuture, PgBetaBackend};
+pub use crate::adapters::beta_pg::{
+    BetaAiDraftContext, BetaAiDraftPort, BetaAiDraftRun, BetaAiStaffPerson, BetaTaskCreator,
+    BetaTaskCreatorFuture, PgBetaBackend,
+};
 pub use crate::domain::beta_reads::{
-    BetaHomeFilter, BetaHomeQuery, assemble_snapshot, existing_task_response, normalize_comment_ids,
-    parse_home_query, parse_task_source_query,
+    AiDraftKind, AiDraftRequest, BetaHomeFilter, BetaHomeQuery, assemble_snapshot,
+    existing_task_response, normalize_comment_ids, parse_ai_request, parse_home_query,
+    parse_task_source_query,
 };

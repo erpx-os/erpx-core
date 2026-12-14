@@ -5,9 +5,10 @@
 //! GET `task-source`, POST `task`): first-value query reads, the
 //! `?post=` single-view shortcut, dedup/sort comment selection, the
 //! 422/409 source-snapshot errors, and the `{id,state,existing}` reply.
-//! No SQL, axum or I/O lives here. `ai-drafts` stays in TypeScript: it is
-//! provider-adjacent (AI provider capture plus usage reservation) and has
-//! no port in this crate yet.
+//! No SQL, axum or I/O lives here. The `ai-drafts` request schema also
+//! lives here ([`parse_ai_request`]); provider capture and usage
+//! reservation stay behind the composition-owned beta port, whose default
+//! fails closed until the agent provider port is bound.
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Map, Value, json};
 
@@ -67,11 +68,17 @@ fn coerce_int(raw: &str) -> Result<i64, BusinessError> {
     let number: f64 = if value.is_empty() {
         0.0
     } else if let Some(hex) = value.strip_prefix("0x").or(value.strip_prefix("0X")) {
-        u64::from_str_radix(hex, 16).map(|v| v as f64).unwrap_or(f64::NAN)
+        u64::from_str_radix(hex, 16)
+            .map(|v| v as f64)
+            .unwrap_or(f64::NAN)
     } else if let Some(bin) = value.strip_prefix("0b").or(value.strip_prefix("0B")) {
-        u64::from_str_radix(bin, 2).map(|v| v as f64).unwrap_or(f64::NAN)
+        u64::from_str_radix(bin, 2)
+            .map(|v| v as f64)
+            .unwrap_or(f64::NAN)
     } else if let Some(oct) = value.strip_prefix("0o").or(value.strip_prefix("0O")) {
-        u64::from_str_radix(oct, 8).map(|v| v as f64).unwrap_or(f64::NAN)
+        u64::from_str_radix(oct, 8)
+            .map(|v| v as f64)
+            .unwrap_or(f64::NAN)
     } else {
         match value {
             "Infinity" | "+Infinity" => f64::INFINITY,
@@ -92,9 +99,7 @@ fn coerce_int(raw: &str) -> Result<i64, BusinessError> {
         return Err(validation("Expected integer, received float"));
     }
     if number > MAX_SAFE {
-        return Err(validation(
-            "Too big: expected int to be <=9007199254740991",
-        ));
+        return Err(validation("Too big: expected int to be <=9007199254740991"));
     }
     if number < -MAX_SAFE {
         return Err(validation(
@@ -133,7 +138,11 @@ pub fn parse_home_query(pairs: &[(String, String)]) -> Result<BetaHomeQuery, Bus
     }
     let tag = query_get(pairs, "tag").map(|value| value.to_lowercase());
     let team_id = if query_has(pairs, "team") {
-        Some(bounded_text(query_get(pairs, "team").unwrap_or(""), 1, 160)?)
+        Some(bounded_text(
+            query_get(pairs, "team").unwrap_or(""),
+            1,
+            160,
+        )?)
     } else {
         None
     };
@@ -149,7 +158,11 @@ pub fn parse_home_query(pairs: &[(String, String)]) -> Result<BetaHomeQuery, Bus
         None
     };
     let before_id = if query_has(pairs, "beforeId") {
-        Some(bounded_text(query_get(pairs, "beforeId").unwrap_or(""), 0, 160)?)
+        Some(bounded_text(
+            query_get(pairs, "beforeId").unwrap_or(""),
+            0,
+            160,
+        )?)
     } else {
         None
     };
@@ -194,13 +207,102 @@ pub fn parse_task_source_query(pairs: &[(String, String)]) -> Vec<String> {
 /// TS non-GET gate: `/^[a-zA-Z0-9:_.-]{8,120}$/` on the Idempotency-Key.
 pub fn valid_command_key(key: &str) -> bool {
     (8..=120).contains(&key.len())
-        && key.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-')
-        })
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))
 }
 
 pub fn command_key_required() -> BusinessError {
     BusinessError::invalid("COMMAND_KEY_REQUIRED", "Provide an Idempotency-Key.")
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AiDraftKind {
+    Summary,
+    Task,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AiDraftRequest {
+    pub kind: AiDraftKind,
+    pub comment_ids: Vec<String>,
+}
+
+/// TS `aiRequestSchema` (`domain/social-ai.ts`): `kind` is the `summary` or
+/// `task` enum, `commentIds` defaults to an empty list and holds at most
+/// twenty ids of 1..=160 UTF-16 units each. Unknown keys are stripped, as
+/// the default Zod object behavior. Failures keep the
+/// `422 VALIDATION_FAILED` first-issue shape the TS error mapper emits.
+pub fn parse_ai_request(input: &Value) -> Result<AiDraftRequest, BusinessError> {
+    let Some(fields) = input.as_object() else {
+        return Err(validation(match input {
+            Value::Null => "Expected object, received null",
+            Value::Bool(_) => "Expected object, received boolean",
+            Value::Number(_) => "Expected object, received number",
+            Value::String(_) => "Expected object, received string",
+            Value::Array(_) => "Expected object, received array",
+            Value::Object(_) => "Expected object, received object",
+        }));
+    };
+    let kind = match fields.get("kind") {
+        Some(Value::String(value)) if value == "summary" => AiDraftKind::Summary,
+        Some(Value::String(value)) if value == "task" => AiDraftKind::Task,
+        Some(_) => {
+            return Err(validation(
+                "Invalid enum value. Expected 'summary' | 'task'.",
+            ));
+        }
+        None => return Err(validation("Required")),
+    };
+    let comment_ids = match fields.get("commentIds") {
+        None => Vec::new(),
+        Some(Value::Array(items)) => {
+            if items.len() > 20 {
+                return Err(validation("Array must contain at most 20 element(s)"));
+            }
+            let mut ids = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(id) = item.as_str() else {
+                    return Err(validation(expected_string(item)));
+                };
+                let length = id.encode_utf16().count();
+                if length < 1 {
+                    return Err(validation("String must contain at least 1 character(s)"));
+                }
+                if length > 160 {
+                    return Err(validation("String must contain at most 160 character(s)"));
+                }
+                ids.push(id.to_owned());
+            }
+            ids
+        }
+        Some(other) => {
+            return Err(validation(expected_array(other)));
+        }
+    };
+    Ok(AiDraftRequest { kind, comment_ids })
+}
+
+pub(crate) fn expected_string(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "Expected string, received null",
+        Value::Bool(_) => "Expected string, received boolean",
+        Value::Number(_) => "Expected string, received number",
+        Value::String(_) => "Expected string, received string",
+        Value::Array(_) => "Expected string, received array",
+        Value::Object(_) => "Expected string, received object",
+    }
+}
+
+pub(crate) fn expected_array(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "Expected array, received null",
+        Value::Bool(_) => "Expected array, received boolean",
+        Value::Number(_) => "Expected array, received number",
+        Value::String(_) => "Expected array, received string",
+        Value::Array(_) => "Expected array, received array",
+        Value::Object(_) => "Expected array, received object",
+    }
 }
 
 fn source_limit(message: &'static str) -> BusinessError {
@@ -266,7 +368,10 @@ pub fn assemble_snapshot(
     comment_ids: &[String],
     hash: String,
 ) -> Result<Value, BusinessError> {
-    if post.get("linked_module").is_some_and(|value| !value.is_null()) {
+    if post
+        .get("linked_module")
+        .is_some_and(|value| !value.is_null())
+    {
         return Err(BusinessError::invalid(
             "SOURCE_UNSUPPORTED",
             "Create a standalone team post for this workflow. Linked business records keep their existing permissions.",
@@ -547,7 +652,9 @@ mod tests {
             );
         }
         assert_eq!(
-            parse_home_query(&pairs(&[("stream", "all")])).unwrap_err().code,
+            parse_home_query(&pairs(&[("stream", "all")]))
+                .unwrap_err()
+                .code,
             "VALIDATION_FAILED"
         );
     }
@@ -569,8 +676,7 @@ mod tests {
             ("before", "9007199254740991", 9007199254740991),
             ("before", "0x1FFFFFFFFFFFFF", 9007199254740991),
         ] {
-            let BetaHomeQuery::Feed(filter) =
-                parse_home_query(&pairs(&[(name, raw)])).unwrap()
+            let BetaHomeQuery::Feed(filter) = parse_home_query(&pairs(&[(name, raw)])).unwrap()
             else {
                 panic!("{name}={raw}");
             };
@@ -646,7 +752,8 @@ mod tests {
 
     #[test]
     fn snapshot_rules_and_serialization_order() {
-        let post = json!({"id":"p1","body":"hi","author_name":"Ada","version":3,"linked_module":null});
+        let post =
+            json!({"id":"p1","body":"hi","author_name":"Ada","version":3,"linked_module":null});
         let comments = vec![json!({"id":"c1","body":"yo","author_name":"Bo","version":1})];
         assert_eq!(
             serialize_sources(&post, &comments),
@@ -657,10 +764,12 @@ mod tests {
         assert_eq!(snapshot["hash"], "h");
         assert_eq!(snapshot["commentIds"], json!(["c1"]));
         assert_eq!(snapshot["sources"][1]["author"], "Bo");
-        let linked = json!({"id":"p1","body":"hi","author_name":"Ada","version":3,"linked_module":"pms"});
+        let linked =
+            json!({"id":"p1","body":"hi","author_name":"Ada","version":3,"linked_module":"pms"});
         let error = assemble_snapshot(linked, vec![], &[], "h".into()).unwrap_err();
         assert_eq!(error.code, "SOURCE_UNSUPPORTED");
-        let error = assemble_snapshot(post.clone(), vec![], &["c1".into()], "h".into()).unwrap_err();
+        let error =
+            assemble_snapshot(post.clone(), vec![], &["c1".into()], "h".into()).unwrap_err();
         assert_eq!(
             (error.code, error.message),
             (
@@ -683,7 +792,8 @@ mod tests {
         let comments = vec![json!({
             "id":"c1","post_id":"p1","body":"yo","mentions_json":"[]","rich_content_json":null
         })];
-        let counts = json!({"commentCount":7,"appreciationCount":2,"appreciated":true,"followed":false});
+        let counts =
+            json!({"commentCount":7,"appreciationCount":2,"appreciated":true,"followed":false});
         let files = vec![json!({"id":"f1"}), json!({"id":"f2"})];
         let view = assemble_post_view(
             post,
@@ -719,5 +829,61 @@ mod tests {
         assert!(!valid_command_key("has space in key"));
         assert!(!valid_command_key(&"k".repeat(121)));
         assert_eq!(command_key_required().code, "COMMAND_KEY_REQUIRED");
+    }
+
+    #[test]
+    fn ai_request_schema_mirrors_ts() {
+        assert_eq!(
+            parse_ai_request(&json!({"kind": "summary"})).unwrap(),
+            AiDraftRequest {
+                kind: AiDraftKind::Summary,
+                comment_ids: vec![]
+            }
+        );
+        assert_eq!(
+            parse_ai_request(&json!({"kind": "task", "commentIds": ["c1"], "extra": 1})).unwrap(),
+            AiDraftRequest {
+                kind: AiDraftKind::Task,
+                comment_ids: vec!["c1".into()]
+            }
+        );
+        for (input, message) in [
+            (json!({}), "Required"),
+            (
+                json!({"kind": "bogus"}),
+                "Invalid enum value. Expected 'summary' | 'task'.",
+            ),
+            (
+                json!({"kind": "task", "commentIds": "c1"}),
+                "Expected array, received string",
+            ),
+            (
+                json!({"kind": "task", "commentIds": [7]}),
+                "Expected string, received number",
+            ),
+            (
+                json!({"kind": "task", "commentIds": [""]}),
+                "String must contain at least 1 character(s)",
+            ),
+            (
+                json!({"kind": "task", "commentIds": ["x".repeat(161)]}),
+                "String must contain at most 160 character(s)",
+            ),
+            (
+                json!({"kind": "task", "commentIds": vec!["c"; 21]}),
+                "Array must contain at most 20 element(s)",
+            ),
+        ] {
+            let error = parse_ai_request(&input).unwrap_err();
+            assert_eq!(
+                (error.code, error.message),
+                ("VALIDATION_FAILED", message),
+                "{input}"
+            );
+        }
+        assert_eq!(
+            parse_ai_request(&json!(null)).unwrap_err().code,
+            "VALIDATION_FAILED"
+        );
     }
 }
