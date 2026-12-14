@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43412,
+    "revision": 43413,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -444965,6 +444965,40 @@
           "lane:switcher-handlers"
         ],
         "nextAction": "Verified landed; closed same wave"
+      },
+      {
+        "goalId": "G4",
+        "owner": "inventory",
+        "status": "pending",
+        "dependsOn": [
+          "retire.commerce.next-read-family-25"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.inventory.initial-count-source-sql",
+        "title": "Retire commerce native bridge engineering fragments (native-commerce-read)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/inventory/server/src/adapters/manufacturing-initial-physical-stock-count-source-sql.ts",
+          "modules/inventory/server/src/adapters/service-initial-physical-stock-count-source-sql.ts",
+          "modules/inventory/server/src/public/manufacturing-initial-physical-stock-count.ts",
+          "modules/inventory/server/src/public/service-initial-physical-stock-count.ts",
+          "tests/unit/inventory/**",
+          "tests/integration/workflow/rust-command-ledger-postgres.test.rs"
+        ],
+        "resources": [
+          "owner:inventory"
+        ],
+        "nextAction": "Fam25 cut commerce posting-proof exports to async native plans; these two inventory count-source adapters embed them synchronously in template literals. Convert both to awaited planned fragments (Rust-owned bytes), update rust-command-ledger-postgres sync reader to the Rust fragment, land same wave as fam25 commit."
       }
     ],
     "migrationProgress": {
@@ -444973,10 +445007,10 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3664,
+      "totalPackets": 3665,
       "migratedPackets": 3558,
       "statusCounts": {
-        "pending": 4,
+        "pending": 5,
         "in_progress": 7,
         "ready_for_integration": 0,
         "integrating": 0,
@@ -444987,7 +445021,7 @@
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T11:13:03.497Z",
+    "updatedAt": "2026-12-14T11:14:12.794Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
