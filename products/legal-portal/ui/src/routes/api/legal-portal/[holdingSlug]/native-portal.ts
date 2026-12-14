@@ -173,6 +173,27 @@ export async function nativeLegalPortalCommand(request:Request,holdingSlug:strin
  if(!data||typeof data!=='object'||Array.isArray(data)||Object.keys(data).sort().join(',')!=='id'||!text((data as {id?:unknown}).id))throw invalidReply();
  return data;
 }
+/** Native Legal portal catch-all for unmatched sub-paths: the native
+ * fallback resolves the portal context owner-side (the retired TS
+ * portalContext) and then refuses with NOT_FOUND; this bridge only
+ * forwards method, suffix, session headers and the command key, maps the
+ * native error envelope through fail(), and fails closed on any success
+ * reply (the fallback never succeeds for a portal path). */
+export async function nativeLegalPortalUnknown(request:Request,holdingSlug:string,suffix:string,method:'GET'|'POST',key?:string):Promise<never>{
+ const config=settings();
+ const host=request.headers.get('host');
+ const target=config.holdings.find(h=>new URL(h.origin).host===host&&h.holdingSlug===holdingSlug);
+ if(!target)throw new ApiError(404,'NOT_FOUND','Not found.');
+ const out:Record<string,string>={host:new URL(target.origin).host,accept:'application/json','cache-control':'no-cache'};
+ const origin=request.headers.get('origin');if(origin)out.origin=origin;
+ const cookie=request.headers.get('cookie');if(cookie)out.cookie=cookie;
+ if(key)out['idempotency-key']=key;
+ let response:Response;
+ try{response=await nativeRequest(new URL(`/api/legal-portal/${encodeURIComponent(holdingSlug)}${suffix}`,config.privateBaseUrl),{method,headers:out},config.timeoutMs);}
+ catch{throw unavailable();}
+ if(!response.ok)await fail(response);
+ throw invalidReply();
+}
 /** Native Legal portal quick-access read (no change) or write (change). */
 export async function nativeLegalPortalQuickAccess(request:Request,holdingSlug:string,change?:Change){
  const data=change===undefined

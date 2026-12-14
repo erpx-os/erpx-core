@@ -1,11 +1,8 @@
 import {canonicalDestinationLinks} from "@erpx/work-projection-ui/lib/destination-links";
 import { boundedBody } from "@erpx/legal-server/public/legal/body";
-import {
-  portalContext,
-} from "@erpx/legal-server/public/legal/portal";
 import { ApiError, errorResponse } from "@erpx/platform-runtime-server/public/http";
 import { requestPublicOrigin } from "@erpx/manage-erpx-server/public/public-origin";
-import {nativeLegalPortalDetail,nativeLegalPortalDownload,nativeLegalPortalList,nativeLegalPortalUpload,nativeLegalPortalCommand} from '../native-portal';
+import {nativeLegalPortalDetail,nativeLegalPortalDownload,nativeLegalPortalList,nativeLegalPortalUpload,nativeLegalPortalCommand,nativeLegalPortalUnknown} from '../native-portal';
 export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ holdingSlug: string; path?: string[] }> };
 export async function GET(req: Request, ctx: Context) {
@@ -16,8 +13,7 @@ export async function GET(req: Request, ctx: Context) {
       return await nativeLegalPortalDownload(req,p.holdingSlug,path[0]);
     if(path.length===1)return Response.json(canonicalDestinationLinks({data:await nativeLegalPortalDetail(req,p.holdingSlug,path[0])}),{headers:{'Cache-Control':'private, no-store'}});
     if(!path.length)return Response.json(canonicalDestinationLinks({data:await nativeLegalPortalList(req,p.holdingSlug)}),{headers:{'Cache-Control':'private, no-store'}});
-    await portalContext(p.holdingSlug);
-    throw new ApiError(404, "NOT_FOUND", "Unknown portal resource.");
+    return await nativeLegalPortalUnknown(req,p.holdingSlug,'/'+path.map(encodeURIComponent).join('/'),'GET');
   } catch (e) {
     return errorResponse(e);
   }
@@ -53,8 +49,7 @@ export async function POST(req: Request, ctx: Context) {
       }));
     }
     if (params.path?.length) {
-      await portalContext(params.holdingSlug);
-      throw new ApiError(404, "NOT_FOUND", "Unknown portal action.");
+      return await nativeLegalPortalUnknown(req,params.holdingSlug,'/'+params.path.map(encodeURIComponent).join('/'),'POST',key);
     }
     let raw: unknown;
     try {

@@ -7,7 +7,7 @@ vi.mock("@erpx/platform-runtime-server/public/native-http",()=>({nativeRequest:o
 vi.mock('next/headers',()=>({headers:async()=>new Headers({host:'tenant.example.test',origin:'https://tenant.example.test',cookie:'session=value'})}));
 vi.mock('next/navigation',()=>({useRouter:()=>({push:vi.fn(),replace:vi.fn(),refresh:vi.fn(),prefetch:vi.fn()}),usePathname:()=>'/legal-portal/tenant',useSearchParams:()=>new URLSearchParams(),redirect:(href:string)=>{throw Error(`REDIRECT:${href}`);}}));
 import Page from '@erpx/product-legal-portal-ui/routes/legal-portal/[holdingSlug]/page';
-import {nativeLegalPortalDetail,nativeLegalPortalDownload} from '../../../products/legal-portal/ui/src/routes/api/legal-portal/[holdingSlug]/native-portal';
+import {nativeLegalPortalDetail,nativeLegalPortalDownload,nativeLegalPortalUnknown} from '../../../products/legal-portal/ui/src/routes/api/legal-portal/[holdingSlug]/native-portal';
 import {LegalPortal} from '@erpx/legal-ui/components/legal-portal';
 const privateMarker='PRIVATE_LEGAL_PORTAL_UNUSED_SOURCE';
 const nativePortalConfig=JSON.stringify({privateBaseUrl:'http://127.0.0.1:3199',timeoutMs:2000,holdings:[{origin:'https://tenant.example.test',holdingSlug:'tenant',holdingId:'holding-one'}]});
@@ -107,4 +107,31 @@ it('native portal download maps native denials and fails closed on drift, unknow
  await expect(nativeLegalPortalDownload(nativeDetailRequest(),'tenant','share-1')).rejects.toMatchObject({status:503,code:'NATIVE_LEGAL_PORTAL_UNAVAILABLE'});
  vi.stubEnv('ERPX_NATIVE_LEGAL_PORTAL_CONFIG','');
  await expect(nativeLegalPortalDownload(nativeDetailRequest(),'tenant','share-1')).rejects.toMatchObject({status:503,code:'NATIVE_LEGAL_PORTAL_CONFIGURATION_INVALID'});
+});
+it('native portal unknown GET forwards method, suffix and session headers and maps the native refusal',async()=>{
+ owner.request.mockResolvedValue(new Response(JSON.stringify({error:{code:'NOT_FOUND',message:'Unknown portal resource.'}}),{status:404}));
+ await expect(nativeLegalPortalUnknown(nativeDetailRequest(),'tenant','/share-1/extra','GET')).rejects.toMatchObject({status:404,code:'NOT_FOUND',message:'Unknown portal resource.'});
+ const [url,init]=owner.request.mock.calls[0] as [URL,{method:string;headers:Record<string,string>}];
+ expect(String(url)).toBe('http://127.0.0.1:3199/api/legal-portal/tenant/share-1/extra');expect(init.method).toBe('GET');
+ expect(init.headers).toMatchObject({host:'tenant.example.test',origin:'https://tenant.example.test',cookie:'session=value'});
+ expect(init.headers).not.toHaveProperty('idempotency-key');
+});
+it('native portal unknown POST forwards the command key and maps native context denials',async()=>{
+ owner.request.mockResolvedValue(new Response(JSON.stringify({error:{code:'UNAUTHENTICATED',message:'Sign in required.'}}),{status:401}));
+ await expect(nativeLegalPortalUnknown(nativeDetailRequest(),'tenant','/share-1/nope','POST','command-key-1')).rejects.toMatchObject({status:401,code:'UNAUTHENTICATED',message:'Sign in required.'});
+ const [url,init]=owner.request.mock.calls[0] as [URL,{method:string;headers:Record<string,string>}];
+ expect(String(url)).toBe('http://127.0.0.1:3199/api/legal-portal/tenant/share-1/nope');expect(init.method).toBe('POST');
+ expect(init.headers).toMatchObject({host:'tenant.example.test',origin:'https://tenant.example.test',cookie:'session=value','idempotency-key':'command-key-1'});
+ owner.request.mockResolvedValue(new Response(JSON.stringify({error:{code:'NOT_FOUND',message:'Unknown portal action.'}}),{status:404}));
+ await expect(nativeLegalPortalUnknown(nativeDetailRequest(),'tenant','/share-1/nope','POST','command-key-1')).rejects.toMatchObject({status:404,code:'NOT_FOUND',message:'Unknown portal action.'});
+});
+it('native portal unknown fails closed on a success reply, unknown Holding, transport failure and bad config',async()=>{
+ owner.request.mockResolvedValue(new Response(JSON.stringify({data:[]}),{status:200}));
+ await expect(nativeLegalPortalUnknown(nativeDetailRequest(),'tenant','/share-1/extra','GET')).rejects.toMatchObject({status:503,code:'NATIVE_LEGAL_PORTAL_RESPONSE_INVALID'});
+ await expect(nativeLegalPortalUnknown(nativeDetailRequest(),'unknown','/share-1/extra','GET')).rejects.toMatchObject({status:404,code:'NOT_FOUND'});
+ expect(owner.request).toHaveBeenCalledTimes(1);
+ owner.request.mockRejectedValue(new Error('transport down'));
+ await expect(nativeLegalPortalUnknown(nativeDetailRequest(),'tenant','/share-1/extra','GET')).rejects.toMatchObject({status:503,code:'NATIVE_LEGAL_PORTAL_UNAVAILABLE'});
+ vi.stubEnv('ERPX_NATIVE_LEGAL_PORTAL_CONFIG','');
+ await expect(nativeLegalPortalUnknown(nativeDetailRequest(),'tenant','/share-1/extra','GET')).rejects.toMatchObject({status:503,code:'NATIVE_LEGAL_PORTAL_CONFIGURATION_INVALID'});
 });
