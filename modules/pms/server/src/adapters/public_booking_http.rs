@@ -1023,6 +1023,37 @@ mod tests {
         assert!(calls_of(&backend).is_empty());
     }
 
+    #[tokio::test]
+    async fn post_invalid_utf8_is_422() {
+        use erpx_platform_runtime_server::public::http_support::body::Body;
+        let backend = FakeBackend::default();
+        let state = fake_state(backend.clone());
+        let mut bytes = br#"{"propertyId":"hotel-1","guest":{"name":"MalformedGuest"}}"#.to_vec();
+        let marker = b"MalformedGuest";
+        let start = bytes
+            .windows(marker.len())
+            .position(|w| w == marker)
+            .unwrap();
+        bytes[start] = 0xff;
+        let request = Request::builder()
+            .header(header::HOST, "acme.example")
+            .header(header::ORIGIN, "https://acme.example")
+            .header(header::CONTENT_TYPE, "application/json")
+            .uri("/api/public/booking/acme/reservations")
+            .body(Body::from(bytes))
+            .unwrap();
+        let response = public_post(
+            State(state),
+            Path(("acme".into(), "reservations".into())),
+            request,
+        )
+        .await;
+        let (status, _, value) = response_full(response).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(value["error"]["code"], "INVALID_ENCODING");
+        assert!(calls_of(&backend).is_empty());
+    }
+
     #[test]
     fn pure_guards_pin_client_token_attempt_and_kill_switch() {
         let mut headers = HeaderMap::new();
