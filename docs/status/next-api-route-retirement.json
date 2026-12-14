@@ -1,13 +1,13 @@
 {
  "version": 1,
  "planRef": "docs/production-plan.md#rust-migration-current",
- "sourceSha": "a4ce5301635a9b75014d9b74e31d98c7905e5716",
- "generatedAt": "2026-12-14T03:31:20Z",
+ "sourceSha": "efa7d944ef594509d8ea671b4390e6d8aa88d256",
+ "generatedAt": "2026-12-14T03:50:49Z",
  "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
  "counts": {
   "handlers": 248,
-  "retired": 111,
-  "remaining": 137,
+  "retired": 112,
+  "remaining": 136,
   "deleteReady": 0,
   "catchAlls": 35,
   "R3-ts-read": 122,
@@ -52,7 +52,7 @@
   },
   {
    "lane": "L05",
-   "handlers": 15,
+   "handlers": 14,
    "readyToDelete": 0,
    "classes": {
     "R3-ts-read": 14,
@@ -4079,22 +4079,26 @@
    "class": "R3-ts-read",
    "catchAll": false,
    "deleteReady": false,
-   "rust": [],
+   "rust": [
+    {
+     "path": "/api/v1/holdings/{holding_slug}/authority/flows/preview",
+     "methods": [
+      "POST"
+     ],
+     "executesSql": true,
+     "planOnly": false
+    }
+   ],
    "consumers": [
     "apps/admin/src/app/api/v1/holdings/[holdingSlug]/authority/flows/preview/route.ts"
    ],
-   "blockers": [
-    "R3: previewDepartmentFlow executes TS owner SQL",
-    "No Rust preview route"
-   ],
+   "blockers": [],
    "gatewayEntries": [
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/authority/flows/preview"
    ],
-   "deletionPlan": [
-    "Add native flow preview route before deletion"
-   ],
+   "deletionPlan": [],
    "estimatedEffort": "medium",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L05",
@@ -7208,7 +7212,7 @@
    ],
    "blockers": [
     "nativeRefs 0; all seven actions execute TS SQL across finance/commerce owners with no Rust route",
-    "Catch-all (single action segment) \u2014 every action must be native before deletion",
+    "Catch-all (single action segment) — every action must be native before deletion",
     "No gateway entry and no retirement test"
    ],
    "gatewayEntries": [
@@ -12922,16 +12926,16 @@
   }
  ],
  "routeFiles": {
-  "current": 525,
-  "app": 419,
-  "handlers": 106,
+  "current": 523,
+  "app": 418,
+  "handlers": 105,
   "baseline": {
    "app": 1044,
    "handlers": 181,
    "total": 1225
   },
-  "retired": 700,
-  "retiredApp": 625,
-  "retiredHandlers": 75
+  "retired": 702,
+  "retiredApp": 626,
+  "retiredHandlers": 76
  }
 }
