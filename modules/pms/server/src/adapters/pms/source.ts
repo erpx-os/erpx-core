@@ -12,7 +12,7 @@ import { createPmsSourceApplication } from "@erpx/pms-server/application/source"
 import type { PmsSource } from "@erpx/pms-server/domain/source";
 import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {pmsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
-import { purchasedCapabilityPredicate } from "@erpx/commercial-server/public/purchased-capability-sql";
+import { nativeCommercialCapabilityPredicate } from "@erpx/commercial-server/public/purchased-capability-sql";
 import { nativePmsReadFirst } from "../native-pms-read";
 import contract from "../read-tail-fragments.json" with { type: "json" };
 export { pmsSourceLink } from "@erpx/pms-server/domain/source";
@@ -48,7 +48,7 @@ export async function readablePmsSourceIds(actor: StaffActor) {
     const night = can("pms.audit") || can("pms.reports");
     const enforced = await pmsPackageEnforcementMode() === 'enforced';
     const clock = enforced ? PMS_PURCHASE_CLOCK_CTE_SQL : '', join = enforced ? ' CROSS JOIN purchase_clock' : '';
-    const purchase = enforced ? purchasedCapabilityPredicate('pr.company_id', 'pms.front-desk', 'history', 'purchase_clock.observed_at') : 'TRUE';
+    const purchase = enforced ? await nativeCommercialCapabilityPredicate('pr.company_id', 'pms.front-desk', 'history', 'purchase_clock.observed_at') : 'TRUE';
     const assignment = actor.assignmentId || null;
     const readable = (await pmsSourceReadableSql("pr", "recipient.user_id", "?::text")).replace("pa.id=?::text", "(?::text IS NULL OR pa.id=?::text)");
     return { sql: `${clock}${contract.pmsSourceIdsHead}${PMS_RECIPIENT_FROM_SQL}${join} WHERE pr.company_id=? AND ${purchase}
