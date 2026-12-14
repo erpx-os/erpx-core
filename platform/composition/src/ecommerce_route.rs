@@ -33,6 +33,14 @@ use erpx_ecommerce_server::public::ecommerce_route_command_http::{
     EcommerceRouteCheckoutActionHttpRequest, EcommerceRouteCheckoutCreateHttpRequest,
     EcommerceRouteCommandHttpBackend, EcommerceRouteCommandHttpFuture,
 };
+use erpx_ecommerce_server::public::ecommerce_route_http::{
+    EcommerceRouteHttpBackend, EcommerceRouteHttpFuture,
+};
+use erpx_ecommerce_server::public::native_detail_links::{PgDetailLinkRead, read_detail_links};
+use erpx_ecommerce_server::public::native_lane_39::{
+    PgWorkspaceListRead, PgWorkspaceRowRead, WorkspaceScope, read_workspace_lists,
+    read_workspace_rows,
+};
 use erpx_ecommerce_server::public::wave2::{PgOwnerWrite, execute_owner_write};
 use erpx_finance_server::public::company_money::{
     ConversionInput, company_currency_scales, company_fx_rates, quote_money_conversion,
@@ -1018,6 +1026,411 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandHttpBackend
                     request.checkout_id.to_owned(),
                     request.body.clone(),
                 )
+                .await
+                .map_err(business)
+        })
+    }
+}
+/// TS `ecommercePurchaseControls` (`purchase-boundary.ts`): `None` while
+/// enforcement is disabled (the default, mirroring TS); otherwise the
+/// `sales.ecommerce` history gate plus the grouped access booleans
+/// intersected with the caller's `commerce.sales` / `commerce.approve`
+/// permissions. The read gate (`requireEcommercePurchasedRead`, purpose
+/// `history`) runs first, as in TS.
+async fn purchase_controls(
+    connection: &mut PgConnection,
+    company: &erpx_platform_shared_server::public::CompanyId,
+    current: &erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext,
+    now: erpx_platform_shared_server::public::TimestampMillis,
+) -> Result<Option<Value>, Error> {
+    let mode = ecommerce_enforcement_mode()?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(None);
+    }
+    require_ecommerce_purchase(connection, company, CapabilityPurpose::History, now).await?;
+    let catalogue = current_package_catalogue()?;
+    let access = PgCapabilityDecisionReader::new(company.clone(), connection, &catalogue)
+        .access("sales.ecommerce", mode, now)
+        .await?;
+    let write = current.require_permission("commerce.sales").is_ok();
+    let review = write && current.require_permission("commerce.approve").is_ok();
+    Ok(Some(json!({
+        "newWork": access.new_work && write,
+        "settleExisting": access.settle_existing && write,
+        "history": access.history,
+        "revision": access.revision,
+        "canReview": review,
+    })))
+}
+
+/// Exact-path `GET /ecommerce` read service: the retained TS `GET` dispatch
+/// (bare workspace read, `id=` checkout detail) behind the same authorizer
+/// unit shape as the POST command service. Workspace lists/rows come from
+/// the landed lane-39 owner readers on the Holding pool; product, party and
+/// warehouse candidates are the exact closed statements the TS repository
+/// delegated to (`commerce_rd_product_active_options`,
+/// `finance_rd_ecommerce_customer_candidates`, `commerce_rd_warehouses_active`).
+/// Checkout parts scope the detail row through its cart, then render the
+/// native order document plus the owner detail links.
+pub struct EcommerceRouteReadService<C> {
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    configuration: EcommerceConfiguration,
+    clock: Arc<C>,
+    pool: DatabasePool,
+}
+
+impl<C: Clock + Send + Sync + 'static> EcommerceRouteReadService<C> {
+    pub fn new(
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        configuration: EcommerceConfiguration,
+        clock: Arc<C>,
+        pool: DatabasePool,
+    ) -> Self {
+        Self {
+            authorizer,
+            configuration,
+            clock,
+            pool,
+        }
+    }
+
+    fn access() -> WorkAuthorizationRequest {
+        WorkAuthorizationRequest {
+            permission: "commerce.read".into(),
+            module: Some("ecommerce".into()),
+            destination: "ecommerce".into(),
+            api: true,
+        }
+    }
+
+    fn read_input<Input>(
+        &self,
+        input: Input,
+    ) -> impl FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let company = self.configuration.company().clone();
+        move || {
+            let mut request = input()?;
+            if request.company_id != company {
+                return Err(scope());
+            }
+            request.mutation = false;
+            Ok(request)
+        }
+    }
+
+    pub async fn workspace<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+    ) -> Result<Value, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding().clone();
+        let company = self.configuration.company().clone();
+        let clock = self.clock.clone();
+        let pool = self.pool.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.read_input(input),
+                Self::access(),
+                RouteSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let pool = pool.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("commerce.read")?;
+                        let actor = ecommerce_actor(current)?;
+                        let now = clock.now();
+                        let company_id = current.selection().workspace().company_id.clone();
+                        // TS adapter order: purchased-read gate, workspace
+                        // reads, then purchase controls.
+                        require_ecommerce_purchase(
+                            connection,
+                            &company_id,
+                            CapabilityPurpose::History,
+                            now,
+                        )
+                        .await?;
+                        let branch = actor.branch_id.as_ref().map(|v| v.as_str().to_owned());
+                        let department =
+                            actor.department_id.as_ref().map(|v| v.as_str().to_owned());
+                        let lists = read_workspace_lists(
+                            &PgWorkspaceListRead::new(pool.clone()),
+                            company.as_str().to_owned(),
+                            branch.clone(),
+                            department.clone(),
+                        )
+                        .await?;
+                        let rows = read_workspace_rows(
+                            &PgWorkspaceRowRead::new(pool.clone()),
+                            WorkspaceScope {
+                                company_id: company.as_str(),
+                                branch_id: branch.as_deref(),
+                                department_id: department.as_deref(),
+                            },
+                        )
+                        .await?;
+                        let product_rows = sqlx::query(
+                            "SELECT id,name FROM commerce_products \
+                             WHERE company_id=$1 AND status='active' ORDER BY name",
+                        )
+                        .bind(company.as_str())
+                        .fetch_all(&mut *connection)
+                        .await?;
+                        let mut products = Vec::with_capacity(product_rows.len());
+                        for row in &product_rows {
+                            products.push(json!({
+                                "id": row.try_get::<String, _>("id")?,
+                                "name": row.try_get::<String, _>("name")?,
+                            }));
+                        }
+                        let party_rows = sqlx::query(
+                            "SELECT id,name FROM finance_parties \
+                             WHERE company_id=$1 AND kind='customer' AND status='active' \
+                             ORDER BY name",
+                        )
+                        .bind(company.as_str())
+                        .fetch_all(&mut *connection)
+                        .await?;
+                        let mut parties = Vec::with_capacity(party_rows.len());
+                        for row in &party_rows {
+                            parties.push(json!({
+                                "id": row.try_get::<String, _>("id")?,
+                                "name": row.try_get::<String, _>("name")?,
+                            }));
+                        }
+                        let warehouse_rows = sqlx::query(
+                            "SELECT id,name,branch_id FROM commerce_warehouses \
+                             WHERE company_id=$1 AND status='active' \
+                             AND ($2::text IS NULL OR branch_id=$2) ORDER BY name",
+                        )
+                        .bind(company.as_str())
+                        .bind(branch.as_deref())
+                        .fetch_all(&mut *connection)
+                        .await?;
+                        let mut warehouses = Vec::with_capacity(warehouse_rows.len());
+                        for row in &warehouse_rows {
+                            warehouses.push(json!({
+                                "id": row.try_get::<String, _>("id")?,
+                                "name": row.try_get::<String, _>("name")?,
+                                "branch_id": row.try_get::<String, _>("branch_id")?,
+                            }));
+                        }
+                        let purchase =
+                            purchase_controls(connection, &company_id, current, now).await?;
+                        let mut data = json!({
+                            "channels": lists["channels"],
+                            "listings": rows["listings"],
+                            "carts": lists["carts"],
+                            "checkouts": rows["checkouts"],
+                            "products": products,
+                            "parties": parties,
+                            "warehouses": warehouses,
+                        });
+                        if let Some(purchase) = purchase {
+                            data["purchase"] = purchase;
+                        }
+                        Ok(json!({ "data": data, "context": work_context(current) }))
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn checkout_parts<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        checkout_id: String,
+    ) -> Result<Value, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding().clone();
+        let company = self.configuration.company().clone();
+        let clock = self.clock.clone();
+        let pool = self.pool.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.read_input(input),
+                Self::access(),
+                RouteSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let pool = pool.clone();
+                    let checkout_id = checkout_id.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("commerce.read")?;
+                        let actor = ecommerce_actor(current)?;
+                        let now = clock.now();
+                        let company_id = current.selection().workspace().company_id.clone();
+                        require_ecommerce_purchase(
+                            connection,
+                            &company_id,
+                            CapabilityPurpose::History,
+                            now,
+                        )
+                        .await?;
+                        // TS `checkoutRecord(id, detail=true)` scope binds:
+                        // selected branch/department, NULL-tolerant.
+                        let branch = actor.branch_id.as_ref().map(|v| v.as_str().to_owned());
+                        let department =
+                            actor.department_id.as_ref().map(|v| v.as_str().to_owned());
+                        let row = sqlx::query(
+                            "SELECT x.sales_order_id,c.branch_id,c.department_id \
+                             FROM ecommerce_checkouts x \
+                             JOIN ecommerce_carts c ON c.id=x.cart_id \
+                             JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\
+                             \"department_id\",\"kind\",\"number\",\"party_id\",\
+                             \"warehouse_id\",\"currency\",\"order_date\",\"due_date\",\
+                             \"note\",\"state\",\"subtotal_minor\",\"tax_minor\",\
+                             \"source_id\",\"version\",\"created_by\",\"approved_by\",\
+                             \"created_at\",\"updated_at\",\"price_list_id\",\
+                             \"price_list_version\",\"discount_reason\",\
+                             \"discount_approval_required\",\"discount_approved_by\",\
+                             \"discount_approved_at\" FROM commerce_orders) o \
+                             ON o.id=x.sales_order_id \
+                             WHERE x.id=$1 AND c.company_id=$2 \
+                               AND ($3::text IS NULL OR c.branch_id=$3) \
+                               AND ($4::text IS NULL OR c.department_id=$4)",
+                        )
+                        .bind(checkout_id.as_str())
+                        .bind(company.as_str())
+                        .bind(branch.as_deref())
+                        .bind(department.as_deref())
+                        .fetch_optional(&mut *connection)
+                        .await?;
+                        let row = row.ok_or_else(|| {
+                            BusinessError::new(
+                                FailureKind::NotFound,
+                                "CHECKOUT_NOT_FOUND",
+                                "Checkout not found.",
+                            )
+                        })?;
+                        let sales_order_id: String = row.try_get("sales_order_id")?;
+                        let checkout_branch: String = row.try_get("branch_id")?;
+                        let checkout_department: Option<String> = row.try_get("department_id")?;
+                        let scoped = scoped_actor(current, checkout_branch, checkout_department)?;
+                        let order = {
+                            let mut reads = PgCommerceOrders::new(&mut *connection);
+                            order_detail(&scoped, &sales_order_id, &mut reads, now).await?
+                        }
+                        .to_wire();
+                        let links =
+                            read_detail_links(&PgDetailLinkRead::new(pool), &checkout_id).await?;
+                        let purchase =
+                            purchase_controls(connection, &company_id, current, now).await?;
+                        let mut parts = json!({
+                            "order": order,
+                            "fulfillmentLinks": links["fulfillmentLinks"],
+                            "returnLinks": links["returnLinks"],
+                        });
+                        if let Some(purchase) = purchase {
+                            parts["purchase"] = purchase;
+                        }
+                        Ok(parts)
+                    })
+                },
+            )
+            .await
+    }
+}
+
+pub struct EcommerceRouteReadBackend<C> {
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    service: Arc<EcommerceRouteReadService<C>>,
+}
+
+impl<C: Clock + Send + Sync + 'static> EcommerceRouteReadBackend<C> {
+    pub fn new(
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        service: Arc<EcommerceRouteReadService<C>>,
+    ) -> Self {
+        Self {
+            policy,
+            scopes,
+            service,
+        }
+    }
+
+    fn context(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(String, DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+        // The owner router already resolved (Host, slug) to this target and
+        // rejected duplicate Host headers before dispatch; re-extract for
+        // the authorizer unit.
+        let host = headers
+            .get("host")
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(not_found)?
+            .to_owned();
+        let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(not_found());
+        }
+        let (branch, department) = self.scopes.slugs(headers)?;
+        Ok((
+            host,
+            inbound.into_proof(),
+            HoldingWorkspaceRequest {
+                company_id: self.service.configuration.company().clone(),
+                branch_slug: branch,
+                department_slug: department,
+                expected: None,
+                mutation: false,
+            },
+        ))
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> EcommerceRouteHttpBackend for EcommerceRouteReadBackend<C> {
+    fn workspace<'a>(&'a self, headers: &'a HeaderMap) -> EcommerceRouteHttpFuture<'a, Value> {
+        Box::pin(async move {
+            let (host, proof, selection) = self.context(headers)?;
+            self.service
+                .workspace(&host, proof, move || Ok(selection))
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn checkout_parts<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        checkout_id: &'a str,
+    ) -> EcommerceRouteHttpFuture<'a, Value> {
+        Box::pin(async move {
+            let (host, proof, selection) = self.context(headers)?;
+            self.service
+                .checkout_parts(&host, proof, move || Ok(selection), checkout_id.to_owned())
                 .await
                 .map_err(business)
         })

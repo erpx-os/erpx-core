@@ -6489,6 +6489,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut ecommerce_route_command_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut ecommerce_route_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut crm_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut crm_sales_report_targets = Vec::new();
@@ -8878,6 +8880,35 @@ async fn assemble_checked(
                                 Arc::new(SharedClock(clock.clone())),
                             )),
                         )),
+                    },
+                );
+                #[cfg(feature = "existing-business")]
+                ecommerce_route_targets.push(
+                    erpx_ecommerce_server::public::ecommerce_route_http::EcommerceRouteHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        route_backend: Arc::new(crate::ecommerce_route::EcommerceRouteReadBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            Arc::new(crate::ecommerce_route::EcommerceRouteReadService::new(
+                                authorizer.clone(),
+                                crate::ecommerce::EcommerceConfiguration::new(
+                                    holding.registration.holding_id.clone(),
+                                    company.clone(),
+                                ),
+                                Arc::new(SharedClock(clock.clone())),
+                                pools[i + 1].clone(),
+                            )),
+                        )),
+                        checkout_backend: Arc::new(
+                            erpx_ecommerce_server::public::native_checkout_detail::LocalCheckoutDetailBackend::pg(
+                                pools[i + 1].clone(),
+                                Arc::new(
+                                    erpx_ecommerce_server::public::native_checkout_detail::HeaderCheckoutDetailSession,
+                                ),
+                            ),
+                        ),
                     },
                 );
                 let identity_backend =
@@ -12317,6 +12348,15 @@ async fn assemble_checked(
                     ecommerce_route_command_targets,
                 )
                 .map_err(|_| "PRIVATE_API_ECOMMERCE_ROUTE_COMMAND_ROUTER_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !ecommerce_route_targets.is_empty() {
+            router = router.merge(
+                erpx_ecommerce_server::public::ecommerce_route_http::ecommerce_route_http_router(
+                    ecommerce_route_targets,
+                )
+                .map_err(|_| "PRIVATE_API_ECOMMERCE_ROUTE_ROUTER_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]
