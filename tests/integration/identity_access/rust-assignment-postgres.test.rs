@@ -42,6 +42,7 @@ fn actor(session: &str) -> AssignmentActor {
         authority_revision: Some(9),
         permissions: vec!["iam.read".into(), "iam.manage".into()],
         person_user_ids: vec![UserId::new("actor").unwrap()],
+        platform: false,
         emergency_until: None,
         expires_at: 1_000_000,
     }
@@ -66,7 +67,8 @@ fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
 }
 
 async fn setup(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let files = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();

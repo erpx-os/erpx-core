@@ -33,6 +33,7 @@ fn actor_with(permissions: &[&str]) -> AssignmentActor {
             .map(|value| (*value).to_owned())
             .collect(),
         person_user_ids: vec![UserId::new("actor").unwrap()],
+        platform: false,
         emergency_until: None,
         expires_at: 1_000,
     }
