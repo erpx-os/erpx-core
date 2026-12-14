@@ -200,18 +200,18 @@ async fn invalidate(
     if rows.len() > 256 {
         return Err(source_limit().into());
     }
-    let targets =
-        rows.into_iter()
-            .map(|r| {
-                Ok(AccountRevocationTarget {
-                    holding_id: HoldingId::new(r.try_get::<String, _>("holding_id")?)?,
-                    write_binding: r.try_get("write_binding")?,
-                })
+    let targets = rows
+        .into_iter()
+        .map(|r| {
+            Ok(AccountRevocationTarget {
+                holding_id: HoldingId::new(r.try_get::<String, _>("holding_id")?)?,
+                write_binding: r.try_get("write_binding")?,
             })
-            .collect::<Result<
-                Vec<_>,
-                erpx_platform_runtime_server::public::postgres::PgTransactionError<BusinessError>,
-            >>()?;
+        })
+        .collect::<Result<
+            Vec<_>,
+            erpx_platform_runtime_server::public::postgres::PgTransactionError<BusinessError>,
+        >>()?;
     invalidation.invalidate(&targets, &children).await?;
     Ok(())
 }

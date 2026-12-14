@@ -17,10 +17,16 @@
 
 use crate::application::account_profile::{AccountProfileReader, ProfileQuery, read_profile};
 use crate::domain::account_auth::SESSION_LIFETIME_MS;
-use crate::domain::account_profile::{AccountProfile, ProfileRecord, project_profile, valid_user_id};
+use crate::domain::account_profile::{
+    AccountProfile, ProfileRecord, project_profile, valid_user_id,
+};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, body::to_bytes, header, routing::{get, patch}, serde_json,
+    StatusCode,
+    body::to_bytes,
+    header,
+    routing::{get, patch},
+    serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use hex::encode;
@@ -73,10 +79,14 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
         ));
     }
     first
-        .map(|value| value.to_str().map_err(|_| BusinessError::invalid(
-            "ACCOUNT_PROFILE_REQUEST_INVALID",
-            "Use one bounded account profile read.",
-        )))
+        .map(|value| {
+            value.to_str().map_err(|_| {
+                BusinessError::invalid(
+                    "ACCOUNT_PROFILE_REQUEST_INVALID",
+                    "Use one bounded account profile read.",
+                )
+            })
+        })
         .transpose()
 }
 
@@ -221,7 +231,8 @@ const COMMAND_ORIGIN: HeaderName = HeaderName::from_static("origin");
 const COMMAND_SESSION: HeaderName = HeaderName::from_static("x-erpx-context-session");
 const COMMAND_AUDIENCE: HeaderName = HeaderName::from_static("x-erpx-preference-audience");
 const COMMAND_PUBLIC_HOST: HeaderName = HeaderName::from_static("x-erpx-preference-host");
-const PROFILE_CHANGED: &str = "Your account settings changed. Reload and review the current settings.";
+const PROFILE_CHANGED: &str =
+    "Your account settings changed. Reload and review the current settings.";
 const PREFERENCE_CHANGED: &str = "Your account settings changed. Review the current settings.";
 const PROFILE_INVALID: &str = "Review your name, language and theme.";
 const PREFERENCE_INVALID: &str = "Review your language and theme.";
@@ -339,7 +350,11 @@ fn session_revoked() -> BusinessError {
 }
 
 fn preferences_changed(message: &'static str) -> BusinessError {
-    BusinessError::new(FailureKind::Conflict, "ACCOUNT_PREFERENCES_CHANGED", message)
+    BusinessError::new(
+        FailureKind::Conflict,
+        "ACCOUNT_PREFERENCES_CHANGED",
+        message,
+    )
 }
 
 /// Byte-identical to `accountPreferenceKey` in the retired TypeScript owner.
@@ -422,7 +437,9 @@ pub fn parse_profile_command(body: &serde_json::Value) -> Result<ProfileCommand,
 
 const PREFERENCE_KEYS: [&str; 4] = ["accountKey", "expectedVersion", "language", "appearance"];
 
-pub fn parse_preference_command(body: &serde_json::Value) -> Result<PreferenceCommand, BusinessError> {
+pub fn parse_preference_command(
+    body: &serde_json::Value,
+) -> Result<PreferenceCommand, BusinessError> {
     let object = body
         .as_object()
         .ok_or_else(|| invalid_input(PREFERENCE_INVALID))?;
@@ -435,11 +452,15 @@ pub fn parse_preference_command(body: &serde_json::Value) -> Result<PreferenceCo
         return Err(invalid_input(PREFERENCE_INVALID));
     }
     let language = match object.get("language") {
-        Some(value) => Some(bounded_language(Some(value)).ok_or_else(|| invalid_input(PREFERENCE_INVALID))?),
+        Some(value) => {
+            Some(bounded_language(Some(value)).ok_or_else(|| invalid_input(PREFERENCE_INVALID))?)
+        }
         None => None,
     };
     let appearance = match object.get("appearance") {
-        Some(value) => Some(bounded_appearance(Some(value)).ok_or_else(|| invalid_input(PREFERENCE_INVALID))?),
+        Some(value) => {
+            Some(bounded_appearance(Some(value)).ok_or_else(|| invalid_input(PREFERENCE_INVALID))?)
+        }
         None => None,
     };
     if language.is_none() && appearance.is_none() {
@@ -584,7 +605,9 @@ async fn device_session_selected(
     .map_err(|_| persistence())?;
     Ok(match row {
         Some(row) => {
-            let active: Option<String> = row.try_get("active_session_id").map_err(|_| persistence())?;
+            let active: Option<String> = row
+                .try_get("active_session_id")
+                .map_err(|_| persistence())?;
             active.as_deref() == Some(session_id)
         }
         // No device row: the retained `deviceSessionSelected` treats the
@@ -797,43 +820,43 @@ pub async fn save_account_profile<C: Fn() -> i64 + Send>(
     let current = current_profile(connection, &actor.user_id)
         .await?
         .ok_or_else(sign_in_required)?;
-    let (name, expected_name, language, appearance, expected_version, changed_message) = match &input
-    {
-        AccountProfileCommandInput::Profile(command) => {
-            if current.name != command.expected_name
-                || current.preferences.version != command.expected_version
-            {
-                return Err(preferences_changed(PROFILE_CHANGED));
+    let (name, expected_name, language, appearance, expected_version, changed_message) =
+        match &input {
+            AccountProfileCommandInput::Profile(command) => {
+                if current.name != command.expected_name
+                    || current.preferences.version != command.expected_version
+                {
+                    return Err(preferences_changed(PROFILE_CHANGED));
+                }
+                (
+                    Some(command.name.clone()),
+                    Some(command.expected_name.clone()),
+                    command.language.clone(),
+                    command.appearance.clone(),
+                    command.expected_version,
+                    PROFILE_CHANGED,
+                )
             }
-            (
-                Some(command.name.clone()),
-                Some(command.expected_name.clone()),
-                command.language.clone(),
-                command.appearance.clone(),
-                command.expected_version,
-                PROFILE_CHANGED,
-            )
-        }
-        AccountProfileCommandInput::Preference(command) => {
-            if current.preferences.version != command.expected_version {
-                return Err(preferences_changed(PREFERENCE_CHANGED));
+            AccountProfileCommandInput::Preference(command) => {
+                if current.preferences.version != command.expected_version {
+                    return Err(preferences_changed(PREFERENCE_CHANGED));
+                }
+                (
+                    None,
+                    None,
+                    command
+                        .language
+                        .clone()
+                        .unwrap_or_else(|| current.preferences.language.clone()),
+                    command
+                        .appearance
+                        .clone()
+                        .unwrap_or_else(|| current.preferences.appearance.clone()),
+                    command.expected_version,
+                    PREFERENCE_CHANGED,
+                )
             }
-            (
-                None,
-                None,
-                command
-                    .language
-                    .clone()
-                    .unwrap_or_else(|| current.preferences.language.clone()),
-                command
-                    .appearance
-                    .clone()
-                    .unwrap_or_else(|| current.preferences.appearance.clone()),
-                command.expected_version,
-                PREFERENCE_CHANGED,
-            )
-        }
-    };
+        };
     let _saved = if expected_version == 0 {
         insert_preference(connection, &actor.user_id, &language, &appearance, now)
             .await?
@@ -1016,7 +1039,9 @@ async fn profile(
         let (actor, command) = command_actor(&state, &headers, &slug).await?;
         let body = command_body(request).await?;
         let input = parse_profile_command(&body)?;
-        command.save(actor, AccountProfileCommandInput::Profile(input)).await
+        command
+            .save(actor, AccountProfileCommandInput::Profile(input))
+            .await
     }
     .await;
     match result {
@@ -1051,8 +1076,19 @@ async fn preferences(
 // ---------------------------------------------------------------------------
 
 pub trait AccountProfilePublicPort: Send + Sync {
-    fn read<'a>(&'a self, headers: &'a HeaderMap) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<AccountProfile, BusinessError>> + Send + 'a>>;
-    fn save<'a>(&'a self, headers: &'a HeaderMap, body: serde_json::Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<AccountProfile, BusinessError>> + Send + 'a>>;
+    fn read<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<AccountProfile, BusinessError>> + Send + 'a>,
+    >;
+    fn save<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        body: serde_json::Value,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<AccountProfile, BusinessError>> + Send + 'a>,
+    >;
 }
 
 pub struct AccountProfilePublicTarget {
@@ -1065,11 +1101,17 @@ struct AccountProfilePublicState {
     targets: BTreeMap<String, (String, Arc<dyn AccountProfilePublicPort>)>,
 }
 
-pub fn account_profile_public_router(targets: Vec<AccountProfilePublicTarget>) -> Result<Router, BusinessError> {
+pub fn account_profile_public_router(
+    targets: Vec<AccountProfilePublicTarget>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
-        if target.host.is_empty() || target.origin.is_empty()
-            || configured.insert(target.host, (target.origin, target.port)).is_some() {
+        if target.host.is_empty()
+            || target.origin.is_empty()
+            || configured
+                .insert(target.host, (target.origin, target.port))
+                .is_some()
+        {
             return Err(BusinessError::invalid(
                 "ACCOUNT_PROFILE_PUBLIC_CONFIGURATION_INVALID",
                 "Use exact distinct public Host targets.",
@@ -1083,23 +1125,35 @@ pub fn account_profile_public_router(targets: Vec<AccountProfilePublicTarget>) -
         ));
     }
     Ok(Router::new()
-        .route("/api/v1/account/profile", get(public_read).patch(public_save))
-        .with_state(Arc::new(AccountProfilePublicState { targets: configured })))
+        .route(
+            "/api/v1/account/profile",
+            get(public_read).patch(public_save),
+        )
+        .with_state(Arc::new(AccountProfilePublicState {
+            targets: configured,
+        })))
 }
 
-fn public_target<'a>(state: &'a AccountProfilePublicState, headers: &HeaderMap) -> Result<&'a (String, Arc<dyn AccountProfilePublicPort>), BusinessError> {
+fn public_target<'a>(
+    state: &'a AccountProfilePublicState,
+    headers: &HeaderMap,
+) -> Result<&'a (String, Arc<dyn AccountProfilePublicPort>), BusinessError> {
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)?;
     state.targets.get(host).ok_or_else(missing)
 }
 
-async fn public_read(State(state): State<Arc<AccountProfilePublicState>>, request: Request) -> Response {
+async fn public_read(
+    State(state): State<Arc<AccountProfilePublicState>>,
+    request: Request,
+) -> Response {
     let result = async move {
         let headers = request.headers().clone();
         let (_, port) = public_target(&state, &headers)?;
         port.read(&headers).await
-    }.await;
+    }
+    .await;
     match result {
         Ok(profile) => bounded(ProfileEnvelope { data: &profile }),
         Err(error) => with_bounded_headers(error_response(error)),
@@ -1112,7 +1166,10 @@ async fn public_read(State(state): State<Arc<AccountProfilePublicState>>, reques
 /// value still reaches the owner command validation, which rejects it as
 /// INVALID_ACCOUNT_PREFERENCES. The session and `?accountKey` context check
 /// stay with the composition port, which owns the authenticated identity.
-async fn public_save(State(state): State<Arc<AccountProfilePublicState>>, request: Request) -> Response {
+async fn public_save(
+    State(state): State<Arc<AccountProfilePublicState>>,
+    request: Request,
+) -> Response {
     let result = async move {
         let headers = request.headers().clone();
         let (origin, port) = public_target(&state, &headers)?;
@@ -1121,14 +1178,21 @@ async fn public_save(State(state): State<Arc<AccountProfilePublicState>>, reques
             Ok(Some(value)) if value == origin.as_str()
         );
         if !origin_ok {
-            return Err(BusinessError::new(FailureKind::Forbidden, "ORIGIN_FORBIDDEN", "Use ERPX Account to change your settings."));
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use ERPX Account to change your settings.",
+            ));
         }
         let content_type_ok = headers
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.starts_with("application/json"));
         if !content_type_ok {
-            return Err(BusinessError::invalid("JSON_REQUIRED", "Submit your account settings as JSON."));
+            return Err(BusinessError::invalid(
+                "JSON_REQUIRED",
+                "Submit your account settings as JSON.",
+            ));
         }
         let bytes = to_bytes(request.into_body(), 8192).await.map_err(|_| {
             BusinessError::invalid("REQUEST_TOO_LARGE", "This request is too large.")
@@ -1140,7 +1204,8 @@ async fn public_save(State(state): State<Arc<AccountProfilePublicState>>, reques
             return Err(invalid_input(PROFILE_INVALID));
         }
         port.save(&headers, body).await
-    }.await;
+    }
+    .await;
     match result {
         Ok(profile) => bounded(ProfileEnvelope { data: &profile }),
         Err(error) => with_bounded_headers(command_error_response(error)),
@@ -1199,14 +1264,13 @@ mod tests {
         )
     }
 
-    async fn serve(
-        reader: Arc<dyn AccountProfileReader>,
-    ) -> (u16, tokio::task::JoinHandle<()>) {
+    async fn serve(reader: Arc<dyn AccountProfileReader>) -> (u16, tokio::task::JoinHandle<()>) {
         let router = account_profile_read_router(vec![target(reader)]).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         (addr.port(), server)
     }
@@ -1218,7 +1282,10 @@ mod tests {
             seen: Arc::new(Mutex::new(Vec::new())),
         });
         assert!(account_profile_read_router(vec![target(probe.clone())]).is_ok());
-        assert!(account_profile_read_router(vec![target(probe.clone()), target(probe.clone())]).is_err());
+        assert!(
+            account_profile_read_router(vec![target(probe.clone()), target(probe.clone())])
+                .is_err()
+        );
         assert!(account_profile_read_router(vec![]).is_err());
         let bad = AccountProfileReadTarget {
             holding_slug: "BAD".into(),
@@ -1253,9 +1320,24 @@ mod tests {
             response.2,
             serde_json::json!({"data":{"name":"Ada","email":"ada@example.test","preferences":{"language":"th","appearance":"dark","version":7}}})
         );
-        assert!(response.1.to_ascii_lowercase().contains("cache-control: private, no-store"));
-        assert!(response.1.to_ascii_lowercase().contains("referrer-policy: no-referrer"));
-        assert!(response.1.to_ascii_lowercase().contains("x-content-type-options: nosniff"));
+        assert!(
+            response
+                .1
+                .to_ascii_lowercase()
+                .contains("cache-control: private, no-store")
+        );
+        assert!(
+            response
+                .1
+                .to_ascii_lowercase()
+                .contains("referrer-policy: no-referrer")
+        );
+        assert!(
+            response
+                .1
+                .to_ascii_lowercase()
+                .contains("x-content-type-options: nosniff")
+        );
         assert_eq!(seen.lock().unwrap().as_slice(), &["user-1".to_owned()]);
         server.abort();
     }
@@ -1354,14 +1436,16 @@ mod tests {
             seen: Arc::new(Mutex::new(Vec::new())),
         });
         let read = account_profile_read_router(vec![target(reader)]).unwrap();
-        let command = account_profile_command_router(vec![command_target(command_probe())]).unwrap();
+        let command =
+            account_profile_command_router(vec![command_target(command_probe())]).unwrap();
         // Axum rejects a duplicate route+method at merge time, so a silent
         // overwrite of either handler fails this proof.
         let merged = read.merge(command);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, merged).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, merged).await;
         });
         let body = profile_body().to_string();
         let read_response = http(
@@ -1435,7 +1519,10 @@ mod tests {
             if let Some(object) = mutation.as_object() {
                 for (key, value) in object {
                     if key == "unknown" {
-                        broken.as_object_mut().unwrap().insert(key.clone(), value.clone());
+                        broken
+                            .as_object_mut()
+                            .unwrap()
+                            .insert(key.clone(), value.clone());
                     } else {
                         broken[key] = value.clone();
                     }
@@ -1498,7 +1585,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let body = profile_body().to_string();
         let post = |extra: &str| {
@@ -1546,10 +1634,21 @@ mod tests {
     }
 
     impl AccountProfilePublicPort for PublicProbe {
-        fn read<'a>(&'a self, _: &'a HeaderMap) -> std::pin::Pin<Box<dyn Future<Output = Result<AccountProfile, BusinessError>> + Send + 'a>> {
+        fn read<'a>(
+            &'a self,
+            _: &'a HeaderMap,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<AccountProfile, BusinessError>> + Send + 'a>,
+        > {
             Box::pin(std::future::ready(Ok(probe_profile())))
         }
-        fn save<'a>(&'a self, _: &'a HeaderMap, body: serde_json::Value) -> std::pin::Pin<Box<dyn Future<Output = Result<AccountProfile, BusinessError>> + Send + 'a>> {
+        fn save<'a>(
+            &'a self,
+            _: &'a HeaderMap,
+            body: serde_json::Value,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<AccountProfile, BusinessError>> + Send + 'a>,
+        > {
             self.saved.lock().unwrap().push(body);
             Box::pin(std::future::ready(Ok(probe_profile())))
         }
@@ -1582,7 +1681,9 @@ mod tests {
     #[tokio::test]
     async fn public_ingress_matches_retained_handler_bytes_codes_and_headers() {
         let saved = Arc::new(Mutex::new(Vec::new()));
-        let probe = Arc::new(PublicProbe { saved: saved.clone() });
+        let probe = Arc::new(PublicProbe {
+            saved: saved.clone(),
+        });
         let router = account_profile_public_router(vec![AccountProfilePublicTarget {
             host: "account.example.test".into(),
             origin: "https://account.example.test".into(),
@@ -1592,7 +1693,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let profile = r#"{"data":{"name":"Ada","email":"ada@example.test","preferences":{"language":"en","appearance":"system","version":0}}}"#;
         let get = http_raw(addr, "GET /api/v1/account/profile HTTP/1.1\r\nHost: account.example.test\r\nConnection: close\r\n\r\n".to_owned()).await;
@@ -1602,7 +1704,10 @@ mod tests {
 
         let unknown = http_raw(addr, "GET /api/v1/account/profile HTTP/1.1\r\nHost: other.example.test\r\nConnection: close\r\n\r\n".to_owned()).await;
         assert_eq!(unknown.0, 404);
-        assert_eq!(unknown.2, r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#);
+        assert_eq!(
+            unknown.2,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#
+        );
         assert_bounded_headers(&unknown.1);
 
         let patch = |extra: &str, body: &str| {
@@ -1612,28 +1717,66 @@ mod tests {
             )
         };
         let origin = "Origin: https://account.example.test\r\n";
-        let forbidden = http_raw(addr, patch("Origin: https://other.example.test\r\nContent-Type: application/json\r\n", "{}")).await;
+        let forbidden = http_raw(
+            addr,
+            patch(
+                "Origin: https://other.example.test\r\nContent-Type: application/json\r\n",
+                "{}",
+            ),
+        )
+        .await;
         assert_eq!(forbidden.0, 403);
-        assert_eq!(forbidden.2, r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use ERPX Account to change your settings."}}"#);
+        assert_eq!(
+            forbidden.2,
+            r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use ERPX Account to change your settings."}}"#
+        );
         assert_bounded_headers(&forbidden.1);
 
-        let wrong_type = http_raw(addr, patch(&format!("{origin}Content-Type: text/plain\r\n"), "{}")).await;
+        let wrong_type = http_raw(
+            addr,
+            patch(&format!("{origin}Content-Type: text/plain\r\n"), "{}"),
+        )
+        .await;
         assert_eq!(wrong_type.0, 415);
-        assert_eq!(wrong_type.2, r#"{"error":{"code":"JSON_REQUIRED","message":"Submit your account settings as JSON."}}"#);
+        assert_eq!(
+            wrong_type.2,
+            r#"{"error":{"code":"JSON_REQUIRED","message":"Submit your account settings as JSON."}}"#
+        );
         assert_bounded_headers(&wrong_type.1);
 
-        let case_type = http_raw(addr, patch(&format!("{origin}Content-Type: Application/JSON\r\n"), "{}")).await;
+        let case_type = http_raw(
+            addr,
+            patch(&format!("{origin}Content-Type: Application/JSON\r\n"), "{}"),
+        )
+        .await;
         assert_eq!(case_type.0, 415);
         assert_eq!(case_type.2, wrong_type.2);
 
-        let too_large = http_raw(addr, patch(&format!("{origin}Content-Type: application/json\r\n"), &"x".repeat(8193))).await;
+        let too_large = http_raw(
+            addr,
+            patch(
+                &format!("{origin}Content-Type: application/json\r\n"),
+                &"x".repeat(8193),
+            ),
+        )
+        .await;
         assert_eq!(too_large.0, 413);
-        assert_eq!(too_large.2, r#"{"error":{"code":"REQUEST_TOO_LARGE","message":"This request is too large."}}"#);
+        assert_eq!(
+            too_large.2,
+            r#"{"error":{"code":"REQUEST_TOO_LARGE","message":"This request is too large."}}"#
+        );
         assert_bounded_headers(&too_large.1);
 
-        let invalid_json = http_raw(addr, patch(&format!("{origin}Content-Type: application/json\r\n"), "{")).await;
+        let invalid_json = http_raw(
+            addr,
+            patch(&format!("{origin}Content-Type: application/json\r\n"), "{"),
+        )
+        .await;
         assert_eq!(invalid_json.0, 422);
-        assert_eq!(invalid_json.2, r#"{"error":{"code":"INVALID_JSON","message":"Submit valid account settings."}}"#);
+        assert_eq!(
+            invalid_json.2,
+            r#"{"error":{"code":"INVALID_JSON","message":"Submit valid account settings."}}"#
+        );
         assert_bounded_headers(&invalid_json.1);
 
         let body = profile_body().to_string();
@@ -1661,7 +1804,10 @@ mod tests {
         };
         let saved = Arc::new(Mutex::new(Vec::new()));
         assert!(account_profile_public_router(vec![probe(saved.clone())]).is_ok());
-        assert!(account_profile_public_router(vec![probe(saved.clone()), probe(saved.clone())]).is_err());
+        assert!(
+            account_profile_public_router(vec![probe(saved.clone()), probe(saved.clone())])
+                .is_err()
+        );
         assert!(account_profile_public_router(vec![]).is_err());
     }
 }

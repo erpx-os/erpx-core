@@ -15,8 +15,7 @@ use crate::{
 const BROWSER_KEY_SQL: &str = "SELECT browser_id FROM native_account_device_group_keys WHERE cookie_digest=$1 AND revoked_at IS NULL";
 const CREATE_KEY_SQL: &str = "INSERT INTO native_account_device_group_keys(cookie_digest,browser_id,created_at) VALUES($1,$2,$3)";
 const ROTATE_KEY_SQL: &str = "UPDATE native_account_device_group_keys SET revoked_at=$2 WHERE browser_id=$1 AND revoked_at IS NULL";
-const CURRENT_REVISION_SQL: &str =
-    "SELECT revision FROM account_device_browsers WHERE id=$1";
+const CURRENT_REVISION_SQL: &str = "SELECT revision FROM account_device_browsers WHERE id=$1";
 use sqlx::{PgConnection, Row};
 use std::collections::BTreeSet;
 
@@ -28,7 +27,9 @@ pub(crate) async fn browser_key(
         return Ok(None);
     };
     let id: Option<String> = sqlx::query_scalar(BROWSER_KEY_SQL)
-        .bind(digest.as_str()).fetch_optional(connection).await?;
+        .bind(digest.as_str())
+        .fetch_optional(connection)
+        .await?;
     id.map(|id| {
         SecretDigest::new(id)
             .map_err(|_| sqlx::Error::Protocol("Invalid native browser key binding".into()))
@@ -98,10 +99,7 @@ fn require_single_revoked(rows: u64) -> TxResult<()> {
     Ok(())
 }
 
-fn snapshot_accounts(
-    accounts: Vec<LiveAccount>,
-    group: &SecretDigest,
-) -> Vec<DeviceAccount> {
+fn snapshot_accounts(accounts: Vec<LiveAccount>, group: &SecretDigest) -> Vec<DeviceAccount> {
     accounts
         .into_iter()
         .filter(|account| account.browser_id == group.as_str())
@@ -160,7 +158,11 @@ pub(crate) async fn create_key(
     now: i64,
 ) -> TxResult<()> {
     sqlx::query(CREATE_KEY_SQL)
-        .bind(cookie.as_str()).bind(browser.as_str()).bind(now).execute(connection).await?;
+        .bind(cookie.as_str())
+        .bind(browser.as_str())
+        .bind(now)
+        .execute(connection)
+        .await?;
     Ok(())
 }
 
@@ -174,7 +176,11 @@ pub(crate) async fn rotate_key(
     now: i64,
 ) -> TxResult<()> {
     let previous = sqlx::query(ROTATE_KEY_SQL)
-        .bind(browser.as_str()).bind(now).execute(&mut *connection).await?.rows_affected();
+        .bind(browser.as_str())
+        .bind(now)
+        .execute(&mut *connection)
+        .await?
+        .rows_affected();
     require_single_revoked(previous)?;
     create_key(connection, browser, cookie, now).await
 }
@@ -246,7 +252,11 @@ mod tests {
     fn group_b() -> String {
         "b".repeat(64)
     }
-    fn summary<'a>(browser_id: &'a str, selected_active: bool, expires_at: i64) -> ProvenSummary<'a> {
+    fn summary<'a>(
+        browser_id: &'a str,
+        selected_active: bool,
+        expires_at: i64,
+    ) -> ProvenSummary<'a> {
         ProvenSummary {
             browser_id,
             selected_active,
@@ -347,8 +357,12 @@ mod tests {
     fn account_group_recovery_single_group_uses_latest_proven_expiry_and_empty_is_none() {
         let a = group_a();
         let found = recoverable(
-            discover(&[summary(&a, false, 100), summary(&a, false, 300), summary(&a, false, 200)])
-                .unwrap(),
+            discover(&[
+                summary(&a, false, 100),
+                summary(&a, false, 300),
+                summary(&a, false, 200),
+            ])
+            .unwrap(),
         );
         assert_eq!(found.id.as_str(), a.as_str());
         assert_eq!(found.proof_expires_at, 300);
@@ -358,7 +372,11 @@ mod tests {
     #[test]
     fn account_group_recovery_ambiguous_maps_to_stale_device_conflict() {
         assert_stale(recoverable_or_stale(BrowserDiscovery::Ambiguous));
-        assert!(recoverable_or_stale(BrowserDiscovery::None).unwrap().is_none());
+        assert!(
+            recoverable_or_stale(BrowserDiscovery::None)
+                .unwrap()
+                .is_none()
+        );
         let a = group_a();
         let group = recoverable_or_stale(BrowserDiscovery::Recoverable(RecoverableBrowser {
             id: SecretDigest::new(a.clone()).unwrap(),

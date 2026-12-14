@@ -1,5 +1,7 @@
 use super::environment::valid_environment;
-use erpx_platform_shared_server::public::{BusinessError, FailureKind, HoldingId, RecordId, UserId};
+use erpx_platform_shared_server::public::{
+    BusinessError, FailureKind, HoldingId, RecordId, UserId,
+};
 
 /// A retired child proven by the caller's locked Control session family.
 /// These identifiers contain no cookie/credential and convey no authorization.

@@ -79,7 +79,9 @@ impl AccountProfileReader for PgAccountProfileReader {
 mod postgres_tests {
     use super::*;
     use crate::people_fixture as fixture;
-    use erpx_platform_runtime_server::public::postgres::{MigrationTrack, load_migrations, migrate_database};
+    use erpx_platform_runtime_server::public::postgres::{
+        MigrationTrack, load_migrations, migrate_database,
+    };
     use std::path::Path;
 
     /// Real SQL execution proof: the adapter reads the Control `"user"` row and
@@ -126,10 +128,12 @@ mod postgres_tests {
             assert_eq!(row.language.as_deref(), Some("th"));
             assert_eq!(row.appearance.as_deref(), Some("dark"));
 
-            assert!(AccountProfileReader::read(&reader, "absent")
-                .await
-                .unwrap()
-                .is_none());
+            assert!(
+                AccountProfileReader::read(&reader, "absent")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
         })
         .await;
     }

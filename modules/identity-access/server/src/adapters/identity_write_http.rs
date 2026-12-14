@@ -393,7 +393,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let body = r#"{"kind":"iam_throttle_increment","values":["key",1,0,0],"companyId":"c1"}"#;

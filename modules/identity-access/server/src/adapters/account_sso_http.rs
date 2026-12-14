@@ -660,7 +660,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn account_sso_callback_malformed_or_duplicate_browser_cookie_recovers_without_product_cookie() {
+    async fn account_sso_callback_malformed_or_duplicate_browser_cookie_recovers_without_product_cookie()
+     {
         let valid = format!("__Host-erpx-sso={TXN}.{}.{}", s43('b'), s43('v'));
         for cookie in [
             format!("__Host-erpx-sso={TXN}.%ZZ.{}", s43('v')),

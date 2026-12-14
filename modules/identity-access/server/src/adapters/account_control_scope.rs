@@ -33,9 +33,7 @@ fn changed() -> Error {
 fn holding_audience(audience: Option<RequestAudience>) -> Result<RequestAudience, Error> {
     audience
         .filter(|a| matches!(a, RequestAudience::Holding { .. }))
-        .ok_or_else(|| {
-            BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.").into()
-        })
+        .ok_or_else(|| BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.").into())
 }
 /// The bounded (8192-byte) presentation read yields `None` when oversize/missing.
 fn holding_presentation_name(name: Option<String>) -> Result<String, Error> {

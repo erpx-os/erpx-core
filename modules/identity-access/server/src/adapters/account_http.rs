@@ -530,7 +530,11 @@ mod tests {
             assert_eq!(response.status(), status);
             assert_eq!(text(&response), "application/json");
             assert_private(&response);
-            assert!(!response.headers().contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+            assert!(
+                !response
+                    .headers()
+                    .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            );
             assert_eq!(
                 body(response).await,
                 r#"{"error":{"code":"SOME_CODE","message":"Some message."}}"#
@@ -551,11 +555,12 @@ mod tests {
     async fn account_http_private_headers_echo_only_a_validated_origin() {
         let bare = private("ok".into_response(), None);
         assert_private(&bare);
-        assert!(!bare.headers().contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
-        let cors = private(
-            "ok".into_response(),
-            Some("https://account.example.test"),
+        assert!(
+            !bare
+                .headers()
+                .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
         );
+        let cors = private("ok".into_response(), Some("https://account.example.test"));
         assert_eq!(
             cors.headers()["access-control-allow-origin"],
             "https://account.example.test"
@@ -601,11 +606,7 @@ mod tests {
         let cookie = format!(
             "{ACCOUNT_COOKIE}={active}; {DEVICE_COOKIE}={device}; {SAVED_PREFIX}{handle}={saved_value}; unrelated=1"
         );
-        let proof = presented(
-            &headers_with_cookie(&cookie),
-            &RequestAudience::Account,
-        )
-        .unwrap();
+        let proof = presented(&headers_with_cookie(&cookie), &RequestAudience::Account).unwrap();
         assert_eq!(proof.active.unwrap().expose(), active);
         assert_eq!(proof.browser.unwrap().expose(), device);
         assert_eq!(proof.saved.len(), 1);
@@ -648,17 +649,17 @@ mod tests {
                 "c".repeat(64)
             ));
         }
-        let proof =
-            presented(&headers_with_cookie(&parts.join("; ")), &RequestAudience::Account).unwrap();
+        let proof = presented(
+            &headers_with_cookie(&parts.join("; ")),
+            &RequestAudience::Account,
+        )
+        .unwrap();
         assert_eq!(proof.saved.len(), 5);
     }
 
     #[test]
     fn account_http_presented_rejects_ambiguous_oversized_and_bare_items() {
-        let duplicate = format!(
-            "{ACCOUNT_COOKIE}={0}; {ACCOUNT_COOKIE}={0}",
-            "a".repeat(64)
-        );
+        let duplicate = format!("{ACCOUNT_COOKIE}={0}; {ACCOUNT_COOKIE}={0}", "a".repeat(64));
         let error = presented(&headers_with_cookie(&duplicate), &RequestAudience::Account)
             .err()
             .unwrap();
@@ -690,7 +691,13 @@ mod tests {
     fn account_http_checked_return_accepts_only_local_paths() {
         assert!(checked_return(None).is_ok());
         assert!(checked_return(Some("/onboarding")).is_ok());
-        for path in ["//evil.test", "https://evil.test", "/a\\b", "/a\r\nb", "/a\0b"] {
+        for path in [
+            "//evil.test",
+            "https://evil.test",
+            "/a\\b",
+            "/a\r\nb",
+            "/a\0b",
+        ] {
             let error = checked_return(Some(path)).unwrap_err();
             assert_eq!(error.code, "INVALID_RETURN_PATH", "{path:?}");
         }

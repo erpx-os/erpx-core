@@ -351,7 +351,10 @@ mod tests {
     fn registry(products: Vec<ProductOrigin>) -> ConfiguredHoldingRegistry {
         ConfiguredHoldingRegistry::new(
             &policy(products),
-            vec![holding("h001", "acme", "H001"), holding("h002", "northstar", "H002")],
+            vec![
+                holding("h001", "acme", "H001"),
+                holding("h002", "northstar", "H002"),
+            ],
         )
         .unwrap()
     }
@@ -380,7 +383,10 @@ mod tests {
     #[test]
     fn account_holding_configured_yields_each_holding_once_despite_products() {
         let registry = registry(vec![admin_product("h001")]);
-        let slugs: Vec<&str> = registry.configured().map(|entry| entry.slug.as_str()).collect();
+        let slugs: Vec<&str> = registry
+            .configured()
+            .map(|entry| entry.slug.as_str())
+            .collect();
         assert_eq!(slugs, ["acme", "northstar"]);
         // The product audience still resolves to the exact shared entry.
         let shared = registry
@@ -401,14 +407,25 @@ mod tests {
 
     #[test]
     fn account_holding_registry_rejects_inexact_configuration() {
-        let configured = || vec![holding("h001", "acme", "H001"), holding("h002", "northstar", "H002")];
+        let configured = || {
+            vec![
+                holding("h001", "acme", "H001"),
+                holding("h002", "northstar", "H002"),
+            ]
+        };
         let cases: Vec<Vec<ConfiguredAccountHolding>> = vec![
             // Count mismatch against the policy holdings.
             vec![holding("h001", "acme", "H001")],
             // Duplicate slug.
-            vec![holding("h001", "acme", "H001"), holding("h002", "acme", "H002")],
+            vec![
+                holding("h001", "acme", "H001"),
+                holding("h002", "acme", "H002"),
+            ],
             // Slug outside the exact lowercase shape.
-            vec![holding("h001", "acme_x", "H001"), holding("h002", "northstar", "H002")],
+            vec![
+                holding("h001", "acme_x", "H001"),
+                holding("h002", "northstar", "H002"),
+            ],
             // Binding key reused across kinds and holdings.
             {
                 let mut entries = configured();
@@ -416,7 +433,10 @@ mod tests {
                 entries
             },
             // Holding identity absent from the policy audiences.
-            vec![holding("h001", "acme", "H001"), holding("h999", "northstar", "H002")],
+            vec![
+                holding("h001", "acme", "H001"),
+                holding("h999", "northstar", "H002"),
+            ],
         ];
         for entries in cases {
             assert_eq!(

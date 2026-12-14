@@ -9,7 +9,9 @@ use crate::domain::account_time_preference::{
     TIME_PREFERENCE_CHANGE_OPERATION, TIME_PREFERENCE_RECORD_TYPE, TimePreference,
     TimePreferenceInput, TimePreferenceWriteKind, changed, invalid, plan_change,
 };
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, TimestampMillis};
+use erpx_platform_shared_server::public::{
+    BusinessError, CommandKey, FailureKind, TimestampMillis,
+};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgConnection;

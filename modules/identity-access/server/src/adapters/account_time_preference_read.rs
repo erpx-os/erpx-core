@@ -74,10 +74,12 @@ impl AccountTimePreferenceRead for PgAccountTimePreferenceRead {
             })
             .await
             .map_err(|error| match error {
-                erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(error) => error,
-                erpx_platform_runtime_server::public::postgres::PgTransactionError::Persistence(_) => {
-                    unavailable()
-                }
+                erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
+                    error,
+                ) => error,
+                erpx_platform_runtime_server::public::postgres::PgTransactionError::Persistence(
+                    _,
+                ) => unavailable(),
             })
         })
     }
@@ -218,7 +220,13 @@ async fn current(
             .ok_or_else(missing)?;
         let user_id = unique_header(request.headers(), CONTEXT_USER)?
             .filter(|value| valid_user_id(value))
-            .ok_or_else(|| BusinessError::new(FailureKind::Unauthenticated, "SIGN_IN_REQUIRED", "Sign in to read your time settings."))?;
+            .ok_or_else(|| {
+                BusinessError::new(
+                    FailureKind::Unauthenticated,
+                    "SIGN_IN_REQUIRED",
+                    "Sign in to read your time settings.",
+                )
+            })?;
         let preference = reader.current(user_id).await?.unwrap_or_default();
         Ok::<_, BusinessError>(serde_json::json!({"preference": preference}))
     }
@@ -287,7 +295,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         (addr.port(), server)
     }
@@ -305,18 +314,20 @@ mod tests {
             seen: Arc::new(Mutex::new(Vec::new())),
         });
         assert!(account_time_preference_read_router(probe.clone(), vec![target()]).is_ok());
-        assert!(account_time_preference_read_router(probe.clone(), vec![target(), target()]).is_err());
         assert!(
-            account_time_preference_read_router(probe.clone(), vec![]).is_err()
+            account_time_preference_read_router(probe.clone(), vec![target(), target()]).is_err()
         );
-        assert!(account_time_preference_read_router(
-            probe,
-            vec![AccountTimePreferenceReadTarget {
-                holding_slug: "BAD".into(),
-                ..target()
-            }]
-        )
-        .is_err());
+        assert!(account_time_preference_read_router(probe.clone(), vec![]).is_err());
+        assert!(
+            account_time_preference_read_router(
+                probe,
+                vec![AccountTimePreferenceReadTarget {
+                    holding_slug: "BAD".into(),
+                    ..target()
+                }]
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]

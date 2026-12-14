@@ -37,8 +37,10 @@ impl Serialize for AccountRevision {
 }
 impl<'de> Deserialize<'de> for AccountRevision {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::new(erpx_platform_shared_server::public::json_numbers::deserialize_safe_i64(deserializer)?)
-            .map_err(serde::de::Error::custom)
+        Self::new(
+            erpx_platform_shared_server::public::json_numbers::deserialize_safe_i64(deserializer)?,
+        )
+        .map_err(serde::de::Error::custom)
     }
 }
 

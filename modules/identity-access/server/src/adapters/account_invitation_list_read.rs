@@ -374,12 +374,15 @@ mod tests {
         )
     }
 
-    async fn serve(reader: Arc<dyn AccountInvitationListRead>) -> (u16, tokio::task::JoinHandle<()>) {
+    async fn serve(
+        reader: Arc<dyn AccountInvitationListRead>,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
         let router = account_invitation_list_read_router(reader, vec![target()]).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         (addr.port(), server)
     }
@@ -388,16 +391,20 @@ mod tests {
     fn configuration_requires_exact_distinct_holdings() {
         let probe = Arc::new(Probe::ok(Vec::new()));
         assert!(account_invitation_list_read_router(probe.clone(), vec![target()]).is_ok());
-        assert!(account_invitation_list_read_router(probe.clone(), vec![target(), target()]).is_err());
+        assert!(
+            account_invitation_list_read_router(probe.clone(), vec![target(), target()]).is_err()
+        );
         assert!(account_invitation_list_read_router(probe.clone(), vec![]).is_err());
-        assert!(account_invitation_list_read_router(
-            probe,
-            vec![AccountInvitationListTarget {
-                holding_slug: "BAD".into(),
-                ..target()
-            }]
-        )
-        .is_err());
+        assert!(
+            account_invitation_list_read_router(
+                probe,
+                vec![AccountInvitationListTarget {
+                    holding_slug: "BAD".into(),
+                    ..target()
+                }]
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]

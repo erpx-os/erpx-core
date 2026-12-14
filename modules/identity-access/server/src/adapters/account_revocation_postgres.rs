@@ -161,8 +161,7 @@ mod tests {
     }
 
     fn empty_invalidator() -> PostgresAccountWorkContextInvalidation {
-        PostgresAccountWorkContextInvalidation::new(BTreeMap::new(), Arc::new(FixedClock))
-            .unwrap()
+        PostgresAccountWorkContextInvalidation::new(BTreeMap::new(), Arc::new(FixedClock)).unwrap()
     }
 
     fn child(holding: &str) -> RetiredAccountChild {

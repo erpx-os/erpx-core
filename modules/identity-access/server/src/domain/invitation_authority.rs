@@ -8,7 +8,9 @@ use serde::Deserialize;
 #[serde(deny_unknown_fields)]
 pub struct StaffInvitationGrant {
     pub role: String,
-    #[serde(deserialize_with = "erpx_platform_shared_server::public::json_numbers::deserialize_safe_i64")]
+    #[serde(
+        deserialize_with = "erpx_platform_shared_server::public::json_numbers::deserialize_safe_i64"
+    )]
     pub expires: i64,
 }
 impl StaffInvitationGrant {
@@ -31,7 +33,9 @@ impl StaffInvitationGrant {
 #[serde(deny_unknown_fields)]
 pub struct DirectInvitationGrant {
     pub role: String,
-    #[serde(deserialize_with = "erpx_platform_shared_server::public::json_numbers::deserialize_safe_i64")]
+    #[serde(
+        deserialize_with = "erpx_platform_shared_server::public::json_numbers::deserialize_safe_i64"
+    )]
     pub expires: i64,
     pub direct: bool,
     #[serde(rename = "existingUserId", default)]
@@ -96,11 +100,15 @@ pub(crate) struct ReviewedInvitationGrant {
     pub invitation_id: String,
     pub user_id: String,
     pub role_id: String,
-    #[serde(deserialize_with = "erpx_platform_shared_server::public::json_numbers::deserialize_safe_i64")]
+    #[serde(
+        deserialize_with = "erpx_platform_shared_server::public::json_numbers::deserialize_safe_i64"
+    )]
     pub expected_role_revision: i64,
     pub scope_kind: String,
     pub scope_node_id: Option<String>,
-    #[serde(deserialize_with = "erpx_platform_shared_server::public::json_numbers::deserialize_safe_i64")]
+    #[serde(
+        deserialize_with = "erpx_platform_shared_server::public::json_numbers::deserialize_safe_i64"
+    )]
     pub valid_until: i64,
     pub parent_id: String,
     pub authorizing_assignment_id: String,
