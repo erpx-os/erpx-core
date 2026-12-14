@@ -5358,6 +5358,8 @@ async fn assemble_checked(
     let mut platform_projection_targets = Vec::new();
     let mut platform_executive_targets = Vec::new();
     let mut platform_iam_targets = Vec::new();
+    let mut platform_assignment_targets = Vec::new();
+    let mut platform_user_access_targets = Vec::new();
     for (i, holding) in config.holdings.iter().enumerate() {
         let Some(companies) = config
             .platform_administration_companies
@@ -5452,6 +5454,7 @@ async fn assemble_checked(
                         holding.registration.slug.clone(),
                         company.clone(),
                         pools[0].clone(),
+                        pools[i + 1].clone(),
                     ),
                     Arc::new(SharedClock(clock.clone())),
                 )),
@@ -5460,7 +5463,21 @@ async fn assemble_checked(
                 erpx_identity_access_server::public::iam_roles_http::IamPlatformRolesReviewsHttpTarget {
                     host: holding.host.clone(),
                     origin: format!("https://{}", holding.host),
-                    backend: platform_iam_backend,
+                    backend: platform_iam_backend.clone(),
+                },
+            );
+            platform_assignment_targets.push(
+                erpx_identity_access_server::public::assignment_http::IamPlatformAssignmentHttpTarget {
+                    host: holding.host.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: platform_iam_backend.clone(),
+                },
+            );
+            platform_user_access_targets.push(
+                erpx_identity_access_server::public::user_access_http::IamPlatformUserAccessHttpTarget {
+                    host: holding.host.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: platform_iam_backend.clone(),
                 },
             );
         }
@@ -5563,6 +5580,22 @@ async fn assemble_checked(
         router = router.merge(
             erpx_identity_access_server::public::iam_roles_http::iam_platform_roles_reviews_http_router(
                 platform_iam_targets,
+            )
+            .map_err(|_| "PRIVATE_API_PLATFORM_IAM_CONFIGURATION_INVALID")?,
+        );
+    }
+    if !platform_assignment_targets.is_empty() {
+        router = router.merge(
+            erpx_identity_access_server::public::assignment_http::iam_platform_assignment_http_router(
+                platform_assignment_targets,
+            )
+            .map_err(|_| "PRIVATE_API_PLATFORM_IAM_CONFIGURATION_INVALID")?,
+        );
+    }
+    if !platform_user_access_targets.is_empty() {
+        router = router.merge(
+            erpx_identity_access_server::public::user_access_http::iam_platform_user_access_http_router(
+                platform_user_access_targets,
             )
             .map_err(|_| "PRIVATE_API_PLATFORM_IAM_CONFIGURATION_INVALID")?,
         );

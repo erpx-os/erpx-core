@@ -11,6 +11,12 @@ use crate::business_http::BusinessScopeSlugs;
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
     account_inbound_http::parse_inbound_account_request,
+    account_security::MFA_FRESH_MS,
+    assignment::{AssignmentActor, PgIdentityAssignments, revoke_assignment},
+    assignment_http::{
+        IamAssignmentHttpBackend, IamAssignmentHttpCommand, IamAssignmentHttpFuture,
+        IamAssignmentHttpRequest, IamAssignmentHttpResponse, IamPlatformAssignmentHttpRequest,
+    },
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
@@ -24,6 +30,14 @@ use erpx_identity_access_server::public::{
         IamRolesReviewsHttpFuture, IamRolesReviewsHttpRequest, IamRolesReviewsHttpResponse,
     },
     permission_catalog::permission_catalog,
+    user_access::{
+        PgUserAccess, UserAccessActor, live_session_ids, restore_user, revoke_user_sessions,
+        suspend_user,
+    },
+    user_access_http::{
+        IamPlatformUserAccessHttpRequest, IamUserAccessHttpBackend, IamUserAccessHttpCommand,
+        IamUserAccessHttpFuture, IamUserAccessHttpRequest, IamUserAccessHttpResponse,
+    },
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName};
@@ -109,6 +123,7 @@ pub struct PlatformIamConfiguration {
     holding_slug: String,
     company: CompanyId,
     control: DatabasePool,
+    holding_pool: DatabasePool,
 }
 
 impl PlatformIamConfiguration {
@@ -117,12 +132,14 @@ impl PlatformIamConfiguration {
         holding_slug: String,
         company: CompanyId,
         control: DatabasePool,
+        holding_pool: DatabasePool,
     ) -> Self {
         Self {
             holding,
             holding_slug,
             company,
             control,
+            holding_pool,
         }
     }
 
@@ -291,6 +308,87 @@ async fn platform_actor(
         },
         role,
     ))
+}
+
+/// Fresh-MFA is a Control-store fact for the same session. A failed
+/// read is reported as not fresh, never as success. Mirrors
+/// `fresh_mfa` in `identity_access.rs` with the platform Control pool.
+async fn fresh_mfa(control: &DatabasePool, user_id: &str, session_id: &str, now: i64) -> bool {
+    let Ok(mut connection) = control.raw().acquire().await else {
+        return false;
+    };
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM iam_mfa_sessions f \
+         JOIN iam_mfa m ON m.user_id=f.user_id AND m.enabled=true \
+         JOIN session s ON s.id=f.session_id AND s.\"userId\"=f.user_id \
+         WHERE f.user_id=$1 AND f.session_id=$2 AND f.verified_at>$3 \
+         AND s.\"expiresAt\"::timestamptz>to_timestamp($4::double precision/1000.0))",
+    )
+    .bind(user_id)
+    .bind(session_id)
+    .bind(now - MFA_FRESH_MS)
+    .bind(now as f64)
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap_or(false)
+}
+
+/// Platform assignment actor for the bound Holding unit. Authority
+/// facts come from the Control-resolved platform actor; `company` is
+/// the bound loop Company so Holding row lookups key correctly, while
+/// `platform: true` and `scope_kind: "platform"` select the platform
+/// permission names and scope guards in the owner layer.
+fn platform_assignment_actor(resolved: &IamRoleActor, company: &CompanyId) -> AssignmentActor {
+    AssignmentActor {
+        user_id: resolved.user_id.clone(),
+        session_id: resolved.session_id.clone(),
+        holding_id: resolved.holding_id.clone(),
+        company_id: company.clone(),
+        branch_id: None,
+        department_id: None,
+        assignment_id: resolved.assignment_id.clone(),
+        scope_kind: "platform".into(),
+        scope_node_id: None,
+        role: resolved.role.clone(),
+        role_revision: resolved.role_revision,
+        assignment_version: resolved.assignment_version,
+        identity_version: None,
+        authority_revision: None,
+        permissions: resolved.permissions.clone(),
+        person_user_ids: resolved.person_user_ids.clone(),
+        platform: true,
+        emergency_until: resolved.emergency_until,
+        expires_at: resolved.expires_at,
+    }
+}
+
+/// Platform user-access actor for the bound Holding unit. Same binding
+/// rule as `platform_assignment_actor`; `fresh_mfa` is the
+/// Control-verified fact restore requires and other commands ignore.
+fn platform_user_access_actor(
+    resolved: &IamRoleActor,
+    company: &CompanyId,
+    fresh_mfa: bool,
+) -> UserAccessActor {
+    UserAccessActor {
+        user_id: resolved.user_id.clone(),
+        session_id: resolved.session_id.clone(),
+        holding_id: resolved.holding_id.clone(),
+        company_id: company.clone(),
+        assignment_id: resolved.assignment_id.clone(),
+        scope_kind: "platform".into(),
+        role: resolved.role.clone(),
+        role_revision: resolved.role_revision,
+        assignment_version: resolved.assignment_version,
+        identity_version: None,
+        authority_revision: None,
+        permissions: resolved.permissions.clone(),
+        person_id: resolved.person_id.as_ref().map(|id| id.as_str().to_owned()),
+        platform: true,
+        emergency_until: resolved.emergency_until,
+        expires_at: resolved.expires_at,
+        fresh_mfa,
+    }
 }
 
 pub struct PlatformIamService<C> {
@@ -516,6 +614,271 @@ impl<C: Clock + Send + Sync + 'static> PlatformIamService<C> {
             )
             .await
     }
+
+    pub async fn assignment_command<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        platform_assignment_id: String,
+        command: IamAssignmentHttpCommand,
+    ) -> Result<IamAssignmentHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let holding_slug = self.configuration.holding_slug.clone();
+        let company = self.configuration.company.clone();
+        let control = self.configuration.control.clone();
+        let holding_pool = self.configuration.holding_pool.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::access(),
+                PlatformIamSources,
+                move |_connection, current| {
+                    let holding = holding.clone();
+                    let holding_slug = holding_slug.clone();
+                    let company = company.clone();
+                    let control = control.clone();
+                    let holding_pool = holding_pool.clone();
+                    let clock = clock.clone();
+                    let platform_assignment_id = platform_assignment_id.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        let IamAssignmentHttpCommand::Revoke {
+                            assignment_id,
+                            input: revocation,
+                            idempotency_key,
+                        } = command
+                        else {
+                            return Err(not_found().into());
+                        };
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("manage_erpx.access")?;
+                        let now = clock.now().get();
+                        let facts = PlatformIamFacts::from_context(current);
+                        let control_facts = facts.clone();
+                        let control_assignment_id = platform_assignment_id.clone();
+                        let (resolved, role) = PgUnitOfWork::new(control)
+                            .run_once(TransactionOptions::default(), move |connection| {
+                                let facts = control_facts.clone();
+                                let platform_assignment_id = control_assignment_id.clone();
+                                Box::pin(async move {
+                                    platform_actor(connection, &facts, &platform_assignment_id, now)
+                                        .await
+                                })
+                            })
+                            .await?;
+                        let reply = PgUnitOfWork::new(holding_pool)
+                            .run_once(TransactionOptions::default(), move |connection| {
+                                let actor = platform_assignment_actor(&resolved, &company);
+                                let facts = facts.clone();
+                                let holding_slug = holding_slug.clone();
+                                let platform_assignment_id = platform_assignment_id.clone();
+                                let role = role.clone();
+                                Box::pin(async move {
+                                    let key = CommandKey::new(idempotency_key)
+                                        .map_err(PgTransactionError::Business)?;
+                                    let mut repository =
+                                        PgIdentityAssignments::new_platform_trusted(connection);
+                                    let data = revoke_assignment(
+                                        &mut repository,
+                                        &actor,
+                                        &key,
+                                        &assignment_id,
+                                        &revocation,
+                                        now,
+                                    )
+                                    .await?;
+                                    Ok(IamAssignmentHttpResponse {
+                                        data,
+                                        context: context(
+                                            &facts,
+                                            &holding_slug,
+                                            &platform_assignment_id,
+                                            &role,
+                                            actor.expires_at,
+                                        ),
+                                    })
+                                })
+                            })
+                            .await?;
+                        Ok(reply)
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn user_access_command<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        platform_assignment_id: String,
+        command: IamUserAccessHttpCommand,
+    ) -> Result<IamUserAccessHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let holding_slug = self.configuration.holding_slug.clone();
+        let company = self.configuration.company.clone();
+        let control = self.configuration.control.clone();
+        let holding_pool = self.configuration.holding_pool.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::access(),
+                PlatformIamSources,
+                move |_connection, current| {
+                    let holding = holding.clone();
+                    let holding_slug = holding_slug.clone();
+                    let company = company.clone();
+                    let control = control.clone();
+                    let holding_pool = holding_pool.clone();
+                    let clock = clock.clone();
+                    let platform_assignment_id = platform_assignment_id.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("manage_erpx.access")?;
+                        let now = clock.now().get();
+                        let facts = PlatformIamFacts::from_context(current);
+                        let fresh = match &command {
+                            IamUserAccessHttpCommand::Restore { .. } => {
+                                fresh_mfa(
+                                    &control,
+                                    facts.user_id.as_str(),
+                                    facts.session_id.as_str(),
+                                    now,
+                                )
+                                .await
+                            }
+                            _ => false,
+                        };
+                        let session_ids = match &command {
+                            IamUserAccessHttpCommand::Sessions { user_id, .. } => {
+                                let mut connection =
+                                    control.raw().acquire().await.map_err(|_| {
+                                        PgTransactionError::Business(database_unavailable())
+                                    })?;
+                                live_session_ids(&mut connection, user_id).await?
+                            }
+                            _ => Vec::new(),
+                        };
+                        let key_string = match &command {
+                            IamUserAccessHttpCommand::Suspend {
+                                idempotency_key, ..
+                            }
+                            | IamUserAccessHttpCommand::Restore {
+                                idempotency_key, ..
+                            }
+                            | IamUserAccessHttpCommand::Sessions {
+                                idempotency_key, ..
+                            } => idempotency_key.clone(),
+                        };
+                        let control_facts = facts.clone();
+                        let control_assignment_id = platform_assignment_id.clone();
+                        let (resolved, role) = PgUnitOfWork::new(control)
+                            .run_once(TransactionOptions::default(), move |connection| {
+                                let facts = control_facts.clone();
+                                let platform_assignment_id = control_assignment_id.clone();
+                                Box::pin(async move {
+                                    platform_actor(connection, &facts, &platform_assignment_id, now)
+                                        .await
+                                })
+                            })
+                            .await?;
+                        let reply = PgUnitOfWork::new(holding_pool)
+                            .run_once(TransactionOptions::default(), move |connection| {
+                                let actor = platform_user_access_actor(&resolved, &company, fresh);
+                                let facts = facts.clone();
+                                let holding_slug = holding_slug.clone();
+                                let platform_assignment_id = platform_assignment_id.clone();
+                                let role = role.clone();
+                                Box::pin(async move {
+                                    let key = CommandKey::new(key_string)
+                                        .map_err(PgTransactionError::Business)?;
+                                    let mut repository =
+                                        PgUserAccess::new_platform_trusted(connection);
+                                    let data = match &command {
+                                        IamUserAccessHttpCommand::Suspend {
+                                            user_id,
+                                            input,
+                                            ..
+                                        } => {
+                                            suspend_user(
+                                                &mut repository,
+                                                &actor,
+                                                &key,
+                                                user_id,
+                                                input,
+                                                now,
+                                            )
+                                            .await?
+                                        }
+                                        IamUserAccessHttpCommand::Restore {
+                                            user_id,
+                                            input,
+                                            ..
+                                        } => {
+                                            restore_user(
+                                                &mut repository,
+                                                &actor,
+                                                &key,
+                                                user_id,
+                                                input,
+                                                now,
+                                            )
+                                            .await?
+                                        }
+                                        IamUserAccessHttpCommand::Sessions { user_id, .. } => {
+                                            revoke_user_sessions(
+                                                &mut repository,
+                                                &actor,
+                                                &key,
+                                                user_id,
+                                                &session_ids,
+                                                now,
+                                            )
+                                            .await?
+                                        }
+                                    };
+                                    Ok(IamUserAccessHttpResponse {
+                                        data,
+                                        context: context(
+                                            &facts,
+                                            &holding_slug,
+                                            &platform_assignment_id,
+                                            &role,
+                                            actor.expires_at,
+                                        ),
+                                    })
+                                })
+                            })
+                            .await?;
+                        Ok(reply)
+                    })
+                },
+            )
+            .await
+    }
 }
 
 pub struct PlatformIamBackend<C> {
@@ -602,6 +965,62 @@ impl<C: Clock + Send + Sync + 'static> IamRolesReviewsHttpBackend for PlatformIa
             let (proof, selection, platform_assignment_id) = self.context(request.headers)?;
             self.service
                 .iam_command(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    platform_assignment_id,
+                    request.command,
+                )
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> IamAssignmentHttpBackend for PlatformIamBackend<C> {
+    fn execute<'a>(
+        &'a self,
+        _: IamAssignmentHttpRequest<'a>,
+    ) -> IamAssignmentHttpFuture<'a, IamAssignmentHttpResponse> {
+        Box::pin(async { Err(not_found()) })
+    }
+
+    fn execute_platform<'a>(
+        &'a self,
+        request: IamPlatformAssignmentHttpRequest<'a>,
+    ) -> IamAssignmentHttpFuture<'a, IamAssignmentHttpResponse> {
+        Box::pin(async move {
+            let (proof, selection, platform_assignment_id) = self.context(request.headers)?;
+            self.service
+                .assignment_command(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    platform_assignment_id,
+                    request.command,
+                )
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> IamUserAccessHttpBackend for PlatformIamBackend<C> {
+    fn execute<'a>(
+        &'a self,
+        _: IamUserAccessHttpRequest<'a>,
+    ) -> IamUserAccessHttpFuture<'a, IamUserAccessHttpResponse> {
+        Box::pin(async { Err(not_found()) })
+    }
+
+    fn execute_platform<'a>(
+        &'a self,
+        request: IamPlatformUserAccessHttpRequest<'a>,
+    ) -> IamUserAccessHttpFuture<'a, IamUserAccessHttpResponse> {
+        Box::pin(async move {
+            let (proof, selection, platform_assignment_id) = self.context(request.headers)?;
+            self.service
+                .user_access_command(
                     request.host,
                     proof,
                     move || Ok(selection),

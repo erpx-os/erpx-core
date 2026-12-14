@@ -75,6 +75,9 @@ pub struct PgIdentityAssignments<'c> {
     /// `PgIamRolesReviews::new_platform`. The caller chooses the pool; this
     /// adapter stays pool-agnostic.
     platform: bool,
+    /// Trusted platform mode: skip the authority recheck; see
+    /// `new_platform_trusted`. All other platform branches unchanged.
+    trusted: bool,
 }
 
 impl<'c> PgIdentityAssignments<'c> {
@@ -82,6 +85,7 @@ impl<'c> PgIdentityAssignments<'c> {
         Self {
             connection,
             platform: false,
+            trusted: false,
         }
     }
 
@@ -91,6 +95,20 @@ impl<'c> PgIdentityAssignments<'c> {
         Self {
             connection,
             platform: true,
+            trusted: false,
+        }
+    }
+
+    /// Trusted platform variant for Holding-pool units: composition
+    /// resolved the Platform actor on the Control pool in this same
+    /// request, so the `platform_assignments` recheck is skipped (that
+    /// table does not exist on Holding pools). Every other platform
+    /// branch keeps `platform: true` semantics.
+    pub fn new_platform_trusted(connection: &'c mut PgConnection) -> Self {
+        Self {
+            connection,
+            platform: true,
+            trusted: true,
         }
     }
 
@@ -123,6 +141,9 @@ impl<'c> PgIdentityAssignments<'c> {
         now: i64,
     ) -> Result<bool, Error> {
         self.ready().await?;
+        if self.trusted {
+            return Ok(true);
+        }
         if self.platform {
             let permission = if write {
                 "platform.iam.manage"

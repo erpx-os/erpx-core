@@ -5,6 +5,12 @@
 //! Account session resolution, selected Company/branch/department scope,
 //! current IAM authority and the serializable owner unit remain composition
 //! responsibilities behind [`IamAssignmentHttpBackend`].
+//!
+//! [`iam_platform_assignment_http_router`] is the Platform twin for the
+//! revoke command under `/api/v1/platform/iam/...` with no Holding slug.
+//! The registered Host is the Platform target and the exact browser
+//! origin is required; the composition backend resolves the Platform
+//! actor behind `execute_platform`.
 use crate::domain::assignment::{AssignmentRevocation, request_invalid};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -41,6 +47,14 @@ pub struct IamAssignmentHttpRequest<'a> {
     pub command: IamAssignmentHttpCommand,
 }
 
+/// Platform ingress has no Holding slug: the registered Host identifies
+/// the Platform Company and the backend resolves the Platform actor.
+pub struct IamPlatformAssignmentHttpRequest<'a> {
+    pub host: &'a str,
+    pub headers: &'a HeaderMap,
+    pub command: IamAssignmentHttpCommand,
+}
+
 #[derive(Clone, Debug)]
 pub struct IamAssignmentHttpResponse {
     /// Owner data. The backend adds the validated current context.
@@ -61,6 +75,16 @@ pub trait IamAssignmentHttpBackend: Send + Sync {
         &'a self,
         request: IamAssignmentHttpRequest<'a>,
     ) -> IamAssignmentHttpFuture<'a, IamAssignmentHttpResponse>;
+
+    /// The same command/response contract for the Platform namespace.
+    /// Holding backends keep the fail-closed default; the Platform
+    /// composition backend resolves the Platform actor itself.
+    fn execute_platform<'a>(
+        &'a self,
+        _request: IamPlatformAssignmentHttpRequest<'a>,
+    ) -> IamAssignmentHttpFuture<'a, IamAssignmentHttpResponse> {
+        Box::pin(async { Err(missing()) })
+    }
 }
 
 pub struct IamAssignmentHttpTarget {
@@ -72,8 +96,22 @@ pub struct IamAssignmentHttpTarget {
     pub backend: Arc<dyn IamAssignmentHttpBackend>,
 }
 
+/// Registered Platform Host target. There is no Holding slug in the
+/// path; the composition backend supplies the Platform actor.
+pub struct IamPlatformAssignmentHttpTarget {
+    pub host: String,
+    /// Exact browser origin for this registered Platform Host, for
+    /// example `https://erpx-internal.jesadakorn.com`.
+    pub origin: String,
+    pub backend: Arc<dyn IamAssignmentHttpBackend>,
+}
+
 struct IamAssignmentHttpState {
     targets: BTreeMap<(String, String), IamAssignmentHttpTarget>,
+}
+
+struct IamPlatformAssignmentHttpState {
+    targets: BTreeMap<String, IamPlatformAssignmentHttpTarget>,
 }
 
 fn missing() -> BusinessError {
@@ -86,6 +124,19 @@ fn configuration_invalid() -> BusinessError {
     BusinessError::invalid(
         "IAM_ASSIGNMENT_CONFIGURATION_INVALID",
         "Use exact distinct registered Holding targets.",
+    )
+}
+fn platform_configuration_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "IAM_PLATFORM_ASSIGNMENT_HTTP_CONFIGURATION_INVALID",
+        "Use exact distinct registered Platform Host targets.",
+    )
+}
+fn origin_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "ORIGIN_FORBIDDEN",
+        "Use the application origin.",
     )
 }
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
@@ -171,6 +222,19 @@ fn target<'a>(
         .get(&(host.to_owned(), slug.to_owned()))
         .ok_or_else(missing)
 }
+fn platform_target<'a>(
+    state: &'a IamPlatformAssignmentHttpState,
+    headers: &HeaderMap,
+) -> Result<&'a IamPlatformAssignmentHttpTarget, BusinessError> {
+    let host = unique_header(headers, header::HOST)?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(missing)?;
+    let target = state.targets.get(host).ok_or_else(missing)?;
+    if unique_header(headers, header::ORIGIN)? != Some(target.origin.as_str()) {
+        return Err(origin_forbidden());
+    }
+    Ok(target)
+}
 fn ensure_no_query(request: &Request) -> Result<(), BusinessError> {
     match request.uri().query() {
         None | Some("") => Ok(()),
@@ -244,6 +308,68 @@ pub fn iam_assignment_http_router(
         .with_state(Arc::new(IamAssignmentHttpState {
             targets: configured,
         })))
+}
+
+/// Platform namespace ingress for the assignment revoke command. The
+/// path carries no Holding slug and the exact browser origin is
+/// required. The holding workspace read has no Platform twin: the
+/// Platform console reads assignments through the overview snapshot.
+pub fn iam_platform_assignment_http_router(
+    targets: Vec<IamPlatformAssignmentHttpTarget>,
+) -> Result<Router, BusinessError> {
+    let mut configured = BTreeMap::new();
+    for target in targets {
+        if target.host.is_empty()
+            || !valid_origin(&target.origin)
+            || target.origin.strip_prefix("https://") != Some(target.host.as_str())
+            || configured.insert(target.host.clone(), target).is_some()
+        {
+            return Err(platform_configuration_invalid());
+        }
+    }
+    Ok(Router::new()
+        .route(
+            "/api/v1/platform/iam/assignments/{assignment_id}/revoke",
+            post(platform_revoke),
+        )
+        .with_state(Arc::new(IamPlatformAssignmentHttpState {
+            targets: configured,
+        })))
+}
+
+async fn platform_revoke(
+    State(state): State<Arc<IamPlatformAssignmentHttpState>>,
+    Path(assignment_id): Path<String>,
+    request: Request,
+) -> Response {
+    let result = async move {
+        let target = platform_target(&state, request.headers())?;
+        ensure_no_query(&request)?;
+        if !valid_id(&assignment_id) {
+            return Err(missing());
+        }
+        let key = strict_key(request.headers())?;
+        let headers = request.headers().clone();
+        let body = strict_body(request).await?;
+        let input: AssignmentRevocation = serde_json::from_value(body).map_err(|_| malformed())?;
+        target
+            .backend
+            .execute_platform(IamPlatformAssignmentHttpRequest {
+                host: &target.host,
+                headers: &headers,
+                command: IamAssignmentHttpCommand::Revoke {
+                    assignment_id,
+                    input,
+                    idempotency_key: key,
+                },
+            })
+            .await
+    }
+    .await;
+    match result {
+        Ok(reply) => bounded(reply.value()),
+        Err(error) => error_response(error),
+    }
 }
 
 async fn read_workspace(
@@ -461,5 +587,289 @@ mod tests {
         let (status, _, body) = call(oversized).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(body, MALFORMED);
+    }
+
+    struct PlatformProbe {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl IamAssignmentHttpBackend for PlatformProbe {
+        fn execute<'a>(
+            &'a self,
+            _request: IamAssignmentHttpRequest<'a>,
+        ) -> IamAssignmentHttpFuture<'a, IamAssignmentHttpResponse> {
+            Box::pin(async { Err(missing()) })
+        }
+
+        fn execute_platform<'a>(
+            &'a self,
+            request: IamPlatformAssignmentHttpRequest<'a>,
+        ) -> IamAssignmentHttpFuture<'a, IamAssignmentHttpResponse> {
+            Box::pin(async move {
+                if let IamAssignmentHttpCommand::Revoke {
+                    assignment_id,
+                    input,
+                    idempotency_key,
+                } = &request.command
+                {
+                    self.seen.lock().unwrap().push(format!(
+                        "revoke|{}|{}|{}|{}|{}",
+                        request.host,
+                        assignment_id,
+                        input.expected_version,
+                        input.reason,
+                        idempotency_key
+                    ));
+                }
+                Ok(IamAssignmentHttpResponse {
+                    data: serde_json::json!({"revoked": true}),
+                    context: serde_json::json!({"userId": "platform-actor"}),
+                })
+            })
+        }
+    }
+
+    fn platform_router(backend: Arc<dyn IamAssignmentHttpBackend>) -> Router {
+        iam_platform_assignment_http_router(vec![IamPlatformAssignmentHttpTarget {
+            host: "platform.example.test".into(),
+            origin: "https://platform.example.test".into(),
+            backend,
+        }])
+        .unwrap()
+    }
+
+    async fn call_router(
+        router: Router,
+        request: Request<Body>,
+    ) -> (StatusCode, HeaderMap, String) {
+        let response = router.oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        (status, headers, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    fn platform_request(
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: &'static str,
+    ) -> Request<Body> {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "platform.example.test");
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        builder.body(Body::from(body)).unwrap()
+    }
+
+    const PREVOKE: &str = "/api/v1/platform/iam/assignments/assignment-1/revoke";
+    const NOT_FOUND_BODY: &str = "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}";
+    const ORIGIN_BODY: &str =
+        "{\"error\":{\"code\":\"ORIGIN_FORBIDDEN\",\"message\":\"Use the application origin.\"}}";
+    const KEY_BODY: &str = "{\"error\":{\"code\":\"COMMAND_KEY_REQUIRED\",\"message\":\"Idempotency-Key is required for this assignment command.\"}}";
+    const REVOKE_BODY: &str = "{\"expectedVersion\":2,\"reason\":\"Withdraw\"}";
+
+    #[test]
+    fn platform_configuration_requires_exact_distinct_hosts() {
+        let target = |host: &str, origin: &str| IamPlatformAssignmentHttpTarget {
+            host: host.into(),
+            origin: origin.into(),
+            backend: Arc::new(Stub),
+        };
+        assert!(iam_platform_assignment_http_router(vec![]).is_ok());
+        assert!(
+            iam_platform_assignment_http_router(vec![target(
+                "platform.example.test",
+                "https://platform.example.test",
+            )])
+            .is_ok()
+        );
+        for targets in [
+            vec![
+                target("platform.example.test", "https://platform.example.test"),
+                target("platform.example.test", "https://platform.example.test"),
+            ],
+            vec![target(
+                "platform.example.test",
+                "https://other.example.test",
+            )],
+            vec![target(
+                "platform.example.test",
+                "http://platform.example.test",
+            )],
+            vec![target("", "https://platform.example.test")],
+        ] {
+            let error = iam_platform_assignment_http_router(targets).unwrap_err();
+            assert_eq!(
+                error.code,
+                "IAM_PLATFORM_ASSIGNMENT_HTTP_CONFIGURATION_INVALID"
+            );
+            assert_eq!(
+                error.message,
+                "Use exact distinct registered Platform Host targets."
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn platform_revoke_forwards_exact_command_and_headers() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let router = platform_router(Arc::new(PlatformProbe { seen: seen.clone() }));
+        let (status, headers, body) = call_router(
+            router.clone(),
+            platform_request(
+                "POST",
+                PREVOKE,
+                &[
+                    ("origin", "https://platform.example.test"),
+                    ("content-type", "application/json"),
+                    ("idempotency-key", "platform-revoke-key-1"),
+                ],
+                REVOKE_BODY,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+        assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            serde_json::json!({"data": {"revoked": true}, "context": {"userId": "platform-actor"}})
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["revoke|platform.example.test|assignment-1|2|Withdraw|platform-revoke-key-1",]
+        );
+
+        let (status, headers, body) =
+            call_router(router, platform_request("GET", PREVOKE, &[], "")).await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(body, "");
+        assert_eq!(headers[header::ALLOW], "POST");
+    }
+
+    #[tokio::test]
+    async fn platform_revoke_rejections_never_reach_the_backend() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let router = platform_router(Arc::new(PlatformProbe { seen: seen.clone() }));
+        let ok_headers: &[(&str, &str)] = &[
+            ("origin", "https://platform.example.test"),
+            ("content-type", "application/json"),
+            ("idempotency-key", "platform-revoke-key-1"),
+        ];
+
+        let unknown_host = Request::builder()
+            .method("POST")
+            .uri(PREVOKE)
+            .header(header::HOST, "unknown.example.test")
+            .header("origin", "https://unknown.example.test")
+            .header("content-type", "application/json")
+            .header("idempotency-key", "platform-revoke-key-1")
+            .body(Body::from(REVOKE_BODY))
+            .unwrap();
+        let (status, _, body) = call_router(router.clone(), unknown_host).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, NOT_FOUND_BODY);
+
+        for headers in [
+            vec![
+                ("content-type", "application/json"),
+                ("idempotency-key", "platform-revoke-key-1"),
+            ],
+            vec![
+                ("origin", "https://other.example.test"),
+                ("content-type", "application/json"),
+                ("idempotency-key", "platform-revoke-key-1"),
+            ],
+        ] {
+            let (status, _, body) = call_router(
+                router.clone(),
+                platform_request("POST", PREVOKE, &headers, REVOKE_BODY),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body, ORIGIN_BODY);
+        }
+
+        let (status, _, body) = call_router(
+            router.clone(),
+            platform_request(
+                "POST",
+                "/api/v1/platform/iam/assignments/bad%20id/revoke",
+                ok_headers,
+                REVOKE_BODY,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, NOT_FOUND_BODY);
+
+        let (status, _, body) = call_router(
+            router.clone(),
+            platform_request(
+                "POST",
+                &format!("{PREVOKE}?unexpected=1"),
+                ok_headers,
+                REVOKE_BODY,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body, MALFORMED);
+
+        let (status, _, body) = call_router(
+            router.clone(),
+            platform_request(
+                "POST",
+                PREVOKE,
+                &[
+                    ("origin", "https://platform.example.test"),
+                    ("content-type", "application/json"),
+                ],
+                REVOKE_BODY,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body, KEY_BODY);
+
+        let (status, _, body) = call_router(
+            router.clone(),
+            platform_request(
+                "POST",
+                PREVOKE,
+                ok_headers,
+                "{\"expectedVersion\":2,\"reason\":\"Withdraw\",\"extra\":true}",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body, MALFORMED);
+
+        let oversized = platform_request("POST", PREVOKE, ok_headers, "").map(|_| {
+            Body::from(format!(
+                "{{\"expectedVersion\":2,\"reason\":\"{}\"}}",
+                "x".repeat(BODY_LIMIT)
+            ))
+        });
+        let (status, _, body) = call_router(router.clone(), oversized).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body, MALFORMED);
+
+        assert!(seen.lock().unwrap().is_empty());
+
+        // A holding-only backend keeps the fail-closed Platform default.
+        let (status, _, body) = call_router(
+            platform_router(Arc::new(Stub)),
+            platform_request("POST", PREVOKE, ok_headers, REVOKE_BODY),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, NOT_FOUND_BODY);
     }
 }
