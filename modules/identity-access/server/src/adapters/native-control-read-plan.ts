@@ -435,6 +435,18 @@ const BINDS: Readonly<Record<string, readonly Bind[]>> = {
   ['pc_staff_task_configure_guard']: ['text', 'text', 'text', 'text'],
   ['pc_account_directory_gate']: ['text', 'text', 'text', 'text', 'text', 'int'],
   ['pc_directory_refresh_member']: ['text', 'text', 'int'],
+  ['pc_src_assignments']: [],
+  ['pc_src_iam_members']: [],
+  ['pc_src_gpo_rules']: [],
+  ['pc_src_iam_identities']: [],
+  ['pc_src_pd_operations']: [],
+  ['pc_src_gpo_claims']: [],
+  ['pc_src_pd_memberships']: [],
+  ['pc_src_position_policies']: [],
+  ['pc_src_iam_roles']: [],
+  ['pc_src_iam_role_revisions']: [],
+  ['pc_src_position_jobs']: [],
+  ['pc_src_iam_reviews']: [],
 };
 /** Byte-oracle SHA-256 of each owner statement: a plan with unexpected bytes is rejected. */
 const PLAN_SHAS: Readonly<Record<string, string>> = {
@@ -817,6 +829,18 @@ const PLAN_SHAS: Readonly<Record<string, string>> = {
   ['pc_staff_task_configure_guard']: '447d43c6ba8e5558744217c297bfcf8585e43a5dec38e1d6ff9e0646c779f0e1',
   ['pc_account_directory_gate']: '4d7414ed15c1ba34632ea60a611e59f697737c9361cd4502723ca30223e715ac',
   ['pc_directory_refresh_member']: 'dd2aeb8ecfe6edf36c5c692b239f6f0176e498019752fa5de424440234c37280',
+  ['pc_src_assignments']: 'b38008347a510eb90ef1787d495a2d9aef598463549b7f3c6da61af6fcf0db22',
+  ['pc_src_iam_members']: '5c038e045a8b2523391091f9770ebb3192c62ad2c005d53c00a8b37914ad0b65',
+  ['pc_src_gpo_rules']: '31e0fd9765278691a096723c0ee146b6afac4b6a978c212d4e73d9357f27fb6a',
+  ['pc_src_iam_identities']: '1db2263d7ba002edb4729d9c29e61fc4456bee4713e8a9b1d377fadc60453af7',
+  ['pc_src_pd_operations']: '45062ebf31bfd7e8da84650b73c8f8af9685e292abbad197a637556672bdd934',
+  ['pc_src_gpo_claims']: 'bb99f84e8a7e66cd9887552495dd1ef09752f8df8fdd23c520ef92ea8f1847cc',
+  ['pc_src_pd_memberships']: 'c6239936a75a1ecfa1853b0a069a26a68f9a9e84eb5719fb720459d7bd437a3d',
+  ['pc_src_position_policies']: 'd5d494a3180d293af8d67906cce6a26deda6918f37e171395503f36814ff86ce',
+  ['pc_src_iam_roles']: '4a034ee1aa091dcfef0d80cd3b476a042e58be0eed8337470e7b1cf49ccbe028',
+  ['pc_src_iam_role_revisions']: 'afa1df158931bdd11188b2e308c69b4ebeb42186a1d9bf42017a1ce0474dc5e3',
+  ['pc_src_position_jobs']: '5f4f316c040bc5be6ec0b88a89fada815421e1dbbcc6f8532de6fbb01123dc0f',
+  ['pc_src_iam_reviews']: '93948da5f6749754e33fa1c7ac9d28091d3135aff108864c0a368b774f9889c7',
 };
 
 const unavailable = (code = 'IDENTITY_CONTROL_READ_UNAVAILABLE', status = 503): never => {
@@ -971,6 +995,19 @@ export async function planIdentityControlRead(
   }
   const payload: unknown = await response.json().catch(() => null);
   return verified(object(payload) ? payload.data : undefined, kind);
+}
+
+const srcCache = new Map<string, Promise<string>>();
+/** Plan one zero-bind owner projection source once; callers splice the
+ *  returned bytes into their own supplied statement unchanged. */
+export function identitySourceSql(kind: string): Promise<string> {
+  let sql = srcCache.get(kind);
+  if (!sql) {
+    sql = planIdentityControlRead(kind, []).then(plan => plan.sql);
+    sql.catch(() => srcCache.delete(kind));
+    srcCache.set(kind, sql);
+  }
+  return sql;
 }
 
 /**

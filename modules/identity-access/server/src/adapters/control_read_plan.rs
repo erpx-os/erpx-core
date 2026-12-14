@@ -246,6 +246,18 @@ pub const PC_DIRECTORY_PREVIEW_VERIFIED_ACCOUNT: &str = "pc_directory_preview_ve
 pub const PC_DIRECTORY_PREVIEW_RELATED_CONNECTIONS: &str = "pc_directory_preview_related_connections";
 pub const PC_DIRECTORY_PREVIEW_PROTECTED_ACCOUNT: &str = "pc_directory_preview_protected_account";
 pub const PC_DIRECTORY_PREVIEW_COMPANIES: &str = "pc_directory_preview_companies";
+pub const PC_SRC_ASSIGNMENTS: &str = "pc_src_assignments";
+pub const PC_SRC_IAM_MEMBERS: &str = "pc_src_iam_members";
+pub const PC_SRC_GPO_RULES: &str = "pc_src_gpo_rules";
+pub const PC_SRC_IAM_IDENTITIES: &str = "pc_src_iam_identities";
+pub const PC_SRC_PD_OPERATIONS: &str = "pc_src_pd_operations";
+pub const PC_SRC_GPO_CLAIMS: &str = "pc_src_gpo_claims";
+pub const PC_SRC_PD_MEMBERSHIPS: &str = "pc_src_pd_memberships";
+pub const PC_SRC_POSITION_POLICIES: &str = "pc_src_position_policies";
+pub const PC_SRC_IAM_ROLES: &str = "pc_src_iam_roles";
+pub const PC_SRC_IAM_ROLE_REVISIONS: &str = "pc_src_iam_role_revisions";
+pub const PC_SRC_POSITION_JOBS: &str = "pc_src_position_jobs";
+pub const PC_SRC_IAM_REVIEWS: &str = "pc_src_iam_reviews";
 pub const PC_SAME_PERSON_QUERY: &str = "pc_same_person_query";
 pub const PC_MEMBER_FOR_SHARE: &str = "pc_member_for_share";
 pub const PC_ASSIGNMENT_ACTIVE_QUERY: &str = "pc_assignment_active_query";
@@ -1616,6 +1628,30 @@ pub const SQL_DIRECTORY_PREVIEW_PROTECTED_ACCOUNT: &str =
     "SELECT EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=$1 AND a.company_id=$2 AND a.role='holding_owner' AND iam_assignment_active(a.id,$3)) OR EXISTS(SELECT 1 FROM iam_members m WHERE m.user_id=$1 AND m.company_id=$2 AND m.login_policy='emergency' AND m.status='active') protected,iam_same_person($1,$4,$2) self";
 pub const SQL_DIRECTORY_PREVIEW_COMPANIES: &str =
     "SELECT DISTINCT company_id FROM people_directory_operations WHERE status IN ('queued','retry','running','pending_review') ORDER BY company_id";
+pub const SQL_SRC_ASSIGNMENTS: &str =
+    "SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\"parent_id\",\"source\",\"source_id\" FROM assignments";
+pub const SQL_SRC_IAM_MEMBERS: &str =
+    "SELECT \"company_id\",\"user_id\",\"principal_id\",\"person_id\",\"status\",\"login_policy\",\"connection_id\",\"identity_id\",\"version\",\"emergency_until\" FROM iam_members";
+pub const SQL_SRC_GPO_RULES: &str =
+    "SELECT \"id\",\"company_id\",\"target_kind\",\"target_id\",\"version\",\"revision\",\"connection_id\",\"gpo_id\",\"user_filter_group_id\",\"computer_target_ou_id\",\"active\",\"directory_config_status\",\"directory_config_error\",\"legacy_position_id\",\"last_actor_id\",\"last_reason\",\"updated_at\" FROM organization_gpo_rules";
+pub const SQL_SRC_IAM_IDENTITIES: &str =
+    "SELECT \"id\",\"company_id\",\"connection_id\",\"external_id\",\"username\",\"name\",\"email\",\"enabled\",\"groups_json\",\"observed_at\",\"user_id\",\"person_id\" FROM iam_identities";
+pub const SQL_SRC_PD_OPERATIONS: &str =
+    "SELECT \"id\",\"company_id\",\"connection_id\",\"connection_version\",\"state_version\",\"version\",\"status\",\"definition\",\"evidence\",\"review_id\",\"created_by\",\"assignment_id\",\"created_at\",\"updated_at\",\"attempts\",\"next_attempt_at\",\"last_error\",\"result\",\"approval_mode\",\"mfa_session_id\",\"steps\",\"provision_id\" FROM people_directory_operations";
+pub const SQL_SRC_GPO_CLAIMS: &str =
+    "SELECT \"connection_id\",\"group_id\",\"member_id\",\"source_id\",\"rule_id\",\"company_id\",\"position_id\",\"engagement_id\",\"person_id\",\"revision\",\"engagement_version\",\"gpo_id\",\"computer_target_ou_id\" FROM organization_gpo_membership_claims";
+pub const SQL_SRC_PD_MEMBERSHIPS: &str =
+    "SELECT \"connection_id\",\"group_id\",\"member_id\",\"source_id\",\"application_id\",\"created_at\" FROM people_directory_membership_sources";
+pub const SQL_SRC_POSITION_POLICIES: &str =
+    "SELECT \"company_id\",\"position_id\",\"version\",\"revision\",\"connection_id\",\"gpo_id\",\"user_filter_group_id\",\"computer_target_ou_id\",\"directory_config_status\",\"directory_config_error\",\"updated_at\" FROM position_gpo_policies";
+pub const SQL_SRC_IAM_ROLES: &str =
+    "SELECT \"company_id\",\"id\",\"name\",\"built_in\",\"published_revision\",\"status\" FROM iam_roles";
+pub const SQL_SRC_IAM_ROLE_REVISIONS: &str =
+    "SELECT \"company_id\",\"role_id\",\"revision\",\"permissions_json\",\"grantable_json\",\"scopes_json\",\"created_by\",\"created_at\" FROM iam_role_revisions";
+pub const SQL_SRC_POSITION_JOBS: &str =
+    "SELECT \"id\",\"company_id\",\"position_id\",\"person_id\",\"revision\",\"engagement_version\",\"connection_id\",\"gpo_id\",\"filter_group_id\",\"computer_target_ou_id\",\"desired_action\",\"status\",\"version\",\"attempts\",\"last_error\",\"directory_observed_at\",\"endpoint_observed_at\",\"created_at\",\"updated_at\",\"engagement_id\",\"account_id\",\"rule_id\",\"source_id\" FROM position_gpo_jobs";
+pub const SQL_SRC_IAM_REVIEWS: &str =
+    "SELECT id,company_id,status,version,reviewed_by FROM iam_reviews";
 /// Fixed probes and caller-lock reads shared by the IAM command, grant,
 /// lifecycle, technology and directory transports. The caller still opens its
 /// own unit; these rows only pin bytes, bind order and the original lock shape.
@@ -2629,6 +2665,18 @@ pub fn plan(kind: &str, values: &[Value]) -> Result<ControlReadPlan, BusinessErr
             &[Bind::Text, Bind::Text, Bind::Int, Bind::Text],
         ),
         PC_DIRECTORY_PREVIEW_COMPANIES => (SQL_DIRECTORY_PREVIEW_COMPANIES, &[]),
+        PC_SRC_ASSIGNMENTS => (SQL_SRC_ASSIGNMENTS, &[]),
+        PC_SRC_IAM_MEMBERS => (SQL_SRC_IAM_MEMBERS, &[]),
+        PC_SRC_GPO_RULES => (SQL_SRC_GPO_RULES, &[]),
+        PC_SRC_IAM_IDENTITIES => (SQL_SRC_IAM_IDENTITIES, &[]),
+        PC_SRC_PD_OPERATIONS => (SQL_SRC_PD_OPERATIONS, &[]),
+        PC_SRC_GPO_CLAIMS => (SQL_SRC_GPO_CLAIMS, &[]),
+        PC_SRC_PD_MEMBERSHIPS => (SQL_SRC_PD_MEMBERSHIPS, &[]),
+        PC_SRC_POSITION_POLICIES => (SQL_SRC_POSITION_POLICIES, &[]),
+        PC_SRC_IAM_ROLES => (SQL_SRC_IAM_ROLES, &[]),
+        PC_SRC_IAM_ROLE_REVISIONS => (SQL_SRC_IAM_ROLE_REVISIONS, &[]),
+        PC_SRC_POSITION_JOBS => (SQL_SRC_POSITION_JOBS, &[]),
+        PC_SRC_IAM_REVIEWS => (SQL_SRC_IAM_REVIEWS, &[]),
         PC_SAME_PERSON_QUERY => (
             SQL_SAME_PERSON_QUERY,
             &[Bind::Text, Bind::Text, Bind::Text],
@@ -4230,6 +4278,32 @@ mod tests {
         )
         .is_err());
         assert!(plan(PC_DIRECTORY_PREVIEW_COMPANIES, &[Value::from("company-1")]).is_err());
+    }
+
+    #[test]
+    fn next_read_family_five_pins_projection_source_statements() {
+        let cases: [(&str, &str, &str, usize, Vec<Value>); 12] = [
+            (PC_SRC_ASSIGNMENTS, SQL_SRC_ASSIGNMENTS, "b38008347a510eb90ef1787d495a2d9aef598463549b7f3c6da61af6fcf0db22", 197, vec![]),
+            (PC_SRC_IAM_MEMBERS, SQL_SRC_IAM_MEMBERS, "5c038e045a8b2523391091f9770ebb3192c62ad2c005d53c00a8b37914ad0b65", 155, vec![]),
+            (PC_SRC_GPO_RULES, SQL_SRC_GPO_RULES, "31e0fd9765278691a096723c0ee146b6afac4b6a978c212d4e73d9357f27fb6a", 295, vec![]),
+            (PC_SRC_IAM_IDENTITIES, SQL_SRC_IAM_IDENTITIES, "1db2263d7ba002edb4729d9c29e61fc4456bee4713e8a9b1d377fadc60453af7", 160, vec![]),
+            (PC_SRC_PD_OPERATIONS, SQL_SRC_PD_OPERATIONS, "45062ebf31bfd7e8da84650b73c8f8af9685e292abbad197a637556672bdd934", 327, vec![]),
+            (PC_SRC_GPO_CLAIMS, SQL_SRC_GPO_CLAIMS, "bb99f84e8a7e66cd9887552495dd1ef09752f8df8fdd23c520ef92ea8f1847cc", 227, vec![]),
+            (PC_SRC_PD_MEMBERSHIPS, SQL_SRC_PD_MEMBERSHIPS, "c6239936a75a1ecfa1853b0a069a26a68f9a9e84eb5719fb720459d7bd437a3d", 128, vec![]),
+            (PC_SRC_POSITION_POLICIES, SQL_SRC_POSITION_POLICIES, "d5d494a3180d293af8d67906cce6a26deda6918f37e171395503f36814ff86ce", 217, vec![]),
+            (PC_SRC_IAM_ROLES, SQL_SRC_IAM_ROLES, "4a034ee1aa091dcfef0d80cd3b476a042e58be0eed8337470e7b1cf49ccbe028", 87, vec![]),
+            (PC_SRC_IAM_ROLE_REVISIONS, SQL_SRC_IAM_ROLE_REVISIONS, "afa1df158931bdd11188b2e308c69b4ebeb42186a1d9bf42017a1ce0474dc5e3", 140, vec![]),
+            (PC_SRC_POSITION_JOBS, SQL_SRC_POSITION_JOBS, "5f4f316c040bc5be6ec0b88a89fada815421e1dbbcc6f8532de6fbb01123dc0f", 356, vec![]),
+            (PC_SRC_IAM_REVIEWS, SQL_SRC_IAM_REVIEWS, "93948da5f6749754e33fa1c7ac9d28091d3135aff108864c0a368b774f9889c7", 64, vec![]),
+        ];
+        for (kind, sql, sha, bytes, values) in &cases {
+            let planned = plan(kind, values).unwrap();
+            assert_eq!(planned.sql, *sql, "{kind}");
+            assert_eq!(planned.sql.len(), *bytes, "{kind}");
+            assert_eq!(sha256(planned.sql), *sha, "{kind}");
+            assert!(planned.sql.starts_with("SELECT "), "{kind}");
+        }
+        assert!(plan(PC_SRC_ASSIGNMENTS, &[Value::from("company-1")]).is_err());
     }
 
     #[test]
