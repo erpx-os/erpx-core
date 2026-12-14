@@ -8,8 +8,8 @@ const adapters = resolve(srcRoot, 'adapters');
 const shared = existsSync(resolve(adapters, 'read-tail-sql.ts')) ? readFileSync(resolve(adapters, 'read-tail-sql.ts'), 'utf8') : '';
 const pb = readFileSync(resolve(adapters, 'purchase-boundary.ts'), 'utf8');
 const ap = readFileSync(resolve(adapters, 'attachment-purchases.ts'), 'utf8');
-// r33 purchase-boundary: the bare module assignment is the native contract statement.
-const r33 = JSON.parse(readFileSync(resolve(adapters, 'ecommerce-read-tail-r33-sources.json'), 'utf8')) as Record<string, string>;
+// r33 purchase-boundary: the bare module assignment is the inline Rust const.
+const rust33 = readFileSync(resolve(adapters, 'ecommerce_read_tail_r33.rs'), 'utf8');
 
 // Pre-dedupe literals copied from HEAD, kept only as byte-identity oracles.
 const head = {
@@ -21,7 +21,9 @@ describe('Ecommerce read-tail r5 parameterized families', () => {
   test('assignment module-check is byte-identical to the retired bare frame', () => {
     // The alias variant was only an oracle for the retired helper; the native
     // kind carries the bare frame the purchase-boundary caller used.
-    expect(r33.ecommercePurchaseModuleAssignmentRead).toBe(head.moduleBare);
+    expect(rust33).toContain(head.moduleBare);
+    expect(existsSync(resolve(adapters, 'ecommerce-read-tail-r33-sources.json'))).toBe(false);
+    expect(existsSync(resolve(adapters, 'ecommerce-read-tail-r33-sources.ts'))).toBe(false);
     expect(head.moduleAlias).toContain('assignments assignment');
   });
 
@@ -35,12 +37,13 @@ describe('Ecommerce read-tail r5 parameterized families', () => {
 
   test('composed fragments stay read-only and keep every bind token', () => {
     for (const sql of [
-      r33.ecommercePurchaseModuleAssignmentRead,
+      head.moduleBare,
     ]) {
+      expect(rust33).toContain(sql);
       expect(sql).toMatch(/SELECT/);
       expect(sql).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
     }
-    expect((r33.ecommercePurchaseModuleAssignmentRead.match(/\?/g) ?? []).length).toBe(2);
+    expect((head.moduleBare.match(/\?/g) ?? []).length).toBe(2);
   });
 });
 

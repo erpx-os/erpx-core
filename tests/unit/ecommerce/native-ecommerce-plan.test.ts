@@ -21,13 +21,17 @@ import {
   ecommerceNativeLock,
   ecommerceNativeRead,
 } from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r3-sources';
+import { ecommerceCommerceSourceReadLocks } from '../../../modules/ecommerce/server/src/adapters/commerce-source-locks';
 import {
+  GD_FILE_MODULE,
   RD_PURCHASE_MODULE_ASSIGNMENT,
   RD_PURCHASE_RECEIPT,
-  ecommerceNativeGuardRead,
-} from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r33-sources';
-import { ecommerceCommerceSourceReadLocks } from '../../../modules/ecommerce/server/src/adapters/commerce-source-locks';
-import { setNativeEcommerceReadTransportForTest, OperationalAttachmentEcommerceFacts } from '../../../modules/ecommerce/server/src/adapters/attachments-operational-facts';
+  RD_PURCHASE_RELEASE,
+  nativeEcommerceR33Guard,
+  nativeEcommerceR33Read,
+  setNativeEcommerceReadTransportForTest,
+  OperationalAttachmentEcommerceFacts,
+} from '../../../modules/ecommerce/server/src/adapters/attachments-operational-facts';
 process.env.ERPX_NATIVE_ECOMMERCE_READ_CONFIG = JSON.stringify({
   privateBaseUrl: 'http://127.0.0.1:3999',
   timeoutMs: 1000,
@@ -161,27 +165,58 @@ describe('Ecommerce read-tail r3 native plan contract', () => {
     expect(src).toContain('ecommerceNativeRead(write, RD_CHECKOUT_DETAIL, [id, ...scopeValues(a)])');
   });
 
-  test('the r33 purchase-boundary kinds prepare byte-identical statements with unchanged binds', () => {
+  test('the r33 purchase-boundary kinds plan byte-identical statements with unchanged binds', async () => {
     expect(RD_PURCHASE_MODULE_ASSIGNMENT).toBe('ecommerce_rd_purchase_module_assignment');
     expect(RD_PURCHASE_RECEIPT).toBe('ecommerce_rd_purchase_receipt');
+    const templates: Record<string, string> = {
+      [RD_PURCHASE_MODULE_ASSIGNMENT]: `SELECT 1 FROM assignments WHERE id=? AND company_id=? AND (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> '["ecommerce"]'::jsonb)`,
+      [RD_PURCHASE_RECEIPT]: `SELECT 1 FROM command_receipts WHERE command_id=? AND operation=? AND record_id=? AND actor_id=? AND authority_json::jsonb->>'companyId'=?`,
+      [RD_PURCHASE_RELEASE]: `SELECT {featurePredicate} allowed FROM (SELECT ?::text company_id) ecommerce_release`,
+    };
+    setNativeEcommerceReadTransportForTest(async (_url, init) => {
+      const body = JSON.parse(init.body as string) as { kind: string; values: unknown[] };
+      return new Response(
+        JSON.stringify({ data: { statements: [{ sql: templates[body.kind], values: body.values }] } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
     const moduleRead = recorder();
-    ecommerceNativeGuardRead(moduleRead.db, RD_PURCHASE_MODULE_ASSIGNMENT, {}, ['assignment-1', 'company-1']);
+    await nativeEcommerceR33Read(moduleRead.db, RD_PURCHASE_MODULE_ASSIGNMENT, {}, ['assignment-1', 'company-1']);
     expect(moduleRead.calls).toEqual([{
-      sql: `SELECT 1 FROM assignments WHERE id=? AND company_id=? AND (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> '["ecommerce"]'::jsonb)`,
+      sql: templates[RD_PURCHASE_MODULE_ASSIGNMENT],
       values: ['assignment-1', 'company-1'],
     }]);
     const receiptRead = recorder();
-    ecommerceNativeGuardRead(receiptRead.db, RD_PURCHASE_RECEIPT, {}, ['key-1', 'ecommerce.cart.create', 'record-1', 'user-1', 'company-1']);
+    await nativeEcommerceR33Read(receiptRead.db, RD_PURCHASE_RECEIPT, {}, ['key-1', 'ecommerce.cart.create', 'record-1', 'user-1', 'company-1']);
     expect(receiptRead.calls).toEqual([{
-      sql: `SELECT 1 FROM command_receipts WHERE command_id=? AND operation=? AND record_id=? AND actor_id=? AND authority_json::jsonb->>'companyId'=?`,
+      sql: templates[RD_PURCHASE_RECEIPT],
       values: ['key-1', 'ecommerce.cart.create', 'record-1', 'user-1', 'company-1'],
     }]);
+    const releaseRead = recorder();
+    await nativeEcommerceR33Read(releaseRead.db, RD_PURCHASE_RELEASE, { featurePredicate: 'TRUE' }, ['company-1']);
+    expect(releaseRead.calls).toEqual([{
+      sql: `SELECT TRUE allowed FROM (SELECT ?::text company_id) ecommerce_release`,
+      values: ['company-1'],
+    }]);
     const boundary = read('adapters/purchase-boundary.ts');
-    expect(boundary).toContain('ecommerceNativeGuardRead(database,RD_PURCHASE_MODULE_ASSIGNMENT,{},[actor.assignmentId,actor.companyId])');
-    expect(boundary).toContain('ecommerceNativeGuardRead(database,RD_PURCHASE_RECEIPT,{},[command.key,command.operation,command.id,actor.userId,actor.companyId])');
+    expect(boundary).toContain('nativeEcommerceR33Read(database,RD_PURCHASE_MODULE_ASSIGNMENT,{},[actor.assignmentId,actor.companyId])');
+    expect(boundary).toContain('nativeEcommerceR33Read(database,RD_PURCHASE_RECEIPT,{},[command.key,command.operation,command.id,actor.userId,actor.companyId])');
     expect(boundary).not.toContain('read-tail-sql');
-    expect(() => ecommerceNativeGuardRead(moduleRead.db, RD_PURCHASE_MODULE_ASSIGNMENT, {}, ['only-one'])).toThrow('ECOMMERCE_NATIVE_PLAN_BINDS_INVALID');
-    expect(() => ecommerceNativeGuardRead(receiptRead.db, RD_PURCHASE_RECEIPT, {}, ['key', 'op'])).toThrow('ECOMMERCE_NATIVE_PLAN_BINDS_INVALID');
+    await expect(nativeEcommerceR33Read(moduleRead.db, RD_PURCHASE_MODULE_ASSIGNMENT, {}, ['only-one'])).rejects.toThrow('ECOMMERCE_NATIVE_PLAN_BINDS_INVALID');
+    await expect(nativeEcommerceR33Read(receiptRead.db, RD_PURCHASE_RECEIPT, {}, ['key', 'op'])).rejects.toThrow('ECOMMERCE_NATIVE_PLAN_BINDS_INVALID');
+    await expect(nativeEcommerceR33Read(releaseRead.db, RD_PURCHASE_RELEASE, {}, ['company-1'])).rejects.toThrow('ECOMMERCE_NATIVE_PLAN_FILL_INVALID');
+    await expect(nativeEcommerceR33Read(releaseRead.db, GD_FILE_MODULE, { featurePredicate: 'TRUE' }, ['a', 'c', 'c'])).rejects.toThrow('ECOMMERCE_NATIVE_READ_KIND_REQUIRED');
+    expect(() => nativeEcommerceR33Guard(moduleRead.db, 'key-1', 'step', RD_PURCHASE_MODULE_ASSIGNMENT, {}, ['a', 'c'])).toThrow('ECOMMERCE_NATIVE_GUARD_KIND_REQUIRED');
+    expect(() => nativeEcommerceR33Guard(moduleRead.db, 'key-1', 'step', GD_FILE_MODULE, { featurePredicate: 'TRUE' }, ['a', 'c'])).toThrow('ECOMMERCE_NATIVE_PLAN_BINDS_INVALID');
+    expect(() => nativeEcommerceR33Guard(moduleRead.db, 'key-1', 'step', GD_FILE_MODULE, {}, ['a', 'c', 'c'])).toThrow('ECOMMERCE_NATIVE_PLAN_FILL_INVALID');
+    setNativeEcommerceReadTransportForTest(async (_url, init) => {
+      const body = JSON.parse(init.body as string) as { values: unknown[] };
+      return new Response(
+        JSON.stringify({ data: { statements: [{ sql: 'SELECT 1 FROM assignments WHERE id=?', values: body.values }] } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    await expect(nativeEcommerceR33Read(moduleRead.db, RD_PURCHASE_MODULE_ASSIGNMENT, {}, ['assignment-1', 'company-1'])).rejects.toThrow('ECOMMERCE_NATIVE_PLAN_BINDS_INVALID');
   });
 
   test('kind categories and bind arity fail closed', () => {

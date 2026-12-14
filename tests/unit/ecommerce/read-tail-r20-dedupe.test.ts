@@ -80,6 +80,9 @@ describe('Ecommerce read-tail r20 C5-C9 dedupe', () => {
     expect(ar).not.toContain(head.receiptProbe);
     // r33 purchase-boundary: the receipt probe is the RD_PURCHASE_RECEIPT native plan.
     expect(pb).toContain('RD_PURCHASE_RECEIPT');
+    expect(pb).toContain('nativeEcommerceR33Read');
+    expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-read-tail-r33-sources.ts'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-read-tail-r33-sources.json'))).toBe(false);
     expect(pb).not.toContain('ecommerceRowProbe');
     expect(ar).not.toContain("ecommerceRowProbe(ecommerceScopeRow('workforce_actor_scope', true, ''),current.where,'')");
     expect(ar).toContain('identityAccessWorkforceActorScope(database,actor)');

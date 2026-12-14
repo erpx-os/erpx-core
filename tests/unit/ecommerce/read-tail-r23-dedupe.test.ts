@@ -9,8 +9,8 @@ const shared = existsSync(resolve(srcRoot, 'adapters/read-tail-sql.ts')) ? read(
 const ar = read('adapters/attachment-read.ts');
 const pb = read('adapters/purchase-boundary.ts');
 const src = read('adapters/ecommerce.ts');
-// r33 purchase-boundary: the receipt probe is the native contract statement.
-const r33 = JSON.parse(read('adapters/ecommerce-read-tail-r33-sources.json')) as Record<string, string>;
+// r33 purchase-boundary: the receipt probe is the inline Rust const.
+const rust33 = read('adapters/ecommerce_read_tail_r33.rs');
 
 // Pre-r23 SQL copied verbatim from HEAD (r22), kept only as byte-identity oracles.
 const scopeRow = '(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope';
@@ -23,7 +23,9 @@ describe('Ecommerce read-tail r23 bare one-row probe dedupe', () => {
     // The workforce splice survives only as this oracle record; its caller is
     // the identity-owner native whole. The receipt probe is the r33 kind.
     expect(assignmentProbe('<where>')).toBe(`SELECT 1 FROM${scopeRow} WHERE <where>`);
-    expect(r33.ecommercePurchaseReceiptRead).toBe(receiptProbe);
+    expect(rust33).toContain(receiptProbe);
+    expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-read-tail-r33-sources.json'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-read-tail-r33-sources.ts'))).toBe(false);
     expect(receiptProbe).toBe("SELECT 1 FROM command_receipts WHERE command_id=? AND operation=? AND record_id=? AND actor_id=? AND authority_json::jsonb->>'companyId'=?");
   });
 

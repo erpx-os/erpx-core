@@ -8,15 +8,20 @@ import { assertionPlan } from "@erpx/workflow-server/public/command-assertions";
 import type { TargetRow } from "@erpx/files-server/public/contracts/attachments-operational";
 
 /**
- * Native Ecommerce read-tail plan transport (r16 kinds plus the r32 version
- * step). Closed kinds only: the owner command-plan route plans the exact
- * statement in Rust (`ecommerce_read_tail_r16::plan`,
- * `ecommerce_read_tail_r32::attachment_version_step`); this file emits no
+ * Native Ecommerce read-tail plan transport (r16 kinds, the r32 version
+ * step, and the r33 purchase-boundary kinds). Closed kinds only: the owner
+ * command-plan route plans the exact statement in Rust
+ * (`ecommerce_read_tail_r16::plan`, `ecommerce_read_tail_r32::attachment_version_step`,
+ * `ecommerce_read_tail_r33::plan`); this file emits no
  * SQL and accepts no caller-supplied statement. Reads execute the planned
  * statement on the caller's open unit. Guard and step descriptors stay
  * synchronous to assemble and plan on execution, so the operational facts
  * shapes are unchanged; missing configuration fails closed with no
- * TypeScript fallback.
+ * TypeScript fallback. R33 templates carry named cross-owner fragment
+ * slots; the existing named producers compute each fill and this file
+ * substitutes it into the returned template, replicating the retired
+ * bridge validation (non-empty fills, no residual token, post-fill bind
+ * count equal to the supplied values) before preparing the statement.
  */
 type Holding = Readonly<{ origin: string; holdingSlug: string; holdingId: string; companyId: string }>;
 type Settings = Readonly<{ privateBaseUrl: string; timeoutMs: number; holdings: readonly Holding[] }>;
@@ -173,6 +178,92 @@ export function listingGuard(
     const planned = await planStatements(kind, bound);
     const descriptor = assertionPlan(unit, key, step, planned);
     descriptor.withContext({ db: unit, companyId: bound[1] as string });
+    return descriptor.planStatement();
+  });
+}
+export const RD_FILE_ALLOWED = "ecommerce_rd_file_allowed" as const;
+export const RD_FILE_REVIEWER = "ecommerce_rd_file_reviewer" as const;
+export const RD_PURCHASE_RELEASE = "ecommerce_rd_purchase_release" as const;
+export const RD_PURCHASE_MODULE_ASSIGNMENT = "ecommerce_rd_purchase_module_assignment" as const;
+export const RD_PURCHASE_RECEIPT = "ecommerce_rd_purchase_receipt" as const;
+export const RD_PACKAGE_OBLIGATIONS = "ecommerce_rd_package_obligations" as const;
+export const GD_FILE_AUTHORITY = "ecommerce_guard_file_authority" as const;
+export const GD_FILE_REVIEW = "ecommerce_guard_file_review" as const;
+export const GD_FILE_MODULE = "ecommerce_guard_file_module" as const;
+type R33Entry = Readonly<{ guard: boolean; tokens: readonly string[]; binds: number; company: number }>;
+const r33: Readonly<Record<string, R33Entry>> = {
+  [RD_FILE_ALLOWED]: { guard: false, tokens: ["{featurePredicate}"], binds: 3, company: 1 },
+  [RD_FILE_REVIEWER]: { guard: false, tokens: ["{assignmentRecordsReview}", "{assignmentCommerceApprove}"], binds: 9, company: 6 },
+  [RD_PURCHASE_RELEASE]: { guard: false, tokens: ["{featurePredicate}"], binds: 1, company: 0 },
+  [RD_PURCHASE_MODULE_ASSIGNMENT]: { guard: false, tokens: [], binds: 2, company: 1 },
+  [RD_PURCHASE_RECEIPT]: { guard: false, tokens: [], binds: 5, company: 4 },
+  [RD_PACKAGE_OBLIGATIONS]: { guard: false, tokens: ["{commerceProducts}", "{financeParties}", "{commerceWarehouses}", "{commerceOrders}", "{commerceDeliveries}", "{commerceReturns}"], binds: 1, company: 0 },
+  [GD_FILE_AUTHORITY]: { guard: true, tokens: ["{assignmentCommerceSales}"], binds: 6, company: 3 },
+  [GD_FILE_REVIEW]: { guard: true, tokens: ["{assignmentRecordsReview}", "{assignmentCommerceApprove}"], binds: 9, company: 3 },
+  [GD_FILE_MODULE]: { guard: true, tokens: ["{featurePredicate}"], binds: 3, company: 1 },
+};
+function checkFills(entry: R33Entry, fills: Readonly<Record<string, string>>): void {
+  for (const token of entry.tokens) {
+    const value = fills[token.slice(1, -1)];
+    if (typeof value !== "string" || !value) throw new Error("ECOMMERCE_NATIVE_PLAN_FILL_INVALID");
+  }
+}
+async function planR33(
+  kind: string,
+  entry: R33Entry,
+  fills: Readonly<Record<string, string>>,
+  values: readonly unknown[],
+): Promise<{ sql: string; values: readonly unknown[] }> {
+  const template = await planStatements(kind, values);
+  let sql = template.sql;
+  for (const token of entry.tokens) {
+    if (!sql.includes(token)) throw new Error("ECOMMERCE_NATIVE_PLAN_FILL_INVALID");
+    const value = fills[token.slice(1, -1)];
+    if (typeof value !== "string" || !value) throw new Error("ECOMMERCE_NATIVE_PLAN_FILL_INVALID");
+    sql = sql.split(token).join(value);
+  }
+  if (/\{[a-zA-Z]+\}/.test(sql) || (sql.match(/\?/g) ?? []).length !== values.length) {
+    throw new Error("ECOMMERCE_NATIVE_PLAN_BINDS_INVALID");
+  }
+  return { sql, values: template.values };
+}
+/** Plan one r33 read template in Rust, post-fill its named fragments, and
+ * prepare it on the caller's open unit. Kind, post-fill bind arity and
+ * named fills fail closed before any statement is prepared. */
+export async function nativeEcommerceR33Read(
+  db: SqlDatabase,
+  kind: string,
+  fills: Readonly<Record<string, string>>,
+  values: readonly unknown[],
+): Promise<SqlStatement> {
+  const entry = r33[kind];
+  if (!entry || entry.guard) throw new Error("ECOMMERCE_NATIVE_READ_KIND_REQUIRED");
+  if (values.length !== entry.binds) throw new Error("ECOMMERCE_NATIVE_PLAN_BINDS_INVALID");
+  checkFills(entry, fills);
+  return nativeStatement(db, await planR33(kind, entry, fills, values));
+}
+/** Purchase-boundary guard as a deferred assertion descriptor. Kind, bind
+ * arity and named fills fail closed synchronously; the guard template is
+ * planned in Rust, post-filled and packaged on execution, so callers keep
+ * synchronous before/after effect arrays in unchanged order. */
+export function nativeEcommerceR33Guard(
+  db: SqlDatabase,
+  key: string,
+  step: string,
+  kind: string,
+  fills: Readonly<Record<string, string>>,
+  values: readonly unknown[],
+): Deferred {
+  const entry = r33[kind];
+  if (!entry || !entry.guard) throw new Error("ECOMMERCE_NATIVE_GUARD_KIND_REQUIRED");
+  if (values.length !== entry.binds) throw new Error("ECOMMERCE_NATIVE_PLAN_BINDS_INVALID");
+  checkFills(entry, fills);
+  const bound = [...values];
+  const boundFills = { ...fills };
+  return deferred(db, async (unit) => {
+    const planned = await planR33(kind, entry, boundFills, bound);
+    const descriptor = assertionPlan(unit, key, step, planned);
+    descriptor.withContext({ db: unit, companyId: bound[entry.company] as string });
     return descriptor.planStatement();
   });
 }

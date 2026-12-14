@@ -13,8 +13,8 @@ const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
 const shared = existsSync(resolve(srcRoot, 'adapters/read-tail-sql.ts')) ? read('adapters/read-tail-sql.ts') : '';
 const po = read('adapters/package-obligations.ts');
-// r33 purchase-boundary: the bare module assignment is the native contract statement.
-const r33 = JSON.parse(read('adapters/ecommerce-read-tail-r33-sources.json')) as Record<string, string>;
+// r33 purchase-boundary: the bare module assignment is the inline Rust const.
+const rust33 = read('adapters/ecommerce_read_tail_r33.rs');
 
 // Pre-r22 SQL copied verbatim from HEAD (r21), kept only as byte-identity oracles.
 const head = {
@@ -35,7 +35,7 @@ const cartHasCheckout = selectOne('FROM checkouts checkout WHERE checkout.cart_i
 describe('Ecommerce read-tail r22 select-one probe dedupe', () => {
   test('F1: one-row probe frame rebuilds the module assignment and EXISTS heads byte-identically', () => {
     expect(selectOne('FROM x WHERE y=?')).toBe('SELECT 1 FROM x WHERE y=?');
-    expect(r33.ecommercePurchaseModuleAssignmentRead).toBe(head.moduleBare);
+    expect(rust33).toContain(head.moduleBare);
     expect(head.moduleAlias).toContain('assignments assignment');
     expect(ecommerceExistsGuard('ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id', 'l.id=? AND c.company_id=? AND l.version=?')).toBe(head.existsListing);
     expect(ecommerceExistsGuard('ecommerce_channels', 'id=? AND company_id=? AND version=?')).toBe(head.existsGeneric('ecommerce_channels'));
@@ -67,7 +67,9 @@ describe('Ecommerce read-tail r22 select-one probe dedupe', () => {
     expect((head.existsGeneric('ecommerce_channels').match(/\?/g) ?? []).length).toBe(3);
     expect((head.receiptCheckout.match(/\?/g) ?? []).length).toBe(0);
     expect((head.cartCheckout.match(/\?/g) ?? []).length).toBe(0);
-    expect(r33.ecommercePurchaseModuleAssignmentRead).toBe(head.moduleBare);
+    expect(rust33).toContain(head.moduleBare);
+    expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-read-tail-r33-sources.json'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-read-tail-r33-sources.ts'))).toBe(false);
     for (const sql of Object.values(head).filter(v => typeof v === 'string')) {
       expect(sql).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
     }

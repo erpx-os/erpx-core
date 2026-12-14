@@ -9,7 +9,7 @@ import {ecommerceCommerceSourceReadLocks} from '@erpx/ecommerce-server/adapters/
 import {LOCK_PACKAGE_SOURCES,ecommerceNativeLock} from './ecommerce-read-tail-r3-sources';
 import {ecommerceCommerceSettlementSourcesAsync} from '@erpx/commerce-server/public/ecommerce-package-sources';
 import {commercialOwnerProjectionSources as finance} from '@erpx/finance-server/public/commercial-owner-projection-sources';
-import {RD_PACKAGE_OBLIGATIONS,ecommerceNativeGuardRead} from './ecommerce-read-tail-r33-sources';
+import {RD_PACKAGE_OBLIGATIONS,nativeEcommerceR33Read} from './attachments-operational-facts';
 type Input={companyId:string;packageId:string;packageVersion:number;moduleId:string;now:number};const sources=new WeakMap<SqlDatabase,string>();
 export async function lockEcommercePackageObligationSources(owner:PostgresDatabase,lock:PackageSettlementSourceLock){const {database,companyId}=packageSettlementSource(owner,lock);await database.batch([...salesCommerceSettlementSourceReadLocks(database),...ecommerceCommerceSourceReadLocks(database)]);await ecommerceNativeLock(database,LOCK_PACKAGE_SOURCES).run();await lockEcommerceFilePackageObligationSources(owner,lock);sources.set(database,companyId);}
 export function assertEcommercePackageObligationSources(owner:PostgresDatabase,database:SqlDatabase,companyId:string){owner.assertActiveTransaction(database);if(sources.get(database)!==companyId)throw Error('ECOMMERCE_PACKAGE_OBLIGATION_SOURCE_REQUIRED');}
@@ -19,6 +19,6 @@ export async function ecommercePackageObligations(owner:PostgresDatabase,databas
  assertEcommercePackageObligationSources(owner,database,input.companyId);if(input.packageId!=='sales-ecommerce'||input.packageVersion!==1||input.moduleId!=='ecommerce'||!Number.isSafeInteger(input.now)||input.now<0)throw Error('ECOMMERCE_PACKAGE_OBLIGATION_SCOPE_REQUIRED');
  const commerce=await ecommerceCommerceSettlementSourcesAsync();
  const financeSources=await finance();
- const facts=(await ecommerceNativeGuardRead(database,RD_PACKAGE_OBLIGATIONS,{commerceProducts:commerce.products,financeParties:financeSources.finance_parties,commerceWarehouses:commerce.warehouses,commerceOrders:commerce.orders,commerceDeliveries:commerce.deliveries,commerceReturns:commerce.returns},[input.companyId]).all<{kind:string;id:string;fact:unknown;pending:boolean|null}>()).results;
+ const facts=(await (await nativeEcommerceR33Read(database,RD_PACKAGE_OBLIGATIONS,{commerceProducts:commerce.products,financeParties:financeSources.finance_parties,commerceWarehouses:commerce.warehouses,commerceOrders:commerce.orders,commerceDeliveries:commerce.deliveries,commerceReturns:commerce.returns},[input.companyId])).all<{kind:string;id:string;fact:unknown;pending:boolean|null}>()).results;
  const files=await ecommerceFilePackageObligationFacts(owner,database,input.companyId);return {companyId:input.companyId,packageId:input.packageId,moduleId:'ecommerce',observedAt:input.now,revision:createHash('sha256').update(JSON.stringify({companyId:input.companyId,packageVersion:input.packageVersion,facts,files})).digest('hex'),outstanding:facts.filter(row=>row.pending!==false).length+files.filter(row=>row.pending!==false).length};
 }

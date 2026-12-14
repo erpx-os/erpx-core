@@ -1,4 +1,5 @@
-//! Owner-local command-plan ingress for the Ecommerce listing-evidence reads.
+//! Owner-local command-plan ingress for the Ecommerce listing-evidence and
+//! purchase-boundary reads and guards.
 //! The caller supplies only a closed kind and positional binds; the exact
 //! frozen statement is resolved in Rust and returned for execution on the
 //! caller's open unit.

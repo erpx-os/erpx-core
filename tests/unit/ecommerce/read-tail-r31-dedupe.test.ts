@@ -14,8 +14,6 @@ process.env.ERPX_NATIVE_ECOMMERCE_READ_CONFIG = JSON.stringify({
   timeoutMs: 1000,
   holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h1', companyId: 'company-1' }],
 });
-import r33contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r33-sources.json' with { type: 'json' };
-
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
 const shared = existsSync(resolve(srcRoot, 'adapters/read-tail-sql.ts')) ? read('adapters/read-tail-sql.ts') : '';
@@ -23,6 +21,7 @@ const src = read('adapters/ecommerce.ts');
 const af = read('adapters/attachments-operational-facts.ts');
 const r32rust = read('adapters/ecommerce_read_tail_r32.rs');
 const rust16 = read('adapters/ecommerce_read_tail_r16.rs');
+const rust33 = read('adapters/ecommerce_read_tail_r33.rs');
 const po = read('adapters/package-obligations.ts');
 const emp = read('adapters/executive-metric-projections.ts');
 const client = read('adapters/native-exec-metric/client.ts');
@@ -74,8 +73,10 @@ describe('Ecommerce read-tail r31 head-token retirement', () => {
     expect(read('adapters/ecommerce-read-tail-r3-sources.json')).toContain(preR31.listingFrame_channelRow);
     expect(shared).not.toContain('ecommerceSourceIdentity');
     expect(shared).not.toContain('ecommerceListingFrame');
-    // r33 purchase-boundary: the bare module assignment is the native contract statement.
-    expect(r33contract.ecommercePurchaseModuleAssignmentRead).toBe(preR31.moduleAssignment_bare);
+    // r33 purchase-boundary: the bare module assignment is the inline Rust const.
+    expect(rust33).toContain(preR31.moduleAssignment_bare);
+    expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-read-tail-r33-sources.json'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-read-tail-r33-sources.ts'))).toBe(false);
     expect(rust16).toContain('EXISTS(SELECT 1 FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id WHERE l.id=? AND c.company_id=? AND l.version=?)');
     expect(`EXISTS(SELECT 1 FROM t WHERE x=?)`).toBe('EXISTS(SELECT 1 FROM t WHERE x=?)');
     for (const sql of [preR31.selectOne_bare]) {

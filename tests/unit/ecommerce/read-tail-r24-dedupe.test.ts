@@ -11,8 +11,8 @@ const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
 const shared = existsSync(resolve(srcRoot, 'adapters/read-tail-sql.ts')) ? read('adapters/read-tail-sql.ts') : '';
 const po = read('adapters/package-obligations.ts');
 const src = read('adapters/ecommerce.ts');
-// r33 purchase-boundary: the receipt probe is the native contract statement.
-const r33 = JSON.parse(read('adapters/ecommerce-read-tail-r33-sources.json')) as Record<string, string>;
+// r33 purchase-boundary: the receipt probe is the inline Rust const.
+const rust33 = read('adapters/ecommerce_read_tail_r33.rs');
 
 const cartScope = 'c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND (?::text IS NULL OR c.department_id=?)';
 const products = '<products>';
@@ -54,7 +54,9 @@ describe('Ecommerce read-tail r24 three-family dedupe', () => {
     // The workforce splice survives only as this oracle record; the receipt
     // probe is the r33 native kind and the generic frame is retired.
     expect(`SELECT 1 FROM${head.scopeRow} WHERE current.where`).toBe(head.assignmentProbe);
-    expect(r33.ecommercePurchaseReceiptRead).toBe(head.receiptProbe);
+    expect(rust33).toContain(head.receiptProbe);
+    expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-read-tail-r33-sources.json'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-read-tail-r33-sources.ts'))).toBe(false);
     expect(shared).not.toContain('ecommerceRowProbe');
     expect(shared).not.toContain('ecommerceScalar(`1 FROM${gap}${from} WHERE ${where}`)');
     expect((shared.match(/export const ecommerceSelectOne = /g) ?? []).length).toBe(0);

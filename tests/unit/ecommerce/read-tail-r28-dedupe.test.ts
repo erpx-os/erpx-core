@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 
@@ -20,6 +20,10 @@ describe('Ecommerce read-tail r28 scalar-head fold', () => {
   test('factBranch folds into ecommerceScalar and emits byte-identical UNION arms', () => {
     expect(po.match(/const factBranch = /g) ?? []).toHaveLength(0);
     expect(po).toContain('RD_PACKAGE_OBLIGATIONS');
+    expect(po).toContain('nativeEcommerceR33Read');
+    expect(po).not.toContain('ecommerceNativeGuardRead');
+    expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-read-tail-r33-sources.ts'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-read-tail-r33-sources.json'))).toBe(false);
     expect(po).not.toContain('`${union}SELECT ${body}`');
     for (const body of [
       `'channel' kind,channel.id,to_jsonb(channel) fact FROM t WHERE id=?`,

@@ -4,7 +4,9 @@
 //! values; this router resolves the kind to the exact frozen statement in
 //! the native read-tail registries (`ecommerce_read_tail_r16::plan` for the
 //! witness/image/channel reads and the listing version guard,
-//! `ecommerce_read_tail_r32::attachment_version_step` for the version step)
+//! `ecommerce_read_tail_r32::attachment_version_step` for the version step,
+//! `ecommerce_read_tail_r33::plan` for the purchase-boundary reads and
+//! guards, whose templates the caller post-fills and revalidates)
 //! and returns it for the caller to prepare on its own open unit. No SQL is
 //! accepted from the wire and nothing executes here. Admission mirrors the
 //! Finance command-plan route: exact registered Holding host/slug plus the
@@ -13,6 +15,7 @@
 use super::ecommerce_http::{bounded, error_response, unique_header, valid_origin};
 use super::ecommerce_read_tail_r16;
 use super::ecommerce_read_tail_r32;
+use super::ecommerce_read_tail_r33;
 use crate::domain::command::request_invalid;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, Path, Request, Response, Router, State, body::to_bytes, post,
@@ -125,6 +128,9 @@ fn resolve(kind: &str) -> Option<(&'static str, usize)> {
     if let Some(statement) = ecommerce_read_tail_r16::plan(kind) {
         return Some((statement.sql, statement.bind_count));
     }
+    if let Some(statement) = ecommerce_read_tail_r33::plan(kind) {
+        return Some((statement.sql, statement.bind_count));
+    }
     if kind == ATTACHMENT_VERSION_STEP {
         let sql = ecommerce_read_tail_r32::attachment_version_step("ecommerce_listing")?;
         return Some((sql, sql.matches('?').count()));
@@ -175,7 +181,7 @@ async fn plan(
 }
 
 /// Read-only command-plan router keyed by exact registered Holding
-/// host/slug/origin. It exposes only the listing-evidence planners; the
+/// host/slug/origin. It exposes only the listing-evidence and r33 planners; the
 /// caller executes the returned statement on its own unit.
 pub fn ecommerce_command_plan_router(
     targets: Vec<EcommerceCommandPlanTarget>,
@@ -354,6 +360,52 @@ mod tests {
             assert_eq!(echoed.len(), binds, "{kind}");
             let sent: Value = serde_json::from_str(values).unwrap();
             assert_eq!(statements[0]["values"], sent, "{kind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn r33_kinds_plan_templates_with_post_fill_arity() {
+        for (kind, values) in [
+            ("ecommerce_rd_file_allowed", r#"["a","c","c"]"#),
+            (
+                "ecommerce_rd_file_reviewer",
+                r#"["a","u","r","a","u","r","c","b","d"]"#,
+            ),
+            ("ecommerce_rd_purchase_release", r#"["c"]"#),
+            ("ecommerce_rd_purchase_module_assignment", r#"["a","c"]"#),
+            ("ecommerce_rd_purchase_receipt", r#"["k","op","r","u","c"]"#),
+            ("ecommerce_rd_package_obligations", r#"["c"]"#),
+            ("ecommerce_guard_file_authority", r#"["a","u","r","c","b","d"]"#),
+            (
+                "ecommerce_guard_file_review",
+                r#"["a","u","r","a","u","r","c","b","d"]"#,
+            ),
+            ("ecommerce_guard_file_module", r#"["a","c","c"]"#),
+        ] {
+            let body = format!(r#"{{"kind":"{kind}","values":{values},"now":1}}"#);
+            let (status, payload) = planned("acme", good(&body)).await;
+            assert_eq!(status, 200, "{kind}");
+            let statement = ecommerce_read_tail_r33::plan(kind).expect("r33 kind");
+            assert_eq!(
+                payload["data"]["statements"][0]["sql"], statement.sql,
+                "{kind}"
+            );
+            assert_eq!(
+                payload["data"]["statements"][0]["values"]
+                    .as_array()
+                    .expect("values")
+                    .len(),
+                statement.bind_count,
+                "{kind}"
+            );
+        }
+        for body in [
+            r#"{"kind":"ecommerce_rd_file_reviewer","values":["a","c","b"]}"#,
+            r#"{"kind":"ecommerce_guard_file_authority","values":["a","u","r"]}"#,
+            r#"{"kind":"ecommerce_rd_package_obligations","values":[]}"#,
+        ] {
+            let (status, _) = planned("acme", good(body)).await;
+            assert_eq!(status, 422, "{body}");
         }
     }
 
