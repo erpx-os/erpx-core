@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43184,
+    "revision": 43193,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:28:22.973Z",
-      "expiresAt": "2026-12-14T09:58:22.973Z",
+      "heartbeatAt": "2026-12-14T09:29:04.532Z",
+      "expiresAt": "2026-12-14T09:59:04.532Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -62365,11 +62365,11 @@
         "resources": [
           "lane:ports-people-placement"
         ],
-        "status": "blocked",
+        "status": "migrated",
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "6dbc2dd4fe225ebde1b5adffbd086bbcad295873",
+        "lastPushedSha": "5ff0deac8107fdf61636f86acde72921dd954b0b",
         "checks": [
           {
             "command": "cargo check -p erpx-server-identity-access",
@@ -62405,11 +62405,38 @@
             "sourceSha": "6dbc2dd4fe225ebde1b5adffbd086bbcad295873",
             "sourceKind": "committed",
             "note": "Composition implements PersonAccountLinkPort and StaffPlacementPort against the owner adapters."
+          },
+          {
+            "command": "retirement:ts-statements modules/organization/server/src roster-position-exit TS absent",
+            "result": "passed",
+            "sourceSha": "6dbc2dd4fe225ebde1b5adffbd086bbcad295873",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: 6dbc2dd4 ancestor of HEAD; people_staff_placement.rs present in HEAD tree; roster-position-exit.ts absent (adapters+public); workforce-http migrated 1b9b3a89 roster integration 31/31. Test expense-ai-draft 16/16 passed (allowed path, clean)."
+          },
+          {
+            "command": "retirement:ts-statements modules/organization/server/src roster-position-exit TS absent",
+            "result": "passed",
+            "sourceSha": "6dbc2dd4fe225ebde1b5adffbd086bbcad295873",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: 6dbc2dd4 ancestor of HEAD; people_staff_placement.rs present in HEAD tree; roster-position-exit.ts absent (adapters+public); workforce-http migrated 1b9b3a89 roster integration 31/31. Test expense-ai-draft 16/16 passed (allowed path, clean)."
+          },
+          {
+            "command": "retirement:ts-statements modules/organization/server/src roster-position-exit TS absent",
+            "result": "passed",
+            "sourceSha": "6dbc2dd4fe225ebde1b5adffbd086bbcad295873",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: 6dbc2dd4 ancestor of HEAD; people_staff_placement.rs present in HEAD tree; roster-position-exit.ts absent (adapters+public); workforce-http migrated 1b9b3a89 roster integration 31/31. Test expense-ai-draft 16/16 passed (allowed path, clean)."
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Implemented and composed at 6dbc2dd4; KPI impact is realized only after migrate.people_payroll.workforce-http switches the route and deletes roster-position-exit.ts.",
+        "blocker": null,
+        "nextAction": "migrated zero-edit close",
         "handoff": {
           "runId": "run-20261120-k",
           "agentId": "lead",
@@ -441525,15 +441552,43 @@
         "resources": [
           "lane:zverify-ports-people-placement"
         ],
-        "status": "blocked",
+        "status": "migrated",
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "6dbc2dd4fe225ebde1b5adffbd086bbcad295873",
+        "lastPushedSha": "5ff0deac8107fdf61636f86acde72921dd954b0b",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/organization/server/src roster-position-exit TS absent",
+            "result": "passed",
+            "sourceSha": "6dbc2dd4fe225ebde1b5adffbd086bbcad295873",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: 6dbc2dd4 ancestor of HEAD; people_staff_placement.rs present in HEAD tree; roster-position-exit.ts absent (adapters+public); workforce-http migrated 1b9b3a89 roster integration 31/31. Test expense-ai-draft 16/16 passed (allowed path, clean)."
+          },
+          {
+            "command": "retirement:ts-statements modules/organization/server/src roster-position-exit TS absent",
+            "result": "passed",
+            "sourceSha": "6dbc2dd4fe225ebde1b5adffbd086bbcad295873",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: 6dbc2dd4 ancestor of HEAD; people_staff_placement.rs present in HEAD tree; roster-position-exit.ts absent (adapters+public); workforce-http migrated 1b9b3a89 roster integration 31/31. Test expense-ai-draft 16/16 passed (allowed path, clean)."
+          },
+          {
+            "command": "retirement:ts-statements modules/organization/server/src roster-position-exit TS absent",
+            "result": "passed",
+            "sourceSha": "6dbc2dd4fe225ebde1b5adffbd086bbcad295873",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: 6dbc2dd4 ancestor of HEAD; people_staff_placement.rs present in HEAD tree; roster-position-exit.ts absent (adapters+public); workforce-http migrated 1b9b3a89 roster integration 31/31. Test expense-ai-draft 16/16 passed (allowed path, clean)."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "Zero-edit verification verdict for ports.people-placement: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Implemented and composed at 6dbc2dd4; KPI impact is realized only after migrate.people_payroll.workforce-http switches the route and deletes roster-position-exit.ts.",
+        "blocker": null,
+        "nextAction": "migrated zero-edit close",
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
@@ -443784,20 +443839,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3520,
+      "migratedPackets": 3522,
       "statusCounts": {
         "pending": 26,
         "in_progress": 0,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3520,
-        "blocked": 111,
+        "migrated": 3522,
+        "blocked": 109,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:28:29.543Z",
+    "updatedAt": "2026-12-14T09:29:10.477Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
