@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43284,
+    "revision": 43288,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:39:44.922Z",
-      "expiresAt": "2026-12-14T10:09:44.922Z",
+      "heartbeatAt": "2026-12-14T09:40:10.336Z",
+      "expiresAt": "2026-12-14T10:10:10.336Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -277648,17 +277648,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:40:03.387Z",
+          "heartbeatAt": "2026-12-14T09:40:10.336Z",
+          "expiresAt": "2026-12-14T10:10:10.336Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-commerce",
@@ -277673,12 +277680,19 @@
         "title": "commerce next read family 4",
         "allowedPaths": [
           "modules/commerce/server/src/**",
-          "tests/unit/commerce/**"
+          "tests/unit/commerce/**",
+          "modules/commerce/server/src/adapters/landed-cost-purchase-sources.ts",
+          "modules/commerce/server/src/public/landed-cost-purchase-sources.ts",
+          "modules/inventory/server/src/adapters/landed-cost-purchases.ts",
+          "modules/inventory/server/src/adapters/landed-cost-record-purchases.ts",
+          "modules/inventory/server/src/adapters/finance-record-sources.ts",
+          "modules/commerce/server/src/adapters/native_commerce_read_sql.rs",
+          "tests/unit/commerce/native-commerce-read.test.ts"
         ],
         "resources": [
           "lane:retire-commerce-next-read-family-4"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Landed-cost pair 383->381; next transit exists guards 381->379"
+        "nextAction": "rewire landed-cost fragment + inventory consumers onto commerce_rd_landed_cost_receipt/inventory_rd_landed_source, delete TS template, flip retaining pin"
       },
       {
         "goalId": "G4",
@@ -424821,8 +424835,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:35:02.915Z",
-          "heartbeatAt": "2026-12-14T09:39:44.922Z",
-          "expiresAt": "2026-12-14T10:09:44.922Z",
+          "heartbeatAt": "2026-12-14T09:40:10.336Z",
+          "expiresAt": "2026-12-14T10:10:10.336Z",
           "generation": 357
         },
         "baseSha": null,
@@ -438317,8 +438331,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:37:05.609Z",
-          "heartbeatAt": "2026-12-14T09:39:44.922Z",
-          "expiresAt": "2026-12-14T10:09:44.922Z",
+          "heartbeatAt": "2026-12-14T09:40:10.336Z",
+          "expiresAt": "2026-12-14T10:10:10.336Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444307,17 +444321,17 @@
       "migratedPackets": 3538,
       "statusCounts": {
         "pending": 17,
-        "in_progress": 2,
+        "in_progress": 3,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3538,
-        "blocked": 100,
+        "blocked": 99,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:39:45.690Z",
+    "updatedAt": "2026-12-14T09:40:10.347Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
