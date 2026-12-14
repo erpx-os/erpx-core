@@ -29,9 +29,6 @@
 //! - `payrollPaymentBatch.{from}`: server-people_payroll
 //!   `flow_routing_hr_payment_batches_from` (`FROM (SELECT ... FROM
 //!   hr_payment_batches) hr_payment_batches`).
-//! - `financeAiRequestUsage.{from}`: server-records
-//!   `finance_ai_request_sources_request_ai_usage_from` (`FROM (SELECT ... FROM
-//!   request_ai_usage) request_ai_usage`).
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -75,15 +72,8 @@ mod tests {
             ("jsonEach", "a0dac20155c06addc155ecf0cc352a67c453256ce94c82d4a19c931bd8ad8b3d", 40, 0),
             ("approvalInstances", "0ead25b9add24af95a1dbed3c02b4765ee85c4948b1e86d9c981ccce8170fbfe", 251, 0),
             ("approvalSteps", "8ef0cce32ed76153265573b847df84d734e1d1cae633c5e129899479d8ed5cd0", 161, 0),
-            ("approvalStepsStar", "22f3316f2549b3bc73815dfccb7e0bf81594845020f5bca761421ff25f4b60a9", 28, 0),
-            ("approvalInstancesStarWhere", "713c174272c475236e4401bb8aa09fc19804f1c9ea2d5f5b957e5b818fec6b0e", 39, 0),
             ("auditEvents", "b2cb1c386524f7cc7b2a821639165f1e3b1174b4aee3b1abf4044668b74e34bd", 161, 0),
             ("approvalDecisions", "2ea420e0cfd5d4ee44a434b794bcda4eec8e536734d586c07a81e074d03c4081", 220, 0),
-            ("projectWorkerAudit", "89cff893905a6d02c66bba6158532fac81d8831244bf189161a14b6fc6d6cb09", 67, 0),
-            ("projectWorkerOutbox", "a3c74f02557852c3f6a06f01f26d29442395c6a4ae3d32d54dcc4b1357430f8c", 94, 0),
-            ("workSettlementDecisions", "854d3725b1f5c18276fd4591f900e3e506fae71eba79f4b18d43d21d439118c6", 32, 0),
-            ("workSettlementRoutineOutbox", "54abed05de6c04057ff2dc157e15999dd54dcfcff084dd5e660de50f1792fd11", 93, 0),
-            ("workSettlementRoutineAudits", "57ce80d075bc36cc4a389c0e2045a8840f9b3ba2c46072a4540761d6a4a481c3", 89, 0),
             ("approvalInstanceStatePrefix", "bd81d7afd58ef3e0724e31ae6b80aa63fb509332eb2e84b8a870a263737fa425", 76, 2),
             ("pendingInstanceAndStep", "4ec2791843403261db2a55cb5b152f4ae22e6ffdd933bedf16178c24296a9903", 160, 4),
             ("noApprovalStepExists", "229084d5029d20e74ab83d16ef5384883a2356b225c2abe78d4d6b648551baae", 39, 0),
@@ -95,10 +85,8 @@ mod tests {
             ("expensePolicyExists", "d17b321b24d006fa0cbd8c6ef036e2af42b33a5621bc683f8ac28861a7d39519", 262, 0),
             ("payrollPaymentBatch", "2a8aebed131f5f41f738fd2bb9990739fc7186d7a432b33baf7918cdc5e6c4ff", 255, 0),
             ("financeSourceRevision", "42dd5c64614ccc6ffee4486464e43775ecac48015e4bba59124eccba2faeaadc", 316, 1),
-            ("financeAiRequestUsage", "06cf16d1ee1bd3184d75045f923163d0ec01e956f9de51125aa90755743d31a5", 30, 0),
             ("payrollCancellationFlowRoutesFrom", "2dd40b31ce9f7af5581a9ab7f6c56804c0ec11e2b01d43673da13c9bc416d2b9", 120, 0),
             ("peopleLifecycleCommandReceiptsFrom", "997135dc314cc6b9702482d0a85f240c573e6906612a2bc4619f2e3e3e2a776b", 159, 0),
-            ("projectWorkerReceipts", "3016f19e0afb66da46057451225ff90292f486b9cbdebbba3ae1dc5358043401", 95, 0),
         ];
         assert_eq!(fragments().len(), expected.len());
         for (key, hash, len, binds) in expected {
@@ -156,7 +144,6 @@ mod tests {
             "participantRoleCheck",
             "orderFulfilledExists",
             "payrollPaymentBatch",
-            "financeAiRequestUsage",
         ] {
             assert!(
                 fragment(key).expect(key).contains("{from}"),

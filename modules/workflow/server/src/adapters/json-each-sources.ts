@@ -1,8 +1,8 @@
 import { selectHeadSql } from './closed-projection-sources';
-import { fill, fragments } from './read-fragments';
+import contract from '../workflow-read-fragments-sql.json' with { type: 'json' };
 /** Byte-identical generator family for erpx_json_each value reads: the caller
  * supplies only the expansion expression, emitted SQL is unchanged. Read-only. */
-const jsonEachSql = (expr: string): string => fill(fragments.jsonEach, { expr });
+const jsonEachSql = (expr: string): string => contract.jsonEach.split('{expr}').join(expr);
 /** Byte-identical generator family for the approver-pool JSON-expansion shape:
  * the caller supplies only the pool column expression, emitted SQL is unchanged.
  * Read-only: this is a pure read fragment with no writes or row locks. */

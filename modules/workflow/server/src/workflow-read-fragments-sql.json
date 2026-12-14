@@ -4,15 +4,8 @@
   "jsonEach": "SELECT value FROM erpx_json_each({expr})",
   "approvalInstances": "SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"record_type\",\"record_id\",\"phase\",\"cycle\",\"requester_user_id\",\"assignee_user_id\",\"state\",\"current_step\",\"blocked_reason\",\"version\",\"created_at\",\"updated_at\",\"insertion_order\" FROM approval_instances",
   "approvalSteps": "SELECT \"id\",\"instance_id\",\"ordinal\",\"approver_user_id\",\"authority\",\"state\",\"approver_pool_json\",\"required_role\",\"stage\",\"route_snapshot_json\" FROM approval_steps",
-  "approvalStepsStar": "SELECT * FROM approval_steps",
-  "approvalInstancesStarWhere": "SELECT * FROM approval_instances WHERE ",
   "auditEvents": "SELECT \"id\",\"command_id\",\"actor_id\",\"assignment_id\",\"action\",\"record_type\",\"record_id\",\"record_version\",\"purpose\",\"created_at\",\"authority_json\" FROM audit_events",
   "approvalDecisions": "SELECT \"id\",\"instance_id\",\"step_id\",\"action\",\"actor_user_id\",\"previous_approver_user_id\",\"approver_user_id\",\"reason\",\"reviewed_version\",\"command_id\",\"created_at\",\"authority_json\",\"insertion_order\" FROM approval_decisions",
-  "projectWorkerAudit": "SELECT command_id,action,record_id,record_version FROM audit_events",
-  "projectWorkerOutbox": "SELECT id,command_id,event_type,aggregate_id,aggregate_version,payload_json FROM outbox_events",
-  "workSettlementDecisions": "SELECT * FROM approval_decisions",
-  "workSettlementRoutineOutbox": "SELECT * FROM outbox_events WHERE event_type='task.generated' AND aggregate_type='staff_task'",
-  "workSettlementRoutineAudits": "SELECT * FROM audit_events WHERE action='routine.occurrence' AND record_type='staff_task'",
   "approvalInstanceStatePrefix": "EXISTS(SELECT 1 FROM approval_instances WHERE id=? AND version=? AND state='",
   "pendingInstanceAndStep": "EXISTS(SELECT 1 FROM approval_instances WHERE id=? AND version=? AND state='pending' AND current_step=?) AND EXISTS(SELECT 1 FROM approval_steps WHERE id=? AND ",
   "noApprovalStepExists": "NOT EXISTS(SELECT 1 FROM approval_steps",
@@ -24,8 +17,6 @@
   "expensePolicyExists": "EXISTS(SELECT 1 FROM approval_steps s JOIN approval_instances i ON i.id=s.instance_id WHERE i.record_type='expense' AND i.record_id=d.id AND i.company_id=d.company_id AND s.ordinal={index} AND jsonb_exists(s.route_snapshot_json::jsonb,'departmentPolicyVersion'))",
   "payrollPaymentBatch": "(SELECT CASE status WHEN 'draft' THEN 'payment_draft' WHEN 'approved' THEN 'payment_approved' WHEN 'exported' THEN 'payment_exported' WHEN 'partially_settled' THEN 'payment_partially_settled' WHEN 'settled' THEN 'payment_settled' ELSE 'posted' END {from} ",
   "financeSourceRevision": "(SELECT count(*) FROM command_receipts WHERE authority_json::jsonb->>'companyId'=? AND (operation LIKE 'finance.%' OR operation LIKE 'commerce.%' OR operation LIKE 'expense.%' OR operation LIKE 'pms.%' OR operation LIKE 'people.payroll.%') AND operation NOT LIKE 'finance.ai.%' AND operation NOT LIKE 'expense.ai.%')",
-  "financeAiRequestUsage": "SELECT company_id,month {from}",
   "payrollCancellationFlowRoutesFrom": "FROM (SELECT \"company_id\",\"kind\",\"record_id\",\"version\",\"defaults_revision\",\"steps_json\",\"created_at\" FROM flow_routes) f",
-  "peopleLifecycleCommandReceiptsFrom": "FROM (SELECT \"command_id\",\"operation\",\"actor_id\",\"request_hash\",\"record_id\",\"result_json\",\"created_at\",\"authority_json\" FROM command_receipts) command_receipts",
-  "projectWorkerReceipts": "SELECT command_id,operation,record_id,actor_id,authority_json,result_json FROM command_receipts"
+  "peopleLifecycleCommandReceiptsFrom": "FROM (SELECT \"command_id\",\"operation\",\"actor_id\",\"request_hash\",\"record_id\",\"result_json\",\"created_at\",\"authority_json\" FROM command_receipts) command_receipts"
 }

@@ -26,13 +26,13 @@ import {workflowWave3Statement} from './native-workflow-wave3';
 import {nativeWorkflowReadAll,nativeWorkflowReadFirst} from './native-workflow-read';
 import {approverUnionProjectionSql} from './json-each-sources';
 import {tableExistsGuardSql} from './closed-projection-sources';
-import {fragments} from './read-fragments';
+import contract from '../workflow-read-fragments-sql.json' with { type: 'json' };
 import assertionConditions from './native-workflow-assertion-conditions.json' with { type: 'json' };
 /** Native-owned heads shared by the approval guards; callers keep their exact state tails and bind order. */
-const approvalInstanceStateExistsPrefix = fragments.approvalInstanceStatePrefix;
+const approvalInstanceStateExistsPrefix = contract.approvalInstanceStatePrefix;
 const pendingInstanceExistsSql = `${approvalInstanceStateExistsPrefix}pending' AND current_step=?)`;
-const pendingInstanceAndStepSql = fragments.pendingInstanceAndStep;
-const noApprovalStepExistsPrefix = fragments.noApprovalStepExists;
+const pendingInstanceAndStepSql = contract.pendingInstanceAndStep;
+const noApprovalStepExistsPrefix = contract.noApprovalStepExists;
 /** Byte-identical record/version EXISTS prefix shared by the legacy-record (guard17)
  * and route-version (guard49) guards; emitted SQL and bind order stay unchanged. */
 const approvalRecordVersionExists = (table: string, column: string, versionFirst = false) =>
