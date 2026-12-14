@@ -21,23 +21,18 @@ const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
 // platform settings entry remains a sync contract read until its async
 // owner-kind cutover (G5) is stamped. Fam9 (retire.pos.next-read-family-9):
 // the 7 restaurant addon settlement keys retired with their last TS branch;
-// restaurant facts still run through their native obligation kinds.
+// restaurant facts still run through their native obligation kinds. Fam10
+// (retire.pos.next-read-family-10): the 7 hotel addon settlement keys
+// retired the same way; hotel facts still run through their native kinds.
 const PLATFORM_KEY = 'platformPosSettings';
 const PLATFORM_SQL = 'SELECT "company_id","currency" FROM pos_settings';
 const PLATFORM_LEN = 48;
 const PLATFORM_SHA = '5ec8c0b4562d7ee7f54da50308003c38edd421bf4f59fc999ce0548ea4994fab';
-const ADDON_KEYS = [
-  'addonHotelSalesSource', 'addonHotelPaymentsSource', 'addonHotelFulfillmentsSource',
-  'addonHotelReservationsSource', 'addonHotelStockMovesSource',
-  'addonHotelRequiredPostingsSource', 'addonHotelPostingsSource',
-];
-const ADDON_FNS = [
+const RETIRED_FNS = [
   'addon_hotel_sales_source', 'addon_hotel_payments_source',
   'addon_hotel_fulfillments_source', 'addon_hotel_reservations_source',
   'addon_hotel_stock_moves_source', 'addon_hotel_required_postings_source',
   'addon_hotel_postings_source',
-];
-const RETIRED_FNS = [
   'package_settlement_postings', 'package_settlement_payments', 'package_settlement_settings',
   'package_settlement_reservations', 'finance_record_invoice', 'finance_record_journal',
   'finance_record_payment_head', 'finance_record_payment_source',
@@ -59,11 +54,11 @@ describe('POS owner-projection fragments native contract (OCW925)', () => {
 
   test('the JSON contract and Rust port carry the exact remaining bytes', () => {
     const contract = JSON.parse(read('owner-projection-fragments.json')) as Record<string, string>;
-    expect(Object.keys(contract)).toEqual([PLATFORM_KEY, ...ADDON_KEYS]);
+    expect(Object.keys(contract)).toEqual([PLATFORM_KEY]);
     expect(contract[PLATFORM_KEY]).toBe(PLATFORM_SQL);
     const rust = read('owner_projection_fragments.rs');
     expect(rust).toContain('include_str!("owner-projection-fragments.json")');
-    for (const fn of ['platform_pos_settings', ...ADDON_FNS])
+    for (const fn of ['platform_pos_settings'])
       expect(rust).toContain(`pub fn ${fn}()`);
     for (const fn of RETIRED_FNS) expect(rust).not.toContain(`pub fn ${fn}()`);
     const port = readFileSync(resolve(srcRoot, 'public/owner_projection_fragments.rs'), 'utf8');
@@ -82,12 +77,9 @@ describe('POS owner-projection fragments native contract (OCW925)', () => {
     ]) {
       expect(read(file)).not.toMatch(/SELECT /);
     }
-    for (const file of [
-      'platform-owner-projection-sources.ts', 'addon-package-obligations.ts',
-    ]) {
-      expect(read(file)).toContain('owner-projection-fragments.json');
-    }
-    // G1/G2/G6: these three adapters no longer read the contract.
+    expect(read('platform-owner-projection-sources.ts')).toContain('owner-projection-fragments.json');
+    // G1/G2/G6/Fam10: these adapters no longer read the contract.
+    expect(read('addon-package-obligations.ts')).not.toContain('owner-projection-fragments.json');
     expect(read('package-obligations.ts')).not.toContain('owner-projection-fragments.json');
     expect(read('records-source-facts.ts')).not.toContain('owner-projection-fragments.json');
     expect(read('finance-record-sources.ts')).not.toContain('owner-projection-fragments.json');
@@ -130,8 +122,8 @@ describe('POS owner-projection fragments native contract (OCW925)', () => {
     expect(total).toBe(2);
     expect(total).toBeLessThan(60);
     // Retained remainder is exactly two doc comments; the denied shape
-    // carries empty sql beside denied:true and the addon projection now
-    // lives in the JSON contract.
+    // carries empty sql beside denied:true and both addon settlement
+    // projections retired with their contract keys (Fam9/Fam10).
     expect((read('addon-package-obligations.ts').match(/SELECT /g) ?? []).length).toBe(0);
   });
 });

@@ -124,7 +124,7 @@ describe('POS read-tail r43 scope head dedupe', () => {
     expect(read('owner_writes.rs')).toContain('assert_eq!(KINDS.len(), 278)');
     expect(read('owner_writes.rs')).toContain('assert_eq!(crate::adapters::sale_child_reads::KINDS.len(), 13)');
     expect(read('addon-package-obligations.ts')).not.toContain('SELECT ');
-    expect(read('owner-projection-fragments.json')).toContain('UNION SELECT s.package_id,s.company_id,');
+    expect(read('owner-projection-fragments.json')).not.toContain('addonHotel'); // Fam10: hotel settlement keys retired
   });
 
   test('retirement:ts-statements decreased 172 -> 171 (strictly lower than the r44 BEFORE=172 baseline)', () => {

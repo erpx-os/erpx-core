@@ -9,9 +9,11 @@ import { nativePosAll } from './native-owner-write';
  * (`erpx-server-pos::adapters::obligation_reads`); this bridge sends a typed
  * kind and positional Company/package values only. The caller executes the
  * statement on its own serializable unit, so no TypeScript SQL, mirror or
- * fallback reader exists for the facts reads. The settlement-source
- * projections consumed by Finance/Inventory/PMS are SQL text, not row reads,
- * and stay at the cross-owner adapter boundary.
+ * fallback reader exists for the facts reads. The restaurant and hotel
+ * settlement-source projections were retired in
+ * retire.pos.next-read-family-9 and retire.pos.next-read-family-10: no
+ * production caller embeds them, and Finance/Inventory/PMS facts run
+ * through their native owner bridges.
  */
 
 const ADDON_PACKAGES = ['pos-restaurant', 'pos-hotel-charge'] as const;

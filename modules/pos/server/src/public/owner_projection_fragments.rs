@@ -1,10 +1,8 @@
 //! Native POS owner-projection fragments consumed by the cross-owner
-//! TypeScript adapters. The frozen statements live in the Rust-owned JSON
-//! contract; TypeScript reads the same contract through its adapters and
-//! carries no statement token for these fragments.
+//! TypeScript adapters. The frozen statement lives in the Rust-owned JSON
+//! contract; TypeScript reads the same contract through its adapter and
+//! carries no statement token for this fragment. The hotel addon
+//! settlement fragments were retired in retire.pos.next-read-family-10.
 pub use crate::adapters::owner_projection_fragments::{
-    OWNER_PROJECTION_FRAGMENTS_JSON, addon_hotel_fulfillments_source, addon_hotel_payments_source,
-    addon_hotel_postings_source, addon_hotel_required_postings_source,
-    addon_hotel_reservations_source, addon_hotel_sales_source, addon_hotel_stock_moves_source,
-    platform_pos_settings,
+    OWNER_PROJECTION_FRAGMENTS_JSON, platform_pos_settings,
 };
