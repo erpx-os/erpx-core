@@ -9,7 +9,7 @@ import {holdingResources} from "../../../../../platform/runtime/server/src/publi
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {replayCommand} from "@erpx/workflow-server/public/commands";
 import {nativeProcurementCommit} from "./native-procurement-commit";
-import {requestQuotationSource,requestVersionGuard} from '@erpx/records-server/public/employee-requests';
+import {requestQuotationSource,nativeRecordsGuard} from '@erpx/records-server/public/employee-requests';
 import {serviceAuthoritySnapshot} from "@erpx/support-server/public/service-access";
 import {prepareAttachmentBinding} from "@erpx/files-server/public/attachments/service";
 import {nativeRfqNotification} from "./native-rfq-notification";
@@ -47,7 +47,7 @@ function application(a:WorkContext,provided?:SqlDatabase){
  warehouse:async(id)=>nativeProcurementReadFirst<Row>('procurement_rd_rfq_warehouse',[id,a.companyId,a.branchId,a.branchId],await database()),
  product:async(id)=>nativeProcurementReadFirst<Row>('procurement_rd_rfq_product',[id,a.companyId],await database()),
  supplier:async(id,currency)=>nativeProcurementReadFirst<Row>('procurement_rd_rfq_supplier',[id,a.companyId,currency],await database()),
- prepareSource:async(source,key)=>{const write=await database(),snapshot=await serviceAuthoritySnapshot(write,a.companyId);return [...snapshot(key),requestVersionGuard(write,key,source.request)];},
+ prepareSource:async(source,key)=>{const write=await database(),snapshot=await serviceAuthoritySnapshot(write,a.companyId),request=source.request;return [...snapshot(key),nativeRecordsGuard(write,request.company_id,'records_guard_employee_request_version',key,'request-version',[request.id,request.company_id,request.version,request.state,request.evidence_version])];},
  prepareEvidence:async(id,offer,input,key)=>prepareAttachmentBinding(await database(),a,{attachmentSetIds:input.attachmentSetIds,bindingContract:{targetType:'procurement_rfq',bindingType:'procurement_rfq_offer',contexts:[{purposeKey:'supplier_quotation',componentKind:'action',componentRef:'supplier-offer'}]},targetId:id,expectedTargetVersion:input.expectedVersion,commandId:key,bindingId:offer}),
  commit:async(m,result)=>commit(await database(),a,m,result),
  linkedRfq:async(id)=>nativeProcurementReadFirst<Row>('procurement_rd_rfq_by_order',[id,a.companyId],await database()),

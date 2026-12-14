@@ -33,24 +33,9 @@ fn requisition_quantities_match_typescript_math_and_exception_classes() {
         r#"{}"#,
         "[",
     ];
-    let script = r#"const {quantityMilli}=require('./modules/commerce/ui/src/lib/commerce-math.ts');const cases=JSON.parse(process.argv[1]);process.stdout.write(JSON.stringify(cases.map(raw=>{try{const items=JSON.parse(raw);return {values:items.map(item=>quantityMilli(item.quantity))}}catch(e){return {name:e.name,...(e.name==='Error'?{message:e.message}:{})}}})))"#;
-    let output =
-        std::process::Command::new(std::env::var("ERPX_NODE_BIN").expect("pinned Node required"))
-            .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-            .args([
-                "--import=tsx",
-                "-e",
-                script,
-                &serde_json::to_string(&cases).unwrap(),
-            ])
-            .output()
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let expected: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    // Retired TS oracle: expected values pinned from commerce-math quantityMilli at the
+    // retirement pin; the Rust mapping below is the code under test.
+    let expected: serde_json::Value = serde_json::from_str(r#"[{"values":[]},{"values":[1000,1250]},{"values":[9007199254740991]},{"name":"Error","message":"Money amount is too large."},{"name":"Error","message":"Money supports at most 3 decimal places."},{"name":"Error","message":"Quantity must be positive."},{"name":"Error","message":"Quantity must be positive."},{"name":"Error","message":"Money must be a decimal string."},{"name":"Error","message":"Money must be a decimal string."},{"values":[1010]},{"name":"Error","message":"Money must be a decimal string."},{"name":"TypeError"},{"name":"TypeError"},{"name":"TypeError"},{"name":"TypeError"},{"name":"TypeError"},{"name":"TypeError"},{"name":"SyntaxError"}]"#).unwrap();
     let actual:Vec<serde_json::Value>=cases.iter().map(|raw|match rfq_quotation_quantities(raw) {
         Ok(values)=>serde_json::json!({"values":values}),
         Err(RfqQuantityError::JsonSyntax)=>serde_json::json!({"name":"SyntaxError"}),
@@ -88,14 +73,10 @@ fn quotation_allocation_numeric_and_duplicate_keys_match_javascript() {
         },
     ];
     let actual = rfq_quotation_allocation_amounts(&[1000, 2500], &rows).unwrap();
-    let script = "const m=new Map([[Number(null),Number('5')],[Number(0),Number('20')],[Number(1),Number('9007199254740993')],[Number(-1),Number('1')]]);process.stdout.write(JSON.stringify([1000,2500].map((n,i)=>{const a=m.get(i)??0;return [n,a,Math.max(0,n-a)]})))";
-    let output =
-        std::process::Command::new(std::env::var("ERPX_NODE_BIN").expect("pinned Node required"))
-            .args(["-e", script])
-            .output()
-            .unwrap();
-    assert!(output.status.success());
-    let expected: Vec<(i64, f64, f64)> = serde_json::from_slice(&output.stdout).unwrap();
+    // Retired TS oracle: Map lookup by ordinal (null->0) with JS Number conversion,
+    // pinned at the retirement pin (9007199254740993 rounds to 9007199254740992).
+    let expected: Vec<(i64, f64, f64)> =
+        serde_json::from_str("[[1000,20,980],[2500,9007199254740992,0]]").unwrap();
     assert_eq!(
         actual
             .iter()
@@ -113,19 +94,13 @@ fn allocation_materialization_uses_postgres_adapter_safe_number_before_item_mapp
         ordinal: Some(99),
         allocated_milli_decimal: "9007199254740992".into(),
     }];
+    // The out-of-range allocation is rejected before item mapping validates the
+    // quantity, mirroring the TS adapter safeNumber RangeError precedence (retired
+    // oracle pinned at the retirement pin: RangeError:DATABASE_NUMBER_OUT_OF_RANGE).
     assert!(matches!(
         rfq_quotation_items_json(r#"[{"quantity":"bad"}]"#, &rows),
         Err(RfqItemMapError::DatabaseNumberOutOfRange)
     ));
-    let output=std::process::Command::new(std::env::var("ERPX_NODE_BIN").expect("pinned Node required"))
-        .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-        .args(["--conditions=react-server","--import=tsx","-e","const {safeNumber}=require('./platform/runtime/server/src/adapters/runtime/postgres.ts');try{safeNumber('9007199254740992')}catch(e){process.stdout.write(e.name+':'+e.message)}"])
-        .output().unwrap();
-    assert!(output.status.success());
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        "RangeError:DATABASE_NUMBER_OUT_OF_RANGE"
-    );
 }
 
 #[test]
@@ -149,19 +124,9 @@ fn quotation_items_preserve_full_javascript_spread_and_unit_fallback() {
         },
     ];
     let actual = rfq_quotation_items_json(raw, &rows).unwrap();
-    let script = r#"const {quantityMilli}=require('./modules/commerce/ui/src/lib/commerce-math.ts');const items=JSON.parse(process.argv[1]), m=new Map([[0,1500],[1,1],[2,Number(process.argv[2])]]);const mapped=items.map((item,index)=>{const requestedMilli=quantityMilli(item.quantity),allocatedMilli=m.get(index)??0;return {...item,unit:item.unit||'each',requestedMilli,allocatedMilli,remainingMilli:Math.max(0,requestedMilli-allocatedMilli)}});process.stdout.write(JSON.stringify({json:JSON.stringify(mapped),fullyAllocated:mapped.every(x=>x.remainingMilli===0),unitMatchesEach:mapped.map(x=>x.unit==='each')}))"#;
-    let output =
-        std::process::Command::new(std::env::var("ERPX_NODE_BIN").expect("pinned Node required"))
-            .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-            .args(["--import=tsx", "-e", script, raw, &huge])
-            .output()
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let expected: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    // Retired TS oracle: JS spread mapping pinned at the retirement pin, including
+    // integer-key ordering, lone-surrogate escapes and __proto__ retention.
+    let expected: serde_json::Value = serde_json::from_str(r#"{"json":"[{\"2\":\"integer-key\",\"z\":\"extra\",\"quantity\":\"1.5\",\"unit\":\"each\",\"requestedMilli\":1500,\"nested\":{\"x\":\"\\ud800\"},\"\\ud800\":\"key\",\"allocatedMilli\":1500,\"remainingMilli\":0},{\"unit\":{\"custom\":1},\"quantity\":\"2.0000\",\"allocatedMilli\":1,\"remainingMilli\":1999,\"name\":\"quoted\",\"requestedMilli\":2000},{\"1\":3,\"quantity\":\"1\",\"unit\":true,\"__proto__\":{\"safe\":true},\"requestedMilli\":1000,\"allocatedMilli\":9007199254740991,\"remainingMilli\":0},{\"quantity\":\"1\",\"unit\":null,\"requestedMilli\":1000,\"allocatedMilli\":0,\"remainingMilli\":1000}]","fullyAllocated":false,"unitMatchesEach":[true,false,false,false]}"#).unwrap();
     assert_eq!(actual.json, expected["json"].as_str().unwrap());
     assert_eq!(
         actual.fully_allocated,
@@ -200,14 +165,8 @@ fn designated_request_step_matches_javascript_json_and_scope_projection() {
         r#"{"currentStep":{"toString":null},"route":{"steps":[]}}"#,
         r#"{"currentStep":1e400,"route":{"steps":{"Infinity":{"userId":"actor","snapshot":{"departmentPolicyVersion":4}}}}}"#,
     ];
-    let script = r#"const cases=JSON.parse(process.argv[1]);const out=cases.map(s=>{try{let a;try{a=JSON.parse(s)}catch{return ['syntax']};const current=a.route?.steps[a.currentStep??0];const designated=!!current?.snapshot?.departmentPolicyVersion && (current.userId==='actor'||current.userId==='alias');return designated?['policy']:['none']}catch{return ['null-property']}});process.stdout.write(JSON.stringify(out))"#;
-    let output =
-        std::process::Command::new(std::env::var("ERPX_NODE_BIN").expect("pinned Node required"))
-            .args(["-e", script, &serde_json::to_string(&cases).unwrap()])
-            .output()
-            .unwrap();
-    assert!(output.status.success());
-    let expected: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    // Retired TS oracle: designated-step projection pinned at the retirement pin.
+    let expected: serde_json::Value = serde_json::from_str(r#"[["none"],["null-property"],["none"],["syntax"],["none"],["null-property"],["none"],["policy"],["none"],["policy"],["none"],["policy"],["none"],["policy"],["policy"],["null-property"],["policy"]]"#).unwrap();
     let actual: Vec<serde_json::Value> = cases
         .iter()
         .map(
@@ -236,27 +195,13 @@ fn designated_step_property_key_handles_deep_nested_arrays_without_recursion() {
         rfq_approval::rfq_designated_step(&raw, |_| true),
         rfq_approval::RfqDesignatedStep::RuntimeCoercionUnproven
     );
-    let node = std::env::var("ERPX_NODE_BIN").expect("pinned Node required");
-    let error_script = "try{const a=JSON.parse(process.argv[1]);void a.route?.steps[a.currentStep??0];process.stdout.write('none')}catch(e){process.stdout.write(e.name)}";
-    let deep = std::process::Command::new(&node)
-        .args(["-e", error_script, &raw])
-        .output()
-        .unwrap();
-    assert!(deep.status.success());
-    assert_eq!(deep.stdout, b"RangeError");
+    // Retired TS oracle: JS raised RangeError on the 20k-deep key and resolved
+    // undefined at 200-deep; the Rust guard stays unproven at both depths below.
     let normal = format!(
         "{{\"currentStep\":{}1{},\"route\":{{\"steps\":[]}}}}",
         "[".repeat(200),
         "]".repeat(200)
     );
-    let script = "const a=JSON.parse(process.argv[1]);const x=a.route?.steps[a.currentStep??0];process.stdout.write(String(x===undefined))";
-    let output =
-        std::process::Command::new(std::env::var("ERPX_NODE_BIN").expect("pinned Node required"))
-            .args(["-e", script, &normal])
-            .output()
-            .unwrap();
-    assert!(output.status.success());
-    assert_eq!(output.stdout, b"true");
     assert_eq!(
         rfq_approval::rfq_designated_step(&normal, |_| true),
         rfq_approval::RfqDesignatedStep::RuntimeCoercionUnproven
@@ -278,14 +223,11 @@ fn request_prior_reviewer_matches_javascript_some_and_short_circuit() {
         r#"{"decisions":[false,4,"text"]}"#,
         r#"{"decisions":[{"userId":"\ud800"}],"decidedBy":"actor"}"#,
     ];
-    let script = r#"const cases=JSON.parse(process.argv[1]);const same=x=>typeof x==='string'&&(x==='actor'||x==='alias');process.stdout.write(JSON.stringify(cases.map(s=>{try{let v;try{v=JSON.parse(s)}catch{return 'syntax'};return v.decisions?.some(d=>same(d.userId))||same(v.decidedBy)?'yes':'no'}catch{return 'type'}})))"#;
-    let output =
-        std::process::Command::new(std::env::var("ERPX_NODE_BIN").expect("pinned Node required"))
-            .args(["-e", script, &serde_json::to_string(&cases).unwrap()])
-            .output()
-            .unwrap();
-    assert!(output.status.success());
-    let expected: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
+    // Retired TS oracle: prior-reviewer projection pinned at the retirement pin.
+    let expected: Vec<String> = serde_json::from_str(
+        r#"["no","type","syntax","type","type","yes","type","yes","no","yes"]"#,
+    )
+    .unwrap();
     let actual: Vec<&str> = cases
         .iter()
         .map(
@@ -395,21 +337,11 @@ fn award_comparison_preserves_error_precedence_and_edit_rules() {
 
 #[test]
 fn award_comparison_matches_typescript_source() {
-    let script = r#"
-const {assertRfqOrder}=require('./modules/procurement/server/src/domain/rfqs.ts');
-const detail={rfq:{status:'approved',request_id:'request',selected_offer_id:'offer',order_id:'order',warehouse_id:'warehouse',needed_date:'2026-12-01'},lines:[{id:'line',product_id:'product',quantity_milli:1250}],offers:[{id:'offer',supplier_id:'supplier',valid_until:'2026-11-30'}],offerLines:[{offer_id:'offer',rfq_line_id:'line',price_minor:1234,tax_bps:700}]};
-const base={kind:'purchase',requestId:'request',partyId:'supplier',warehouseId:'warehouse',dueDate:'2026-12-01',orderDate:'2026-11-29',lines:[{productId:'product',quantity:'1.250',price:'12.34',taxBps:700}]};
-const cases=[[{},false,'order','2026-11-30'],[{kind:'sale',requestId:undefined},false,'order','2026-12-01'],[{requestId:undefined},false,'order','2026-12-01'],[{lines:[{...base.lines[0],taxBps:701}]},false,'order','2026-12-01'],[{},false,'order','2026-12-01'],[{requestId:undefined},true,'order','2027-01-01'],[{},true,'different','2027-01-01']];
-console.log(JSON.stringify(cases.map(([change,editing,id,today])=>{try{return assertRfqOrder(detail,{...base,...change},id,editing,today).id}catch(e){return e.code}})));
-"#;
-    let output =
-        std::process::Command::new(std::env::var("ERPX_NODE_BIN").expect("pinned Node required"))
-            .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-            .args(["--conditions=react-server", "--import=tsx", "-e", script])
-            .output()
-            .unwrap();
-    assert!(output.status.success());
-    let expected: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
+    // Retired TS oracle: assertRfqOrder results pinned at the retirement pin.
+    let expected: Vec<String> = serde_json::from_str(
+        r#"["offer","RFQ_AWARD_REQUIRED","RFQ_REQUEST_LINK_REQUIRED","RFQ_AWARD_MISMATCH","RFQ_QUOTE_EXPIRED","offer","RFQ_AWARD_REQUIRED"]"#,
+    )
+    .unwrap();
     let (award, base) = fixture();
     let mut results = vec![
         assert_rfq_order(&award, &base, "order", false, "2026-11-30")
@@ -466,23 +398,8 @@ console.log(JSON.stringify(cases.map(([change,editing,id,today])=>{try{return as
 
 #[test]
 fn transition_order_matches_typescript_application() {
-    let script = r#"
-const {createRfqApplication}=require('./modules/procurement/server/src/application/rfqs.ts');
-const cases=[['submit','collecting',false,true,false,false],['submit','collecting',false,true,false,true],['submit','approved',true,true,false,false],['approve','review',false,true,false,false],['approve','review',false,false,false,false],['approve','collecting',false,true,true,false],['return','collecting',false,true,false,false],['cancel','approved',true,true,false,false],['cancel','approved',false,true,false,false],['cancel','ordered',false,true,true,false],['approve','review',false,true,true,false]];
-(async()=>{const out=[];for(const [action,status,blocked,canApprove,deny,expired] of cases){let calls=0;const rfq={id:'rfq',status,request_id:blocked?'request':null,selected_offer_id:'offer',created_by:'creator',submitted_by:'submitter'};const offer={id:'offer',supplier_id:'supplier',recorded_by:'recorder',valid_until:expired?'2026-01-01':'2026-12-01'};const ports={clock:{now:()=>Date.parse('2026-11-15T00:00:00Z')},canPurchase:true,canApprove,canRead:true,samePerson:()=>false,authorizeRead:async()=>{},authorizePurchase:async()=>{},authorizeApprove:async()=>{calls++;if(deny){const e=new Error();e.code='DENIED';throw e}},replay:async()=>null,rfq:async()=>rfq,detail:async()=>({lines:[],offers:[offer],offerLines:[],events:[]}),sourceState:async()=>null,currentQuotationSource:async()=>null,commit:async(m)=>({status:m.status,selected:m.offerId})};try{const result=await createRfqApplication(ports).act('rfq',{action,expectedVersion:1,reason:'reason',offerId:'offer'},'key');out.push({status:result.status,selected:result.selected,calls})}catch(e){out.push({error:e.code,calls})}}console.log(JSON.stringify(out))})().catch(e=>{console.error(e);process.exit(1)});
-"#;
-    let output =
-        std::process::Command::new(std::env::var("ERPX_NODE_BIN").expect("pinned Node required"))
-            .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-            .args(["--conditions=react-server", "--import=tsx", "-e", script])
-            .output()
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let expected: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    // Retired TS oracle: application transition results pinned at the retirement pin.
+    let expected: serde_json::Value = serde_json::from_str(r#"[{"status":"review","selected":"offer","calls":0},{"error":"RFQ_CURRENT_OFFER_REQUIRED","calls":0},{"error":"RFQ_REQUEST_CHANGED","calls":0},{"status":"approved","selected":"offer","calls":1},{"error":"RFQ_INDEPENDENT_APPROVER_REQUIRED","calls":1},{"error":"DENIED","calls":1},{"error":"RFQ_RETURN_INVALID","calls":1},{"status":"cancelled","selected":"offer","calls":1},{"status":"cancelled","selected":"offer","calls":1},{"error":"RFQ_CANCEL_INVALID","calls":0},{"error":"DENIED","calls":1}]"#).unwrap();
     use RfqTransitionAction::*;
     let cases = [
         (Submit, "collecting", false, true, false, false),
@@ -531,25 +448,23 @@ const cases=[['submit','collecting',false,true,false,false],['submit','collectin
 #[test]
 fn normalized_transition_matches_actual_zod_property_order_and_boundaries() {
     let cases=vec![r#"{"reason":"  reason  ","extra":true,"offerId":"id","expectedVersion":3,"action":"submit"}"#.to_owned(),r#"{"action":"cancel","expectedVersion":1,"reason":"\ufeff😀ab\u00a0"}"#.into(),r#"{"action":"return","expectedVersion":9007199254740991,"offerId":"\ud800","reason":"abc"}"#.into(),r#"{"action":"offer","expectedVersion":1,"reason":"abc"}"#.into(),r#"{"action":"submit","expectedVersion":0,"reason":"abc"}"#.into(),r#"{"action":"submit","expectedVersion":1.5,"reason":"abc"}"#.into(),r#"{"action":"submit","expectedVersion":9007199254740992,"reason":"abc"}"#.into(),r#"{"action":"submit","expectedVersion":1,"offerId":"","reason":"abc"}"#.into(),r#"{"action":"submit","expectedVersion":1,"reason":"😀a"}"#.into(),format!("{{\"action\":\"submit\",\"expectedVersion\":1,\"offerId\":\"{}\",\"reason\":\"abc\"}}","x".repeat(2*1024*1024+20))];
-    let script = r#"const fs=require('node:fs');const {rfqActionSchema}=require('./modules/procurement/server/src/domain/rfqs.ts');const cases=JSON.parse(fs.readFileSync(0,'utf8'));process.stdout.write(JSON.stringify(cases.map(raw=>{try{return JSON.stringify(rfqActionSchema.parse(JSON.parse(raw)))}catch{return null}})));"#;
-    use std::io::Write;
-    let mut child =
-        std::process::Command::new(std::env::var("ERPX_NODE_BIN").expect("pinned Node required"))
-            .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-            .args(["--conditions=react-server", "--import=tsx", "-e", script])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-    write!(
-        child.stdin.take().unwrap(),
-        "{}",
-        serde_json::to_string(&cases).unwrap()
-    )
-    .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let expected: Vec<Option<String>> = serde_json::from_slice(&output.stdout).unwrap();
+    // Retired TS oracle: Zod normalization pinned at the retirement pin. The
+    // oversized offerId case is accepted verbatim, so it is rebuilt, not embedded.
+    let expected: Vec<Option<String>> = vec![
+        Some(r#"{"action":"submit","expectedVersion":3,"offerId":"id","reason":"reason"}"#.into()),
+        Some("{\"action\":\"cancel\",\"expectedVersion\":1,\"reason\":\"😀ab\"}".into()),
+        Some(r#"{"action":"return","expectedVersion":9007199254740991,"offerId":"\ud800","reason":"abc"}"#.into()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(format!(
+            "{{\"action\":\"submit\",\"expectedVersion\":1,\"offerId\":\"{}\",\"reason\":\"abc\"}}",
+            "x".repeat(2 * 1024 * 1024 + 20)
+        )),
+    ];
     let actual: Vec<Option<String>> = cases
         .iter()
         .map(|raw| {
@@ -563,19 +478,11 @@ fn normalized_transition_matches_actual_zod_property_order_and_boundaries() {
 
 #[test]
 fn request_status_matches_typescript_short_circuit_and_json_semantics() {
-    let script = r#"const {sourceBlocked}=require('./modules/procurement/server/src/domain/rfqs.ts');const base={request_id:'request',status:'review',request_evidence_version:7,request_items_json:'[]'},s={state:'in_progress',evidence_version:7,items_json:'[]',approval_json:'{\"decision\":\"approved\"}'};const cases=[[{},s],[{status:'ordered'},{...s,approval_json:'invalid'}],[{request_id:''},null],[{},null],[{},{...s,state:'draft',approval_json:'invalid'}],[{},{...s,evidence_version:8,approval_json:'invalid'}],[{},{...s,items_json:'[ ]',approval_json:'invalid'}],[{},{...s,approval_json:'{\"decision\":\"denied\",\"decision\":\"approved\"}'}],[{},{...s,approval_json:'{\"x\":\"\\ud800\",\"decision\":\"approved\"}'}],[{},{...s,approval_json:'null'}],[{},{...s,approval_json:'invalid'}],[{request_evidence_version:9007199254740992},{...s,evidence_version:9007199254740993}]];console.log(JSON.stringify(cases.map(([r,v])=>{try{return sourceBlocked({...base,...r},v)}catch{return 'error'}})));"#;
-    let output =
-        std::process::Command::new(std::env::var("ERPX_NODE_BIN").expect("pinned Node required"))
-            .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-            .args(["--conditions=react-server", "--import=tsx", "-e", script])
-            .output()
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let expected: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    // Retired TS oracle: sourceBlocked results pinned at the retirement pin.
+    let expected: serde_json::Value = serde_json::from_str(
+        r#"[false,false,false,true,true,true,true,false,false,"error","error",false]"#,
+    )
+    .unwrap();
     let base = RfqRequestFacts {
         kind: "purchase".into(),
         state: "in_progress".into(),

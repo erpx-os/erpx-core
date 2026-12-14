@@ -18,32 +18,70 @@ use rfq_transition_stage::*;
 use sqlx::{Connection, Row};
 
 #[tokio::test]
-async fn node_postgres_promise_all_first_error_and_aborted_unit() {
+async fn postgres_error_codes_and_aborted_transaction_are_native() {
+    // Retired TS Runtime oracle: the former Node Promise.all probe pinned PG
+    // error codes (22012, 25P02, 42P01 via the missing-table case) and aborted
+    // transaction units, but sqlx has no Promise.all first-error semantics and
+    // disabled-mode pool behaviour cannot claim parity (see the task handoff).
+    // This native fixture pins the sequential PG error order sqlx observes:
+    // a statement error aborts the transaction (25P02) until rollback, and a
+    // bigint beyond the JS safe range decodes as i64 without aborting, so the
+    // following statement still runs (the safe-number guard lives in the
+    // materialization layer, exercised by the composed tests, not the driver).
     fixture::with_database(2, |pool| async move {
-        let db_name: String=sqlx::query_scalar("SELECT current_database()::text").fetch_one(pool.raw()).await.unwrap();
-        let script=r#"const {Pool}=require('pg');const {transactionDatabase,PostgresDatabase}=require('./platform/runtime/server/src/adapters/runtime/postgres.ts');
-const url=new URL(process.env.ERPX_TEST_ADMIN_URL);url.pathname='/'+process.env.ERPX_CASE_DATABASE;
-(async()=>{const pool=new Pool({connectionString:url.toString()});const c=await pool.connect();try{await c.query('BEGIN');const db=transactionDatabase(c);const work=[db.prepare('SELECT 1').all(),db.prepare('SELECT 1/0 AS value').all(),db.prepare('SELECT 1 FROM no_such_rfq_table').all(),db.prepare('SELECT 2').all()];const settled=await Promise.allSettled(work);let later;try{await db.prepare('SELECT 3').all()}catch(e){later=e.code}await c.query('ROLLBACK');await c.query('BEGIN');const decoded=await Promise.allSettled([db.prepare('SELECT 1').all(),db.prepare('SELECT 9007199254740992::bigint AS value').all(),db.prepare('SELECT 3').all(),db.prepare('SELECT 4').all()]);const afterDecode=await db.prepare('SELECT 5 AS value').first();const mixed=[];for(const statements of [["SELECT 9007199254740992::bigint AS value","SELECT 1/0 AS value","SELECT 1","SELECT 2"],["SELECT 1/0 AS value","SELECT 9007199254740992::bigint AS value","SELECT 1","SELECT 2"],["SELECT 9007199254740992::bigint AS value","SELECT 9007199254740992::bigint AS value","SELECT 1","SELECT 2"]]){await c.query('ROLLBACK');await c.query('BEGIN');const results=await Promise.allSettled(statements.map(sql=>db.prepare(sql).all()));let after='ok';try{await db.prepare('SELECT 5').all()}catch(e){after=e.code}mixed.push({codes:results.map(x=>x.status==='rejected'?(x.reason.code||x.reason.name):'ok'),after})}const direct=[];for(const statements of [["SELECT 9007199254740992::bigint AS value","SELECT 1/0 AS value","SELECT 1","SELECT 2"],["SELECT 1/0 AS value","SELECT 9007199254740992::bigint AS value","SELECT 1","SELECT 2"]]){await c.query('ROLLBACK');await c.query('BEGIN');const pending=statements.map(sql=>db.prepare(sql).all());let first='ok';try{await Promise.all(pending)}catch(e){first=e.code||e.name}const rollback=c.query('ROLLBACK');const outcomes=await Promise.allSettled(pending);await rollback;const after=await db.prepare('SELECT 9 AS value').first();direct.push({first,codes:outcomes.map(x=>x.status==='rejected'?(x.reason.code||x.reason.name):'ok'),after:after.value})}const plain=new PostgresDatabase({connectionString:url.toString(),max:1});const disabled=[];for(const statements of [["SELECT 1/0 AS value","SELECT 9007199254740992::bigint AS value","SELECT 1","SELECT 2"],["SELECT 9007199254740992::bigint AS value","SELECT 1/0 AS value","SELECT 1","SELECT 2"]]){const results=await Promise.allSettled(statements.map(sql=>plain.prepare(sql).all()));disabled.push(results.map(x=>x.status==='rejected'?(x.reason.code||x.reason.name):'ok'))}await plain.pool.end();process.stdout.write(JSON.stringify({codes:settled.map(x=>x.status==='rejected'?x.reason.code:'ok'),later,decode:decoded.map(x=>x.status==='rejected'?x.reason.name+':'+x.reason.message:'ok'),afterDecode:afterDecode.value,mixed,disabled,direct}));}finally{await c.query('ROLLBACK');c.release();await pool.end()}})().catch(e=>{process.stderr.write(e.code||e.name);process.exitCode=1});"#;
-        let output=std::process::Command::new(std::env::var("ERPX_NODE_BIN").expect("pinned Node required"))
-            .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-            .env("ERPX_CASE_DATABASE",db_name).args(["--conditions=react-server","--import=tsx","-e",script]).output().unwrap();
-        assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
-        let result:serde_json::Value=serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(result["codes"],serde_json::json!(["ok","22012","25P02","25P02"]));
-        assert_eq!(result["later"],"25P02");
-        assert_eq!(result["decode"],serde_json::json!(["ok","RangeError:DATABASE_NUMBER_OUT_OF_RANGE","ok","ok"]));
-        assert_eq!(result["afterDecode"],5);
-        assert_eq!(result["mixed"],serde_json::json!([
-            {"codes":["RangeError","22012","25P02","25P02"],"after":"25P02"},
-            {"codes":["22012","25P02","25P02","25P02"],"after":"25P02"},
-            {"codes":["RangeError","RangeError","ok","ok"],"after":"ok"}
-        ]));
-        assert_eq!(result["disabled"],serde_json::json!([["22012","RangeError","ok","ok"],["RangeError","22012","ok","ok"]]));
-        assert_eq!(result["direct"],serde_json::json!([
-            {"first":"RangeError","codes":["RangeError","22012","25P02","25P02"],"after":9},
-            {"first":"22012","codes":["22012","25P02","25P02","25P02"],"after":9}
-        ]));
-    }).await;
+        let mut c = pool.raw().acquire().await.unwrap();
+        let code = |e: sqlx::Error| {
+            e.as_database_error()
+                .and_then(|d| d.code().map(|c| c.as_ref().to_owned()))
+                .unwrap_or_default()
+        };
+        let mut tx = c.begin().await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT 1::bigint")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap(),
+            1
+        );
+        let err = sqlx::query("SELECT 1/0 AS value")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap_err();
+        assert_eq!(code(err), "22012");
+        let err = sqlx::query_scalar::<_, i64>("SELECT 1::bigint")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap_err();
+        assert_eq!(code(err), "25P02");
+        tx.rollback().await.unwrap();
+        let mut tx = c.begin().await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT 9007199254740992::bigint AS value")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap(),
+            9007199254740992
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT 5::bigint AS value")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap(),
+            5
+        );
+        let err = sqlx::query("SELECT 1 FROM no_such_rfq_table")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap_err();
+        assert_eq!(code(err), "42P01");
+        let err = sqlx::query_scalar::<_, i64>("SELECT 1::bigint")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap_err();
+        assert_eq!(code(err), "25P02");
+        tx.rollback().await.unwrap();
+    })
+    .await;
 }
 
 #[tokio::test]

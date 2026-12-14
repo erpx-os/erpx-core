@@ -9,21 +9,15 @@ use sqlx::Connection;
 
 #[tokio::test]
 async fn exact_typescript_fingerprint_and_receipt_source_are_retained() {
-    let script = r#"const {rfqActionSchema}=require('./modules/procurement/server/src/domain/rfqs.ts');const crypto=require('node:crypto');const input=rfqActionSchema.parse({reason:'  reason  ',action:'submit',expectedVersion:1,offerId:'x'.repeat(2*1024*1024+20)});const fingerprint={actor:'user',assignment:'assignment',role:'r'.repeat(129),authority:{sessionId:'session',revision:0,assignmentVersion:1},company:'company',branch:null,department:null,operation:'procurement.rfq.submit',recordId:'rfq',input};process.stdout.write(JSON.stringify({input:JSON.stringify(input),hash:crypto.createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex')}));"#;
-    let output =
-        std::process::Command::new(std::env::var("ERPX_NODE_BIN").expect("pinned Node required"))
-            .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-            .args(["--conditions=react-server", "--import=tsx", "-e", script])
-            .output()
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    // Retired TS oracle: Zod-normalized input (reason trimmed, property order
+    // action/expectedVersion/offerId/reason) and its source-ordered fingerprint
+    // hash pinned at the retirement pin. The oversized offerId is rebuilt, not
+    // embedded. The Rust receipt comparison below recomputes the fingerprint.
+    let raw = format!(
+        "{{\"action\":\"submit\",\"expectedVersion\":1,\"offerId\":\"{}\",\"reason\":\"reason\"}}",
+        "x".repeat(2 * 1024 * 1024 + 20)
     );
-    let golden: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let raw = golden["input"].as_str().unwrap().to_owned();
-    let hash = golden["hash"].as_str().unwrap().to_owned();
+    let hash = "476e08edd060df9684e4511d89c527c1320d4b864929fb98bb2a0dd136b09a69".to_owned();
     fixture::with_database(2,move|pool|async move {
         let mut c=pool.raw().acquire().await.unwrap();
         sqlx::raw_sql("CREATE TABLE public.command_receipts(command_id text PRIMARY KEY,request_hash text NOT NULL,result_json text,operation text NOT NULL,actor_id text NOT NULL,authority_json text); INSERT INTO public.command_receipts VALUES('key','placeholder','{\"id\":\"rfq\",\"version\":2}','procurement.rfq.submit','user','{\"companyId\":\"company\"}');").execute(&mut *c).await.unwrap();
