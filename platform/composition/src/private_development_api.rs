@@ -6688,6 +6688,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut marketing_lead_command_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut marketing_route_command_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut marketing_public_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut marketing_public_presentation_targets = Vec::new();
@@ -7455,7 +7457,15 @@ async fn assemble_checked(
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                             origin: format!("https://{}", holding.host),
-                            backend: marketing_backend,
+                            backend: marketing_backend.clone(),
+                        },
+                    );
+                    marketing_route_command_targets.push(
+                        erpx_marketing_server::public::marketing_route_command_http::MarketingRouteCommandHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            backend: marketing_backend.clone(),
                         },
                     );
                 }
@@ -14021,6 +14031,15 @@ async fn assemble_checked(
             router = router.merge(
                 erpx_marketing_server::public::lead_candidate_command_http::marketing_lead_command_http_router(marketing_lead_command_targets)
                     .map_err(|_| "PRIVATE_API_MARKETING_COMMAND_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !marketing_route_command_targets.is_empty() {
+            router = router.merge(
+                erpx_marketing_server::public::marketing_route_command_http::marketing_route_command_http_router(
+                    marketing_route_command_targets,
+                )
+                .map_err(|_| "PRIVATE_API_MARKETING_ROUTE_COMMAND_ROUTER_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]

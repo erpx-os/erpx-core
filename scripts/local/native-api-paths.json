@@ -28,6 +28,10 @@
       "path": "marketing/public-forms/{form_id}/submissions"
     },
     {
+      "method": "POST",
+      "path": "marketing"
+    },
+    {
       "method": "GET",
       "path": "stock-transit"
     },
