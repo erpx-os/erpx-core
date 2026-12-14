@@ -9,17 +9,15 @@
 //! responsibilities behind [`ExecutiveMcpBackend`]; the Control writes the
 //! Runtime schema owns live in [`PgExecutiveMcpControl`] with the exact
 //! retained `runtime_stmt_16` / `runtime_stmt_17` statements.
-use crate::application::executive_mcp::{
-    ExecutiveMcpTools, McpActor, execute_tool,
-};
+use crate::application::executive_mcp::{ExecutiveMcpTools, McpActor, execute_tool};
 use crate::domain::executive_connections::TokenRow;
 use crate::domain::executive_mcp::{
-    TOOL_NAMES, ToolArguments, annotations, negotiate_protocol_version,
-    parse_tool_arguments, tool_description, tool_input_schema,
+    TOOL_NAMES, ToolArguments, annotations, negotiate_protocol_version, parse_tool_arguments,
+    tool_description, tool_input_schema,
 };
 use crate::public::http_support::{
-    HeaderValue, IntoResponse, Json, Request, Response, Router, State, StatusCode,
-    body::Body, body::to_bytes, header, json, routing, serde_json,
+    HeaderValue, IntoResponse, Json, Request, Response, Router, State, StatusCode, body::Body,
+    body::to_bytes, header, json, routing, serde_json,
 };
 use crate::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -33,7 +31,8 @@ const RESPONSE_LIMIT: usize = 2 * 128 * 1024 + 8192;
 const SERVER_NAME: &str = "erpx-executive";
 const SERVER_VERSION: &str = "1.0.0";
 
-pub type ExecutiveMcpFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+pub type ExecutiveMcpFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 /// The resolved token principal: the live persisted token plus the actor the
 /// composition backend built from current assignment/IAM/eligibility facts.
@@ -89,11 +88,7 @@ pub trait ExecutiveMcpBackend: ExecutiveMcpTools + Send + Sync {
         now: i64,
     ) -> ExecutiveMcpFuture<'a, ()>;
     /// Touch `last_used_at` (`runtime_stmt_16`, Control).
-    fn touch_token<'a>(
-        &'a self,
-        token_id: &'a str,
-        now: i64,
-    ) -> ExecutiveMcpFuture<'a, ()>;
+    fn touch_token<'a>(&'a self, token_id: &'a str, now: i64) -> ExecutiveMcpFuture<'a, ()>;
     /// Persist the final audit row (`runtime_stmt_17`, Control). Failure
     /// fails the whole request closed, as the retained handler does.
     fn audit<'a>(&'a self, entry: &'a ExecutiveMcpAudit) -> ExecutiveMcpFuture<'a, ()>;
@@ -163,7 +158,11 @@ struct HttpFailure {
 
 impl HttpFailure {
     fn new(status: u16, code: &'static str, message: &'static str) -> Self {
-        Self { status, code, message }
+        Self {
+            status,
+            code,
+            message,
+        }
     }
 
     fn from_business(error: &BusinessError) -> Self {
@@ -261,9 +260,10 @@ fn http_failure_response(failure: HttpFailure, now: i64) -> Response {
         })),
     )
         .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
     if failure.status == 401 {
         response.headers_mut().insert(
             header::WWW_AUTHENTICATE,
@@ -576,13 +576,18 @@ async fn handle(State(state): State<Arc<ExecutiveMcpState>>, request: Request) -
             };
             *response.status_mut() =
                 StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            );
             response
         }
         Err(failure) => {
-            outcome = if failure.status >= 500 { "failed" } else { "denied" };
+            outcome = if failure.status >= 500 {
+                "failed"
+            } else {
+                "denied"
+            };
             code = failure.code.to_owned();
             http_failure_response(failure, now_ms())
         }
@@ -798,11 +803,7 @@ mod tests {
                 }
             })
         }
-        fn touch_token<'a>(
-            &'a self,
-            _token_id: &'a str,
-            _now: i64,
-        ) -> ExecutiveMcpFuture<'a, ()> {
+        fn touch_token<'a>(&'a self, _token_id: &'a str, _now: i64) -> ExecutiveMcpFuture<'a, ()> {
             Box::pin(async { Ok(()) })
         }
         fn audit<'a>(&'a self, entry: &'a ExecutiveMcpAudit) -> ExecutiveMcpFuture<'a, ()> {
@@ -867,20 +868,36 @@ mod tests {
         let (status, _, body) = raw_http(addr, req(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#)).await;
         assert_eq!(status, 200);
         assert_eq!(body["result"]["protocolVersion"], json!("2025-06-18"));
-        assert_eq!(body["result"]["serverInfo"]["name"], json!("erpx-executive"));
+        assert_eq!(
+            body["result"]["serverInfo"]["name"],
+            json!("erpx-executive")
+        );
 
-        let (status, _, _) = raw_http(addr, req(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)).await;
+        let (status, _, _) = raw_http(
+            addr,
+            req(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
+        )
+        .await;
         assert_eq!(status, 202);
 
-        let (status, _, body) = raw_http(addr, req(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#)).await;
+        let (status, _, body) =
+            raw_http(addr, req(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#)).await;
         assert_eq!(status, 200);
         assert_eq!(body["result"], json!({}));
 
-        let (status, _, body) = raw_http(addr, req(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#)).await;
+        let (status, _, body) = raw_http(
+            addr,
+            req(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#),
+        )
+        .await;
         assert_eq!(status, 200);
         let tools = body["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 5);
-        assert!(tools.iter().all(|t| t["annotations"]["readOnlyHint"] == json!(true)));
+        assert!(
+            tools
+                .iter()
+                .all(|t| t["annotations"]["readOnlyHint"] == json!(true))
+        );
 
         let (status, _, body) = raw_http(addr, req(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"query_metric","arguments":{"metric":"headcount","filters":{},"limit":1}}}"#)).await;
         assert_eq!(status, 200);
@@ -895,14 +912,34 @@ mod tests {
         assert_eq!(body["result"]["isError"], json!(true));
         assert!(body["result"].get("structuredContent").is_none());
 
-        let (_, _, body) = raw_http(addr, req(r#"{"jsonrpc":"2.0","id":6,"method":"bogus/method"}"#)).await;
+        let (_, _, body) = raw_http(
+            addr,
+            req(r#"{"jsonrpc":"2.0","id":6,"method":"bogus/method"}"#),
+        )
+        .await;
         assert_eq!(body["error"]["code"], json!(-32601));
 
         let audits = fake.audits.lock().unwrap().clone();
-        assert!(audits.iter().any(|a| a.0 == "initialize" && a.1 == "success" && a.3.as_deref() == Some("token-1")));
-        assert!(audits.iter().any(|a| a.0 == "query_metric" && a.1 == "success"));
-        assert!(audits.iter().any(|a| a.0 == "query_metric" && a.1 == "denied" && a.2 == "INVALID_TOOL_ARGUMENTS"));
-        assert!(audits.iter().any(|a| a.0 == "unknown" && a.1 == "denied" && a.2 == "PROTOCOL_REJECTED"));
+        assert!(
+            audits.iter().any(|a| a.0 == "initialize"
+                && a.1 == "success"
+                && a.3.as_deref() == Some("token-1"))
+        );
+        assert!(
+            audits
+                .iter()
+                .any(|a| a.0 == "query_metric" && a.1 == "success")
+        );
+        assert!(
+            audits.iter().any(|a| a.0 == "query_metric"
+                && a.1 == "denied"
+                && a.2 == "INVALID_TOOL_ARGUMENTS")
+        );
+        assert!(
+            audits
+                .iter()
+                .any(|a| a.0 == "unknown" && a.1 == "denied" && a.2 == "PROTOCOL_REJECTED")
+        );
         server.abort();
     }
 
@@ -912,15 +949,23 @@ mod tests {
         let (addr, server) = start(fake.clone()).await;
 
         // No credential: 401 challenge, audit without token attribution.
-        let raw = format!("POST /api/mcp/executive HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
+        let raw = format!(
+            "POST /api/mcp/executive HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
         let (status, text, body) = raw_http(addr, raw).await;
         assert_eq!(status, 401);
-        assert!(text.to_ascii_lowercase().contains("www-authenticate: bearer realm=\"erpx executive\""));
+        assert!(
+            text.to_ascii_lowercase()
+                .contains("www-authenticate: bearer realm=\"erpx executive\"")
+        );
         assert_eq!(body["error"]["data"]["code"], json!("INVALID_TOKEN"));
 
         // Cross-origin is rejected before the token is read.
         let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
-        let raw = format!("POST /api/mcp/executive HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://foreign.invalid\r\nAuthorization: Bearer good\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        let raw = format!(
+            "POST /api/mcp/executive HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://foreign.invalid\r\nAuthorization: Bearer good\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
         let (status, _, _) = raw_http(addr, raw).await;
         assert_eq!(status, 403);
 
@@ -932,20 +977,42 @@ mod tests {
 
         // Oversized JSON-RPC body.
         let big = " ".repeat(33_000);
-        let (status, _, _) = raw_http(addr, post(addr, "/api/mcp/executive", "Bearer good", &big)).await;
+        let (status, _, _) =
+            raw_http(addr, post(addr, "/api/mcp/executive", "Bearer good", &big)).await;
         assert_eq!(status, 413);
 
         // Rate budget: 429 with Retry-After, attributed to the token.
-        let (status, text, _) = raw_http(addr, post(addr, "/api/mcp/executive", "Bearer limited", r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)).await;
+        let (status, text, _) = raw_http(
+            addr,
+            post(
+                addr,
+                "/api/mcp/executive",
+                "Bearer limited",
+                r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+            ),
+        )
+        .await;
         assert_eq!(status, 429);
         assert!(text.to_ascii_lowercase().contains("retry-after:"));
 
         let audits = fake.audits.lock().unwrap().clone();
-        assert!(audits.iter().any(|a| a.2 == "INVALID_TOKEN" && a.3.is_none()));
-        assert!(audits.iter().any(|a| a.2 == "ORIGIN_FORBIDDEN" && a.3.is_none()));
+        assert!(
+            audits
+                .iter()
+                .any(|a| a.2 == "INVALID_TOKEN" && a.3.is_none())
+        );
+        assert!(
+            audits
+                .iter()
+                .any(|a| a.2 == "ORIGIN_FORBIDDEN" && a.3.is_none())
+        );
         assert!(audits.iter().any(|a| a.2 == "METHOD_NOT_ALLOWED"));
         assert!(audits.iter().any(|a| a.2 == "BODY_TOO_LARGE"));
-        assert!(audits.iter().any(|a| a.2 == "RATE_LIMITED" && a.3.as_deref() == Some("token-1")));
+        assert!(
+            audits
+                .iter()
+                .any(|a| a.2 == "RATE_LIMITED" && a.3.as_deref() == Some("token-1"))
+        );
         server.abort();
     }
 
@@ -964,7 +1031,10 @@ mod tests {
         )
         .await;
         assert_eq!(status, 403);
-        assert_eq!(body["error"]["data"]["code"], json!("EXECUTIVE_ACCESS_CHANGED"));
+        assert_eq!(
+            body["error"]["data"]["code"],
+            json!("EXECUTIVE_ACCESS_CHANGED")
+        );
         server.abort();
 
         let fake = Arc::new(Fake {
@@ -974,11 +1044,19 @@ mod tests {
         let (addr, server) = start(fake).await;
         let (status, _, body) = raw_http(
             addr,
-            post(addr, "/api/mcp/executive", "Bearer good", r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#),
+            post(
+                addr,
+                "/api/mcp/executive",
+                "Bearer good",
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            ),
         )
         .await;
         assert_eq!(status, 503);
-        assert_eq!(body["error"]["data"]["code"], json!("EXECUTIVE_UNAVAILABLE"));
+        assert_eq!(
+            body["error"]["data"]["code"],
+            json!("EXECUTIVE_UNAVAILABLE")
+        );
         server.abort();
     }
 }

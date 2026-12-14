@@ -61,9 +61,9 @@ pub fn valid_holding_id(value: &str) -> bool {
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_SLUG
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
 }
 
 /// Parse the comma-separated, validated resource-slot scope. A blank or
@@ -73,11 +73,7 @@ pub fn parse_scope(raw: &str) -> Option<Vec<String>> {
     if raw.is_empty() || raw.len() > MAX_SCOPE * (MAX_ID + 1) {
         return None;
     }
-    let mut ids: Vec<String> = raw
-        .split(',')
-        .map(str::trim)
-        .map(str::to_owned)
-        .collect();
+    let mut ids: Vec<String> = raw.split(',').map(str::trim).map(str::to_owned).collect();
     if ids.is_empty() || ids.len() > MAX_SCOPE || !ids.iter().all(|id| valid_holding_id(id)) {
         return None;
     }
@@ -138,7 +134,10 @@ mod tests {
 
     #[test]
     fn scope_is_bounded_unique_and_sorted() {
-        assert_eq!(parse_scope("h002,h001,h002"), Some(vec!["h001".into(), "h002".into()]));
+        assert_eq!(
+            parse_scope("h002,h001,h002"),
+            Some(vec!["h001".into(), "h002".into()])
+        );
         assert_eq!(parse_scope(""), None);
         assert_eq!(parse_scope("h001,"), None);
         assert_eq!(parse_scope("H001"), None);
@@ -156,6 +155,11 @@ mod tests {
         let rows = vec![binding("h003"), binding("h002"), binding("h001")];
         assert_eq!(select_one(rows.clone(), &scope), Some(binding("h001")));
         let all = select_all(rows, &scope);
-        assert_eq!(all.iter().map(|row| row.holding_id.as_str()).collect::<Vec<_>>(), ["h001", "h002"]);
+        assert_eq!(
+            all.iter()
+                .map(|row| row.holding_id.as_str())
+                .collect::<Vec<_>>(),
+            ["h001", "h002"]
+        );
     }
 }

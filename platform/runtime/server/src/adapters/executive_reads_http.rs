@@ -125,7 +125,10 @@ fn bounded(reply: ExecutiveReadsHttpReply) -> Response {
     response
 }
 
-fn unique_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header<'a>(
+    headers: &'a HeaderMap,
+    name: HeaderName,
+) -> Result<Option<&'a str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -244,8 +247,7 @@ async fn ezze_narrative(
         let target = target(&state, request.headers(), &slug)?;
         let (parts, body) = request.into_parts();
         let bytes = to_bytes(body, BODY_LIMIT).await.map_err(|_| invalid())?;
-        let parsed: NarrativeRequest =
-            serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        let parsed: NarrativeRequest = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         target
             .backend
             .ezze_narrative(

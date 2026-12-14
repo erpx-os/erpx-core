@@ -5,13 +5,11 @@
 //! validated resource-slot scope; the owner executes the SQL and the projection.
 
 use super::application::SharedHoldingBindingRead;
-use super::domain::{
-    BindingQuery, HoldingBinding, parse_scope, valid_slug,
-};
+use super::domain::{BindingQuery, HoldingBinding, parse_scope, valid_slug};
 use super::postgres::PgHoldingBindingRead;
 use crate::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode, header, routing::get, serde_json,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, header, routing::get, serde_json,
 };
 use crate::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -224,8 +222,8 @@ async fn read_binding(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::application::{HoldingBindingRead, unavailable};
+    use super::*;
     use crate::adapters::native_lane_33::domain::HoldingBinding as Binding;
     use tower::ServiceExt;
 
@@ -236,8 +234,10 @@ mod tests {
             &'a self,
             _scope: &'a [String],
             slug: &'a str,
-        ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<'a, Option<Binding>>
-        {
+        ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<
+            'a,
+            Option<Binding>,
+        > {
             let slug = slug.to_owned();
             Box::pin(async move {
                 Ok(Some(Binding {
@@ -250,8 +250,10 @@ mod tests {
         fn default_binding<'a>(
             &'a self,
             _scope: &'a [String],
-        ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<'a, Option<Binding>>
-        {
+        ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<
+            'a,
+            Option<Binding>,
+        > {
             Box::pin(async { Ok(None) })
         }
         fn active<'a>(
@@ -302,16 +304,30 @@ mod tests {
         assert!(router_with_reader(Arc::new(Fake), targets()).is_ok());
         assert!(router_with_reader(Arc::new(Fake), vec![]).is_err());
         let duplicate = vec![
-            LaneTarget { host: "a".into(), holding_slug: "acme".into() },
-            LaneTarget { host: "b".into(), holding_slug: "acme".into() },
+            LaneTarget {
+                host: "a".into(),
+                holding_slug: "acme".into(),
+            },
+            LaneTarget {
+                host: "b".into(),
+                holding_slug: "acme".into(),
+            },
         ];
         // Distinct targets are allowed; exact duplicates are rejected.
         assert!(router_with_reader(Arc::new(Fake), duplicate).is_ok());
-        assert!(router_with_reader(
-            Arc::new(Fake),
-            vec![LaneTarget { host: "a".into(), holding_slug: "acme".into() }; 2]
-        )
-        .is_err());
+        assert!(
+            router_with_reader(
+                Arc::new(Fake),
+                vec![
+                    LaneTarget {
+                        host: "a".into(),
+                        holding_slug: "acme".into()
+                    };
+                    2
+                ]
+            )
+            .is_err()
+        );
     }
 
     /// A reader with a fixed identity, so a request reveals which target's
@@ -326,8 +342,10 @@ mod tests {
             &'a self,
             _scope: &'a [String],
             slug: &'a str,
-        ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<'a, Option<Binding>>
-        {
+        ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<
+            'a,
+            Option<Binding>,
+        > {
             let id = self.id.to_owned();
             let name = self.name.to_owned();
             let slug = slug.to_owned();
@@ -342,8 +360,10 @@ mod tests {
         fn default_binding<'a>(
             &'a self,
             _scope: &'a [String],
-        ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<'a, Option<Binding>>
-        {
+        ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<
+            'a,
+            Option<Binding>,
+        > {
             let id = self.id.to_owned();
             let name = self.name.to_owned();
             Box::pin(async move {
@@ -462,7 +482,10 @@ mod tests {
         let app = router_with_reader(Arc::new(Fake), targets()).unwrap();
         let response = app
             .clone()
-            .oneshot(request("default", &[("x-erpx-allowed-holdings", "H001;DROP")]))
+            .oneshot(request(
+                "default",
+                &[("x-erpx-allowed-holdings", "H001;DROP")],
+            ))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -489,22 +512,28 @@ mod tests {
                 &'a self,
                 _s: &'a [String],
                 _slug: &'a str,
-            ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<'a, Option<Binding>>
-            {
+            ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<
+                'a,
+                Option<Binding>,
+            > {
                 Box::pin(async { Err(unavailable()) })
             }
             fn default_binding<'a>(
                 &'a self,
                 _s: &'a [String],
-            ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<'a, Option<Binding>>
-            {
+            ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<
+                'a,
+                Option<Binding>,
+            > {
                 Box::pin(async { Err(unavailable()) })
             }
             fn active<'a>(
                 &'a self,
                 _s: &'a [String],
-            ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<'a, Vec<Binding>>
-            {
+            ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<
+                'a,
+                Vec<Binding>,
+            > {
                 Box::pin(async { Err(unavailable()) })
             }
         }

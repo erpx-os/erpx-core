@@ -278,10 +278,37 @@ impl HealthSource for EnvHealthSource {
     }
 }
 
+/// JS `Number(value)` for the spellings the scanner bounds accept, including
+/// the unsigned radix forms (`Number("-0x10")` is NaN, so a sign fails here).
+fn js_number(value: &str) -> Option<f64> {
+    let trimmed = value.trim();
+    let radix = [
+        ("0x", 16),
+        ("0X", 16),
+        ("0o", 8),
+        ("0O", 8),
+        ("0b", 2),
+        ("0B", 2),
+    ]
+    .iter()
+    .find_map(|(prefix, radix)| {
+        trimmed
+            .strip_prefix(*prefix)
+            .filter(|digits| {
+                !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
+            .map(|digits| (digits, *radix))
+    });
+    match radix {
+        Some((digits, radix)) => i64::from_str_radix(digits, radix).ok().map(|v| v as f64),
+        None => trimmed.parse().ok(),
+    }
+}
+
 /// `Number(value)` gated by `Number.isSafeInteger`, as the retained
 /// scanner bounds its environment numbers (scanner.ts `boundedTimeout`).
 fn js_safe_integer(value: &str) -> Option<i64> {
-    let parsed: f64 = value.trim().parse().ok()?;
+    let parsed: f64 = js_number(value)?;
     if !parsed.is_finite() || parsed.fract() != 0.0 || parsed.abs() > 9_007_199_254_740_991.0 {
         return None;
     }
@@ -404,12 +431,26 @@ fn newest_definition(directory: &Path) -> Result<i64, String> {
     }
 }
 
-/// `attachmentPreviewReadiness`: both preview executables must be absolute
-/// configured paths and executable. Only the bounded `{ready, error}` result
-/// leaves this probe; paths never reach the response.
+/// `attachmentPreviewReadiness` over the process environment (preview.ts):
+/// heif-convert and pdftoppm fall back to their Homebrew paths when unset,
+/// while `ERPX_FILES_PREVIEW_BIN` has no default.
 fn probe_preview() -> PreviewRaw {
-    fn executable(name: &str, fallback: &str, required: &'static str) -> Result<PathBuf, String> {
-        let value = std::env::var(name).unwrap_or_else(|_| fallback.to_owned());
+    preview_from(
+        std::env::var("ERPX_HEIF_CONVERT")
+            .unwrap_or_else(|_| "/opt/homebrew/opt/libheif/bin/heif-convert".to_owned()),
+        std::env::var("ERPX_PDFTOPPM_BIN")
+            .unwrap_or_else(|_| "/opt/homebrew/bin/pdftoppm".to_owned()),
+        std::env::var("ERPX_FILES_PREVIEW_BIN").ok(),
+    )
+}
+
+/// Resolution order of preview.ts `executable()`: heif, then pdftoppm, then
+/// the files-preview binary — each must be an absolute path (an unset or
+/// empty preview binary fails closed) — then all three must be executable.
+/// Only the bounded `{ready, error}` result leaves this probe; paths never
+/// reach the response.
+fn preview_from(heif: String, pdf: String, preview_bin: Option<String>) -> PreviewRaw {
+    fn absolute(value: &str, required: &'static str) -> Result<PathBuf, String> {
         let path = PathBuf::from(value);
         if !path.is_absolute() {
             return Err(required.to_owned());
@@ -432,29 +473,35 @@ fn probe_preview() -> PreviewRaw {
             false
         }
     }
-    let heif = executable(
-        "ERPX_HEIF_CONVERT",
-        "/opt/homebrew/opt/libheif/bin/heif-convert",
-        "ERPX_HEIF_CONVERT_ABSOLUTE_REQUIRED",
-    );
-    let pdf = executable(
-        "ERPX_PDFTOPPM_BIN",
-        "/opt/homebrew/bin/pdftoppm",
-        "ERPX_PDFTOPPM_BIN_ABSOLUTE_REQUIRED",
-    );
-    match (heif, pdf) {
-        (Err(error), _) => PreviewRaw {
+    let preview = match preview_bin.as_deref() {
+        Some(value) => absolute(value, "ERPX_FILES_PREVIEW_BIN_ABSOLUTE_REQUIRED"),
+        None => Err("ERPX_FILES_PREVIEW_BIN_ABSOLUTE_REQUIRED".to_owned()),
+    };
+    match (
+        absolute(&heif, "ERPX_HEIF_CONVERT_ABSOLUTE_REQUIRED"),
+        absolute(&pdf, "ERPX_PDFTOPPM_BIN_ABSOLUTE_REQUIRED"),
+        preview,
+    ) {
+        (Err(error), _, _) => PreviewRaw {
             ready: false,
             error: Some(error),
         },
-        (_, Err(error)) => PreviewRaw {
+        (_, Err(error), _) => PreviewRaw {
             ready: false,
             error: Some(error),
         },
-        (Ok(heif), Ok(pdf)) if executable_file(&heif) && executable_file(&pdf) => PreviewRaw {
-            ready: true,
-            error: None,
+        (_, _, Err(error)) => PreviewRaw {
+            ready: false,
+            error: Some(error),
         },
+        (Ok(heif), Ok(pdf), Ok(preview))
+            if executable_file(&heif) && executable_file(&pdf) && executable_file(&preview) =>
+        {
+            PreviewRaw {
+                ready: true,
+                error: None,
+            }
+        }
         _ => PreviewRaw {
             ready: false,
             error: Some("ATTACHMENT_PREVIEW_UNAVAILABLE".to_owned()),
@@ -510,10 +557,11 @@ struct PreviewBody {
 }
 
 fn wrap_preview(raw: PreviewRaw) -> PreviewBody {
-    let kept = raw
-        .error
-        .clone()
-        .filter(|error| error.starts_with("ERPX_HEIF_") || error.starts_with("ERPX_PDFTOPPM_"));
+    let kept = raw.error.clone().filter(|error| {
+        error.starts_with("ERPX_HEIF_")
+            || error.starts_with("ERPX_PDFTOPPM_")
+            || error.starts_with("ERPX_FILES_PREVIEW_")
+    });
     let error = if kept.is_some() {
         kept
     } else if raw.error.is_some() {
@@ -1131,6 +1179,15 @@ mod tests {
         assert_eq!(js_safe_integer("abc"), None);
         assert_eq!(js_safe_integer(""), None);
         assert_eq!(js_safe_integer("9007199254740992"), None);
+        assert_eq!(js_safe_integer("0x3e8"), Some(1_000));
+        assert_eq!(js_safe_integer("0X3E8"), Some(1_000));
+        assert_eq!(js_safe_integer("0o1750"), Some(1_000));
+        assert_eq!(js_safe_integer("0b1111101000"), Some(1_000));
+        assert_eq!(js_safe_integer("0x"), None);
+        assert_eq!(js_safe_integer("0xg"), None);
+        assert_eq!(js_safe_integer("0x-10"), None);
+        assert_eq!(js_safe_integer("-0x10"), None);
+        assert_eq!(js_safe_integer("+100"), Some(100));
     }
 
     #[test]
@@ -1160,6 +1217,155 @@ mod tests {
         assert_eq!(
             JOBS_HEARTBEAT,
             "SELECT heartbeat_at,details_json FROM runtime_health WHERE service='jobs'"
+        );
+    }
+
+    /// Byte-shape pins: key order and null rendering must match
+    /// `JSON.stringify` of the retained route's object literal exactly
+    /// (route.ts:32), not just field-by-field `Value` equality.
+    #[tokio::test]
+    async fn healthy_payload_bytes_match_the_ts_route() {
+        let (status, text, _) = get(healthy()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            text,
+            r#"{"status":"ok","attachments":{"enabled":false,"uploadFrozen":false,"scanner":{"enabled":true,"ready":true,"engine":"ClamAV 1.5.4/test","definitionUpdatedAt":1,"error":null},"preview":{"ready":true,"error":null},"jobs":{"ready":true,"heartbeatAt":1000000,"attachmentReady":true,"uploadFrozen":false},"migration":{"ready":true,"pendingHoldings":0},"billing":{"ready":false,"scanReady":true,"reconciliationReady":false,"pending":0,"sealedMalware":0,"reconciledAt":null,"compatibilityReady":true}}}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn degraded_payload_bytes_match_the_ts_route() {
+        let mut source = healthy();
+        source.scanner.ready = false;
+        source.scanner.engine = None;
+        source.scanner.definition_updated_at = None;
+        source.scanner.error = Some("CLAMD_UNAVAILABLE".to_owned());
+        let (status, text, _) = get(source).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            text,
+            r#"{"status":"degraded","attachments":{"enabled":false,"uploadFrozen":false,"scanner":{"enabled":true,"ready":false,"engine":null,"definitionUpdatedAt":null,"error":"CLAMD_UNAVAILABLE"},"preview":{"ready":true,"error":null},"jobs":{"ready":true,"heartbeatAt":1000000,"attachmentReady":true,"uploadFrozen":false},"migration":{"ready":true,"pendingHoldings":0},"billing":{"ready":false,"scanReady":true,"reconciliationReady":false,"pending":0,"sealedMalware":0,"reconciledAt":null,"compatibilityReady":true}}}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn catch_reset_payload_bytes_match_the_ts_route() {
+        // billingEvidenceReadiness throws: the route catch resets migration
+        // only; billing and jobs keep their default facts (route.ts:16-28).
+        let mut source = healthy();
+        source.billing = Err(());
+        let (status, text, _) = get(source).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            text,
+            r#"{"status":"degraded","attachments":{"enabled":false,"uploadFrozen":false,"scanner":{"enabled":true,"ready":true,"engine":"ClamAV 1.5.4/test","definitionUpdatedAt":1,"error":null},"preview":{"ready":true,"error":null},"jobs":{"ready":false,"heartbeatAt":null,"attachmentReady":false,"uploadFrozen":null},"migration":{"ready":false,"pendingHoldings":-1},"billing":{"ready":false,"scanReady":false,"reconciliationReady":false,"pending":-1,"sealedMalware":-1,"reconciledAt":null,"compatibilityReady":false}}}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn jobs_freshness_boundary_is_inclusive() {
+        // route.ts:26 uses `<= 45_000`: exactly `HEALTH_FRESH_MILLIS` old is
+        // fresh; one millisecond more is stale (covered above).
+        let mut source = healthy();
+        source.heartbeat = Ok(Some(JobsHeartbeat {
+            heartbeat_at: source.now - HEALTH_FRESH_MILLIS,
+            details_json: r#"{"attachments":{"ready":true,"uploadFrozen":false}}"#.to_owned(),
+        }));
+        let (status, _, body) = get(source).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["attachments"]["jobs"]["ready"], true);
+    }
+
+    #[test]
+    fn preview_wrapper_keeps_only_the_ts_error_vocabulary() {
+        // readiness.ts:30 keeps ERPX_HEIF_*, ERPX_PDFTOPPM_* and
+        // ERPX_FILES_PREVIEW_* verbatim; anything else (including Node fs
+        // access messages, which embed local paths) collapses.
+        let kept = |error: &str| {
+            wrap_preview(PreviewRaw {
+                ready: false,
+                error: Some(error.to_owned()),
+            })
+            .error
+        };
+        assert_eq!(
+            kept("ERPX_FILES_PREVIEW_BIN_ABSOLUTE_REQUIRED").as_deref(),
+            Some("ERPX_FILES_PREVIEW_BIN_ABSOLUTE_REQUIRED")
+        );
+        assert_eq!(
+            kept("ERPX_HEIF_CONVERT_ABSOLUTE_REQUIRED").as_deref(),
+            Some("ERPX_HEIF_CONVERT_ABSOLUTE_REQUIRED")
+        );
+        assert_eq!(
+            kept("ERPX_PDFTOPPM_BIN_ABSOLUTE_REQUIRED").as_deref(),
+            Some("ERPX_PDFTOPPM_BIN_ABSOLUTE_REQUIRED")
+        );
+        assert_eq!(
+            kept("EACCES: permission denied, access '/private/heif-convert'").as_deref(),
+            Some("ATTACHMENT_PREVIEW_TOOLS_UNAVAILABLE")
+        );
+        assert_eq!(
+            wrap_preview(PreviewRaw {
+                ready: true,
+                error: None,
+            })
+            .error,
+            None
+        );
+    }
+
+    #[test]
+    fn preview_probe_requires_the_files_preview_binary() {
+        // preview.ts:50-77 resolves heif, pdftoppm, then
+        // ERPX_FILES_PREVIEW_BIN (no default) before any executable check;
+        // the first failure wins.
+        let exe = std::env::current_exe().unwrap();
+        let exe = exe.to_string_lossy().into_owned();
+        assert_eq!(
+            preview_from(exe.clone(), exe.clone(), Some(exe.clone())),
+            PreviewRaw {
+                ready: true,
+                error: None,
+            }
+        );
+        assert_eq!(
+            preview_from(exe.clone(), exe.clone(), None),
+            PreviewRaw {
+                ready: false,
+                error: Some("ERPX_FILES_PREVIEW_BIN_ABSOLUTE_REQUIRED".to_owned()),
+            }
+        );
+        assert_eq!(
+            preview_from(exe.clone(), exe.clone(), Some(String::new()))
+                .error
+                .as_deref(),
+            Some("ERPX_FILES_PREVIEW_BIN_ABSOLUTE_REQUIRED")
+        );
+        assert_eq!(
+            preview_from(exe.clone(), "relative/pdftoppm".to_owned(), None)
+                .error
+                .as_deref(),
+            Some("ERPX_PDFTOPPM_BIN_ABSOLUTE_REQUIRED")
+        );
+        assert_eq!(
+            preview_from(
+                "relative/heif-convert".to_owned(),
+                "relative/pdftoppm".to_owned(),
+                None,
+            )
+            .error
+            .as_deref(),
+            Some("ERPX_HEIF_CONVERT_ABSOLUTE_REQUIRED")
+        );
+        assert_eq!(
+            preview_from(
+                exe.clone(),
+                exe.clone(),
+                Some("/definitely/not/here".to_owned()),
+            )
+            .error
+            .as_deref(),
+            Some("ATTACHMENT_PREVIEW_UNAVAILABLE")
         );
     }
 }

@@ -5,13 +5,9 @@
 //! holding_bindings` plus its fixed suffix) with only `?` binds renamed to
 //! `$n`. The registry scope is a Rust-side projection, not caller SQL.
 
-use super::application::{
-    HoldingBindingRead, HoldingBindingReadFuture, unavailable,
-};
+use super::application::{HoldingBindingRead, HoldingBindingReadFuture, unavailable};
 use super::domain::{HoldingBinding, select_all, select_one};
-use crate::public::postgres::{
-    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
-};
+use crate::public::postgres::{DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions};
 use erpx_platform_shared_server::public::BusinessError;
 
 /// Byte-identical to `holdingBindingsSql('holding_id, slug, display_name')`.
@@ -20,11 +16,9 @@ pub const BASE_SQL: &str = "SELECT holding_id, slug, display_name FROM holding_b
 pub const BY_SLUG_SQL: &str =
     "SELECT holding_id, slug, display_name FROM holding_bindings WHERE slug=$1 AND status='active'";
 /// Byte-identical to the retired `defaultHoldingBinding` statement.
-pub const DEFAULT_SQL: &str =
-    "SELECT holding_id, slug, display_name FROM holding_bindings WHERE status='active' ORDER BY holding_id LIMIT 1";
+pub const DEFAULT_SQL: &str = "SELECT holding_id, slug, display_name FROM holding_bindings WHERE status='active' ORDER BY holding_id LIMIT 1";
 /// Byte-identical to the retired `activeHoldingBindings` statement.
-pub const ACTIVE_SQL: &str =
-    "SELECT holding_id, slug, display_name FROM holding_bindings WHERE status='active' ORDER BY holding_id";
+pub const ACTIVE_SQL: &str = "SELECT holding_id, slug, display_name FROM holding_bindings WHERE status='active' ORDER BY holding_id";
 
 /// The `?`-placeholder renderings used as the TypeScript result oracle.
 pub fn rendered_by_slug_sql() -> String {
@@ -161,8 +155,14 @@ mod tests {
     #[test]
     fn executable_sql_is_the_retired_sql_with_only_bind_names_changed() {
         assert_eq!(rendered_by_slug_sql().replace("=?", "=$1"), BY_SLUG_SQL);
-        assert_eq!(rendered_default_sql(), "SELECT holding_id, slug, display_name FROM holding_bindings WHERE status='active' ORDER BY holding_id LIMIT 1");
-        assert_eq!(rendered_active_sql(), "SELECT holding_id, slug, display_name FROM holding_bindings WHERE status='active' ORDER BY holding_id");
+        assert_eq!(
+            rendered_default_sql(),
+            "SELECT holding_id, slug, display_name FROM holding_bindings WHERE status='active' ORDER BY holding_id LIMIT 1"
+        );
+        assert_eq!(
+            rendered_active_sql(),
+            "SELECT holding_id, slug, display_name FROM holding_bindings WHERE status='active' ORDER BY holding_id"
+        );
         for sql in [BY_SLUG_SQL, DEFAULT_SQL, ACTIVE_SQL] {
             assert!(sql.starts_with(BASE_SQL));
             assert!(sql.contains("status='active'"));
@@ -197,6 +197,9 @@ mod tests {
         let all = select_all(project(rows.clone()), &scope);
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].slug, "a");
-        assert_eq!(select_one(project(rows), &scope).unwrap().holding_id, "h001");
+        assert_eq!(
+            select_one(project(rows), &scope).unwrap().holding_id,
+            "h001"
+        );
     }
 }

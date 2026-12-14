@@ -56,11 +56,23 @@ fn permission_granted(actor: &WorkContext, permission: &str) -> bool {
     let (scopes, roles): (&[&str], &[&str]) = match permission {
         "pos.read" => (
             &["holding", "branch"],
-            &["holding_owner", "pos_cashier", "pos_server", "pos_kitchen", "pos_manager"],
+            &[
+                "holding_owner",
+                "pos_cashier",
+                "pos_server",
+                "pos_kitchen",
+                "pos_manager",
+            ],
         ),
         "finance.read" => (
             &[],
-            &["holding_owner", "finance_preparer", "finance_approver", "treasury", "auditor"],
+            &[
+                "holding_owner",
+                "finance_preparer",
+                "finance_approver",
+                "treasury",
+                "auditor",
+            ],
         ),
         "people.read" => (&[], &["holding_owner", "hr_admin", "people_manager"]),
         _ => return false,
@@ -153,20 +165,24 @@ pub async fn read_ezze_metrics(
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     Ok(EzzeMetrics {
-        sales_count: get("sales_count")
-            .map_err(|_| unavailable("EZZE_METRICS_UNAVAILABLE", "Ezze metrics are unavailable."))?,
-        sales_minor: get("sales_minor")
-            .map_err(|_| unavailable("EZZE_METRICS_UNAVAILABLE", "Ezze metrics are unavailable."))?,
-        staff_count: get("staff_count")
-            .map_err(|_| unavailable("EZZE_METRICS_UNAVAILABLE", "Ezze metrics are unavailable."))?,
+        sales_count: get("sales_count").map_err(|_| {
+            unavailable("EZZE_METRICS_UNAVAILABLE", "Ezze metrics are unavailable.")
+        })?,
+        sales_minor: get("sales_minor").map_err(|_| {
+            unavailable("EZZE_METRICS_UNAVAILABLE", "Ezze metrics are unavailable.")
+        })?,
+        staff_count: get("staff_count").map_err(|_| {
+            unavailable("EZZE_METRICS_UNAVAILABLE", "Ezze metrics are unavailable.")
+        })?,
         receivable_count: get("receivable_count").map_err(|_| {
             unavailable("EZZE_METRICS_UNAVAILABLE", "Ezze metrics are unavailable.")
         })?,
         receivable_minor: get("receivable_minor").map_err(|_| {
             unavailable("EZZE_METRICS_UNAVAILABLE", "Ezze metrics are unavailable.")
         })?,
-        payable_count: get("payable_count")
-            .map_err(|_| unavailable("EZZE_METRICS_UNAVAILABLE", "Ezze metrics are unavailable."))?,
+        payable_count: get("payable_count").map_err(|_| {
+            unavailable("EZZE_METRICS_UNAVAILABLE", "Ezze metrics are unavailable.")
+        })?,
         payable_minor: get("payable_minor").map_err(|_| {
             unavailable("EZZE_METRICS_UNAVAILABLE", "Ezze metrics are unavailable.")
         })?,
@@ -251,23 +267,81 @@ pub async fn read_ezze_example_documents(
         let get = |name: &str| row.try_get::<String, _>(name);
         let get_i = |name: &str| row.try_get::<i64, _>(name);
         let line = EzzeDocumentLine {
-            id: get("id").map_err(|_| unavailable("EZZE_DOCUMENTS_UNAVAILABLE", "Ezze documents are unavailable."))?,
-            number: get("number").map_err(|_| unavailable("EZZE_DOCUMENTS_UNAVAILABLE", "Ezze documents are unavailable."))?,
-            party: get("party").map_err(|_| unavailable("EZZE_DOCUMENTS_UNAVAILABLE", "Ezze documents are unavailable."))?,
-            date: get("date").map_err(|_| unavailable("EZZE_DOCUMENTS_UNAVAILABLE", "Ezze documents are unavailable."))?,
-            kind: get("kind").map_err(|_| unavailable("EZZE_DOCUMENTS_UNAVAILABLE", "Ezze documents are unavailable."))?,
-            status: get("status").map_err(|_| unavailable("EZZE_DOCUMENTS_UNAVAILABLE", "Ezze documents are unavailable."))?,
-            total_minor: get_i("total_minor").map_err(|_| unavailable("EZZE_DOCUMENTS_UNAVAILABLE", "Ezze documents are unavailable."))?,
-            description: get("description").map_err(|_| unavailable("EZZE_DOCUMENTS_UNAVAILABLE", "Ezze documents are unavailable."))?,
-            quantity_millis: get_i("quantity_millis").map_err(|_| unavailable("EZZE_DOCUMENTS_UNAVAILABLE", "Ezze documents are unavailable."))?,
-            unit_price_minor: get_i("unit_price_minor").map_err(|_| unavailable("EZZE_DOCUMENTS_UNAVAILABLE", "Ezze documents are unavailable."))?,
-            line_total_minor: get_i("line_total_minor").map_err(|_| unavailable("EZZE_DOCUMENTS_UNAVAILABLE", "Ezze documents are unavailable."))?,
+            id: get("id").map_err(|_| {
+                unavailable(
+                    "EZZE_DOCUMENTS_UNAVAILABLE",
+                    "Ezze documents are unavailable.",
+                )
+            })?,
+            number: get("number").map_err(|_| {
+                unavailable(
+                    "EZZE_DOCUMENTS_UNAVAILABLE",
+                    "Ezze documents are unavailable.",
+                )
+            })?,
+            party: get("party").map_err(|_| {
+                unavailable(
+                    "EZZE_DOCUMENTS_UNAVAILABLE",
+                    "Ezze documents are unavailable.",
+                )
+            })?,
+            date: get("date").map_err(|_| {
+                unavailable(
+                    "EZZE_DOCUMENTS_UNAVAILABLE",
+                    "Ezze documents are unavailable.",
+                )
+            })?,
+            kind: get("kind").map_err(|_| {
+                unavailable(
+                    "EZZE_DOCUMENTS_UNAVAILABLE",
+                    "Ezze documents are unavailable.",
+                )
+            })?,
+            status: get("status").map_err(|_| {
+                unavailable(
+                    "EZZE_DOCUMENTS_UNAVAILABLE",
+                    "Ezze documents are unavailable.",
+                )
+            })?,
+            total_minor: get_i("total_minor").map_err(|_| {
+                unavailable(
+                    "EZZE_DOCUMENTS_UNAVAILABLE",
+                    "Ezze documents are unavailable.",
+                )
+            })?,
+            description: get("description").map_err(|_| {
+                unavailable(
+                    "EZZE_DOCUMENTS_UNAVAILABLE",
+                    "Ezze documents are unavailable.",
+                )
+            })?,
+            quantity_millis: get_i("quantity_millis").map_err(|_| {
+                unavailable(
+                    "EZZE_DOCUMENTS_UNAVAILABLE",
+                    "Ezze documents are unavailable.",
+                )
+            })?,
+            unit_price_minor: get_i("unit_price_minor").map_err(|_| {
+                unavailable(
+                    "EZZE_DOCUMENTS_UNAVAILABLE",
+                    "Ezze documents are unavailable.",
+                )
+            })?,
+            line_total_minor: get_i("line_total_minor").map_err(|_| {
+                unavailable(
+                    "EZZE_DOCUMENTS_UNAVAILABLE",
+                    "Ezze documents are unavailable.",
+                )
+            })?,
         };
         match index.get(&line.id).copied() {
             Some(at) => documents[at].lines.push(line),
             None => {
                 index.insert(line.id.clone(), documents.len());
-                documents.push(EzzeDocument { header: line.clone(), lines: vec![line] });
+                documents.push(EzzeDocument {
+                    header: line.clone(),
+                    lines: vec![line],
+                });
             }
         }
     }
@@ -316,7 +390,9 @@ fn go_credential() -> Option<String> {
     use std::os::unix::fs::PermissionsExt;
     let base = match std::env::var_os("XDG_DATA_HOME") {
         Some(v) if !v.is_empty() => std::path::PathBuf::from(v),
-        _ => std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local").join("share"),
+        _ => std::path::PathBuf::from(std::env::var_os("HOME")?)
+            .join(".local")
+            .join("share"),
     };
     let path = base.join("opencode").join("auth.json");
     let meta = std::fs::metadata(&path).ok()?;
@@ -330,7 +406,11 @@ fn go_credential() -> Option<String> {
         return None;
     }
     let key = provider.get("key")?.as_str()?.trim();
-    if key.is_empty() { None } else { Some(key.to_owned()) }
+    if key.is_empty() {
+        None
+    } else {
+        Some(key.to_owned())
+    }
 }
 
 fn session_id() -> String {
@@ -342,8 +422,22 @@ fn session_id() -> String {
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     format!(
         "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8],
-        bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15]
     )
 }
 
@@ -480,9 +574,13 @@ pub fn metric_source_selection(
     sel: &MetricSourceGroup,
     raw: &[RawMetricRow],
 ) -> Result<MetricSourceSelection, Error> {
-    let matching = raw
-        .iter()
-        .any(|row| row.label == sel.label && sel.unit.as_ref().is_none_or(|u| Some(u) == row.unit.as_ref()));
+    let matching = raw.iter().any(|row| {
+        row.label == sel.label
+            && sel
+                .unit
+                .as_ref()
+                .is_none_or(|u| Some(u) == row.unit.as_ref())
+    });
     let other = sel.label == "Other" && !matching && raw.len() > 100;
     if !matching && !other {
         return Err(BusinessError::new(
@@ -519,71 +617,156 @@ const fn proj(
     owner_id: Option<&'static str>,
     extra: Option<&'static str>,
 ) -> Projection {
-    Projection { alias, id, owner, owner_id, extra }
+    Projection {
+        alias,
+        id,
+        owner,
+        owner_id,
+        extra,
+    }
 }
 
 fn projection(metric: &str) -> Option<Projection> {
     Some(match metric {
-        "receivables" | "payables" | "invoiced-sales" => proj("finance_invoices", None, Some("invoice"), None, None),
-        "sales-orders" | "purchase-orders" | "open-po-receipts" | "sales-fulfillment-rate"
-        | "sales-cancellations" | "sales-cancellation-value" => proj("o", None, Some("order"), None, None),
+        "receivables" | "payables" | "invoiced-sales" => {
+            proj("finance_invoices", None, Some("invoice"), None, None)
+        }
+        "sales-orders"
+        | "purchase-orders"
+        | "open-po-receipts"
+        | "sales-fulfillment-rate"
+        | "sales-cancellations"
+        | "sales-cancellation-value" => proj("o", None, Some("order"), None, None),
         "cash-receipts" => proj("p", None, Some("payment"), None, None),
-        "close-blockers" => proj("latest", None, Some("finance_period"), Some("latest.period_id"), None),
+        "close-blockers" => proj(
+            "latest",
+            None,
+            Some("finance_period"),
+            Some("latest.period_id"),
+            None,
+        ),
         "invoice-match-exceptions" => proj("latest", None, Some("supplier_bill"), None, None),
-        "headcount" => proj("e", Some("e.effective_person_id"), Some("person"), Some("e.effective_person_id"), None),
+        "headcount" => proj(
+            "e",
+            Some("e.effective_person_id"),
+            Some("person"),
+            Some("e.effective_person_id"),
+            None,
+        ),
         "approved-leave-duration" => proj("l", None, Some("leave"), None, None),
         "authorized-overtime-duration" => proj("o", None, Some("overtime"), None, None),
         "payroll-summary" => proj("r", None, Some("payroll_run"), None, None),
-        "my-tasks" | "open-operations-exceptions" | "exception-resolution-time"
+        "my-tasks"
+        | "open-operations-exceptions"
+        | "exception-resolution-time"
         | "operations-escalations" => proj("t", None, Some("staff_task"), None, None),
-        "inventory" => proj("s", Some("s.product_id||':'||s.warehouse_id"), Some("stock_position"), Some("s.product_id"), None),
-        "available-stock" => proj("positions", Some("product_id||':'||warehouse_id"), Some("stock_position"), Some("product_id"), None),
-        "inventory-shortages" => proj("positions", None, Some("reorder_policy"), None, Some("available_milli<reorder_point_milli")),
+        "inventory" => proj(
+            "s",
+            Some("s.product_id||':'||s.warehouse_id"),
+            Some("stock_position"),
+            Some("s.product_id"),
+            None,
+        ),
+        "available-stock" => proj(
+            "positions",
+            Some("product_id||':'||warehouse_id"),
+            Some("stock_position"),
+            Some("product_id"),
+            None,
+        ),
+        "inventory-shortages" => proj(
+            "positions",
+            None,
+            Some("reorder_policy"),
+            None,
+            Some("available_milli<reorder_point_milli"),
+        ),
         "inventory-movements" => proj("l", None, Some("inventory_movement"), None, None),
         "pos-sales" => proj("s", None, Some("pos_sale"), None, None),
         "net-pos-sales" => proj("x", None, Some("pos_sale"), Some("x.sale_id"), None),
         "pos-payment-mix" => proj("p", None, Some("pos_sale"), Some("s.id"), None),
-        "hotel-rooms" | "hotel-occupancy" | "hotel-night-audit-blockers" => proj("r", None, None, None, None),
+        "hotel-rooms" | "hotel-occupancy" | "hotel-night-audit-blockers" => {
+            proj("r", None, None, None, None)
+        }
         "hotel-adr" | "hotel-revpar" => proj("n", None, None, None, None),
         "hotel-guest-account-balance" => proj("f", None, None, None, None),
         "projects" => proj("p", None, Some("project"), None, None),
-        "overdue-project-milestones" | "project-dependency-blockers" => proj("m", None, Some("project"), Some("p.id"), None),
+        "overdue-project-milestones" | "project-dependency-blockers" => {
+            proj("m", None, Some("project"), Some("p.id"), None)
+        }
         "project-actual-hours" => proj("l", None, Some("project"), Some("p.id"), None),
         "project-posted-cost" => proj("a", None, Some("journal"), Some("j.id"), None),
         "routines" => proj("t", None, Some("routine_template"), None, None),
         "active-customers" => proj("finance_parties", None, Some("party"), None, None),
-        "recent-customer-activity" | "collaboration-thread-activity" => proj("e", None, None, None, None),
-        "duplicate-reviews-pending" => proj("customer_duplicate_reviews", None, Some("customer_duplicate"), None, None),
+        "recent-customer-activity" | "collaboration-thread-activity" => {
+            proj("e", None, None, None, None)
+        }
+        "duplicate-reviews-pending" => proj(
+            "customer_duplicate_reviews",
+            None,
+            Some("customer_duplicate"),
+            None,
+            None,
+        ),
         "identity-change-events" => proj("e", None, Some("customer_identity"), Some("c.id"), None),
-        "open-support-tickets" | "overdue-support-sla" => proj("t", None, Some("support_ticket"), None, None),
+        "open-support-tickets" | "overdue-support-sla" => {
+            proj("t", None, Some("support_ticket"), None, None)
+        }
         "active-support-incidents" => proj("t", None, Some("support_incident"), None, None),
-        "active-assets" | "asset-condition-location" | "asset-retirements" => proj("a", None, Some("asset"), None, None),
-        "open-work-orders" | "blocked-maintenance" => proj("w", None, Some("maintenance"), None, None),
-        "asset-downtime" => proj("s", Some("s.asset_id"), Some("asset"), Some("s.asset_id"), None),
-        "quality-holds" | "quality-releases" | "inspection-pass-rate" => proj("h", None, Some("quality_hold"), None, None),
+        "active-assets" | "asset-condition-location" | "asset-retirements" => {
+            proj("a", None, Some("asset"), None, None)
+        }
+        "open-work-orders" | "blocked-maintenance" => {
+            proj("w", None, Some("maintenance"), None, None)
+        }
+        "asset-downtime" => proj(
+            "s",
+            Some("s.asset_id"),
+            Some("asset"),
+            Some("s.asset_id"),
+            None,
+        ),
+        "quality-holds" | "quality-releases" | "inspection-pass-rate" => {
+            proj("h", None, Some("quality_hold"), None, None)
+        }
         "opportunity-pipeline" => proj("v", None, Some("crm_lead"), Some("l.id"), None),
         "overdue-followups" => proj("c", None, Some("customer_followup"), None, None),
-        "brand-profiles" | "brand-profile-updates" => proj("p", Some("p.scope_kind||':'||p.scope_id"), None, None, None),
+        "brand-profiles" | "brand-profile-updates" => {
+            proj("p", Some("p.scope_kind||':'||p.scope_id"), None, None, None)
+        }
         "active-assignments" => proj("x", None, None, None, None),
         "pending-access-reviews" => proj("i", None, None, None, None),
         "active-organization-nodes" => proj("n", None, None, None, None),
         "pending-structure-changes" => proj("c", None, None, None, None),
-        "marketing-lead-candidates" | "marketing-engagement-events" => proj("c", None, Some("marketing_candidate"), None, None),
-        "completed-manufacturing-orders" | "manufacturing-orders-with-scrap" | "production-cost" => proj("o", None, Some("manufacturing_order"), None, None),
-        "planning-shortage-scenarios" | "proposed-planning-recommendations"
-        | "capacity-feasible-recommendations" => proj("s", None, Some("planning_scenario"), None, None),
+        "marketing-lead-candidates" | "marketing-engagement-events" => {
+            proj("c", None, Some("marketing_candidate"), None, None)
+        }
+        "completed-manufacturing-orders"
+        | "manufacturing-orders-with-scrap"
+        | "production-cost" => proj("o", None, Some("manufacturing_order"), None, None),
+        "planning-shortage-scenarios"
+        | "proposed-planning-recommendations"
+        | "capacity-feasible-recommendations" => {
+            proj("s", None, Some("planning_scenario"), None, None)
+        }
         "open-ecommerce-carts" => proj("c", None, Some("ecommerce_cart"), None, None),
         "completed-ecommerce-checkouts" => proj("x", None, Some("ecommerce_checkout"), None, None),
         "ecommerce-return-links" => proj("r", None, Some("ecommerce_checkout"), Some("x.id"), None),
-        "ecommerce-fulfillment-links" => proj("l", None, Some("ecommerce_checkout"), Some("x.id"), None),
+        "ecommerce-fulfillment-links" => {
+            proj("l", None, Some("ecommerce_checkout"), Some("x.id"), None)
+        }
         "active-benefit-elections" => proj("e", None, Some("benefit_enrollment"), None, None),
         "published-benefit-plans" => proj("benefit_plans", None, Some("benefit_plan"), None, None),
-        "learning-completions" | "overdue-required-learning" => proj("a", None, Some("learning_assignment"), None, None),
+        "learning-completions" | "overdue-required-learning" => {
+            proj("a", None, Some("learning_assignment"), None, None)
+        }
         "open-requisitions" => proj("r", None, Some("talent_requisition"), None, None),
         "application-stage-counts" => proj("a", None, Some("talent_application"), None, None),
         "approved-agent-versions" => proj("v", None, Some("agent_version"), None, None),
         "agent-invocation-outcomes" => proj("e", None, None, None, None),
-        "legal-records" | "legal-contract-value" | "legal-exposure" => proj("i", None, Some("legal"), None, None),
+        "legal-records" | "legal-contract-value" | "legal-exposure" => {
+            proj("i", None, Some("legal"), None, None)
+        }
         "active-legal-obligations" => proj("s", None, Some("legal"), Some("i.id"), None),
         "active-legal-holds" => proj("h", None, Some("legal"), Some("i.id"), None),
         "active-subscriptions" => proj("subscriptions", None, None, None, None),
@@ -648,7 +831,9 @@ fn label_expression(selection: &str) -> Option<String> {
     let needle = b"label";
     let mut i = 1;
     while i + needle.len() <= bytes.len() {
-        if bytes[i..i + needle.len()].eq_ignore_ascii_case(needle) && bytes[i - 1].is_ascii_whitespace() {
+        if bytes[i..i + needle.len()].eq_ignore_ascii_case(needle)
+            && bytes[i - 1].is_ascii_whitespace()
+        {
             let mut j = i + needle.len();
             while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                 j += 1;
@@ -666,13 +851,52 @@ fn label_expression(selection: &str) -> Option<String> {
 }
 
 const FACT_FIELDS: &[&str] = &[
-    "id", "number", "journal_number", "code", "sku", "name", "title", "description", "status",
-    "state", "version", "currency", "unit", "kind", "date", "entry_date", "invoice_date",
-    "business_date", "movement_date", "start_date", "end_date", "due_date", "pay_date",
-    "created_at", "updated_at", "amount_minor", "total_minor", "outstanding_minor", "net_minor",
-    "quantity_milli", "warehouse_name", "product_name", "available_milli", "reorder_point_milli",
-    "roomMetrics", "roomRevenueMinor", "reason", "reference", "plan", "asset_code", "asset_name",
-    "segment_start", "segment_end", "capacity", "sold", "valid_metrics",
+    "id",
+    "number",
+    "journal_number",
+    "code",
+    "sku",
+    "name",
+    "title",
+    "description",
+    "status",
+    "state",
+    "version",
+    "currency",
+    "unit",
+    "kind",
+    "date",
+    "entry_date",
+    "invoice_date",
+    "business_date",
+    "movement_date",
+    "start_date",
+    "end_date",
+    "due_date",
+    "pay_date",
+    "created_at",
+    "updated_at",
+    "amount_minor",
+    "total_minor",
+    "outstanding_minor",
+    "net_minor",
+    "quantity_milli",
+    "warehouse_name",
+    "product_name",
+    "available_milli",
+    "reorder_point_milli",
+    "roomMetrics",
+    "roomRevenueMinor",
+    "reason",
+    "reference",
+    "plan",
+    "asset_code",
+    "asset_name",
+    "segment_start",
+    "segment_end",
+    "capacity",
+    "sold",
+    "valid_metrics",
 ];
 
 /// Rewrite one trusted metric SELECT into its source drilldown query.
@@ -698,7 +922,8 @@ pub fn metric_source_query(metric: &str, sql: &str, unit: Option<&str>) -> Resul
         } else {
             "'Median overdue time to completion'"
         };
-        owned = format!("{head} SELECT {label} label,count(*) value FROM visible_tasks t GROUP BY 1");
+        owned =
+            format!("{head} SELECT {label} label,count(*) value FROM visible_tasks t GROUP BY 1");
         &owned
     } else {
         sql
@@ -729,10 +954,7 @@ pub fn metric_source_query(metric: &str, sql: &str, unit: Option<&str>) -> Resul
     };
     let label_expression = if metric == "available-stock" || metric == "inventory-shortages" {
         "group_label".to_owned()
-    } else if label.len() > 5
-        && label[..4].eq_ignore_ascii_case("min(")
-        && label.ends_with(')')
-    {
+    } else if label.len() > 5 && label[..4].eq_ignore_ascii_case("min(") && label.ends_with(')') {
         label[4..label.len() - 1].to_owned()
     } else {
         label
@@ -758,7 +980,11 @@ pub fn metric_source_query(metric: &str, sql: &str, unit: Option<&str>) -> Resul
         "NULL::text::text".to_owned()
     };
     let owner_args = if projection.owner == Some("stock_position") {
-        let warehouse = if projection.alias == "positions" { "warehouse_id" } else { "s.warehouse_id" };
+        let warehouse = if projection.alias == "positions" {
+            "warehouse_id"
+        } else {
+            "s.warehouse_id"
+        };
         format!("jsonb_build_object('warehouseId',{warehouse})")
     } else {
         "NULL::jsonb".to_owned()
@@ -828,7 +1054,10 @@ fn renumber(sql: &str) -> String {
     out
 }
 
-fn bind_value<'a>(mut query: sqlx::query::Query<'a, sqlx::Postgres, sqlx::postgres::PgArguments>, value: Value) -> sqlx::query::Query<'a, sqlx::Postgres, sqlx::postgres::PgArguments> {
+fn bind_value<'a>(
+    mut query: sqlx::query::Query<'a, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    value: Value,
+) -> sqlx::query::Query<'a, sqlx::Postgres, sqlx::postgres::PgArguments> {
     query = match value {
         Value::String(s) => query.bind(s),
         Value::Bool(b) => query.bind(b),
@@ -862,7 +1091,12 @@ fn json_column(row: &sqlx::postgres::PgRow, name: &str) -> Option<Value> {
 /// needs it (ecommerce `build_query`). `None` from a resolver means no
 /// facade covers the pair.
 pub trait MetricSourceResolver: Send + Sync {
-    fn resolve(&self, owner: &str, kind: &str, breakdown: Option<&str>) -> Option<(String, Vec<Value>)>;
+    fn resolve(
+        &self,
+        owner: &str,
+        kind: &str,
+        breakdown: Option<&str>,
+    ) -> Option<(String, Vec<Value>)>;
 }
 
 /// Metric-source dispatch request. Required `owner`+`kind` resolve
@@ -948,7 +1182,11 @@ pub async fn read_metric_sources(
     let conditions = if selection.other {
         format!(
             "group_label NOT IN ({})",
-            raw.iter().take(99).map(|_| "?").collect::<Vec<_>>().join(",")
+            raw.iter()
+                .take(99)
+                .map(|_| "?")
+                .collect::<Vec<_>>()
+                .join(",")
         )
     } else {
         "group_label=?".to_owned()
@@ -965,9 +1203,21 @@ pub async fn read_metric_sources(
     }
     let statement = format!(
         "SELECT id,facts,owner_kind,owner_id,owner_args FROM ({query}) sources WHERE {conditions}{unit_clause}{record_clause} ORDER BY id LIMIT {limit}",
-        unit_clause = if sel.unit.is_some() { " AND source_unit=?" } else { "" },
-        record_clause = if sel.record_id.is_some() { " AND id=?" } else { "" },
-        limit = if sel.record_id.is_some() { "1" } else { "31 OFFSET ?" },
+        unit_clause = if sel.unit.is_some() {
+            " AND source_unit=?"
+        } else {
+            ""
+        },
+        record_clause = if sel.record_id.is_some() {
+            " AND id=?"
+        } else {
+            ""
+        },
+        limit = if sel.record_id.is_some() {
+            "1"
+        } else {
+            "31 OFFSET ?"
+        },
     );
     // Audited dynamic SQL: every fragment comes from the closed projection
     // table or the trusted metric SQL; all values stay positional binds.
@@ -976,17 +1226,28 @@ pub async fn read_metric_sources(
         exec = bind_value(exec, value);
     }
     let stored = exec.fetch_all(pool).await.map_err(|_| {
-        unavailable("METRIC_SOURCES_UNAVAILABLE", "Sources are unavailable for this metric.")
+        unavailable(
+            "METRIC_SOURCES_UNAVAILABLE",
+            "Sources are unavailable for this metric.",
+        )
     })?;
     let rows = stored
         .iter()
         .map(|row| {
             let id = row.try_get::<String, _>("id").unwrap_or_default();
             let facts = json_column(row, "facts").unwrap_or(Value::Null);
-            let owner_kind = row.try_get::<Option<String>, _>("owner_kind").unwrap_or(None);
+            let owner_kind = row
+                .try_get::<Option<String>, _>("owner_kind")
+                .unwrap_or(None);
             let owner_id = row.try_get::<Option<String>, _>("owner_id").unwrap_or(None);
             let owner_args = json_column(row, "owner_args");
-            MetricSourceRow { id, facts, owner_kind, owner_id, owner_args }
+            MetricSourceRow {
+                id,
+                facts,
+                owner_kind,
+                owner_id,
+                owner_args,
+            }
         })
         .collect::<Vec<_>>();
     let has_next = rows.len() > 30;
@@ -1022,36 +1283,78 @@ mod tests {
     #[test]
     fn ezze_gate_requires_dev_host_and_owner() {
         let actor = demo_actor();
-        assert!(can_view_ezze_demo(&actor, Some("ezze-dev.jesadakorn.com"), true));
-        assert!(!can_view_ezze_demo(&actor, Some("ezze-dev.jesadakorn.com"), false));
+        assert!(can_view_ezze_demo(
+            &actor,
+            Some("ezze-dev.jesadakorn.com"),
+            true
+        ));
+        assert!(!can_view_ezze_demo(
+            &actor,
+            Some("ezze-dev.jesadakorn.com"),
+            false
+        ));
         assert!(!can_view_ezze_demo(&actor, Some("other.example.com"), true));
         assert!(!can_view_ezze_demo(&actor, None, true));
         let mut dept = demo_actor();
         dept.department_id = Some("kitchen".into());
-        assert!(!can_view_ezze_demo(&dept, Some("ezze-dev.jesadakorn.com"), true));
+        assert!(!can_view_ezze_demo(
+            &dept,
+            Some("ezze-dev.jesadakorn.com"),
+            true
+        ));
         let mut branch = demo_actor();
         branch.branch_id = Some("other".into());
-        assert!(!can_view_ezze_demo(&branch, Some("ezze-dev.jesadakorn.com"), true));
+        assert!(!can_view_ezze_demo(
+            &branch,
+            Some("ezze-dev.jesadakorn.com"),
+            true
+        ));
         let mut scoped = demo_actor();
         scoped.assignment_scope = Some("department".into());
-        assert!(!can_view_ezze_demo(&scoped, Some("ezze-dev.jesadakorn.com"), true));
+        assert!(!can_view_ezze_demo(
+            &scoped,
+            Some("ezze-dev.jesadakorn.com"),
+            true
+        ));
         let mut explicit = demo_actor();
         explicit.permissions = Some(vec!["pos.read".into()]);
-        assert!(!can_view_ezze_demo(&explicit, Some("ezze-dev.jesadakorn.com"), true));
+        assert!(!can_view_ezze_demo(
+            &explicit,
+            Some("ezze-dev.jesadakorn.com"),
+            true
+        ));
     }
 
     #[test]
     fn selection_matches_exact_and_other_remainder() {
         let raw: Vec<RawMetricRow> = (0..105)
-            .map(|i| RawMetricRow { label: format!("L{i}"), ..Default::default() })
+            .map(|i| RawMetricRow {
+                label: format!("L{i}"),
+                ..Default::default()
+            })
             .collect();
-        let exact = MetricSourceGroup { label: "L3".into(), unit: None, page: 1, record_id: None };
+        let exact = MetricSourceGroup {
+            label: "L3".into(),
+            unit: None,
+            page: 1,
+            record_id: None,
+        };
         let picked = metric_source_selection(&exact, &raw).unwrap();
         assert!(!picked.other && picked.labels == ["L3"]);
-        let other = MetricSourceGroup { label: "Other".into(), unit: None, page: 1, record_id: None };
+        let other = MetricSourceGroup {
+            label: "Other".into(),
+            unit: None,
+            page: 1,
+            record_id: None,
+        };
         let picked = metric_source_selection(&other, &raw).unwrap();
         assert!(picked.other && picked.labels.len() == 99 && picked.labels[0] == "L0");
-        let missing = MetricSourceGroup { label: "Nope".into(), unit: None, page: 1, record_id: None };
+        let missing = MetricSourceGroup {
+            label: "Nope".into(),
+            unit: None,
+            page: 1,
+            record_id: None,
+        };
         let err = metric_source_selection(&missing, &raw).unwrap_err();
         assert_eq!(err.code, "METRIC_GROUP_NOT_FOUND");
     }
@@ -1060,9 +1363,15 @@ mod tests {
     fn query_rewrite_is_byte_faithful_for_receivables() {
         let sql = "SELECT kind AS label, count(*) value FROM finance_invoices WHERE company_id=? GROUP BY 1 ORDER BY 1";
         let out = metric_source_query("receivables", sql, None).unwrap();
-        assert!(out.starts_with(" SELECT DISTINCT kind AS group_label,finance_invoices.id::text id,"), "{out}");
+        assert!(
+            out.starts_with(" SELECT DISTINCT kind AS group_label,finance_invoices.id::text id,"),
+            "{out}"
+        );
         assert!(out.contains("facts,'invoice' owner_kind,finance_invoices.id::text owner_id,NULL::jsonb owner_args "), "{out}");
-        assert!(out.ends_with("FROM finance_invoices WHERE company_id=? "), "{out}");
+        assert!(
+            out.ends_with("FROM finance_invoices WHERE company_id=? "),
+            "{out}"
+        );
         assert!(!out.contains("source_unit"), "{out}");
     }
 
@@ -1070,29 +1379,44 @@ mod tests {
     fn query_rewrite_strips_min_and_adds_unit() {
         let sql = "SELECT min(month) label, sum(x) value FROM t GROUP BY 1";
         let out = metric_source_query("inventory-movements", sql, Some("kg")).unwrap();
-        assert!(out.contains("SELECT DISTINCT month group_label,l.id::text id,"), "{out}");
-        assert!(out.contains("owner_args,p.unit source_unit FROM t "), "{out}");
+        assert!(
+            out.contains("SELECT DISTINCT month group_label,l.id::text id,"),
+            "{out}"
+        );
+        assert!(
+            out.contains("owner_args,p.unit source_unit FROM t "),
+            "{out}"
+        );
     }
 
     #[test]
     fn query_rewrite_rejects_unknown_metric_and_bad_label() {
         assert_eq!(
-            metric_source_query("nope", "SELECT a label FROM t", None).unwrap_err().code,
+            metric_source_query("nope", "SELECT a label FROM t", None)
+                .unwrap_err()
+                .code,
             "METRIC_SOURCES_UNAVAILABLE"
         );
         assert_eq!(
-            metric_source_query("receivables", "SELECT a FROM t", None).unwrap_err().code,
+            metric_source_query("receivables", "SELECT a FROM t", None)
+                .unwrap_err()
+                .code,
             "METRIC_SOURCE_LABEL_INVALID"
         );
         assert_eq!(
-            metric_source_query("receivables", "not a query", None).unwrap_err().code,
+            metric_source_query("receivables", "not a query", None)
+                .unwrap_err()
+                .code,
             "METRIC_SOURCE_QUERY_INVALID"
         );
     }
 
     #[test]
     fn renumber_skips_quoted_questions() {
-        assert_eq!(renumber("SELECT '?' , a FROM t WHERE b=? AND c='x''?' AND d=?"), "SELECT '?' , a FROM t WHERE b=$1 AND c='x''?' AND d=$2");
+        assert_eq!(
+            renumber("SELECT '?' , a FROM t WHERE b=? AND c='x''?' AND d=?"),
+            "SELECT '?' , a FROM t WHERE b=$1 AND c='x''?' AND d=$2"
+        );
     }
 
     fn dispatch_request(owner: &str, kind: &str) -> MetricSourcesDispatchRequest {
@@ -1102,7 +1426,12 @@ mod tests {
             kind: kind.into(),
             breakdown: None,
             values: vec![Value::String("h004".into())],
-            selection: MetricSourceGroup { label: "open".into(), unit: None, page: 1, record_id: None },
+            selection: MetricSourceGroup {
+                label: "open".into(),
+                unit: None,
+                page: 1,
+                record_id: None,
+            },
             raw: Vec::new(),
             description: "d".into(),
             reported: None,
@@ -1111,9 +1440,18 @@ mod tests {
 
     struct FakeResolver;
     impl MetricSourceResolver for FakeResolver {
-        fn resolve(&self, owner: &str, kind: &str, breakdown: Option<&str>) -> Option<(String, Vec<Value>)> {
-            (owner == "finance" && kind == "receivables")
-                .then(|| (format!("SELECT {}", breakdown.unwrap_or("resolved")), vec![Value::String("h004".into())]))
+        fn resolve(
+            &self,
+            owner: &str,
+            kind: &str,
+            breakdown: Option<&str>,
+        ) -> Option<(String, Vec<Value>)> {
+            (owner == "finance" && kind == "receivables").then(|| {
+                (
+                    format!("SELECT {}", breakdown.unwrap_or("resolved")),
+                    vec![Value::String("h004".into())],
+                )
+            })
         }
     }
 
@@ -1124,35 +1462,47 @@ mod tests {
         assert_eq!(sql, "SELECT resolved");
         assert_eq!(values, vec![Value::String("h004".into())]);
         req.breakdown = Some("month".into());
-        assert_eq!(resolved_source(&req, Some(&FakeResolver)).unwrap().0, "SELECT month");
+        assert_eq!(
+            resolved_source(&req, Some(&FakeResolver)).unwrap().0,
+            "SELECT month"
+        );
     }
 
     #[test]
     fn dispatch_reports_resolver_gap_and_incomplete_pair() {
         let req = dispatch_request("maintenance", "open-work-orders");
-        assert_eq!(resolved_source(&req, Some(&FakeResolver)).unwrap_err().code, "METRIC_SOURCE_RESOLVER_UNAVAILABLE");
-        assert_eq!(resolved_source(&req, None).unwrap_err().code, "METRIC_SOURCE_RESOLVER_UNAVAILABLE");
+        assert_eq!(
+            resolved_source(&req, Some(&FakeResolver)).unwrap_err().code,
+            "METRIC_SOURCE_RESOLVER_UNAVAILABLE"
+        );
+        assert_eq!(
+            resolved_source(&req, None).unwrap_err().code,
+            "METRIC_SOURCE_RESOLVER_UNAVAILABLE"
+        );
         let req = dispatch_request("finance", "");
-        assert_eq!(resolved_source(&req, Some(&FakeResolver)).unwrap_err().code, "METRIC_SOURCE_OWNER_KIND_INCOMPLETE");
+        assert_eq!(
+            resolved_source(&req, Some(&FakeResolver)).unwrap_err().code,
+            "METRIC_SOURCE_OWNER_KIND_INCOMPLETE"
+        );
         let req = dispatch_request("", "");
-        assert_eq!(resolved_source(&req, None).unwrap_err().code, "METRIC_SOURCE_OWNER_KIND_INCOMPLETE");
+        assert_eq!(
+            resolved_source(&req, None).unwrap_err().code,
+            "METRIC_SOURCE_OWNER_KIND_INCOMPLETE"
+        );
     }
 
     #[test]
     fn narrative_serializes_status_union() {
-        assert_eq!(serde_json::to_string(&EzzeNarrative::Missing).unwrap(), "{\"status\":\"missing\"}");
         assert_eq!(
-            serde_json::to_string(&EzzeNarrative::Generated { content: "hi".into() }).unwrap(),
+            serde_json::to_string(&EzzeNarrative::Missing).unwrap(),
+            "{\"status\":\"missing\"}"
+        );
+        assert_eq!(
+            serde_json::to_string(&EzzeNarrative::Generated {
+                content: "hi".into()
+            })
+            .unwrap(),
             "{\"status\":\"generated\",\"content\":\"hi\"}"
         );
     }
 }
-
-
-
-
-
-
-
-
-

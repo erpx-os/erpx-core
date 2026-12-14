@@ -9,7 +9,9 @@ use crate::domain::executive_evidence::{
     EVIDENCE_ACCESS_OPERATION, EVIDENCE_ACCESS_RECORD_TYPE, EvidenceAccessInput, EvidenceRecord,
     invalid,
 };
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, TimestampMillis};
+use erpx_platform_shared_server::public::{
+    BusinessError, CommandKey, FailureKind, TimestampMillis,
+};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgConnection;

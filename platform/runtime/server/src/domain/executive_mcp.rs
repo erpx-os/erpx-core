@@ -31,11 +31,19 @@ pub const TOOL_NAMES: [&str; 5] = [
 
 pub fn tool_description(name: &str) -> &'static str {
     match name {
-        "list_dashboards" => "List owned and currently shared Executive dashboards. Use nextCursor to continue.",
+        "list_dashboards" => {
+            "List owned and currently shared Executive dashboards. Use nextCursor to continue."
+        }
         "get_dashboard" => "Read dashboard title, approved filters and analytical widget metadata.",
-        "get_dashboard_data" => "Read exact dashboard metrics and comparisons using existing recipient/distribution share rules. Shared dates can only be narrowed. When valueAvailable is false, total is a contract sentinel; never interpret it as a measured zero.",
-        "list_metrics" => "List Executive KPI definitions, supported breakdowns, availability and pending acceptance for the token's current role and scope.",
-        "query_metric" => "Read an authorized KPI for a date interval and supported breakdown. Exact integer totals are decimal strings. A report share does not grant additional KPI access.",
+        "get_dashboard_data" => {
+            "Read exact dashboard metrics and comparisons using existing recipient/distribution share rules. Shared dates can only be narrowed. When valueAvailable is false, total is a contract sentinel; never interpret it as a measured zero."
+        }
+        "list_metrics" => {
+            "List Executive KPI definitions, supported breakdowns, availability and pending acceptance for the token's current role and scope."
+        }
+        "query_metric" => {
+            "Read an authorized KPI for a date interval and supported breakdown. Exact integer totals are decimal strings. A report share does not grant additional KPI access."
+        }
         _ => "",
     }
 }
@@ -46,40 +54,123 @@ pub fn annotations() -> Value {
 
 /// `metricIds` from `@erpx/platform-runtime-ui/lib/executive/canvas-domain`.
 pub const METRIC_IDS: [&str; 94] = [
-    "legal-records", "legal-contract-value", "legal-exposure", "active-legal-obligations",
-    "active-legal-holds", "active-subscriptions", "overdue-invoices", "receivables", "payables",
-    "invoiced-sales", "cash-receipts", "close-blockers", "sales-orders",
-    "sales-fulfillment-rate", "sales-cancellations", "sales-cancellation-value",
-    "purchase-orders", "open-po-receipts", "invoice-match-exceptions", "headcount",
-    "approved-leave-duration", "authorized-overtime-duration", "payroll-summary", "my-tasks",
-    "open-operations-exceptions", "exception-resolution-time", "operations-escalations",
-    "inventory", "available-stock", "inventory-shortages", "inventory-movements", "pos-sales",
-    "net-pos-sales", "pos-payment-mix", "hotel-rooms", "hotel-occupancy", "hotel-adr",
-    "hotel-revpar", "hotel-guest-account-balance", "hotel-night-audit-blockers", "projects",
-    "overdue-project-milestones", "project-actual-hours", "project-posted-cost",
-    "project-dependency-blockers", "routines", "active-customers", "recent-customer-activity",
-    "duplicate-reviews-pending", "identity-change-events", "open-support-tickets",
-    "overdue-support-sla", "active-support-incidents", "active-assets",
-    "asset-condition-location", "asset-retirements", "open-work-orders", "asset-downtime",
-    "blocked-maintenance", "quality-holds", "quality-releases", "inspection-pass-rate",
-    "opportunity-pipeline", "overdue-followups", "brand-profiles", "brand-profile-updates",
-    "active-assignments", "pending-access-reviews", "active-organization-nodes",
-    "pending-structure-changes", "marketing-lead-candidates", "marketing-engagement-events",
-    "completed-manufacturing-orders", "manufacturing-orders-with-scrap", "production-cost",
-    "planning-shortage-scenarios", "proposed-planning-recommendations",
-    "capacity-feasible-recommendations", "open-ecommerce-carts", "completed-ecommerce-checkouts",
-    "ecommerce-return-links", "ecommerce-fulfillment-links", "active-benefit-elections",
-    "published-benefit-plans", "learning-completions", "overdue-required-learning",
-    "open-requisitions", "application-stage-counts", "open-service-orders",
-    "service-billing-releases", "field-visit-completion", "approved-agent-versions",
-    "agent-invocation-outcomes", "collaboration-thread-activity",
+    "legal-records",
+    "legal-contract-value",
+    "legal-exposure",
+    "active-legal-obligations",
+    "active-legal-holds",
+    "active-subscriptions",
+    "overdue-invoices",
+    "receivables",
+    "payables",
+    "invoiced-sales",
+    "cash-receipts",
+    "close-blockers",
+    "sales-orders",
+    "sales-fulfillment-rate",
+    "sales-cancellations",
+    "sales-cancellation-value",
+    "purchase-orders",
+    "open-po-receipts",
+    "invoice-match-exceptions",
+    "headcount",
+    "approved-leave-duration",
+    "authorized-overtime-duration",
+    "payroll-summary",
+    "my-tasks",
+    "open-operations-exceptions",
+    "exception-resolution-time",
+    "operations-escalations",
+    "inventory",
+    "available-stock",
+    "inventory-shortages",
+    "inventory-movements",
+    "pos-sales",
+    "net-pos-sales",
+    "pos-payment-mix",
+    "hotel-rooms",
+    "hotel-occupancy",
+    "hotel-adr",
+    "hotel-revpar",
+    "hotel-guest-account-balance",
+    "hotel-night-audit-blockers",
+    "projects",
+    "overdue-project-milestones",
+    "project-actual-hours",
+    "project-posted-cost",
+    "project-dependency-blockers",
+    "routines",
+    "active-customers",
+    "recent-customer-activity",
+    "duplicate-reviews-pending",
+    "identity-change-events",
+    "open-support-tickets",
+    "overdue-support-sla",
+    "active-support-incidents",
+    "active-assets",
+    "asset-condition-location",
+    "asset-retirements",
+    "open-work-orders",
+    "asset-downtime",
+    "blocked-maintenance",
+    "quality-holds",
+    "quality-releases",
+    "inspection-pass-rate",
+    "opportunity-pipeline",
+    "overdue-followups",
+    "brand-profiles",
+    "brand-profile-updates",
+    "active-assignments",
+    "pending-access-reviews",
+    "active-organization-nodes",
+    "pending-structure-changes",
+    "marketing-lead-candidates",
+    "marketing-engagement-events",
+    "completed-manufacturing-orders",
+    "manufacturing-orders-with-scrap",
+    "production-cost",
+    "planning-shortage-scenarios",
+    "proposed-planning-recommendations",
+    "capacity-feasible-recommendations",
+    "open-ecommerce-carts",
+    "completed-ecommerce-checkouts",
+    "ecommerce-return-links",
+    "ecommerce-fulfillment-links",
+    "active-benefit-elections",
+    "published-benefit-plans",
+    "learning-completions",
+    "overdue-required-learning",
+    "open-requisitions",
+    "application-stage-counts",
+    "open-service-orders",
+    "service-billing-releases",
+    "field-visit-completion",
+    "approved-agent-versions",
+    "agent-invocation-outcomes",
+    "collaboration-thread-activity",
 ];
 
 /// `breakdowns` from the same canvas-domain list.
 pub const BREAKDOWNS: [&str; 19] = [
-    "default", "month", "status", "severity", "branch", "department", "level", "technician",
-    "product", "property", "plan", "warehouse", "asset", "project", "owner", "activity-type",
-    "movement-type", "age-band", "unit",
+    "default",
+    "month",
+    "status",
+    "severity",
+    "branch",
+    "department",
+    "level",
+    "technician",
+    "product",
+    "property",
+    "plan",
+    "warehouse",
+    "asset",
+    "project",
+    "owner",
+    "activity-type",
+    "movement-type",
+    "age-band",
+    "unit",
 ];
 
 pub fn invalid_arguments() -> BusinessError {
@@ -192,9 +283,7 @@ fn valid_iso_date(value: &str) -> bool {
         value[5..7].parse::<i64>().unwrap_or(0),
         value[8..10].parse::<i64>().unwrap_or(0),
     );
-    (1..=12).contains(&month)
-        && day >= 1
-        && day <= days_in_month(year, month)
+    (1..=12).contains(&month) && day >= 1 && day <= days_in_month(year, month)
 }
 
 fn days_in_month(year: i64, month: i64) -> i64 {
@@ -250,8 +339,13 @@ fn parse_day(value: &str) -> i64 {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolArguments {
-    ListDashboards { limit: i64, cursor: Option<String> },
-    GetDashboard { dashboard_id: String },
+    ListDashboards {
+        limit: i64,
+        cursor: Option<String>,
+    },
+    GetDashboard {
+        dashboard_id: String,
+    },
     GetDashboardData {
         dashboard_id: String,
         filters: Option<Filters>,
@@ -607,7 +701,10 @@ mod tests {
     fn argument_schemas_are_strict_with_ts_defaults() {
         assert_eq!(
             parse_tool_arguments("list_dashboards", &json!({})).unwrap(),
-            ToolArguments::ListDashboards { limit: 100, cursor: None }
+            ToolArguments::ListDashboards {
+                limit: 100,
+                cursor: None
+            }
         );
         assert!(parse_tool_arguments("list_dashboards", &json!({"limit": 201})).is_err());
         assert!(parse_tool_arguments("list_dashboards", &json!({"limit": 1.5})).is_err());
@@ -617,16 +714,17 @@ mod tests {
             ToolArguments::ListMetrics
         );
         // Arbitrary SQL / company arguments never parse (strict objects).
-        assert!(parse_tool_arguments(
-            "query_metric",
-            &json!({"metric": "headcount", "filters": {}, "sql": "SELECT 1"})
-        )
-        .is_err());
-        assert!(parse_tool_arguments(
-            "query_metric",
-            &json!({"metric": "nope", "filters": {}})
-        )
-        .is_err());
+        assert!(
+            parse_tool_arguments(
+                "query_metric",
+                &json!({"metric": "headcount", "filters": {}, "sql": "SELECT 1"})
+            )
+            .is_err()
+        );
+        assert!(
+            parse_tool_arguments("query_metric", &json!({"metric": "nope", "filters": {}}))
+                .is_err()
+        );
         assert_eq!(
             parse_tool_arguments(
                 "query_metric",
@@ -672,7 +770,10 @@ mod tests {
         assert_eq!(parse_cursor_offset(Some("42")).unwrap(), 42);
         assert_eq!(parse_cursor_offset(Some("12345678")).unwrap(), 12_345_678);
         for bad in ["", "00", "01", "123456789", "-1", "1.5", "abc"] {
-            assert_eq!(parse_cursor_offset(Some(bad)).unwrap_err().code, "CURSOR_INVALID");
+            assert_eq!(
+                parse_cursor_offset(Some(bad)).unwrap_err().code,
+                "CURSOR_INVALID"
+            );
         }
     }
 
@@ -719,14 +820,20 @@ mod tests {
     #[test]
     fn bounded_result_rejects_metadata_beyond_the_budget() {
         let data = json!({"blob": "x".repeat(TOOL_RESULT_BYTES + 1024)});
-        assert_eq!(bounded_executive_result(data).unwrap_err().code, "RESULT_TOO_LARGE");
+        assert_eq!(
+            bounded_executive_result(data).unwrap_err().code,
+            "RESULT_TOO_LARGE"
+        );
     }
 
     #[test]
     fn protocol_negotiation_echoes_supported_versions_only() {
         assert_eq!(negotiate_protocol_version(Some("2025-06-18")), "2025-06-18");
         assert_eq!(negotiate_protocol_version(Some("2025-11-25")), "2025-11-25");
-        assert_eq!(negotiate_protocol_version(Some("1999-01-01")), LATEST_PROTOCOL_VERSION);
+        assert_eq!(
+            negotiate_protocol_version(Some("1999-01-01")),
+            LATEST_PROTOCOL_VERSION
+        );
         assert_eq!(negotiate_protocol_version(None), LATEST_PROTOCOL_VERSION);
     }
 

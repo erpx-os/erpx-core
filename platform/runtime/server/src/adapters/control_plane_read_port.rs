@@ -8,8 +8,8 @@
 
 use crate::adapters::postgres::control_plane::sql;
 use crate::public::http_support::{
-    HeaderMap, HeaderName, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, body::to_bytes, header, routing::post, serde_json,
+    HeaderMap, HeaderName, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    body::to_bytes, header, routing::post, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Deserialize;
@@ -121,14 +121,18 @@ fn unique(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, Busines
     if values.next().is_some() {
         return Err(invalid());
     }
-    first.map(|value| value.to_str().map_err(|_| invalid())).transpose()
+    first
+        .map(|value| value.to_str().map_err(|_| invalid()))
+        .transpose()
 }
 
 fn valid_origin(value: &str) -> bool {
     value.strip_prefix("https://").is_some_and(|rest| {
         let host = rest.split_once(':').map_or(rest, |(h, _)| h);
         !host.is_empty()
-            && !host.bytes().any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
+            && !host
+                .bytes()
+                .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
     })
 }
 
@@ -229,12 +233,32 @@ mod tests {
 
     #[test]
     fn plans_are_byte_identical_to_the_native_port() {
-        assert_eq!(plan(RD_MIGRATION_RECEIPTS, &[]).unwrap().sql, sql::MIGRATION_RECEIPTS);
-        assert_eq!(plan(RD_MIGRATION_CHECKSUM, &[Value::from("a.sql")]).unwrap().sql, sql::RECEIPT_CHECKSUM);
-        assert_eq!(plan(RD_RECEIPT_TABLE_PRESENT, &[]).unwrap().sql, sql::RECEIPT_TABLE_PRESENT);
-        assert_eq!(plan(RD_COVERAGE_PROCEDURE_PRESENT, &[]).unwrap().sql, sql::COVERAGE_PROCEDURE_PRESENT);
-        assert_eq!(plan(RD_RUNTIME_HEALTH, &[]).unwrap().sql, sql::RUNTIME_HEALTH);
-        assert_eq!(plan(RD_COVERAGE_REFRESH, &[]).unwrap().sql, "SELECT ensure_work_cache_coverage()");
+        assert_eq!(
+            plan(RD_MIGRATION_RECEIPTS, &[]).unwrap().sql,
+            sql::MIGRATION_RECEIPTS
+        );
+        assert_eq!(
+            plan(RD_MIGRATION_CHECKSUM, &[Value::from("a.sql")])
+                .unwrap()
+                .sql,
+            sql::RECEIPT_CHECKSUM
+        );
+        assert_eq!(
+            plan(RD_RECEIPT_TABLE_PRESENT, &[]).unwrap().sql,
+            sql::RECEIPT_TABLE_PRESENT
+        );
+        assert_eq!(
+            plan(RD_COVERAGE_PROCEDURE_PRESENT, &[]).unwrap().sql,
+            sql::COVERAGE_PROCEDURE_PRESENT
+        );
+        assert_eq!(
+            plan(RD_RUNTIME_HEALTH, &[]).unwrap().sql,
+            sql::RUNTIME_HEALTH
+        );
+        assert_eq!(
+            plan(RD_COVERAGE_REFRESH, &[]).unwrap().sql,
+            "SELECT ensure_work_cache_coverage()"
+        );
         assert_eq!(
             plan(RD_UTC_DATE, &[]).unwrap().sql,
             "SELECT to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') utc_date"
@@ -253,7 +277,10 @@ mod tests {
             assert_eq!(planned.values.len(), 1, "{kind}");
             assert!(planned.sql.contains("hashtextextended($1,0)"), "{kind}");
             assert!(plan(kind, &[]).is_err(), "{kind} must require one key");
-            assert!(plan(kind, &[Value::from(7)]).is_err(), "{kind} must require a string key");
+            assert!(
+                plan(kind, &[Value::from(7)]).is_err(),
+                "{kind} must require a string key"
+            );
         }
     }
 
@@ -280,7 +307,10 @@ mod tests {
             assert_eq!(planned.sql, expected, "{kind}");
             assert!(planned.values.is_empty(), "{kind}");
             assert!(planned.sql.contains("714928001"), "{kind}");
-            assert!(plan(kind, &[Value::from("x")]).is_err(), "{kind} takes no binds");
+            assert!(
+                plan(kind, &[Value::from("x")]).is_err(),
+                "{kind} takes no binds"
+            );
         }
         assert_eq!(
             crate::adapters::postgres::control_plane::MIGRATION_LOCK_KEY,
@@ -294,12 +324,22 @@ mod tests {
             (RD_PAIR_LOCK, sql::PAIR_LOCK),
             (RD_PAIR_UNLOCK, sql::PAIR_UNLOCK),
         ] {
-            let planned = plan(kind, &[Value::from("transaction"), Value::from("aggregate-1")]).unwrap();
+            let planned = plan(
+                kind,
+                &[Value::from("transaction"), Value::from("aggregate-1")],
+            )
+            .unwrap();
             assert_eq!(planned.sql, expected, "{kind}");
             assert_eq!(planned.values.len(), 2, "{kind}");
             assert!(planned.sql.contains("hashtext($1),hashtext($2)"), "{kind}");
-            assert!(plan(kind, &[Value::from("only-one")]).is_err(), "{kind} needs two keys");
-            assert!(plan(kind, &[Value::from(1), Value::from(2)]).is_err(), "{kind} needs string keys");
+            assert!(
+                plan(kind, &[Value::from("only-one")]).is_err(),
+                "{kind} needs two keys"
+            );
+            assert!(
+                plan(kind, &[Value::from(1), Value::from(2)]).is_err(),
+                "{kind} needs string keys"
+            );
         }
     }
 
@@ -335,7 +375,10 @@ mod tests {
             assert_eq!(planned.values.len(), 1, "{kind}");
             assert!(planned.sql.contains("$1"), "{kind}");
             assert!(plan(kind, &[]).is_err(), "{kind} must require one bind");
-            assert!(plan(kind, &[Value::from(1)]).is_err(), "{kind} must require a string bind");
+            assert!(
+                plan(kind, &[Value::from(1)]).is_err(),
+                "{kind} must require a string bind"
+            );
             assert!(planned.sql.starts_with("SELECT "), "{kind}");
         }
         assert_eq!(
@@ -353,8 +396,16 @@ mod tests {
             let planned = plan(kind, &[]).unwrap();
             assert_eq!(planned.sql, expected, "{kind}");
             assert!(planned.values.is_empty(), "{kind}");
-            assert!(planned.sql.contains("FROM runtime_health WHERE service='jobs'"), "{kind}");
-            assert!(plan(kind, &[Value::from("x")]).is_err(), "{kind} takes no binds");
+            assert!(
+                planned
+                    .sql
+                    .contains("FROM runtime_health WHERE service='jobs'"),
+                "{kind}"
+            );
+            assert!(
+                plan(kind, &[Value::from("x")]).is_err(),
+                "{kind} takes no binds"
+            );
         }
         assert_eq!(
             sql::JOBS_HEARTBEAT,
@@ -394,9 +445,6 @@ mod tests {
     fn router_requires_a_registered_origin() {
         assert!(control_plane_read_router(vec![]).is_err());
         assert!(control_plane_read_router(vec!["http://x".to_owned()]).is_err());
-        assert!(control_plane_read_router(vec![
-            "https://acme.jesadakorn.com".to_owned()
-        ])
-        .is_ok());
+        assert!(control_plane_read_router(vec!["https://acme.jesadakorn.com".to_owned()]).is_ok());
     }
 }

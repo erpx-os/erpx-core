@@ -316,7 +316,10 @@ mod tests {
             lock,
             "SELECT id FROM executive_reports WHERE id=? FOR UPDATE"
         );
-        assert_eq!(sha(lock), "6bc60d98469950d7d7c62501f49dd1636875a600dbfd77e56d229ede29e35df7");
+        assert_eq!(
+            sha(lock),
+            "6bc60d98469950d7d7c62501f49dd1636875a600dbfd77e56d229ede29e35df7"
+        );
         assert_eq!(lock.len(), 54);
         assert_eq!(lock.matches('?').count(), 1);
 
@@ -325,7 +328,10 @@ mod tests {
             guard,
             "EXISTS(SELECT 1 FROM executive_reports WHERE id=? AND owner_id=? AND version=?)"
         );
-        assert_eq!(sha(guard), "4c7f66216d0c97be6848e31c1b5a4cfd921e6886f00557346c346e076257a6d3");
+        assert_eq!(
+            sha(guard),
+            "4c7f66216d0c97be6848e31c1b5a4cfd921e6886f00557346c346e076257a6d3"
+        );
         assert_eq!(guard.len(), 79);
         assert_eq!(guard.matches('?').count(), 3);
         assert!(guard.starts_with("EXISTS(SELECT 1 "), "{guard}");
@@ -334,20 +340,90 @@ mod tests {
     #[test]
     fn report_suffix_segments_are_byte_exact_and_bind_closed() {
         for (segment, hash, len, binds) in [
-            (report_by_id_company(), "8f5bd53eccebb204793e2b7c506f04253b5825b7697f2a1d2fa05c01ebe5acca", 28, 2),
-            (report_share_by_recipient(), "3685875ef7ba677d8bb96dee27359fe339300b25f028c565207416fbe9cdecfe", 118, 4),
-            (report_shares_by_report(), "305d120eafe063417cc883a5d293c8d9870b15357f6b94ffb3d8a724d039d8ad", 61, 1),
-            (report_revisions_recent(), "47634c2f00f2ce031a326eb66cd58bd118121fdeb35fca42799d7cd5d964216c", 31, 0),
-            (report_library_join(), "b103d7ae4208693733055251ce665a922771966fa1cdc0d7652a28239bfdbeba", 256, 5),
-            (report_by_id_version(), "048688e8f92fb839ab1b0377cc64f0819e516d98f7182905dcfddb6e33756fef", 25, 2),
-            (report_share_by_id_version(), "ade03a31a3b7fc4e9ed463b9c3540bb2273eef95be58e438dd830d4f84a18527", 89, 3),
-            (report_revision_by_version(), "ac375a6b29539e61d82d0267df2d4cccaab964ead479d4fd89c91e181e9908b6", 14, 1),
-            (report_shares_by_id(), "85de867180ff2035a569df5b3d79abb9109a6e6c74be9544c88889bd2bf04c80", 53, 1),
-            (report_shares_set(), "a7d8d9a56e50d915879d4fe4af73cefd5efdffe2c82cf9a836d669bed1d04c98", 41, 1),
-            (report_share_for_user(), "50e6c9bce0864262420f95c6c9a56674df7fb662240877b6c4531197db3eaa47", 110, 3),
-            (report_share_for_report_alias(), "c8a8d18680e69b3b438584d2a93bf5f2754311b80a55c609b4ff28abe5d3e1e8", 146, 2),
-            (mcp_dashboard_head(), "0bb5cf524f4bdd45012e3b042d531741c11a38c45b429246936e553276b6f87a", 62, 3),
-            (mcp_dashboard_tail(), "a682d2bbf29e0c1b856810767366b982a0ad942472078f862c2924a1649a00c1", 29, 1),
+            (
+                report_by_id_company(),
+                "8f5bd53eccebb204793e2b7c506f04253b5825b7697f2a1d2fa05c01ebe5acca",
+                28,
+                2,
+            ),
+            (
+                report_share_by_recipient(),
+                "3685875ef7ba677d8bb96dee27359fe339300b25f028c565207416fbe9cdecfe",
+                118,
+                4,
+            ),
+            (
+                report_shares_by_report(),
+                "305d120eafe063417cc883a5d293c8d9870b15357f6b94ffb3d8a724d039d8ad",
+                61,
+                1,
+            ),
+            (
+                report_revisions_recent(),
+                "47634c2f00f2ce031a326eb66cd58bd118121fdeb35fca42799d7cd5d964216c",
+                31,
+                0,
+            ),
+            (
+                report_library_join(),
+                "b103d7ae4208693733055251ce665a922771966fa1cdc0d7652a28239bfdbeba",
+                256,
+                5,
+            ),
+            (
+                report_by_id_version(),
+                "048688e8f92fb839ab1b0377cc64f0819e516d98f7182905dcfddb6e33756fef",
+                25,
+                2,
+            ),
+            (
+                report_share_by_id_version(),
+                "ade03a31a3b7fc4e9ed463b9c3540bb2273eef95be58e438dd830d4f84a18527",
+                89,
+                3,
+            ),
+            (
+                report_revision_by_version(),
+                "ac375a6b29539e61d82d0267df2d4cccaab964ead479d4fd89c91e181e9908b6",
+                14,
+                1,
+            ),
+            (
+                report_shares_by_id(),
+                "85de867180ff2035a569df5b3d79abb9109a6e6c74be9544c88889bd2bf04c80",
+                53,
+                1,
+            ),
+            (
+                report_shares_set(),
+                "a7d8d9a56e50d915879d4fe4af73cefd5efdffe2c82cf9a836d669bed1d04c98",
+                41,
+                1,
+            ),
+            (
+                report_share_for_user(),
+                "50e6c9bce0864262420f95c6c9a56674df7fb662240877b6c4531197db3eaa47",
+                110,
+                3,
+            ),
+            (
+                report_share_for_report_alias(),
+                "c8a8d18680e69b3b438584d2a93bf5f2754311b80a55c609b4ff28abe5d3e1e8",
+                146,
+                2,
+            ),
+            (
+                mcp_dashboard_head(),
+                "0bb5cf524f4bdd45012e3b042d531741c11a38c45b429246936e553276b6f87a",
+                62,
+                3,
+            ),
+            (
+                mcp_dashboard_tail(),
+                "a682d2bbf29e0c1b856810767366b982a0ad942472078f862c2924a1649a00c1",
+                29,
+                1,
+            ),
         ] {
             assert_eq!(sha(segment), hash, "{segment}");
             assert_eq!(segment.len(), len, "{segment}");
@@ -370,7 +446,10 @@ mod tests {
     fn project_cohort_fragments_are_byte_exact_and_read_only() {
         let head = project_dependency_rows_head();
         assert_eq!(head, "SELECT 1 FROM staff_project_milestone_dependencies ");
-        assert_eq!(sha(head), "c3348fbe2111f6961de3efcceb6e4df9d03d537496a6ebc13a5edca0e40a6b54");
+        assert_eq!(
+            sha(head),
+            "c3348fbe2111f6961de3efcceb6e4df9d03d537496a6ebc13a5edca0e40a6b54"
+        );
         assert_eq!(head.len(), 51);
         assert_eq!(head.matches('?').count(), 0);
 
@@ -423,7 +502,10 @@ mod tests {
             by_hash,
             "SELECT id,name,user_id,holding_id,company_id,assignment_id,assignment_version,role,assignment_scope_kind,assignment_scope_node_id,branch_id,department_id,scope_label,created_at,expires_at,revoked_at,last_used_at FROM executive_external_tokens WHERE secret_hash=?"
         );
-        assert_eq!(sha(by_hash), "017c4913e5db97f2e940c0cb13bd758dbf4e7e79674bd5c0f5529d374a0fda06");
+        assert_eq!(
+            sha(by_hash),
+            "017c4913e5db97f2e940c0cb13bd758dbf4e7e79674bd5c0f5529d374a0fda06"
+        );
         assert_eq!(by_hash.len(), 262);
         assert_eq!(by_hash.matches('?').count(), 1);
 
@@ -432,7 +514,10 @@ mod tests {
             active,
             "SELECT id,name,user_id,holding_id,company_id,assignment_id,assignment_version,role,assignment_scope_kind,assignment_scope_node_id,branch_id,department_id,scope_label,created_at,expires_at,revoked_at,last_used_at FROM executive_external_tokens WHERE id=? AND revoked_at IS NULL AND expires_at>?"
         );
-        assert_eq!(sha(active), "86a96016438863a7a58ae6105694994c75073e685d21a073ab4b8f3e956ea7c2");
+        assert_eq!(
+            sha(active),
+            "86a96016438863a7a58ae6105694994c75073e685d21a073ab4b8f3e956ea7c2"
+        );
         assert_eq!(active.len(), 293);
         assert_eq!(active.matches('?').count(), 2);
         // The active read shares the by-hash projection, bind order aside.
@@ -443,7 +528,10 @@ mod tests {
             binding,
             "SELECT slug FROM holding_bindings WHERE holding_id=? AND status='active'"
         );
-        assert_eq!(sha(binding), "2cd2f1702f296d977908d7d70d6d37fef8c4cd25747fae968b65059bef2e2fb1");
+        assert_eq!(
+            sha(binding),
+            "2cd2f1702f296d977908d7d70d6d37fef8c4cd25747fae968b65059bef2e2fb1"
+        );
         assert_eq!(binding.len(), 72);
         assert_eq!(binding.matches('?').count(), 1);
 
@@ -465,7 +553,10 @@ mod tests {
             active,
             "SELECT holding_id id,slug FROM holding_bindings WHERE status='active' ORDER BY holding_id"
         );
-        assert_eq!(sha(active), "4a12045fe3c6bf79a1a4bf8c5f9d5336354fc47e886fe7b4648248bb5331a44f");
+        assert_eq!(
+            sha(active),
+            "4a12045fe3c6bf79a1a4bf8c5f9d5336354fc47e886fe7b4648248bb5331a44f"
+        );
         assert_eq!(active.len(), 89);
         assert_eq!(active.matches('?').count(), 0);
 
@@ -474,7 +565,10 @@ mod tests {
             usage,
             "SELECT holding_id id,slug,display_name \"displayName\" FROM holding_bindings WHERE status='active' ORDER BY holding_id"
         );
-        assert_eq!(sha(usage), "9d2894e90c1c1eb303999aed52087e0e3204f6a08b9b418b0e92c0c88291a10d");
+        assert_eq!(
+            sha(usage),
+            "9d2894e90c1c1eb303999aed52087e0e3204f6a08b9b418b0e92c0c88291a10d"
+        );
         assert_eq!(usage.len(), 116);
         assert_eq!(usage.matches('?').count(), 0);
         // The usage read extends the active projection with displayName.
@@ -485,7 +579,10 @@ mod tests {
             by_id,
             "SELECT holding_id, slug, display_name FROM holding_bindings WHERE holding_id=? AND status='active'"
         );
-        assert_eq!(sha(by_id), "92fec4bf9457cc3c1975b5d2808f8c67fbf99359455fde4be6b7074b642f450b");
+        assert_eq!(
+            sha(by_id),
+            "92fec4bf9457cc3c1975b5d2808f8c67fbf99359455fde4be6b7074b642f450b"
+        );
         assert_eq!(by_id.len(), 98);
         assert_eq!(by_id.matches('?').count(), 1);
 

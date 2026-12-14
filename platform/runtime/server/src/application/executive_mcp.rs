@@ -147,10 +147,7 @@ pub async fn execute_tool(
                     Ok(view) => view,
                     // Withdrawn between listing and reading: skip, never leak.
                     Err(error)
-                        if matches!(
-                            error.kind,
-                            FailureKind::Forbidden | FailureKind::NotFound
-                        ) =>
+                        if matches!(error.kind, FailureKind::Forbidden | FailureKind::NotFound) =>
                     {
                         continue;
                     }
@@ -203,8 +200,7 @@ pub async fn execute_tool(
                 "widgets": widgets,
                 "updatedAt": view.updated_at,
             });
-            recheck_dashboard(tools, actor, dashboard_id, view.version, view.share_version)
-                .await?;
+            recheck_dashboard(tools, actor, dashboard_id, view.version, view.share_version).await?;
             result
         }
         ToolArguments::GetDashboardData {
@@ -217,9 +213,7 @@ pub async fn execute_tool(
             // the data port still receives the caller's original filters).
             let effective: Filters = if view.share_version.is_some() {
                 match filters {
-                    Some(requested) if within_share(requested, &view.filters) => {
-                        requested.clone()
-                    }
+                    Some(requested) if within_share(requested, &view.filters) => requested.clone(),
                     _ => view.filters.clone(),
                 }
             } else {
@@ -251,8 +245,7 @@ pub async fn execute_tool(
                 "shareVersion": data.get("shareVersion").cloned().unwrap_or(Value::Null),
                 "mode": data.get("mode").cloned().unwrap_or(Value::Null),
             });
-            recheck_dashboard(tools, actor, dashboard_id, view.version, view.share_version)
-                .await?;
+            recheck_dashboard(tools, actor, dashboard_id, view.version, view.share_version).await?;
             result
         }
         ToolArguments::ListMetrics => json!({

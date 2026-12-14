@@ -57,7 +57,11 @@ pub struct GwTemplate {
 }
 
 const fn t(family: GwFamily, method: &'static str, path: &'static str) -> GwTemplate {
-    GwTemplate { family, method, path }
+    GwTemplate {
+        family,
+        method,
+        path,
+    }
 }
 
 /// All 121 templates, in pin-file order.
@@ -75,8 +79,16 @@ pub const GW_TEMPLATES: &[GwTemplate] = &[
     t(GwFamily::Executive, "POST", "executive/{id}/revoke"),
     t(GwFamily::Executive, "POST", "executive/{id}/restore"),
     t(GwFamily::Executive, "GET", "executive/{id}/recipients"),
-    t(GwFamily::Executive, "GET", "executive/{id}/preview-contexts"),
-    t(GwFamily::Executive, "GET", "executive/{id}/transfer-candidates"),
+    t(
+        GwFamily::Executive,
+        "GET",
+        "executive/{id}/preview-contexts",
+    ),
+    t(
+        GwFamily::Executive,
+        "GET",
+        "executive/{id}/transfer-candidates",
+    ),
     t(GwFamily::Leave, "GET", "leave/summary"),
     t(GwFamily::Leave, "GET", "leave/admin"),
     t(GwFamily::Leave, "GET", "leave-requests"),
@@ -85,7 +97,11 @@ pub const GW_TEMPLATES: &[GwTemplate] = &[
     t(GwFamily::Leave, "GET", "leave-requests/{id}"),
     t(GwFamily::Leave, "PATCH", "leave-requests/{id}"),
     t(GwFamily::Leave, "POST", "leave-requests/{id}/transition"),
-    t(GwFamily::Leave, "POST", "leave-requests/{id}/cancellation-review"),
+    t(
+        GwFamily::Leave,
+        "POST",
+        "leave-requests/{id}/cancellation-review",
+    ),
     t(GwFamily::Leave, "POST", "leave-requests/{id}/approve"),
     t(GwFamily::Expenses, "GET", "expenses"),
     t(GwFamily::Expenses, "POST", "expenses"),
@@ -97,16 +113,36 @@ pub const GW_TEMPLATES: &[GwTemplate] = &[
     t(GwFamily::Expenses, "POST", "expenses/{id}/submit"),
     t(GwFamily::Expenses, "POST", "expenses/{id}/accounting"),
     t(GwFamily::Expenses, "POST", "expenses/{id}/payments"),
-    t(GwFamily::Expenses, "POST", "expenses/{id}/payments/{paymentId}/cancel"),
+    t(
+        GwFamily::Expenses,
+        "POST",
+        "expenses/{id}/payments/{paymentId}/cancel",
+    ),
     t(GwFamily::Expenses, "POST", "expenses/{id}/approve"),
     t(GwFamily::Expenses, "POST", "expenses/{id}/reject"),
     t(GwFamily::Expenses, "POST", "expenses/{id}/cancel"),
     t(GwFamily::Expenses, "POST", "expenses/{id}/post"),
     t(GwFamily::Expenses, "POST", "expenses/{id}/reverse"),
-    t(GwFamily::Expenses, "POST", "expenses/{id}/payments/{paymentId}"),
-    t(GwFamily::Expenses, "POST", "expenses/{id}/attachments/{attachmentId}/revoke"),
-    t(GwFamily::Expenses, "POST", "expenses/{id}/payments/{paymentId}/attachments/{attachmentId}/revoke"),
-    t(GwFamily::Expenses, "POST", "expenses/{id}/payments/{paymentId}/confirm"),
+    t(
+        GwFamily::Expenses,
+        "POST",
+        "expenses/{id}/payments/{paymentId}",
+    ),
+    t(
+        GwFamily::Expenses,
+        "POST",
+        "expenses/{id}/attachments/{attachmentId}/revoke",
+    ),
+    t(
+        GwFamily::Expenses,
+        "POST",
+        "expenses/{id}/payments/{paymentId}/attachments/{attachmentId}/revoke",
+    ),
+    t(
+        GwFamily::Expenses,
+        "POST",
+        "expenses/{id}/payments/{paymentId}/confirm",
+    ),
     t(GwFamily::Iam, "GET", "iam/assignments"),
     t(GwFamily::Iam, "POST", "iam/assignments/{id}/revoke"),
     t(GwFamily::Iam, "POST", "iam/connections"),
@@ -115,31 +151,87 @@ pub const GW_TEMPLATES: &[GwTemplate] = &[
     t(GwFamily::Iam, "POST", "iam/connections/{id}/disable"),
     t(GwFamily::Commerce, "GET", "commerce/reorder-policies"),
     t(GwFamily::Commerce, "POST", "commerce/reorder-policies"),
-    t(GwFamily::Commerce, "POST", "commerce/reorder-policies/{id}/{action}"),
+    t(
+        GwFamily::Commerce,
+        "POST",
+        "commerce/reorder-policies/{id}/{action}",
+    ),
     t(GwFamily::Commerce, "GET", "commerce/sales-service-products"),
-    t(GwFamily::Commerce, "POST", "commerce/sales-service-products"),
+    t(
+        GwFamily::Commerce,
+        "POST",
+        "commerce/sales-service-products",
+    ),
     t(GwFamily::Commerce, "GET", "commerce/posting-setup"),
     t(GwFamily::Commerce, "POST", "commerce/posting-setup"),
-    t(GwFamily::Commerce, "GET", "commerce/sales-goods-posting-setup"),
-    t(GwFamily::Commerce, "POST", "commerce/sales-goods-posting-setup"),
+    t(
+        GwFamily::Commerce,
+        "GET",
+        "commerce/sales-goods-posting-setup",
+    ),
+    t(
+        GwFamily::Commerce,
+        "POST",
+        "commerce/sales-goods-posting-setup",
+    ),
     t(GwFamily::Commerce, "POST", "commerce/posting-setup/charts"),
-    t(GwFamily::Commerce, "POST", "commerce/posting-setup/accounts"),
+    t(
+        GwFamily::Commerce,
+        "POST",
+        "commerce/posting-setup/accounts",
+    ),
     t(GwFamily::Commerce, "POST", "commerce/posting-setup/periods"),
     t(GwFamily::Commerce, "POST", "commerce/posting-setup/rates"),
-    t(GwFamily::Commerce, "GET", "commerce/posting-setup/prerequisites"),
+    t(
+        GwFamily::Commerce,
+        "GET",
+        "commerce/posting-setup/prerequisites",
+    ),
     t(GwFamily::Commerce, "GET", "commerce/sales-posting-setup"),
-    t(GwFamily::Commerce, "POST", "commerce/sales-posting-setup/charts"),
-    t(GwFamily::Commerce, "POST", "commerce/sales-posting-setup/accounts"),
-    t(GwFamily::Commerce, "POST", "commerce/sales-posting-setup/periods"),
-    t(GwFamily::Commerce, "POST", "commerce/sales-posting-setup/rates"),
-    t(GwFamily::Commerce, "POST", "commerce/sales-posting-setup/defaults"),
-    t(GwFamily::Commerce, "POST", "commerce/sales-posting-setup/defaults/{id}/decide"),
+    t(
+        GwFamily::Commerce,
+        "POST",
+        "commerce/sales-posting-setup/charts",
+    ),
+    t(
+        GwFamily::Commerce,
+        "POST",
+        "commerce/sales-posting-setup/accounts",
+    ),
+    t(
+        GwFamily::Commerce,
+        "POST",
+        "commerce/sales-posting-setup/periods",
+    ),
+    t(
+        GwFamily::Commerce,
+        "POST",
+        "commerce/sales-posting-setup/rates",
+    ),
+    t(
+        GwFamily::Commerce,
+        "POST",
+        "commerce/sales-posting-setup/defaults",
+    ),
+    t(
+        GwFamily::Commerce,
+        "POST",
+        "commerce/sales-posting-setup/defaults/{id}/decide",
+    ),
     t(GwFamily::Commerce, "GET", "commerce/pending-quotations"),
     t(GwFamily::Commerce, "GET", "commerce/editor-options"),
     t(GwFamily::Commerce, "GET", "commerce/quality-receipt-origin"),
     t(GwFamily::Commerce, "GET", "commerce/orders/{id}"),
-    t(GwFamily::Commerce, "POST", "commerce/orders/{id}/transition"),
-    t(GwFamily::Commerce, "POST", "commerce/orders/{id}/reservations"),
+    t(
+        GwFamily::Commerce,
+        "POST",
+        "commerce/orders/{id}/transition",
+    ),
+    t(
+        GwFamily::Commerce,
+        "POST",
+        "commerce/orders/{id}/reservations",
+    ),
     t(GwFamily::Commerce, "POST", "commerce/command-plan"),
     t(GwFamily::Commerce, "POST", "commerce/lock-plan"),
     t(GwFamily::Commerce, "POST", "commerce/products"),
@@ -148,14 +240,22 @@ pub const GW_TEMPLATES: &[GwTemplate] = &[
     t(GwFamily::Commerce, "POST", "commerce/parties/{id}"),
     t(GwFamily::Commerce, "POST", "commerce/warehouses"),
     t(GwFamily::Commerce, "POST", "commerce/warehouses/{id}"),
-    t(GwFamily::Invoicing, "POST", "commerce/fulfillments/{id}/invoice"),
+    t(
+        GwFamily::Invoicing,
+        "POST",
+        "commerce/fulfillments/{id}/invoice",
+    ),
     t(GwFamily::Invoicing, "GET", "finance/invoices"),
     t(GwFamily::Invoicing, "GET", "finance/sales/invoices"),
     t(GwFamily::Invoicing, "POST", "finance/sales/invoices"),
     t(GwFamily::Invoicing, "POST", "finance/invoices/{id}"),
     t(GwFamily::Invoicing, "POST", "finance/invoices/{id}/void"),
     t(GwFamily::Invoicing, "POST", "finance/invoices/{id}/post"),
-    t(GwFamily::Invoicing, "POST", "finance/invoices/{id}/confirm-no-charge"),
+    t(
+        GwFamily::Invoicing,
+        "POST",
+        "finance/invoices/{id}/confirm-no-charge",
+    ),
     t(GwFamily::Iam, "POST", "iam/roles"),
     t(GwFamily::Iam, "POST", "iam/reviews/{id}/decide"),
     t(GwFamily::Iam, "POST", "iam/access-reviews"),
@@ -163,7 +263,11 @@ pub const GW_TEMPLATES: &[GwTemplate] = &[
     t(GwFamily::Iam, "POST", "iam/access-review-items/{id}/decide"),
     t(GwFamily::Iam, "POST", "iam/user-management/preview"),
     t(GwFamily::Iam, "POST", "iam/user-management/save"),
-    t(GwFamily::Iam, "POST", "iam/user-management/reviews/{id}/decide"),
+    t(
+        GwFamily::Iam,
+        "POST",
+        "iam/user-management/reviews/{id}/decide",
+    ),
     t(GwFamily::Iam, "GET", "iam/people-relationships"),
     t(GwFamily::Iam, "POST", "iam/people-relationships/preview"),
     t(GwFamily::Iam, "POST", "iam/people-relationships/apply"),
@@ -180,9 +284,21 @@ pub const GW_TEMPLATES: &[GwTemplate] = &[
     t(GwFamily::Calendar, "POST", "calendar/tasks"),
     t(GwFamily::Calendar, "POST", "calendar/shifts"),
     t(GwFamily::Invoicing, "POST", "billing/invoices"),
-    t(GwFamily::Invoicing, "POST", "billing/invoices/{invoice_id}/update"),
-    t(GwFamily::Invoicing, "POST", "billing/invoices/{invoice_id}/finalize"),
-    t(GwFamily::Invoicing, "POST", "billing/invoices/{invoice_id}/void"),
+    t(
+        GwFamily::Invoicing,
+        "POST",
+        "billing/invoices/{invoice_id}/update",
+    ),
+    t(
+        GwFamily::Invoicing,
+        "POST",
+        "billing/invoices/{invoice_id}/finalize",
+    ),
+    t(
+        GwFamily::Invoicing,
+        "POST",
+        "billing/invoices/{invoice_id}/void",
+    ),
 ];
 
 /// Holding prefixes: any method at or under the prefix is native. Mirrors the
@@ -192,7 +308,11 @@ pub const GW_PREFIXES: &[(GwFamily, &str)] = &[(GwFamily::Calendar, "calendar")]
 /// Platform-host templates in this slice, verbatim from the pin file.
 pub const GW_PLATFORM: &[(&str, &str, &str)] = &[
     ("admin.jesadakorn.com", "GET", "/api/v1/platform/executive"),
-    ("erpx-internal.jesadakorn.com", "GET", "/api/v1/platform/executive"),
+    (
+        "erpx-internal.jesadakorn.com",
+        "GET",
+        "/api/v1/platform/executive",
+    ),
 ];
 
 pub fn gw_count(family: GwFamily) -> usize {
@@ -200,7 +320,9 @@ pub fn gw_count(family: GwFamily) -> usize {
 }
 
 fn is_param(part: &str) -> bool {
-    let Some(inner) = part.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else { return false };
+    let Some(inner) = part.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+        return false;
+    };
     let mut chars = inner.chars();
     match chars.next() {
         Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
@@ -274,11 +396,13 @@ pub fn gw_expand(hostname: &str, slug: &str) -> Vec<String> {
         entries.push(format!("{hostname}|/api/v1/holdings/{slug}/{prefix}"));
     }
     for x in GW_TEMPLATES {
-        entries.push(format!("{hostname}|{}|/api/v1/holdings/{slug}/{}", x.method, x.path));
+        entries.push(format!(
+            "{hostname}|{}|/api/v1/holdings/{slug}/{}",
+            x.method, x.path
+        ));
     }
     for (host, method, path) in GW_PLATFORM {
         entries.push(format!("{host}|{method}|{path}"));
     }
     entries
 }
-
