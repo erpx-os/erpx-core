@@ -34,12 +34,8 @@ pub async fn handle(
 /// receipt insert. Composition injects the Pg implementation; the HTTP
 /// adapter never sees a connection.
 pub trait PageLayoutsCommandPort: Send + Sync {
-    fn command(
-        &self,
-        query: CommandQuery,
-        request_hash: String,
-        now: i64,
-    ) -> ReadFuture<'_, Value>;
+    fn command(&self, query: CommandQuery, request_hash: String, now: i64)
+    -> ReadFuture<'_, Value>;
 }
 
 /// Validate once at the application boundary, hash with the retained
@@ -144,8 +140,8 @@ mod tests {
 
     #[tokio::test]
     async fn command_validates_hashes_and_dispatches() {
-        use crate::domain::page_layouts::{PageLayoutAction, PageLayoutInput};
         use crate::adapters::native_r3_page_layouts_read::domain::command_hash;
+        use crate::domain::page_layouts::{PageLayoutAction, PageLayoutInput};
         let port = FixedCommand {
             seen: Arc::new(Mutex::new(Vec::new())),
         };

@@ -234,9 +234,15 @@ pub fn replay_snapshot(
     let mut replay: Value = serde_json::from_str(result_json).map_err(|_| unavailable())?;
     let object = replay.as_object_mut().ok_or_else(unavailable)?;
     if object.len() != 5
-        || ["personal", "organization", "version", "organizationVersion", "canPublish"]
-            .iter()
-            .any(|key| !object.contains_key(*key))
+        || [
+            "personal",
+            "organization",
+            "version",
+            "organizationVersion",
+            "canPublish",
+        ]
+        .iter()
+        .any(|key| !object.contains_key(*key))
     {
         return Err(unavailable());
     }
@@ -367,7 +373,9 @@ mod tests {
     }
 
     fn command_query() -> CommandQuery {
-        use crate::domain::page_layouts::{LayoutItem, PageLayout, PageLayoutAction, PageLayoutInput};
+        use crate::domain::page_layouts::{
+            LayoutItem, PageLayout, PageLayoutAction, PageLayoutInput,
+        };
         CommandQuery {
             company: "acme-co".into(),
             page_key: "people-directory".into(),
@@ -383,8 +391,18 @@ mod tests {
                 layout: Some(PageLayout {
                     schema_version: 1,
                     widgets: vec![
-                        LayoutItem { id: "w1".into(), columns: 6, height: None, hidden: false },
-                        LayoutItem { id: "w2".into(), columns: 12, height: Some(400), hidden: true },
+                        LayoutItem {
+                            id: "w1".into(),
+                            columns: 6,
+                            height: None,
+                            hidden: false,
+                        },
+                        LayoutItem {
+                            id: "w2".into(),
+                            columns: 12,
+                            height: Some(400),
+                            hidden: true,
+                        },
                     ],
                 }),
             },
@@ -413,11 +431,17 @@ mod tests {
         assert!(validate_command(&command_query()).is_ok());
         let mut bad = command_query();
         bad.allowed_widget_ids.clear();
-        assert_eq!(validate_command(&bad).unwrap_err().code, "PAGE_LAYOUT_FORBIDDEN");
+        assert_eq!(
+            validate_command(&bad).unwrap_err().code,
+            "PAGE_LAYOUT_FORBIDDEN"
+        );
         let mut bad = command_query();
         bad.input.action = PageLayoutAction::Publish;
         bad.can_publish = false;
-        assert_eq!(validate_command(&bad).unwrap_err().code, "LAYOUT_PUBLISH_FORBIDDEN");
+        assert_eq!(
+            validate_command(&bad).unwrap_err().code,
+            "LAYOUT_PUBLISH_FORBIDDEN"
+        );
         let mut bad = command_query();
         bad.input.layout = None;
         assert_eq!(validate_command(&bad).unwrap_err().code, "LAYOUT_REQUIRED");
@@ -426,7 +450,10 @@ mod tests {
         assert!(validate_command(&bad).is_ok());
         let mut bad = command_query();
         bad.input.layout.as_mut().unwrap().widgets[0].id = "gone".into();
-        assert_eq!(validate_command(&bad).unwrap_err().code, "WIDGET_UNAVAILABLE");
+        assert_eq!(
+            validate_command(&bad).unwrap_err().code,
+            "WIDGET_UNAVAILABLE"
+        );
     }
 
     #[test]

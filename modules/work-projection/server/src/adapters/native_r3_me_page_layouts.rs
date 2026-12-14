@@ -48,7 +48,10 @@ pub fn valid_id(value: &str) -> bool {
 }
 
 fn invalid() -> BusinessError {
-    BusinessError::invalid("ME_LAYOUT_READ_INVALID", "Use one bounded page-layout read.")
+    BusinessError::invalid(
+        "ME_LAYOUT_READ_INVALID",
+        "Use one bounded page-layout read.",
+    )
 }
 
 /// Every authoritative fact the owner needs to execute the retained read.
@@ -248,9 +251,15 @@ pub fn replay_snapshot(
     let mut replay: Value = serde_json::from_str(result_json).map_err(|_| unavailable())?;
     let object = replay.as_object_mut().ok_or_else(unavailable)?;
     if object.len() != 5
-        || ["personal", "organization", "version", "organizationVersion", "canPublish"]
-            .iter()
-            .any(|key| !object.contains_key(*key))
+        || [
+            "personal",
+            "organization",
+            "version",
+            "organizationVersion",
+            "canPublish",
+        ]
+        .iter()
+        .any(|key| !object.contains_key(*key))
     {
         return Err(unavailable());
     }
@@ -509,10 +518,7 @@ impl MeLayoutCommand for PgMeLayoutCommand {
                 let query = query.clone();
                 let request_hash = request_hash.clone();
                 Box::pin(async move {
-                    let scope = format!(
-                        "{}:{}:{}",
-                        query.company, query.base, query.page_key
-                    );
+                    let scope = format!("{}:{}:{}", query.company, query.base, query.page_key);
                     sqlx::query(PAGE_LAYOUT_LOCK_SQL)
                         .bind(scope)
                         .execute(&mut *connection)
@@ -731,10 +737,7 @@ fn validate_snapshot(data: &Value) -> Result<(), BusinessError> {
     Ok(())
 }
 
-fn host_of<'a>(
-    state: &MeLayoutState,
-    headers: &'a HeaderMap,
-) -> Result<&'a str, BusinessError> {
+fn host_of<'a>(state: &MeLayoutState, headers: &'a HeaderMap) -> Result<&'a str, BusinessError> {
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
         .ok_or_else(|| BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."))?;
@@ -807,7 +810,10 @@ impl MeLayoutState {
         }
         let value: Value = serde_json::from_slice(body).map_err(|_| invalid_json())?;
         let input = parse_page_layout_input(&value)?;
-        let context = self.command_authority.context(host, page_key, headers).await?;
+        let context = self
+            .command_authority
+            .context(host, page_key, headers)
+            .await?;
         let query = MeLayoutCommandQuery {
             company: context.company,
             page_key: page_key.to_owned(),
@@ -1073,9 +1079,8 @@ mod tests {
     }
 
     fn post(host: &str, path: &str, key: Option<&str>, origin: Option<&str>, body: &str) -> String {
-        let mut raw = format!(
-            "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n"
-        );
+        let mut raw =
+            format!("POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n");
         if let Some(origin) = origin {
             raw.push_str(&format!("Origin: {origin}\r\n"));
         }
@@ -1100,7 +1105,10 @@ mod tests {
         .await;
         let (status, head, value) = http(
             addr,
-            get("account.jesadakorn.com", "/api/v1/me/page-layouts/people-directory"),
+            get(
+                "account.jesadakorn.com",
+                "/api/v1/me/page-layouts/people-directory",
+            ),
         )
         .await;
         assert_eq!(status, 200);
@@ -1224,7 +1232,10 @@ mod tests {
         assert_eq!(
             http(
                 addr,
-                get("account.jesadakorn.com", "/api/v1/me/page-layouts/account-home")
+                get(
+                    "account.jesadakorn.com",
+                    "/api/v1/me/page-layouts/account-home"
+                )
             )
             .await
             .0,
@@ -1245,7 +1256,10 @@ mod tests {
         assert_eq!(
             http(
                 addr,
-                get("other.jesadakorn.com", "/api/v1/me/page-layouts/people-directory")
+                get(
+                    "other.jesadakorn.com",
+                    "/api/v1/me/page-layouts/people-directory"
+                )
             )
             .await
             .0,
@@ -1255,7 +1269,9 @@ mod tests {
     }
 
     fn command_query() -> MeLayoutCommandQuery {
-        use crate::domain::page_layouts::{LayoutItem, PageLayout, PageLayoutAction, PageLayoutInput};
+        use crate::domain::page_layouts::{
+            LayoutItem, PageLayout, PageLayoutAction, PageLayoutInput,
+        };
         MeLayoutCommandQuery {
             company: "account".into(),
             page_key: "people-directory".into(),
@@ -1270,8 +1286,18 @@ mod tests {
                 layout: Some(PageLayout {
                     schema_version: 1,
                     widgets: vec![
-                        LayoutItem { id: "w1".into(), columns: 6, height: None, hidden: false },
-                        LayoutItem { id: "w2".into(), columns: 12, height: Some(400), hidden: true },
+                        LayoutItem {
+                            id: "w1".into(),
+                            columns: 6,
+                            height: None,
+                            hidden: false,
+                        },
+                        LayoutItem {
+                            id: "w2".into(),
+                            columns: 12,
+                            height: Some(400),
+                            hidden: true,
+                        },
                     ],
                 }),
             },
@@ -1293,10 +1319,16 @@ mod tests {
         assert!(validate_command(&command_query()).is_ok());
         let mut bad = command_query();
         bad.allowed_widget_ids.clear();
-        assert_eq!(validate_command(&bad).unwrap_err().code, "PAGE_LAYOUT_FORBIDDEN");
+        assert_eq!(
+            validate_command(&bad).unwrap_err().code,
+            "PAGE_LAYOUT_FORBIDDEN"
+        );
         let mut bad = command_query();
         bad.input.action = PageLayoutAction::Publish;
-        assert_eq!(validate_command(&bad).unwrap_err().code, "LAYOUT_PUBLISH_FORBIDDEN");
+        assert_eq!(
+            validate_command(&bad).unwrap_err().code,
+            "LAYOUT_PUBLISH_FORBIDDEN"
+        );
         let mut bad = command_query();
         bad.input.layout = None;
         assert_eq!(validate_command(&bad).unwrap_err().code, "LAYOUT_REQUIRED");
@@ -1305,7 +1337,10 @@ mod tests {
         assert!(validate_command(&bad).is_ok());
         let mut bad = command_query();
         bad.input.layout.as_mut().unwrap().widgets[0].id = "gone".into();
-        assert_eq!(validate_command(&bad).unwrap_err().code, "WIDGET_UNAVAILABLE");
+        assert_eq!(
+            validate_command(&bad).unwrap_err().code,
+            "WIDGET_UNAVAILABLE"
+        );
     }
 
     #[test]

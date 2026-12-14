@@ -459,7 +459,12 @@ mod tests {
         }
     }
 
-    fn request<'a>(headers: &'a HeaderMap, body: &'a str, key: &'a str, origin: Option<&'a str>) -> QuickAccessSaveRequest<'a> {
+    fn request<'a>(
+        headers: &'a HeaderMap,
+        body: &'a str,
+        key: &'a str,
+        origin: Option<&'a str>,
+    ) -> QuickAccessSaveRequest<'a> {
         QuickAccessSaveRequest {
             host: "account.example.test",
             area: "my-access",
@@ -537,21 +542,30 @@ mod tests {
         let origin = save_quick_access_command(
             &authority,
             &writer,
-            request(&headers, "{}", "save-account-0001", Some("https://evil.example.test")),
+            request(
+                &headers,
+                "{}",
+                "save-account-0001",
+                Some("https://evil.example.test"),
+            ),
         )
         .await
         .unwrap_err();
         assert_eq!(origin.code, "ORIGIN_FORBIDDEN");
 
-        let key = save_quick_access_command(&authority, &writer, request(&headers, "{}", "bad", None))
-            .await
-            .unwrap_err();
-        assert_eq!(key.code, "COMMAND_KEY_REQUIRED");
-
-        let json =
-            save_quick_access_command(&authority, &writer, request(&headers, "{", "save-account-0001", None))
+        let key =
+            save_quick_access_command(&authority, &writer, request(&headers, "{}", "bad", None))
                 .await
                 .unwrap_err();
+        assert_eq!(key.code, "COMMAND_KEY_REQUIRED");
+
+        let json = save_quick_access_command(
+            &authority,
+            &writer,
+            request(&headers, "{", "save-account-0001", None),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(json.code, "INVALID_JSON");
 
         let extra = save_quick_access_command(

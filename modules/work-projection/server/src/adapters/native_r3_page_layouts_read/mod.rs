@@ -26,8 +26,8 @@ pub use domain::{
     validate_command,
 };
 pub use http::{
-    LaneTarget, NativePageLayoutsBackend, PageLayoutsCommandAuthority,
-    PageLayoutsCommandContext, PageLayoutsReadAuthority, PageLayoutsReadContext,
-    router_for_holdings, router_for_holdings_with_command,
+    LaneTarget, NativePageLayoutsBackend, PageLayoutsCommandAuthority, PageLayoutsCommandContext,
+    PageLayoutsReadAuthority, PageLayoutsReadContext, router_for_holdings,
+    router_for_holdings_with_command,
 };
 pub use postgres::{PgPageLayoutCommand, PgPageLayoutRead};

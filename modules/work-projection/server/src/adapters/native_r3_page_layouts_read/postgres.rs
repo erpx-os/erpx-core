@@ -133,10 +133,7 @@ impl PageLayoutsCommandPort for PgPageLayoutCommand {
                 let query = query.clone();
                 let request_hash = request_hash.clone();
                 Box::pin(async move {
-                    let scope = format!(
-                        "{}:{}:{}",
-                        query.company, query.base, query.page_key
-                    );
+                    let scope = format!("{}:{}:{}", query.company, query.base, query.page_key);
                     sqlx::query(PAGE_LAYOUT_LOCK_SQL)
                         .bind(scope)
                         .execute(&mut *connection)

@@ -108,10 +108,7 @@ fn invalid_json() -> BusinessError {
 }
 
 fn input_too_large() -> BusinessError {
-    BusinessError::invalid(
-        "INPUT_TOO_LARGE",
-        "Shorten the content before saving.",
-    )
+    BusinessError::invalid("INPUT_TOO_LARGE", "Shorten the content before saving.")
 }
 
 fn unavailable() -> BusinessError {

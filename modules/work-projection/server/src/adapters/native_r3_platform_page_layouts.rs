@@ -27,12 +27,12 @@ use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, get, header,
 };
-use sqlx::Row;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
+use sqlx::Row;
 use std::{collections::BTreeSet, future::Future, pin::Pin, sync::Arc};
 
 // ---------------------------------------------------------------------------
@@ -261,9 +261,15 @@ pub fn replay_snapshot(
     let mut replay: Value = serde_json::from_str(result_json).map_err(|_| unavailable())?;
     let object = replay.as_object_mut().ok_or_else(unavailable)?;
     if object.len() != 5
-        || ["personal", "organization", "version", "organizationVersion", "canPublish"]
-            .iter()
-            .any(|key| !object.contains_key(*key))
+        || [
+            "personal",
+            "organization",
+            "version",
+            "organizationVersion",
+            "canPublish",
+        ]
+        .iter()
+        .any(|key| !object.contains_key(*key))
     {
         return Err(unavailable());
     }
@@ -532,10 +538,7 @@ impl PlatformLayoutCommand for PgPlatformLayoutCommand {
                 let query = query.clone();
                 let request_hash = request_hash.clone();
                 Box::pin(async move {
-                    let scope = format!(
-                        "{}:{}:{}",
-                        query.company, query.base, query.page_key
-                    );
+                    let scope = format!("{}:{}:{}", query.company, query.base, query.page_key);
                     sqlx::query(PAGE_LAYOUT_LOCK_SQL)
                         .bind(scope)
                         .execute(&mut *connection)
@@ -969,7 +972,13 @@ pub fn router_with_ports(
     command: Arc<dyn PlatformLayoutCommand>,
     command_authority: Arc<dyn PlatformLayoutCommandAuthority>,
 ) -> Result<Router, BusinessError> {
-    route(hosts, read, authority, Some(command), Some(command_authority))
+    route(
+        hosts,
+        read,
+        authority,
+        Some(command),
+        Some(command_authority),
+    )
 }
 
 #[cfg(test)]
@@ -1219,9 +1228,7 @@ mod tests {
         }
     }
 
-    fn router_with_command_ports(
-        seen: Arc<Mutex<Vec<(String, String, bool)>>>,
-    ) -> Router {
+    fn router_with_command_ports(seen: Arc<Mutex<Vec<(String, String, bool)>>>) -> Router {
         let read: Arc<dyn PlatformLayoutRead> = Arc::new(Fixed {
             seen: Arc::new(Mutex::new(Vec::new())),
         });
@@ -1236,9 +1243,8 @@ mod tests {
     }
 
     fn post(host: &str, path: &str, key: Option<&str>, origin: Option<&str>, body: &str) -> String {
-        let mut raw = format!(
-            "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n"
-        );
+        let mut raw =
+            format!("POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n");
         if let Some(origin) = origin {
             raw.push_str(&format!("Origin: {origin}\r\n"));
         }
@@ -1408,7 +1414,9 @@ mod tests {
     }
 
     fn command_query() -> PlatformLayoutCommandQuery {
-        use crate::domain::page_layouts::{LayoutItem, PageLayout, PageLayoutAction, PageLayoutInput};
+        use crate::domain::page_layouts::{
+            LayoutItem, PageLayout, PageLayoutAction, PageLayoutInput,
+        };
         PlatformLayoutCommandQuery {
             company: "erpx-platform".into(),
             page_key: "people-directory".into(),
@@ -1424,8 +1432,18 @@ mod tests {
                 layout: Some(PageLayout {
                     schema_version: 1,
                     widgets: vec![
-                        LayoutItem { id: "w1".into(), columns: 6, height: None, hidden: false },
-                        LayoutItem { id: "w2".into(), columns: 12, height: Some(400), hidden: true },
+                        LayoutItem {
+                            id: "w1".into(),
+                            columns: 6,
+                            height: None,
+                            hidden: false,
+                        },
+                        LayoutItem {
+                            id: "w2".into(),
+                            columns: 12,
+                            height: Some(400),
+                            hidden: true,
+                        },
                     ],
                 }),
             },
@@ -1454,11 +1472,17 @@ mod tests {
         assert!(validate_command(&command_query()).is_ok());
         let mut bad = command_query();
         bad.allowed_widget_ids.clear();
-        assert_eq!(validate_command(&bad).unwrap_err().code, "PAGE_LAYOUT_FORBIDDEN");
+        assert_eq!(
+            validate_command(&bad).unwrap_err().code,
+            "PAGE_LAYOUT_FORBIDDEN"
+        );
         let mut bad = command_query();
         bad.input.action = PageLayoutAction::Publish;
         bad.can_publish = false;
-        assert_eq!(validate_command(&bad).unwrap_err().code, "LAYOUT_PUBLISH_FORBIDDEN");
+        assert_eq!(
+            validate_command(&bad).unwrap_err().code,
+            "LAYOUT_PUBLISH_FORBIDDEN"
+        );
         let mut bad = command_query();
         bad.input.layout = None;
         assert_eq!(validate_command(&bad).unwrap_err().code, "LAYOUT_REQUIRED");
@@ -1467,7 +1491,10 @@ mod tests {
         assert!(validate_command(&bad).is_ok());
         let mut bad = command_query();
         bad.input.layout.as_mut().unwrap().widgets[0].id = "gone".into();
-        assert_eq!(validate_command(&bad).unwrap_err().code, "WIDGET_UNAVAILABLE");
+        assert_eq!(
+            validate_command(&bad).unwrap_err().code,
+            "WIDGET_UNAVAILABLE"
+        );
     }
 
     #[test]

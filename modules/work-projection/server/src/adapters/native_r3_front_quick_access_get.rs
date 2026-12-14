@@ -78,10 +78,7 @@ impl From<QuickAccessPreference> for FrontQuickAccessPreferenceWire {
 }
 
 fn invalid_host() -> BusinessError {
-    BusinessError::invalid(
-        "FRONT_QUICK_ACCESS_INVALID",
-        "Use a registered Front host.",
-    )
+    BusinessError::invalid("FRONT_QUICK_ACCESS_INVALID", "Use a registered Front host.")
 }
 
 fn missing_host() -> BusinessError {
@@ -204,12 +201,7 @@ impl FrontQuickAccessReader for PgFrontQuickAccess {
         context_key: &'a str,
     ) -> FrontQuickAccessFuture<'a, QuickAccessPreference> {
         Box::pin(async move {
-            let mut connection = self
-                .pool
-                .raw()
-                .acquire()
-                .await
-                .map_err(|_| unavailable())?;
+            let mut connection = self.pool.raw().acquire().await.map_err(|_| unavailable())?;
             let mut tx = connection.begin().await.map_err(|_| unavailable())?;
             let result = read_quick_access(&mut tx, user_id, surface, context_key).await;
             match result {
@@ -256,14 +248,11 @@ fn error_response(error: BusinessError) -> Response {
 }
 
 fn bounded(wire: FrontQuickAccessPreferenceWire) -> Response {
-    let mut response = (
-        StatusCode::OK,
-        Json(serde_json::json!({"data": wire})),
-    )
-        .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    let mut response = (StatusCode::OK, Json(serde_json::json!({"data": wire}))).into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
     response
 }
 
@@ -273,13 +262,12 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
     if values.next().is_some() {
         return Err(invalid_host());
     }
-    first.map(|value| value.to_str().map_err(|_| invalid_host())).transpose()
+    first
+        .map(|value| value.to_str().map_err(|_| invalid_host()))
+        .transpose()
 }
 
-async fn read(
-    State(state): State<Arc<StateData>>,
-    request: Request,
-) -> Response {
+async fn read(State(state): State<Arc<StateData>>, request: Request) -> Response {
     let headers = request.headers().clone();
     let query = request.uri().query().map(str::to_owned);
     let result: Result<FrontQuickAccessPreferenceWire, BusinessError> = async move {
@@ -316,9 +304,7 @@ pub fn front_quick_access_router(
 ) -> Result<Router, BusinessError> {
     let mut apps = BTreeMap::new();
     for (host, app) in hosts {
-        if host.is_empty()
-            || apps.insert(host, app).is_some()
-        {
+        if host.is_empty() || apps.insert(host, app).is_some() {
             return Err(invalid_host());
         }
     }
@@ -402,12 +388,7 @@ mod tests {
             }),
             seen,
         });
-        front_quick_access_router(
-            default_front_hosts(),
-            Arc::new(Authority),
-            reader,
-        )
-        .unwrap()
+        front_quick_access_router(default_front_hosts(), Arc::new(Authority), reader).unwrap()
     }
 
     #[test]
@@ -454,7 +435,10 @@ mod tests {
         );
     }
 
-    async fn exchange(addr: std::net::SocketAddr, request: String) -> (u16, String, serde_json::Value) {
+    async fn exchange(
+        addr: std::net::SocketAddr,
+        request: String,
+    ) -> (u16, String, serde_json::Value) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         stream.write_all(request.as_bytes()).await.unwrap();
@@ -469,7 +453,11 @@ mod tests {
             .unwrap();
         let head = text.split("\r\n\r\n").next().unwrap_or("").to_lowercase();
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-        (status, head, serde_json::from_str(body).unwrap_or(serde_json::Value::Null))
+        (
+            status,
+            head,
+            serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+        )
     }
 
     #[tokio::test]
@@ -478,7 +466,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
 
         let ok = exchange(
@@ -520,20 +509,24 @@ mod tests {
             seen: Arc::new(Mutex::new(Vec::new())),
         });
         assert!(front_quick_access_router(vec![], Arc::new(Authority), reader.clone()).is_err());
-        assert!(front_quick_access_router(
-            vec![("pos.jesadakorn.com".into(), FrontApp::Pos)],
-            Arc::new(Authority),
-            reader.clone(),
-        )
-        .is_ok());
-        assert!(front_quick_access_router(
-            vec![
-                ("pos.jesadakorn.com".into(), FrontApp::Pos),
-                ("pos.jesadakorn.com".into(), FrontApp::Pos),
-            ],
-            Arc::new(Authority),
-            reader,
-        )
-        .is_err());
+        assert!(
+            front_quick_access_router(
+                vec![("pos.jesadakorn.com".into(), FrontApp::Pos)],
+                Arc::new(Authority),
+                reader.clone(),
+            )
+            .is_ok()
+        );
+        assert!(
+            front_quick_access_router(
+                vec![
+                    ("pos.jesadakorn.com".into(), FrontApp::Pos),
+                    ("pos.jesadakorn.com".into(), FrontApp::Pos),
+                ],
+                Arc::new(Authority),
+                reader,
+            )
+            .is_err()
+        );
     }
 }

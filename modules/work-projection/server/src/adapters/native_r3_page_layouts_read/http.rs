@@ -503,14 +503,11 @@ mod tests {
             query: CommandQuery,
             _request_hash: String,
             now: i64,
-        ) -> crate::adapters::native_r3_page_layouts_read::application::ReadFuture<
-            '_,
-            Value,
-        > {
+        ) -> crate::adapters::native_r3_page_layouts_read::application::ReadFuture<'_, Value>
+        {
             self.seen.lock().unwrap().push((
                 query.key.clone(),
-                query.input.action
-                    == crate::domain::page_layouts::PageLayoutAction::Save
+                query.input.action == crate::domain::page_layouts::PageLayoutAction::Save
                     && query.can_publish,
                 now,
                 query.assignment.is_some(),
@@ -550,9 +547,7 @@ mod tests {
         }
     }
 
-    fn router_with_command(
-        seen: Arc<Mutex<Vec<(String, bool, i64, bool)>>>,
-    ) -> Router {
+    fn router_with_command(seen: Arc<Mutex<Vec<(String, bool, i64, bool)>>>) -> Router {
         let read: Arc<dyn PageLayoutsReadPort> = Arc::new(Fixed {
             seen: Arc::new(Mutex::new(Vec::new())),
         });

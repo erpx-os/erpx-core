@@ -637,8 +637,8 @@ mod tests {
     fn routing_refs_keep_only_resolvable_items_in_snapshot_order() {
         fn item(id: &str, kind: &str) -> WorkItemFact {
             WorkItemFact {
-            category: None,
-            setup_reason: None,
+                category: None,
+                setup_reason: None,
                 id: id.into(),
                 kind: kind.into(),
                 queue: crate::domain::work_card_availability::WorkQueue::Todo,

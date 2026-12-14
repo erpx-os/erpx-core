@@ -11,12 +11,11 @@
 //! composition and the serializable Holding transaction; every read
 //! here runs on the caller's connection and grants nothing.
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 
 /// `SELECT legal_name FROM hr_people WHERE company_id=? AND user_id=? AND merged_into_id IS NULL LIMIT 1`
-pub const SQL_WORK_REVIEW_REQUESTER_LEGAL_NAME: &str =
-    "SELECT legal_name FROM hr_people WHERE company_id=$1 AND user_id=$2 AND merged_into_id IS NULL LIMIT 1";
+pub const SQL_WORK_REVIEW_REQUESTER_LEGAL_NAME: &str = "SELECT legal_name FROM hr_people WHERE company_id=$1 AND user_id=$2 AND merged_into_id IS NULL LIMIT 1";
 
 /// Lane-9 owner `SQL_ROUTE_PEOPLE`, verbatim.
 pub const SQL_ROUTE_PEOPLE: &str = "SELECT user_id,legal_name FROM hr_people WHERE company_id=$1 AND user_id IN (SELECT jsonb_array_elements_text($2::jsonb)) AND merged_into_id IS NULL";
@@ -214,8 +213,10 @@ mod tests {
         assert!(SQL_EXPENSE_ACCOUNTS.contains("a.category='expense'"));
         assert!(SQL_EXPENSE_ACCOUNTS.contains("a.status='active'"));
         assert!(SQL_EXPENSE_OPEN_PERIODS.contains("state='open'"));
-        assert!(SQL_EXPENSE_OPEN_PERIODS
-            .contains("iam_role_allows(role,company_id,'finance.period.select')"));
+        assert!(
+            SQL_EXPENSE_OPEN_PERIODS
+                .contains("iam_role_allows(role,company_id,'finance.period.select')")
+        );
         assert!(SQL_EXPENSE_PAYEES.contains("kind='supplier'"));
         assert_eq!(MAX_ROUTE_USERS, 200);
         assert_eq!(MAX_ROUTE_ROWS, 1_000);

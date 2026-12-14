@@ -13,14 +13,14 @@
 //! `work_intake_review_postgres`.
 use crate::domain::navigation_wire::canonical_envelope;
 use crate::domain::work_intake_review::{
+    ExpenseDetailFact, FlowFact, IntakeBranch, LeaveDetailFact, RequestDetailFact, RoutePersonFact,
+    TaskDetailFact, WorkReviewFuture, WorkReviewPorts, WorkforcePresentationFacts,
     assemble_work_review, intake_branch, intake_expense_data, intake_leave_data,
-    intake_request_data, validate_review_source, workforce_presentation_context, ExpenseDetailFact,
-    FlowFact, IntakeBranch, LeaveDetailFact, RequestDetailFact, RoutePersonFact, TaskDetailFact,
-    WorkReviewFuture, WorkReviewPorts, WorkforcePresentationFacts,
+    intake_request_data, validate_review_source, workforce_presentation_context,
 };
 use erpx_platform_runtime_server::public::http_support::{
-    get, header, serde_json, HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response,
-    Router, State, StatusCode,
+    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    get, header, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -773,9 +773,11 @@ mod tests {
         assert_eq!(value["data"]["companyId"], "c1");
         assert_eq!(value["data"]["userId"], "u1");
         assert_eq!(value["data"]["assignmentId"], "a1");
-        assert!(value["data"]["workContext"]
-            .as_str()
-            .is_some_and(|text| text.len() == 64));
+        assert!(
+            value["data"]["workContext"]
+                .as_str()
+                .is_some_and(|text| text.len() == 64)
+        );
 
         let (status, value) = body_json(
             state
