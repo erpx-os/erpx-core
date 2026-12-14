@@ -2,9 +2,7 @@
 //!
 //! The caller supplies a source port; this layer owns validation and the
 //! complete-payload invariant. It opens no connection and executes no SQL.
-use crate::domain::sales_review_counts::{
-    ReviewCount, SalesReviewCountsQuery, validate_counts,
-};
+use crate::domain::sales_review_counts::{ReviewCount, SalesReviewCountsQuery, validate_counts};
 use erpx_platform_shared_server::public::BusinessError;
 use std::{future::Future, pin::Pin};
 
@@ -76,7 +74,9 @@ mod tests {
             rows: counts(),
             ..Fake::default()
         };
-        let rows = sales_customer_review_counts(&mut fake, query()).await.unwrap();
+        let rows = sales_customer_review_counts(&mut fake, query())
+            .await
+            .unwrap();
         assert_eq!(fake.calls, 1);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].to_json()["kind"], "identity");

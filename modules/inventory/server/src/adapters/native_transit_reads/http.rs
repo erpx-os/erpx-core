@@ -6,14 +6,14 @@
 //! mounts this router; no TS SQL or fallback exists behind it.
 
 use crate::adapters::native_transit_reads::application::{
-    detail_envelope, list_envelope, InventoryTransitRead,
+    InventoryTransitRead, detail_envelope, list_envelope,
 };
 use crate::adapters::native_transit_reads::domain::{
-    invalid, valid_id, valid_slug, TransitDetailRequest, TransitListRequest, DETAIL_PATH, LIST_PATH,
+    DETAIL_PATH, LIST_PATH, TransitDetailRequest, TransitListRequest, invalid, valid_id, valid_slug,
 };
 use erpx_platform_runtime_server::public::http_support::{
-    header, routing::get, serde_json, HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path,
-    Request, Response, Router, State, StatusCode,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, header, routing::get, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -276,28 +276,32 @@ mod tests {
     #[test]
     fn router_requires_registered_distinct_targets() {
         assert!(router_for_holdings(vec![]).is_err());
-        assert!(router_with_reader(
-            Arc::new(StubReader),
-            vec![
-                TransitTarget {
+        assert!(
+            router_with_reader(
+                Arc::new(StubReader),
+                vec![
+                    TransitTarget {
+                        host: "acme.example.com".into(),
+                        holding_slug: "acme".into()
+                    },
+                    TransitTarget {
+                        host: "acme.example.com".into(),
+                        holding_slug: "acme".into()
+                    },
+                ],
+            )
+            .is_err()
+        );
+        assert!(
+            router_with_reader(
+                Arc::new(StubReader),
+                vec![TransitTarget {
                     host: "acme.example.com".into(),
                     holding_slug: "acme".into()
-                },
-                TransitTarget {
-                    host: "acme.example.com".into(),
-                    holding_slug: "acme".into()
-                },
-            ],
-        )
-        .is_err());
-        assert!(router_with_reader(
-            Arc::new(StubReader),
-            vec![TransitTarget {
-                host: "acme.example.com".into(),
-                holding_slug: "acme".into()
-            }],
-        )
-        .is_ok());
+                }],
+            )
+            .is_ok()
+        );
     }
 
     #[test]

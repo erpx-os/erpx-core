@@ -148,7 +148,11 @@ mod tests {
     fn hash(value: &str) -> String {
         let mut hasher = Sha256::new();
         hasher.update(value.as_bytes());
-        hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     #[test]
@@ -163,7 +167,10 @@ mod tests {
             "183f5f654c3bdda4766efbf29db29ab88c9832129f7eceea0e8b803ffb79ab49"
         );
         assert_eq!(POSTED_RECEIPT_KIND, "finance_rd_landed_cost_posted_receipt");
-        assert_eq!(CREDIT_ACCOUNTS_KIND, "finance_rd_landed_cost_credit_accounts");
+        assert_eq!(
+            CREDIT_ACCOUNTS_KIND,
+            "finance_rd_landed_cost_credit_accounts"
+        );
         assert_eq!(SQL_POSTED_RECEIPT.matches('?').count(), 4);
         assert_eq!(SQL_CREDIT_ACCOUNTS.matches('?').count(), 2);
     }
@@ -192,6 +199,9 @@ mod tests {
         finance_port::<PgLandedOptionsFinancePort>();
         let port = PgLandedOptionsFinancePort::new();
         let _port: &dyn LandedOptionsFinancePort = &port;
-        assert_eq!(PgLandedOptionsFinancePort, PgLandedOptionsFinancePort::new());
+        assert_eq!(
+            PgLandedOptionsFinancePort,
+            PgLandedOptionsFinancePort::new()
+        );
     }
 }

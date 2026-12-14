@@ -49,10 +49,7 @@ impl GrantSaveInput {
         let company_id = text(raw, "companyId", MAX_ID)?;
         let package_id = text(raw, "packageId", MAX_ID)?;
         let state = text(raw, "state", 40)?;
-        if !matches!(
-            state.as_str(),
-            "active" | "draining" | "inactive"
-        ) {
+        if !matches!(state.as_str(), "active" | "draining" | "inactive") {
             return Err(invalid());
         }
         let package_version = integer(raw, "packageVersion")?;

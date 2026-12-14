@@ -11,10 +11,10 @@ pub mod http;
 pub mod postgres;
 
 pub use application::{
-    not_found, read_transfer_detail, InventoryTransferDetailRead, TransferDetailFuture,
+    InventoryTransferDetailRead, TransferDetailFuture, not_found, read_transfer_detail,
 };
 pub use domain::{
-    valid_id, valid_slug, TransferDetailRequest, TransferDetailResponse, READ_PATH, VALUE_COUNT,
+    READ_PATH, TransferDetailRequest, TransferDetailResponse, VALUE_COUNT, valid_id, valid_slug,
 };
-pub use http::{router, router_for_holdings, TransferDetailTarget};
-pub use postgres::{statement, PgInventoryTransferDetailRead, OWNER_SQL};
+pub use http::{TransferDetailTarget, router, router_for_holdings};
+pub use postgres::{OWNER_SQL, PgInventoryTransferDetailRead, statement};

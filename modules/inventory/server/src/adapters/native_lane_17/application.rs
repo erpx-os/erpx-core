@@ -10,7 +10,8 @@ use erpx_platform_runtime_server::public::http_support::serde_json::Value;
 use erpx_platform_shared_server::public::BusinessError;
 use std::{future::Future, pin::Pin};
 
-pub type LaneReadFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+pub type LaneReadFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 pub trait InventoryLane17Read: Send + Sync {
     /// Execute one admitted read and return the owner-shaped row array.

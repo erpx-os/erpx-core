@@ -13,9 +13,9 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use sqlx::AssertSqlSafe;
 use sqlx::postgres::PgArguments;
 use sqlx::query::QueryScalar;
-use sqlx::AssertSqlSafe;
 
 type RowQuery<'q> = QueryScalar<'q, sqlx::Postgres, String, PgArguments>;
 
@@ -61,8 +61,7 @@ const SQL_COUNT_LOT_LINES: &str = r#"SELECT cl.*,b.quantity_milli current_quanti
 /// Company witness for the order-scoped moved-stock probe: the caller already
 /// checked the receipt in its Holding unit, and the owner repeats that company
 /// isolation instead of trusting an absent caller company value.
-const COMPANY_WITNESS: &str =
-    " AND EXISTS(SELECT 1 FROM commerce_fulfillments gf JOIN commerce_orders go ON go.id=gf.order_id WHERE gf.id=$1 AND go.company_id=$4)";
+const COMPANY_WITNESS: &str = " AND EXISTS(SELECT 1 FROM commerce_fulfillments gf JOIN commerce_orders go ON go.id=gf.order_id WHERE gf.id=$1 AND go.company_id=$4)";
 
 fn unavailable() -> BusinessError {
     BusinessError::new(
@@ -141,7 +140,10 @@ fn invalid() -> BusinessError {
     )
 }
 
-fn bind_values<'q>(mut query: RowQuery<'q>, values: Vec<Value>) -> Result<RowQuery<'q>, BusinessError> {
+fn bind_values<'q>(
+    mut query: RowQuery<'q>,
+    values: Vec<Value>,
+) -> Result<RowQuery<'q>, BusinessError> {
     for value in values {
         query = match value {
             Value::Null => query.bind(Option::<&str>::None),
@@ -216,7 +218,11 @@ mod tests {
     fn hash(value: &str) -> String {
         let mut hasher = Sha256::new();
         hasher.update(value.as_bytes());
-        hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     #[test]

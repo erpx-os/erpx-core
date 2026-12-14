@@ -10,7 +10,10 @@ use crate::domain::portal_binding::{
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
-    body::to_bytes, header, routing::{get, post}, serde_json,
+    body::to_bytes,
+    header,
+    routing::{get, post},
+    serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId};
 use serde_json::Value;
@@ -159,9 +162,7 @@ fn valid_scope(value: &Value) -> bool {
                 .iter()
                 .all(|key| object.contains_key(*key))
             && object["id"].as_str().is_some_and(|v| !v.is_empty())
-            && object["company_id"]
-                .as_str()
-                .is_some_and(|v| !v.is_empty())
+            && object["company_id"].as_str().is_some_and(|v| !v.is_empty())
             && nullable_id(&object["branch_id"])
             && nullable_id(&object["department_id"])
             && object["version"].as_i64().is_some_and(|v| v >= 0)
@@ -174,9 +175,7 @@ fn valid_facts(value: &Value) -> bool {
             && ["company_id", "branch_id", "department_id", "version"]
                 .iter()
                 .all(|key| object.contains_key(*key))
-            && object["company_id"]
-                .as_str()
-                .is_some_and(|v| !v.is_empty())
+            && object["company_id"].as_str().is_some_and(|v| !v.is_empty())
             && nullable_id(&object["branch_id"])
             && nullable_id(&object["department_id"])
             && object["version"].as_i64().is_some_and(|v| v >= 0)
@@ -208,13 +207,22 @@ fn valid_proof(value: &Value) -> bool {
                 object["assignmentId"].as_str()
                     == Some(format!("customer-portal:{binding}").as_str())
             })
-            && ["userId", "email", "holdingId", "companyId", "assignmentId", "bindingId", "linkId", "setId"]
-                .iter()
-                .all(|key| {
-                    object[*key]
-                        .as_str()
-                        .is_some_and(|v| !v.is_empty() && v.len() <= 500)
-                })
+            && [
+                "userId",
+                "email",
+                "holdingId",
+                "companyId",
+                "assignmentId",
+                "bindingId",
+                "linkId",
+                "setId",
+            ]
+            .iter()
+            .all(|key| {
+                object[*key]
+                    .as_str()
+                    .is_some_and(|v| !v.is_empty() && v.len() <= 500)
+            })
     })
 }
 
@@ -337,9 +345,8 @@ async fn facts_handler(
     if let Err(error) = target(&state.targets, request.headers(), &slug) {
         return err(error);
     }
-    let parsed = external_selector(&request).and_then(|external| {
-        valid_id(&binding_id).map(|binding_id| (binding_id, external))
-    });
+    let parsed = external_selector(&request)
+        .and_then(|external| valid_id(&binding_id).map(|binding_id| (binding_id, external)));
     let command = match parsed {
         Ok((binding_id, external)) => PortalBindingCommand::BindingFacts {
             binding_id,
@@ -374,7 +381,12 @@ async fn proof_handler(
         if object.len() != 1 {
             return Err(invalid());
         }
-        let link_id = valid_id(object.get("linkId").and_then(Value::as_str).ok_or_else(invalid)?)?;
+        let link_id = valid_id(
+            object
+                .get("linkId")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid)?,
+        )?;
         run(
             &state,
             &headers,
@@ -391,9 +403,7 @@ async fn proof_handler(
 }
 
 /// Build the portal binding router from exact registered targets.
-pub fn portal_binding_router(
-    targets: Vec<PortalBindingTarget>,
-) -> Result<Router, BusinessError> {
+pub fn portal_binding_router(targets: Vec<PortalBindingTarget>) -> Result<Router, BusinessError> {
     let mut map = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -452,20 +462,20 @@ mod tests {
             };
             self.seen.lock().unwrap().push(label);
             if self.fail {
-                return Box::pin(async move {
-                    Err(crate::domain::portal_binding::link_not_found())
-                });
+                return Box::pin(
+                    async move { Err(crate::domain::portal_binding::link_not_found()) },
+                );
             }
             let reply = match &request.command {
-                PortalBindingCommand::BindingScope { .. } => PortalBindingReply::Scope(Some(
-                    PortalBindingScope {
+                PortalBindingCommand::BindingScope { .. } => {
+                    PortalBindingReply::Scope(Some(PortalBindingScope {
                         id: "binding-1".into(),
                         company_id: "company-1".into(),
                         branch_id: None,
                         department_id: None,
                         version: 3,
-                    },
-                )),
+                    }))
+                }
                 PortalBindingCommand::BindingFacts { .. } => {
                     PortalBindingReply::Facts(Some(PortalBindingFacts {
                         company_id: "company-1".into(),
@@ -534,7 +544,12 @@ mod tests {
         assert!(portal_binding_router(vec![bad]).is_err());
     }
 
-    async fn raw_request(method: &str, path: &str, body: Option<&str>, origin: bool) -> (u16, String) {
+    async fn raw_request(
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        origin: bool,
+    ) -> (u16, String) {
         let (router, _) = router();
         raw_with(router, method, path, body, origin, "application/json").await
     }
@@ -554,9 +569,8 @@ mod tests {
             let _ = serve(listener, router).await;
         });
         let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
-        let mut request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n"
-        );
+        let mut request =
+            format!("{method} {path} HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n");
         if origin {
             request.push_str("Origin: https://acme.example.test\r\n");
         }

@@ -17,8 +17,8 @@ use crate::adapters::native_landed_options::domain::{
 };
 use erpx_platform_runtime_server::public::http_support::serde_json::Value;
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, header, routing::get, serde_json,
+    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    header, routing::get, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::collections::BTreeMap;
@@ -139,7 +139,9 @@ pub fn router(targets: Vec<LandedOptionsTarget>) -> Result<Router, BusinessError
     Ok(Router::new()
         .route(OPTIONS_PATH, get(options))
         .route(FOR_ORDER_PATH, get(for_order))
-        .with_state(Arc::new(OptionsState { targets: configured })))
+        .with_state(Arc::new(OptionsState {
+            targets: configured,
+        })))
 }
 
 fn target_for(
@@ -316,9 +318,7 @@ mod tests {
     }
 
     async fn call(addr: SocketAddr, method: &str, path: &str, host: &str) -> Reply {
-        let raw = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-        );
+        let raw = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
         let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
         stream.write_all(raw.as_bytes()).await.expect("write");
         let mut bytes = Vec::new();
@@ -368,7 +368,10 @@ mod tests {
 
         assert_eq!(
             seen.lock().unwrap().as_slice(),
-            ["options:fulfillment-1".to_string(), "for-order:order-1".to_string()]
+            [
+                "options:fulfillment-1".to_string(),
+                "for-order:order-1".to_string()
+            ]
         );
 
         let missing = call(addr, "GET", OPTIONS, "northstar.example.test").await;

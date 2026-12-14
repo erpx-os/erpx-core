@@ -71,9 +71,7 @@ impl PortalBindingSource for PgPortalBinding<'_> {
                     id: row.try_get("id").map_err(|_| unavailable())?,
                     company_id: row.try_get("company_id").map_err(|_| unavailable())?,
                     branch_id: row.try_get("branch_id").map_err(|_| unavailable())?,
-                    department_id: row
-                        .try_get("department_id")
-                        .map_err(|_| unavailable())?,
+                    department_id: row.try_get("department_id").map_err(|_| unavailable())?,
                     version: row.try_get("version").map_err(|_| unavailable())?,
                 })
             })
@@ -122,9 +120,7 @@ impl PortalBindingSource for PgPortalBinding<'_> {
                 Ok::<_, BusinessError>(PortalBindingFacts {
                     company_id: row.try_get("company_id").map_err(|_| unavailable())?,
                     branch_id: row.try_get("branch_id").map_err(|_| unavailable())?,
-                    department_id: row
-                        .try_get("department_id")
-                        .map_err(|_| unavailable())?,
+                    department_id: row.try_get("department_id").map_err(|_| unavailable())?,
                     version: row.try_get("version").map_err(|_| unavailable())?,
                 })
             })
@@ -190,9 +186,7 @@ impl PortalBindingSource for PgPortalBinding<'_> {
             self.ready()?;
             let kind = match kind {
                 k if k == RD_PORTAL_PURCHASE_HISTORY => RD_PORTAL_PURCHASE_HISTORY,
-                k if k == RD_PORTAL_PURCHASE_SETTLE_EXISTING => {
-                    RD_PORTAL_PURCHASE_SETTLE_EXISTING
-                }
+                k if k == RD_PORTAL_PURCHASE_SETTLE_EXISTING => RD_PORTAL_PURCHASE_SETTLE_EXISTING,
                 k if k == RD_PORTAL_PURCHASE_NEW_WORK => RD_PORTAL_PURCHASE_NEW_WORK,
                 _ => return Err(crate::domain::portal_binding::invalid()),
             };
@@ -204,10 +198,7 @@ impl PortalBindingSource for PgPortalBinding<'_> {
         })
     }
 
-    fn release_allowed<'a>(
-        &'a mut self,
-        company_id: &'a str,
-    ) -> PortalBindingFuture<'a, bool> {
+    fn release_allowed<'a>(&'a mut self, company_id: &'a str) -> PortalBindingFuture<'a, bool> {
         Box::pin(async move {
             self.ready()?;
             sqlx::query_scalar::<_, bool>(read_sql(RD_PORTAL_RELEASE_ALLOWED))
@@ -229,15 +220,13 @@ impl PortalBindingSource for PgPortalBinding<'_> {
             let condition = guard_statement(GD_PORTAL_BINDING_VERSION)
                 .expect("portal binding version guard must be registered")
                 .condition;
-            sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-                "SELECT {condition}"
-            )))
-            .bind(binding_id)
-            .bind(company_id)
-            .bind(version)
-            .fetch_one(&mut *self.connection)
-            .await
-            .map_err(|_| unavailable())
+            sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!("SELECT {condition}")))
+                .bind(binding_id)
+                .bind(company_id)
+                .bind(version)
+                .fetch_one(&mut *self.connection)
+                .await
+                .map_err(|_| unavailable())
         })
     }
 }
@@ -281,6 +270,10 @@ mod tests {
         );
         let guard = guard_statement(GD_PORTAL_BINDING_VERSION).unwrap();
         assert_eq!(guard.bind_count, 3);
-        assert!(guard.condition.starts_with("EXISTS(SELECT 1 FROM customer_access_bindings"));
+        assert!(
+            guard
+                .condition
+                .starts_with("EXISTS(SELECT 1 FROM customer_access_bindings")
+        );
     }
 }

@@ -33,12 +33,14 @@ use crate::adapters::flow_purchase_guard::{
     InventoryEnforcementMode, InventoryPurchaseAccessPort, InventoryPurchasedAccess, statement_sql,
 };
 use crate::adapters::native_command_sql::INVENTORY_RD_LANDED_COST_SCOPE_ALLOWED;
-use crate::adapters::native_lane_17::domain::LaneReadKind;
-use crate::adapters::native_lane_17::postgres::{numbered_owner_sql, statement as lane17_statement};
 use crate::adapters::native_landed_options::domain::{
     BLOCKER_MESSAGE, LANDED_COST_CAPABILITIES, access_changed_closed, access_changed_stale,
     finance_scope_required, invalid_request, package_required, permission_required,
     posted_receipt_required, unavailable, valid_id,
+};
+use crate::adapters::native_lane_17::domain::LaneReadKind;
+use crate::adapters::native_lane_17::postgres::{
+    numbered_owner_sql, statement as lane17_statement,
 };
 use erpx_platform_runtime_server::public::http_support::serde_json::{self, Value};
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
@@ -149,8 +151,7 @@ fn readable_for_options(actor: &LandedOptionsActor) -> Result<(), BusinessError>
 }
 
 fn actor_ids_valid(actor: &LandedOptionsActor) -> bool {
-    valid_id(&actor.company_id)
-        && actor.branch_id.as_deref().map(valid_id).unwrap_or(true)
+    valid_id(&actor.company_id) && actor.branch_id.as_deref().map(valid_id).unwrap_or(true)
 }
 
 /// Retained purchase conjunction: `history` over every retained capability.
@@ -190,7 +191,13 @@ async fn require_purchased_read(
         return Err(access_changed_stale().into());
     }
     let accesses = facts
-        .purchased_accesses(connection, &actor.company_id, &LANDED_COST_CAPABILITIES, mode, now)
+        .purchased_accesses(
+            connection,
+            &actor.company_id,
+            &LANDED_COST_CAPABILITIES,
+            mode,
+            now,
+        )
         .await?;
     if !history_granted(&accesses) {
         return Err(package_required().into());

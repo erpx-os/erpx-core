@@ -103,9 +103,7 @@ pub async fn read_detail(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_r3_initial_stock_detail::domain::{
-        CountRow, DecisionRow, LineRow,
-    };
+    use crate::adapters::native_r3_initial_stock_detail::domain::{CountRow, DecisionRow, LineRow};
 
     fn query() -> DetailQuery {
         DetailQuery {

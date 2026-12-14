@@ -136,11 +136,22 @@ mod tests {
             assert_eq!(sql.matches("SELECT ").count(), 1);
             assert!(sql.starts_with("SELECT \""));
             assert!(sql.ends_with(&format!(" FROM {table}")));
-            for write in ["INSERT INTO", "DELETE FROM", "UPDATE ", "FOR UPDATE", "LOCK TABLE"] {
+            for write in [
+                "INSERT INTO",
+                "DELETE FROM",
+                "UPDATE ",
+                "FOR UPDATE",
+                "LOCK TABLE",
+            ] {
                 assert!(!sql.contains(write));
             }
         }
-        assert_eq!(OWNER_PROJECTION_HEAD_SOURCES_JSON.matches("SELECT ").count(), 6);
+        assert_eq!(
+            OWNER_PROJECTION_HEAD_SOURCES_JSON
+                .matches("SELECT ")
+                .count(),
+            6
+        );
     }
 
     #[test]

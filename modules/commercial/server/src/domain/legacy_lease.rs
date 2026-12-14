@@ -29,7 +29,13 @@ pub fn effective_authority_permissions(
     };
     if has_hr_appointment {
         let mut seen: Vec<String> = Vec::new();
-        for permission in base.iter().chain(APPOINTMENT.iter().map(|permission| (*permission).to_owned()).collect::<Vec<_>>().iter()) {
+        for permission in base.iter().chain(
+            APPOINTMENT
+                .iter()
+                .map(|permission| (*permission).to_owned())
+                .collect::<Vec<_>>()
+                .iter(),
+        ) {
             if !seen.contains(permission) {
                 seen.push((*permission).to_owned());
             }
@@ -74,7 +80,14 @@ fn business_role_modules(role: &str) -> Option<&'static [&'static str]> {
         "finance_approver" => &["finance", "pms"],
         "treasury" => &["finance", "people_payroll"],
         "sales_operator" => &["sales", "crm", "customer_360", "inventory", "support"],
-        "sales_manager" => &["sales", "crm", "customer_360", "inventory", "support", "marketing"],
+        "sales_manager" => &[
+            "sales",
+            "crm",
+            "customer_360",
+            "inventory",
+            "support",
+            "marketing",
+        ],
         "purchasing_operator" => &["procurement", "inventory"],
         "purchasing_manager" => &["procurement", "inventory"],
         "warehouse_manager" => &["inventory", "operations"],
@@ -119,7 +132,10 @@ pub fn effective_work_modules(
     } else {
         modules_for_role(role, assigned)
     };
-    if permissions.iter().any(|permission| permission == "module.people_payroll.read") {
+    if permissions
+        .iter()
+        .any(|permission| permission == "module.people_payroll.read")
+    {
         if !modules.iter().any(|module| module == "people_payroll") {
             modules.push("people_payroll".to_owned());
         }
@@ -164,21 +180,32 @@ fn permission_definition(id: &str) -> Option<PermissionDefinition> {
                 Some((
                     entry.get("id")?.as_str()?.to_owned(),
                     PermissionDefinition {
-                        available: entry.get("availability").and_then(serde_json::Value::as_str) == Some("live"),
-                        permitted_scopes: entry.get("permittedScopes").map(|_| strings("permittedScopes")),
-                        identity_based: entry.get("identityBased").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                        available: entry
+                            .get("availability")
+                            .and_then(serde_json::Value::as_str)
+                            == Some("live"),
+                        permitted_scopes: entry
+                            .get("permittedScopes")
+                            .map(|_| strings("permittedScopes")),
+                        identity_based: entry
+                            .get("identityBased")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
                         roles: strings("roles"),
                     },
                 ))
             })
             .collect()
     });
-    catalog.iter().find(|(entry_id, _)| entry_id == id).map(|(_, definition)| PermissionDefinition {
-        available: definition.available,
-        permitted_scopes: definition.permitted_scopes.clone(),
-        identity_based: definition.identity_based,
-        roles: definition.roles.clone(),
-    })
+    catalog
+        .iter()
+        .find(|(entry_id, _)| entry_id == id)
+        .map(|(_, definition)| PermissionDefinition {
+            available: definition.available,
+            permitted_scopes: definition.permitted_scopes.clone(),
+            identity_based: definition.identity_based,
+            roles: definition.roles.clone(),
+        })
 }
 
 /// TS `hasPermission` over the lease actor shape (role + effective
@@ -237,7 +264,12 @@ pub fn legacy_module_compatibility(
     );
     record(
         "people",
-        if has_permission(role, permissions, Some(assignment_scope), "module.people_payroll.read") {
+        if has_permission(
+            role,
+            permissions,
+            Some(assignment_scope),
+            "module.people_payroll.read",
+        ) {
             vec!["people_payroll".to_owned()]
         } else {
             Vec::new()
@@ -247,18 +279,34 @@ pub fn legacy_module_compatibility(
         "commerce",
         if has_permission(role, permissions, Some(assignment_scope), "commerce.read") {
             let mut owners = Vec::new();
-            if has_permission(role, permissions, Some(assignment_scope), "module.sales.read")
-                && has_permission(role, permissions, Some(assignment_scope), "commerce.sales")
+            if has_permission(
+                role,
+                permissions,
+                Some(assignment_scope),
+                "module.sales.read",
+            ) && has_permission(role, permissions, Some(assignment_scope), "commerce.sales")
             {
                 owners.push("sales".to_owned());
             }
-            if has_permission(role, permissions, Some(assignment_scope), "module.procurement.read")
-                && has_permission(role, permissions, Some(assignment_scope), "commerce.purchase")
-            {
+            if has_permission(
+                role,
+                permissions,
+                Some(assignment_scope),
+                "module.procurement.read",
+            ) && has_permission(
+                role,
+                permissions,
+                Some(assignment_scope),
+                "commerce.purchase",
+            ) {
                 owners.push("procurement".to_owned());
             }
-            if has_permission(role, permissions, Some(assignment_scope), "module.inventory.read")
-                && has_permission(role, permissions, Some(assignment_scope), "inventory.read")
+            if has_permission(
+                role,
+                permissions,
+                Some(assignment_scope),
+                "module.inventory.read",
+            ) && has_permission(role, permissions, Some(assignment_scope), "inventory.read")
             {
                 owners.push("inventory".to_owned());
             }
@@ -284,12 +332,22 @@ mod tests {
     fn pure_lease_helpers_match_typescript_oracle() {
         // effectiveAuthorityPermissions
         assert_eq!(
-            effective_authority_permissions("hr_admin", &strings(&["people.read", "x.y", "module.people_payroll.read"]), false),
+            effective_authority_permissions(
+                "hr_admin",
+                &strings(&["people.read", "x.y", "module.people_payroll.read"]),
+                false
+            ),
             strings(&["x.y"])
         );
         assert_eq!(
             effective_authority_permissions("hr_admin", &strings(&["people.read", "x.y"]), true),
-            strings(&["people.read", "x.y", "people.manage", "leave.policy.manage", "module.people_payroll.read"])
+            strings(&[
+                "people.read",
+                "x.y",
+                "people.manage",
+                "leave.policy.manage",
+                "module.people_payroll.read"
+            ])
         );
         assert_eq!(
             effective_authority_permissions("sales_operator", &strings(&["commerce.read"]), false),
@@ -297,35 +355,170 @@ mod tests {
         );
         assert_eq!(
             effective_authority_permissions("sales_operator", &strings(&["commerce.read"]), true),
-            strings(&["commerce.read", "people.read", "people.manage", "leave.policy.manage", "module.people_payroll.read"])
+            strings(&[
+                "commerce.read",
+                "people.read",
+                "people.manage",
+                "leave.policy.manage",
+                "module.people_payroll.read"
+            ])
         );
         assert_eq!(
             effective_authority_permissions("custom_role", &[], true),
-            strings(&["people.read", "people.manage", "leave.policy.manage", "module.people_payroll.read"])
+            strings(&[
+                "people.read",
+                "people.manage",
+                "leave.policy.manage",
+                "module.people_payroll.read"
+            ])
         );
         // effectiveWorkModules
-        assert_eq!(effective_work_modules("sales_operator", &strings(&["sales", "crm", "people_payroll"]), &[], false), strings(&["sales", "crm"]));
-        assert_eq!(effective_work_modules("sales_operator", &strings(&["sales", "crm"]), &strings(&["module.people_payroll.read"]), false), strings(&["sales", "crm", "people_payroll"]));
-        assert_eq!(effective_work_modules("unknown_role_xyz", &strings(&["sales", "crm"]), &[], false), strings(&["sales", "crm"]));
-        assert_eq!(effective_work_modules("custom_foo", &strings(&["sales"]), &strings(&["module.sales.read", "module.crm.read", "other.read"]), false), strings(&["sales", "crm"]));
-        assert_eq!(effective_work_modules("custom_foo", &[], &[], false), Vec::<String>::new());
-        assert_eq!(effective_work_modules("sales_operator", &strings(&["sales"]), &[], true), Vec::<String>::new());
-        assert_eq!(effective_work_modules("sales_operator", &strings(&["sales"]), &strings(&["module.people_payroll.read"]), true), strings(&["people_payroll"]));
-        assert_eq!(effective_work_modules("holding_owner", &strings(&["sales", "people_payroll", "crm"]), &[], false), strings(&["sales", "crm"]));
+        assert_eq!(
+            effective_work_modules(
+                "sales_operator",
+                &strings(&["sales", "crm", "people_payroll"]),
+                &[],
+                false
+            ),
+            strings(&["sales", "crm"])
+        );
+        assert_eq!(
+            effective_work_modules(
+                "sales_operator",
+                &strings(&["sales", "crm"]),
+                &strings(&["module.people_payroll.read"]),
+                false
+            ),
+            strings(&["sales", "crm", "people_payroll"])
+        );
+        assert_eq!(
+            effective_work_modules("unknown_role_xyz", &strings(&["sales", "crm"]), &[], false),
+            strings(&["sales", "crm"])
+        );
+        assert_eq!(
+            effective_work_modules(
+                "custom_foo",
+                &strings(&["sales"]),
+                &strings(&["module.sales.read", "module.crm.read", "other.read"]),
+                false
+            ),
+            strings(&["sales", "crm"])
+        );
+        assert_eq!(
+            effective_work_modules("custom_foo", &[], &[], false),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            effective_work_modules("sales_operator", &strings(&["sales"]), &[], true),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            effective_work_modules(
+                "sales_operator",
+                &strings(&["sales"]),
+                &strings(&["module.people_payroll.read"]),
+                true
+            ),
+            strings(&["people_payroll"])
+        );
+        assert_eq!(
+            effective_work_modules(
+                "holding_owner",
+                &strings(&["sales", "people_payroll", "crm"]),
+                &[],
+                false
+            ),
+            strings(&["sales", "crm"])
+        );
         // legacyModuleCompatibility
         let compat = |role: &str, perms: Option<&[String]>, scope: &str, modules: &[&str]| {
             legacy_module_compatibility(role, perms, scope, &strings(modules))
         };
-        assert_eq!(compat("holding_owner", Some(&strings(&["iam.read"])), "holding", &["iam"]).len(), 1);
-        assert_eq!(compat("holding_owner", Some(&strings(&["iam.read", "inventory.read"])), "department", &["iam"]).len(), 1);
-        let commerce_full = compat("sales_manager", Some(&strings(&["commerce.read", "module.sales.read", "commerce.sales", "module.procurement.read", "commerce.purchase", "module.inventory.read", "inventory.read"])), "holding", &["commerce"]);
+        assert_eq!(
+            compat(
+                "holding_owner",
+                Some(&strings(&["iam.read"])),
+                "holding",
+                &["iam"]
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            compat(
+                "holding_owner",
+                Some(&strings(&["iam.read", "inventory.read"])),
+                "department",
+                &["iam"]
+            )
+            .len(),
+            1
+        );
+        let commerce_full = compat(
+            "sales_manager",
+            Some(&strings(&[
+                "commerce.read",
+                "module.sales.read",
+                "commerce.sales",
+                "module.procurement.read",
+                "commerce.purchase",
+                "module.inventory.read",
+                "inventory.read",
+            ])),
+            "holding",
+            &["commerce"],
+        );
         assert_eq!(commerce_full.len(), 1);
-        assert_eq!(commerce_full[0].modules, strings(&["sales", "procurement", "inventory"]));
-        let commerce_partial = compat("sales_manager", Some(&strings(&["commerce.read", "module.sales.read", "commerce.sales"])), "branch", &["commerce"]);
+        assert_eq!(
+            commerce_full[0].modules,
+            strings(&["sales", "procurement", "inventory"])
+        );
+        let commerce_partial = compat(
+            "sales_manager",
+            Some(&strings(&[
+                "commerce.read",
+                "module.sales.read",
+                "commerce.sales",
+            ])),
+            "branch",
+            &["commerce"],
+        );
         assert_eq!(commerce_partial[0].modules, strings(&["sales"]));
-        assert!(compat("warehouse_manager", Some(&strings(&["commerce.read", "module.inventory.read", "inventory.read"])), "department", &["commerce"]).is_empty());
-        assert_eq!(compat("hr_admin", Some(&strings(&["module.people_payroll.read"])), "holding", &["people"]).len(), 1);
-        assert_eq!(compat("holding_owner", None, "holding", &["iam", "commerce"]).len(), 2);
-        assert!(compat("sales_operator", Some(&strings(&["commerce.read"])), "holding", &["sales"]).is_empty());
+        assert!(
+            compat(
+                "warehouse_manager",
+                Some(&strings(&[
+                    "commerce.read",
+                    "module.inventory.read",
+                    "inventory.read"
+                ])),
+                "department",
+                &["commerce"]
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            compat(
+                "hr_admin",
+                Some(&strings(&["module.people_payroll.read"])),
+                "holding",
+                &["people"]
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            compat("holding_owner", None, "holding", &["iam", "commerce"]).len(),
+            2
+        );
+        assert!(
+            compat(
+                "sales_operator",
+                Some(&strings(&["commerce.read"])),
+                "holding",
+                &["sales"]
+            )
+            .is_empty()
+        );
     }
 }

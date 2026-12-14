@@ -51,7 +51,10 @@ pub struct LegacyPreviewInput {
 
 impl PackageGrantHttpCommand {
     pub fn is_apply(&self) -> bool {
-        matches!(self, Self::Apply(_) | Self::ApplyBatch { .. } | Self::LegacyApply { .. })
+        matches!(
+            self,
+            Self::Apply(_) | Self::ApplyBatch { .. } | Self::LegacyApply { .. }
+        )
     }
 
     pub fn idempotency_key(&self) -> &str {

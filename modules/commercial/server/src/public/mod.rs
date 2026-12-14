@@ -26,7 +26,7 @@ pub mod wave2;
 pub mod wave2_http;
 
 pub mod native_read;
-pub use crate::adapters::native_read::{bind, BoundPlan, ReadScope};
+pub use crate::adapters::native_read::{BoundPlan, ReadScope, bind};
 pub mod native_lane_37;
 pub mod platform_overview;
 pub mod usage_report;

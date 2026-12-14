@@ -1,8 +1,6 @@
 //! Current inventory movement-history read over `inventory_ledger`. The caller
 //! supplies the already-authorized Company/branch scope and owning transaction.
-use crate::domain::movement::{
-    MAX_ROWS, MovementRow, encode_cursor, parse_cursor, validate_row,
-};
+use crate::domain::movement::{MAX_ROWS, MovementRow, encode_cursor, parse_cursor, validate_row};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::{Connection, PgConnection};

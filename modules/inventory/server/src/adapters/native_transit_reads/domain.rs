@@ -152,15 +152,19 @@ mod tests {
             company: "c1".into(),
             branch: Some("b1".into()),
         };
-        assert!(branch.values()[1..]
-            .iter()
-            .all(|v| *v == Value::String("b1".into())));
-        assert!(TransitListRequest {
-            company: String::new(),
-            branch: None
-        }
-        .validate()
-        .is_err());
+        assert!(
+            branch.values()[1..]
+                .iter()
+                .all(|v| *v == Value::String("b1".into()))
+        );
+        assert!(
+            TransitListRequest {
+                company: String::new(),
+                branch: None
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]
@@ -175,13 +179,15 @@ mod tests {
         assert_eq!(values[0], Value::String("t1".into()));
         assert_eq!(values[1], Value::String("c1".into()));
         assert_eq!(req.child_values(), vec![Value::String("t1".into())]);
-        assert!(TransitDetailRequest {
-            id: "bad id".into(),
-            company: "c1".into(),
-            branch: None
-        }
-        .validate()
-        .is_err());
+        assert!(
+            TransitDetailRequest {
+                id: "bad id".into(),
+                company: "c1".into(),
+                branch: None
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]

@@ -4,7 +4,9 @@
 //! kind, replays an exact idempotency receipt and orders the owner write with
 //! receipt/audit/outbox in the same unit. No other owner's business rows.
 use crate::domain::owner_write::{OWNER_WRITE_OPERATION, OwnerWrite, invalid, parse_owner_write};
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, TimestampMillis};
+use erpx_platform_shared_server::public::{
+    BusinessError, CommandKey, FailureKind, TimestampMillis,
+};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgConnection;

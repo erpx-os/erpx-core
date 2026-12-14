@@ -616,10 +616,8 @@ pub async fn execute_decision_notifications(
     connection: &mut PgConnection,
     statements: &[WorkflowWave3Statement],
 ) -> TxResult<()> {
-    crate::adapters::approval_open_guards::execute_approval_open_statements(
-        connection, statements,
-    )
-    .await
+    crate::adapters::approval_open_guards::execute_approval_open_statements(connection, statements)
+        .await
 }
 
 /// Plan decision notifications (alignment-checked) and execute
@@ -850,11 +848,8 @@ mod tests {
         f.has_next = true;
         let recipients = vec!["bob".to_string(), "carol".to_string()];
         f.next_recipients = &recipients;
-        let statements = plan_decision_notifications(
-            &f,
-            &["n-1".into(), "n-2".into(), "n-3".into()],
-        )
-        .unwrap();
+        let statements =
+            plan_decision_notifications(&f, &["n-1".into(), "n-2".into(), "n-3".into()]).unwrap();
         assert_eq!(statements.len(), 3);
         // Retained order: requester outcome, then next recipients.
         let users: Vec<&str> = statements
@@ -881,12 +876,7 @@ mod tests {
         // Too few or too many ids refuse.
         for bad in [
             vec!["n-1".into(), "n-2".into()],
-            vec![
-                "n-1".into(),
-                "n-2".into(),
-                "n-3".into(),
-                "n-4".into(),
-            ],
+            vec!["n-1".into(), "n-2".into(), "n-3".into(), "n-4".into()],
         ] {
             let error = plan_decision_notifications(&f, &bad).unwrap_err();
             assert_eq!(error.code, "APPROVAL_DECISION_GUARD_INPUT_INVALID");

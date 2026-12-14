@@ -320,7 +320,8 @@ pub fn money_minor(value: &str) -> Result<i64, BusinessError> {
     let fraction: i64 = if fraction.is_empty() {
         0
     } else {
-        fraction.parse::<i64>().map_err(|_| invalid_amount())? * 10_i64.pow(2 - fraction.len() as u32)
+        fraction.parse::<i64>().map_err(|_| invalid_amount())?
+            * 10_i64.pow(2 - fraction.len() as u32)
     };
     let amount = safe(whole * 100 + fraction)?;
     if amount <= 0 {
@@ -394,7 +395,8 @@ pub fn plan_create(
             "Choose an active freight accrual, duty payable, or expense reclassification account.",
         ));
     }
-    if source.lines.is_empty() || source.lines.len() != source.stock.len()
+    if source.lines.is_empty()
+        || source.lines.len() != source.stock.len()
         || source.lines.len() != source.lots.len()
     {
         return Err(conflict(

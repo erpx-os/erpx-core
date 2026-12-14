@@ -10,11 +10,11 @@
 
 use crate::adapters::native_service_spares::application::ServiceSparesData;
 use crate::adapters::native_service_spares::domain::{
-    invalid_request, valid_id, valid_slug, LIST_PATH,
+    LIST_PATH, invalid_request, valid_id, valid_slug,
 };
 use erpx_platform_runtime_server::public::http_support::{
-    header, routing::get, serde_json, HeaderMap, HeaderValue, IntoResponse, Json, Path, Request,
-    Response, Router, State, StatusCode,
+    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    header, routing::get, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::collections::BTreeMap;

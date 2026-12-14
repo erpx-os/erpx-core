@@ -125,8 +125,7 @@ pub fn supported(kind: &str) -> bool {
 /// retired TypeScript `readRecordSupplementDataRows2` SQL literal and mirrors
 /// the Files/Commerce caller-unit read port.
 pub const RD_LEDGER_SUPPLEMENT_ROWS: &str = "inventory_rd_ledger_supplement_rows";
-const SQL_RD_LEDGER_SUPPLEMENT_ROWS: &str =
-    "SELECT * FROM inventory_ledger WHERE warehouse_id=? AND product_id=? ORDER BY movement_date DESC,id DESC LIMIT 31 OFFSET ?";
+const SQL_RD_LEDGER_SUPPLEMENT_ROWS: &str = "SELECT * FROM inventory_ledger WHERE warehouse_id=? AND product_id=? ORDER BY movement_date DESC,id DESC LIMIT 31 OFFSET ?";
 const READ_LEDGER_SUPPLEMENT: NativeStatement = NativeStatement {
     kind: RD_LEDGER_SUPPLEMENT_ROWS,
     sql: SQL_RD_LEDGER_SUPPLEMENT_ROWS,
@@ -195,8 +194,7 @@ const READ_STOCK_COUNT_ROW: NativeStatement = NativeStatement {
 /// owner plans the byte-identical statement and the caller executes it on its
 /// own already-open unit with the same four scoped binds.
 pub const RD_COUNT_SOURCE_ROW: &str = "inventory_rd_count_source_row";
-const SQL_RD_COUNT_SOURCE_ROW: &str =
-    "SELECT id,company_id,branch_id,warehouse_id FROM inventory_counts WHERE id=? AND company_id=? AND (?::text IS NULL OR branch_id=?)";
+const SQL_RD_COUNT_SOURCE_ROW: &str = "SELECT id,company_id,branch_id,warehouse_id FROM inventory_counts WHERE id=? AND company_id=? AND (?::text IS NULL OR branch_id=?)";
 const READ_COUNT_SOURCE_ROW: NativeStatement = NativeStatement {
     kind: RD_COUNT_SOURCE_ROW,
     sql: SQL_RD_COUNT_SOURCE_ROW,
@@ -266,7 +264,8 @@ const READ_COMMAND_REPLAY: NativeStatement = NativeStatement {
 /// helper: lot-balance version and transfer status. Both are byte-identical,
 /// parameterized reads executed on the caller's already-open Holding unit.
 pub const RD_LOT_BALANCE_VERSION: &str = "inventory_rd_lot_balance_version";
-const SQL_RD_LOT_BALANCE_VERSION: &str = "SELECT version FROM inventory_lot_balances WHERE lot_id=? AND warehouse_id=?";
+const SQL_RD_LOT_BALANCE_VERSION: &str =
+    "SELECT version FROM inventory_lot_balances WHERE lot_id=? AND warehouse_id=?";
 const READ_LOT_BALANCE_VERSION: NativeStatement = NativeStatement {
     kind: RD_LOT_BALANCE_VERSION,
     sql: SQL_RD_LOT_BALANCE_VERSION,
@@ -275,7 +274,8 @@ const READ_LOT_BALANCE_VERSION: NativeStatement = NativeStatement {
 };
 
 pub const RD_TRANSFER_STATUS: &str = "inventory_rd_transfer_status";
-const SQL_RD_TRANSFER_STATUS: &str = "SELECT status FROM inventory_transfers WHERE id=? AND company_id=?";
+const SQL_RD_TRANSFER_STATUS: &str =
+    "SELECT status FROM inventory_transfers WHERE id=? AND company_id=?";
 const READ_TRANSFER_STATUS: NativeStatement = NativeStatement {
     kind: RD_TRANSFER_STATUS,
     sql: SQL_RD_TRANSFER_STATUS,
@@ -287,8 +287,7 @@ const READ_TRANSFER_STATUS: NativeStatement = NativeStatement {
 /// array read. The owner plans this literal and the caller executes it on its
 /// own already-open unit; this crate carries no TypeScript SQL for it.
 pub const RD_STOCK_COUNT_DELTAS: &str = "inventory_rd_stock_count_deltas";
-const SQL_RD_STOCK_COUNT_DELTAS: &str =
-    "SELECT counted_value_minor-snapshot_value_minor delta FROM inventory_count_lines WHERE count_id=?";
+const SQL_RD_STOCK_COUNT_DELTAS: &str = "SELECT counted_value_minor-snapshot_value_minor delta FROM inventory_count_lines WHERE count_id=?";
 const READ_STOCK_COUNT_DELTAS: NativeStatement = NativeStatement {
     kind: RD_STOCK_COUNT_DELTAS,
     sql: SQL_RD_STOCK_COUNT_DELTAS,
@@ -300,8 +299,7 @@ const READ_STOCK_COUNT_DELTAS: NativeStatement = NativeStatement {
 /// total read. Owner-local: the statement touches only Inventory's own table
 /// and the caller executes it on its already-open unit with the same binds.
 pub const RD_ACTIVE_RESERVATIONS_TOTAL: &str = "inventory_rd_active_reservations_total";
-const SQL_RD_ACTIVE_RESERVATIONS_TOTAL: &str =
-    "SELECT COALESCE(SUM(quantity_milli),0) n FROM inventory_active_reservations WHERE warehouse_id=? AND product_id=?";
+const SQL_RD_ACTIVE_RESERVATIONS_TOTAL: &str = "SELECT COALESCE(SUM(quantity_milli),0) n FROM inventory_active_reservations WHERE warehouse_id=? AND product_id=?";
 const READ_ACTIVE_RESERVATIONS_TOTAL: NativeStatement = NativeStatement {
     kind: RD_ACTIVE_RESERVATIONS_TOTAL,
     sql: SQL_RD_ACTIVE_RESERVATIONS_TOTAL,
@@ -313,8 +311,7 @@ const READ_ACTIVE_RESERVATIONS_TOTAL: NativeStatement = NativeStatement {
 /// Owner-local and planned here; the caller runs it on its own unit and takes
 /// the first row, exactly as the retired `.first()` literal did.
 pub const RD_LEDGER_MOVEMENT_AFTER: &str = "inventory_rd_ledger_movement_after";
-const SQL_RD_LEDGER_MOVEMENT_AFTER: &str =
-    "SELECT id FROM inventory_ledger WHERE warehouse_id=? AND product_id=? AND movement_date>? LIMIT 1";
+const SQL_RD_LEDGER_MOVEMENT_AFTER: &str = "SELECT id FROM inventory_ledger WHERE warehouse_id=? AND product_id=? AND movement_date>? LIMIT 1";
 const READ_LEDGER_MOVEMENT_AFTER: NativeStatement = NativeStatement {
     kind: RD_LEDGER_MOVEMENT_AFTER,
     sql: SQL_RD_LEDGER_MOVEMENT_AFTER,
@@ -327,8 +324,7 @@ const READ_LEDGER_MOVEMENT_AFTER: NativeStatement = NativeStatement {
 /// Inventory's own `inventory_transfers` table and the caller executes it on
 /// its already-open unit with the same binds, taking the first row.
 pub const RD_ATTACHMENT_OPERATIONAL_TRANSFER: &str = "inventory_rd_attachment_operational_transfer";
-const SQL_RD_ATTACHMENT_OPERATIONAL_TRANSFER: &str =
-    "SELECT company_id,source_branch_id,target_branch_id,NULL::text department_id,version,status,created_by,prepared_by,delivery_mode FROM inventory_transfers WHERE id=? AND company_id=?";
+const SQL_RD_ATTACHMENT_OPERATIONAL_TRANSFER: &str = "SELECT company_id,source_branch_id,target_branch_id,NULL::text department_id,version,status,created_by,prepared_by,delivery_mode FROM inventory_transfers WHERE id=? AND company_id=?";
 const READ_ATTACHMENT_OPERATIONAL_TRANSFER: NativeStatement = NativeStatement {
     kind: RD_ATTACHMENT_OPERATIONAL_TRANSFER,
     sql: SQL_RD_ATTACHMENT_OPERATIONAL_TRANSFER,
@@ -341,8 +337,7 @@ const READ_ATTACHMENT_OPERATIONAL_TRANSFER: NativeStatement = NativeStatement {
 /// `inventory_transit` table and the caller executes it on its already-open
 /// unit with the same binds, taking the first row.
 pub const RD_TRANSIT_ATTACHMENT_DESCRIPTOR: &str = "inventory_rd_transit_attachment_descriptor";
-const SQL_RD_TRANSIT_ATTACHMENT_DESCRIPTOR: &str =
-    "SELECT company_id,source_branch_id,target_branch_id,version FROM inventory_transit WHERE id=? AND company_id=?";
+const SQL_RD_TRANSIT_ATTACHMENT_DESCRIPTOR: &str = "SELECT company_id,source_branch_id,target_branch_id,version FROM inventory_transit WHERE id=? AND company_id=?";
 const READ_TRANSIT_ATTACHMENT_DESCRIPTOR: NativeStatement = NativeStatement {
     kind: RD_TRANSIT_ATTACHMENT_DESCRIPTOR,
     sql: SQL_RD_TRANSIT_ATTACHMENT_DESCRIPTOR,
@@ -356,9 +351,9 @@ const READ_TRANSIT_ATTACHMENT_DESCRIPTOR: NativeStatement = NativeStatement {
 /// extra); every descriptor in use resolves to one of these five owner-local
 /// fixed statements. The caller executes on its own unit and takes the first
 /// row, exactly as the retired `.first()` literal did.
-pub const RD_ATTACHMENT_DESCRIPTOR_LANDED_COST: &str = "inventory_rd_attachment_descriptor_landed_cost";
-const SQL_RD_ATTACHMENT_DESCRIPTOR_LANDED_COST: &str =
-    "SELECT company_id,branch_id AS branch_id,NULL AS department_id,version AS version FROM inventory_landed_costs WHERE id=? AND company_id=?";
+pub const RD_ATTACHMENT_DESCRIPTOR_LANDED_COST: &str =
+    "inventory_rd_attachment_descriptor_landed_cost";
+const SQL_RD_ATTACHMENT_DESCRIPTOR_LANDED_COST: &str = "SELECT company_id,branch_id AS branch_id,NULL AS department_id,version AS version FROM inventory_landed_costs WHERE id=? AND company_id=?";
 const READ_ATTACHMENT_DESCRIPTOR_LANDED_COST: NativeStatement = NativeStatement {
     kind: RD_ATTACHMENT_DESCRIPTOR_LANDED_COST,
     sql: SQL_RD_ATTACHMENT_DESCRIPTOR_LANDED_COST,
@@ -366,9 +361,9 @@ const READ_ATTACHMENT_DESCRIPTOR_LANDED_COST: NativeStatement = NativeStatement 
     scope: "holding",
 };
 
-pub const RD_ATTACHMENT_DESCRIPTOR_STOCK_COUNT: &str = "inventory_rd_attachment_descriptor_stock_count";
-const SQL_RD_ATTACHMENT_DESCRIPTOR_STOCK_COUNT: &str =
-    "SELECT company_id,branch_id AS branch_id,NULL AS department_id,version AS version FROM inventory_counts WHERE id=? AND company_id=?";
+pub const RD_ATTACHMENT_DESCRIPTOR_STOCK_COUNT: &str =
+    "inventory_rd_attachment_descriptor_stock_count";
+const SQL_RD_ATTACHMENT_DESCRIPTOR_STOCK_COUNT: &str = "SELECT company_id,branch_id AS branch_id,NULL AS department_id,version AS version FROM inventory_counts WHERE id=? AND company_id=?";
 const READ_ATTACHMENT_DESCRIPTOR_STOCK_COUNT: NativeStatement = NativeStatement {
     kind: RD_ATTACHMENT_DESCRIPTOR_STOCK_COUNT,
     sql: SQL_RD_ATTACHMENT_DESCRIPTOR_STOCK_COUNT,
@@ -377,8 +372,7 @@ const READ_ATTACHMENT_DESCRIPTOR_STOCK_COUNT: NativeStatement = NativeStatement 
 };
 
 pub const RD_ATTACHMENT_DESCRIPTOR_TRANSFER: &str = "inventory_rd_attachment_descriptor_transfer";
-const SQL_RD_ATTACHMENT_DESCRIPTOR_TRANSFER: &str =
-    "SELECT company_id,source_branch_id AS branch_id,NULL AS department_id,version AS version FROM inventory_transfers WHERE id=? AND company_id=?";
+const SQL_RD_ATTACHMENT_DESCRIPTOR_TRANSFER: &str = "SELECT company_id,source_branch_id AS branch_id,NULL AS department_id,version AS version FROM inventory_transfers WHERE id=? AND company_id=?";
 const READ_ATTACHMENT_DESCRIPTOR_TRANSFER: NativeStatement = NativeStatement {
     kind: RD_ATTACHMENT_DESCRIPTOR_TRANSFER,
     sql: SQL_RD_ATTACHMENT_DESCRIPTOR_TRANSFER,
@@ -387,8 +381,7 @@ const READ_ATTACHMENT_DESCRIPTOR_TRANSFER: NativeStatement = NativeStatement {
 };
 
 pub const RD_ATTACHMENT_DESCRIPTOR_TRANSIT: &str = "inventory_rd_attachment_descriptor_transit";
-const SQL_RD_ATTACHMENT_DESCRIPTOR_TRANSIT: &str =
-    "SELECT company_id,source_branch_id AS branch_id,NULL AS department_id,version AS version FROM inventory_transit WHERE id=? AND company_id=?";
+const SQL_RD_ATTACHMENT_DESCRIPTOR_TRANSIT: &str = "SELECT company_id,source_branch_id AS branch_id,NULL AS department_id,version AS version FROM inventory_transit WHERE id=? AND company_id=?";
 const READ_ATTACHMENT_DESCRIPTOR_TRANSIT: NativeStatement = NativeStatement {
     kind: RD_ATTACHMENT_DESCRIPTOR_TRANSIT,
     sql: SQL_RD_ATTACHMENT_DESCRIPTOR_TRANSIT,
@@ -397,8 +390,7 @@ const READ_ATTACHMENT_DESCRIPTOR_TRANSIT: NativeStatement = NativeStatement {
 };
 
 pub const RD_ATTACHMENT_DESCRIPTOR_LOT: &str = "inventory_rd_attachment_descriptor_lot";
-const SQL_RD_ATTACHMENT_DESCRIPTOR_LOT: &str =
-    "SELECT company_id,NULL AS branch_id,NULL AS department_id,version AS version FROM inventory_lots WHERE id=? AND company_id=?";
+const SQL_RD_ATTACHMENT_DESCRIPTOR_LOT: &str = "SELECT company_id,NULL AS branch_id,NULL AS department_id,version AS version FROM inventory_lots WHERE id=? AND company_id=?";
 const READ_ATTACHMENT_DESCRIPTOR_LOT: NativeStatement = NativeStatement {
     kind: RD_ATTACHMENT_DESCRIPTOR_LOT,
     sql: SQL_RD_ATTACHMENT_DESCRIPTOR_LOT,
@@ -458,8 +450,7 @@ pub async fn read_commerce_attachment_stock_source_image(
 /// table and the caller executes it on its already-open unit with the same four
 /// binds, returning the full `SqlResult` array like the retired `.all()`.
 pub const RD_IN_TRANSIT_CURRENCY_TOTALS: &str = "inventory_rd_in_transit_currency_totals";
-const SQL_RD_IN_TRANSIT_CURRENCY_TOTALS: &str =
-    "SELECT currency,count(*) line_count,SUM(value_minor) value_minor FROM inventory_in_transit WHERE company_id=? AND quantity_milli>0 AND (?::text IS NULL OR source_branch_id=? OR target_branch_id=?) GROUP BY currency ORDER BY currency";
+const SQL_RD_IN_TRANSIT_CURRENCY_TOTALS: &str = "SELECT currency,count(*) line_count,SUM(value_minor) value_minor FROM inventory_in_transit WHERE company_id=? AND quantity_milli>0 AND (?::text IS NULL OR source_branch_id=? OR target_branch_id=?) GROUP BY currency ORDER BY currency";
 const READ_IN_TRANSIT_CURRENCY_TOTALS: NativeStatement = NativeStatement {
     kind: RD_IN_TRANSIT_CURRENCY_TOTALS,
     sql: SQL_RD_IN_TRANSIT_CURRENCY_TOTALS,
@@ -473,8 +464,7 @@ const READ_IN_TRANSIT_CURRENCY_TOTALS: NativeStatement = NativeStatement {
 /// already-open unit with the same two binds (so it observes uncommitted
 /// effects in a fulfillment write flow).
 pub const RD_FULFILLMENT_LOT_ALLOCATION: &str = "inventory_rd_fulfillment_lot_allocation";
-const SQL_RD_FULFILLMENT_LOT_ALLOCATION: &str =
-    "SELECT a.*,l.tracking_mode FROM inventory_fulfillment_lot_allocations a JOIN inventory_lots l ON l.id=a.lot_id WHERE a.fulfillment_line_id=? AND a.lot_id=?";
+const SQL_RD_FULFILLMENT_LOT_ALLOCATION: &str = "SELECT a.*,l.tracking_mode FROM inventory_fulfillment_lot_allocations a JOIN inventory_lots l ON l.id=a.lot_id WHERE a.fulfillment_line_id=? AND a.lot_id=?";
 const READ_FULFILLMENT_LOT_ALLOCATION: NativeStatement = NativeStatement {
     kind: RD_FULFILLMENT_LOT_ALLOCATION,
     sql: SQL_RD_FULFILLMENT_LOT_ALLOCATION,
@@ -488,8 +478,7 @@ const READ_FULFILLMENT_LOT_ALLOCATION: NativeStatement = NativeStatement {
 /// it on its already-open unit with the same single order-line bind, returning
 /// the full `SqlResult` array like the retired `.all()`.
 pub const RD_ORDER_RESERVATIONS_BY_LINE: &str = "inventory_rd_order_reservations_by_line";
-const SQL_RD_ORDER_RESERVATIONS_BY_LINE: &str =
-    "SELECT * FROM inventory_order_reservations WHERE order_line_id=? AND quantity_milli>consumed_milli+released_milli AND expires_at>floor(extract(epoch FROM statement_timestamp())*1000)::bigint ORDER BY created_at,id";
+const SQL_RD_ORDER_RESERVATIONS_BY_LINE: &str = "SELECT * FROM inventory_order_reservations WHERE order_line_id=? AND quantity_milli>consumed_milli+released_milli AND expires_at>floor(extract(epoch FROM statement_timestamp())*1000)::bigint ORDER BY created_at,id";
 const READ_ORDER_RESERVATIONS_BY_LINE: NativeStatement = NativeStatement {
     kind: RD_ORDER_RESERVATIONS_BY_LINE,
     sql: SQL_RD_ORDER_RESERVATIONS_BY_LINE,
@@ -518,8 +507,7 @@ const READ_LOT_BALANCE_BY_LOT_WAREHOUSE: NativeStatement = NativeStatement {
 /// unit with the same binds and the same `.all()`/`.first()` result shape.
 /// Authorization stays in the preceding `requireTransferPurchasedRead`.
 pub const RD_TRANSIT_EVENTS_WITH_RESOLUTION: &str = "inventory_rd_transit_events_with_resolution";
-const SQL_RD_TRANSIT_EVENTS_WITH_RESOLUTION: &str =
-    "SELECT e.*,(SELECT r.kind FROM inventory_transit_events r WHERE r.proposal_id=e.id) resolution FROM inventory_transit_events e WHERE e.transit_id=? ORDER BY e.created_at,e.id";
+const SQL_RD_TRANSIT_EVENTS_WITH_RESOLUTION: &str = "SELECT e.*,(SELECT r.kind FROM inventory_transit_events r WHERE r.proposal_id=e.id) resolution FROM inventory_transit_events e WHERE e.transit_id=? ORDER BY e.created_at,e.id";
 const READ_TRANSIT_EVENTS_WITH_RESOLUTION: NativeStatement = NativeStatement {
     kind: RD_TRANSIT_EVENTS_WITH_RESOLUTION,
     sql: SQL_RD_TRANSIT_EVENTS_WITH_RESOLUTION,
@@ -528,8 +516,7 @@ const READ_TRANSIT_EVENTS_WITH_RESOLUTION: NativeStatement = NativeStatement {
 };
 
 pub const RD_POSTED_TRANSIT_TRANSFER: &str = "inventory_rd_posted_transit_transfer";
-const SQL_RD_POSTED_TRANSIT_TRANSFER: &str =
-    "SELECT id,version FROM inventory_transfers WHERE id=? AND company_id=? AND status='posted' AND delivery_mode='transit'";
+const SQL_RD_POSTED_TRANSIT_TRANSFER: &str = "SELECT id,version FROM inventory_transfers WHERE id=? AND company_id=? AND status='posted' AND delivery_mode='transit'";
 const READ_POSTED_TRANSIT_TRANSFER: NativeStatement = NativeStatement {
     kind: RD_POSTED_TRANSIT_TRANSFER,
     sql: SQL_RD_POSTED_TRANSIT_TRANSFER,
@@ -547,8 +534,7 @@ const READ_TRANSFER_BY_ID: NativeStatement = NativeStatement {
 };
 
 pub const RD_TRANSIT_DISPATCH_LINES: &str = "inventory_rd_transit_dispatch_lines";
-const SQL_RD_TRANSIT_DISPATCH_LINES: &str =
-    "SELECT l.*,s.source_version,s.source_quantity_milli,s.source_value_minor,s.product_version FROM inventory_transit_lines l JOIN inventory_transfer_lines s ON s.id=l.source_line_id WHERE l.transit_id=? ORDER BY l.id";
+const SQL_RD_TRANSIT_DISPATCH_LINES: &str = "SELECT l.*,s.source_version,s.source_quantity_milli,s.source_value_minor,s.product_version FROM inventory_transit_lines l JOIN inventory_transfer_lines s ON s.id=l.source_line_id WHERE l.transit_id=? ORDER BY l.id";
 const READ_TRANSIT_DISPATCH_LINES: NativeStatement = NativeStatement {
     kind: RD_TRANSIT_DISPATCH_LINES,
     sql: SQL_RD_TRANSIT_DISPATCH_LINES,
@@ -581,7 +567,8 @@ const READ_LANDED_COST_DETAIL_LOTS: NativeStatement = NativeStatement {
 };
 
 pub const RD_LANDED_COST_DETAIL_EVENTS: &str = "inventory_rd_landed_cost_detail_events";
-const SQL_RD_LANDED_COST_DETAIL_EVENTS: &str = "SELECT * FROM inventory_landed_cost_events WHERE landed_cost_id=? ORDER BY created_at,id";
+const SQL_RD_LANDED_COST_DETAIL_EVENTS: &str =
+    "SELECT * FROM inventory_landed_cost_events WHERE landed_cost_id=? ORDER BY created_at,id";
 const READ_LANDED_COST_DETAIL_EVENTS: NativeStatement = NativeStatement {
     kind: RD_LANDED_COST_DETAIL_EVENTS,
     sql: SQL_RD_LANDED_COST_DETAIL_EVENTS,
@@ -651,7 +638,8 @@ const READ_WORKFLOW_DOCUMENT_TRANSFER: NativeStatement = NativeStatement {
     scope: "holding",
 };
 
-pub const RD_WORKFLOW_DOCUMENT_PAGE_STOCK_COUNT: &str = "inventory_rd_workflow_document_page_stock_count";
+pub const RD_WORKFLOW_DOCUMENT_PAGE_STOCK_COUNT: &str =
+    "inventory_rd_workflow_document_page_stock_count";
 const SQL_RD_WORKFLOW_DOCUMENT_PAGE_STOCK_COUNT: &str =
     "SELECT * FROM inventory_counts WHERE company_id=? AND id>? ORDER BY id LIMIT 100";
 const READ_WORKFLOW_DOCUMENT_PAGE_STOCK_COUNT: NativeStatement = NativeStatement {
@@ -814,8 +802,13 @@ macro_rules! manufacturing_count_source_image_body_sql {
 /// Native successor of the `attachment-read-sources` manufacturing source
 /// image. The pinned literal is the exact rendered image read with the original
 /// `id/company_id` binds on the caller's open unit.
-pub const RD_ATTACHMENT_MANUFACTURING_COUNT_IMAGE: &str = "inventory_rd_attachment_manufacturing_count_image";
-const SQL_RD_ATTACHMENT_MANUFACTURING_COUNT_IMAGE: &str = concat!("SELECT image FROM (", manufacturing_count_source_image_body_sql!(), ") source WHERE id=? AND company_id=?");
+pub const RD_ATTACHMENT_MANUFACTURING_COUNT_IMAGE: &str =
+    "inventory_rd_attachment_manufacturing_count_image";
+const SQL_RD_ATTACHMENT_MANUFACTURING_COUNT_IMAGE: &str = concat!(
+    "SELECT image FROM (",
+    manufacturing_count_source_image_body_sql!(),
+    ") source WHERE id=? AND company_id=?"
+);
 const READ_ATTACHMENT_MANUFACTURING_COUNT_IMAGE: NativeStatement = NativeStatement {
     kind: RD_ATTACHMENT_MANUFACTURING_COUNT_IMAGE,
     sql: SQL_RD_ATTACHMENT_MANUFACTURING_COUNT_IMAGE,
@@ -890,8 +883,13 @@ const READ_POS_COUNT_SOURCE_PROOF: NativeStatement = NativeStatement {
     scope: "holding",
 };
 
-pub const RD_MANUFACTURING_COUNT_SOURCE_IMAGE: &str = "inventory_rd_manufacturing_count_source_image";
-const SQL_RD_MANUFACTURING_COUNT_SOURCE_IMAGE: &str = concat!("SELECT image FROM (", manufacturing_count_source_image_body_sql!(), ") source WHERE id=? AND company_id=? AND EXISTS(SELECT 1 FROM inventory_counts c WHERE c.id=source.id AND (?::text IS NULL OR c.branch_id=?))");
+pub const RD_MANUFACTURING_COUNT_SOURCE_IMAGE: &str =
+    "inventory_rd_manufacturing_count_source_image";
+const SQL_RD_MANUFACTURING_COUNT_SOURCE_IMAGE: &str = concat!(
+    "SELECT image FROM (",
+    manufacturing_count_source_image_body_sql!(),
+    ") source WHERE id=? AND company_id=? AND EXISTS(SELECT 1 FROM inventory_counts c WHERE c.id=source.id AND (?::text IS NULL OR c.branch_id=?))"
+);
 const READ_MANUFACTURING_COUNT_SOURCE_IMAGE: NativeStatement = NativeStatement {
     kind: RD_MANUFACTURING_COUNT_SOURCE_IMAGE,
     sql: SQL_RD_MANUFACTURING_COUNT_SOURCE_IMAGE,
@@ -899,7 +897,8 @@ const READ_MANUFACTURING_COUNT_SOURCE_IMAGE: NativeStatement = NativeStatement {
     scope: "holding",
 };
 
-pub const RD_MANUFACTURING_COUNT_SOURCE_PROOF: &str = "inventory_rd_manufacturing_count_source_proof";
+pub const RD_MANUFACTURING_COUNT_SOURCE_PROOF: &str =
+    "inventory_rd_manufacturing_count_source_proof";
 const SQL_RD_MANUFACTURING_COUNT_SOURCE_PROOF: &str = r#"SELECT source_proof::text proof FROM (SELECT c.id,c.company_id,c.branch_id,c.warehouse_id,line.product_id,receipt.command_id source_command_id,receipt.result_json::jsonb->'_manufacturingInitialPhysicalStockCount' source_proof
  FROM inventory_counts c JOIN command_receipts receipt ON receipt.operation='inventory.count.create' AND receipt.record_id=c.id AND c.id='count-'||receipt.command_id AND receipt.actor_id=c.created_by AND receipt.authority_json::jsonb->>'companyId'=c.company_id
  JOIN inventory_count_lines line ON line.count_id=c.id
@@ -926,7 +925,8 @@ const READ_MANUFACTURING_COUNT_SOURCE_PROOF: NativeStatement = NativeStatement {
 };
 
 pub const RD_SERVICE_COUNT_SOURCE_PROOF: &str = "inventory_rd_service_count_source_proof";
-const SQL_RD_SERVICE_COUNT_SOURCE_PROOF: &str = concat!(r#"SELECT source_proof::text proof FROM (SELECT c.id,c.company_id,c.branch_id,c.warehouse_id,line.product_id,receipt.command_id source_command_id,receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount' source_proof
+const SQL_RD_SERVICE_COUNT_SOURCE_PROOF: &str = concat!(
+    r#"SELECT source_proof::text proof FROM (SELECT c.id,c.company_id,c.branch_id,c.warehouse_id,line.product_id,receipt.command_id source_command_id,receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount' source_proof
  FROM inventory_counts c JOIN command_receipts receipt ON receipt.operation='inventory.count.create' AND receipt.record_id=c.id AND c.id='count-'||receipt.command_id AND receipt.actor_id=c.created_by AND receipt.authority_json::jsonb->>'companyId'=c.company_id
  JOIN inventory_count_lines line ON line.count_id=c.id
  JOIN (SELECT receipt.command_id,receipt.record_id company_id,receipt.request_hash,receipt.result_json::jsonb->'_servicePartsPostingSetup' source_proof,receipt.result_json::jsonb->'_servicePartsPostingSetup'->'mapping' mapping
@@ -935,12 +935,15 @@ const SQL_RD_SERVICE_COUNT_SOURCE_PROOF: &str = concat!(r#"SELECT source_proof::
  AND receipt.authority_json::jsonb->>'companyId'=receipt.record_id AND receipt.result_json::jsonb->>'id'=receipt.record_id AND receipt.result_json::jsonb->>'version'='1'
  AND receipt.result_json::jsonb->>'status'=CASE receipt.operation WHEN 'commerce.service-parts-posting-setup.initialize' THEN 'configured' ELSE 'confirmed-existing' END
  AND receipt.result_json::jsonb->'_servicePartsPostingSetup'->>'kind'='service-parts-posting-setup' AND receipt.result_json::jsonb->'_servicePartsPostingSetup'->>'companyId'=receipt.record_id AND receipt.result_json::jsonb->'_servicePartsPostingSetup'->>'commandId'=receipt.command_id AND receipt.result_json::jsonb->'_servicePartsPostingSetup'->'mapping'->>'company_id'=receipt.record_id) goods ON goods.command_id=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'serviceSetupCommandId' AND goods.company_id=c.company_id AND goods.request_hash=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'serviceSetupRequestHash'
- AND goods.mapping->>'chart_id'=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'chartId' AND goods.mapping->>'inventory_account_id'=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'inventoryAccountId' AND goods.mapping->>'currency'=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'currency'"#, " \n", r#" WHERE to_regclass('inventory_service_initial_physical_sources') IS NOT NULL AND NOT jsonb_exists(receipt.result_json::jsonb,'_initialPhysicalStockCount') AND NOT jsonb_exists(receipt.result_json::jsonb,'_manufacturingInitialPhysicalStockCount') AND NOT jsonb_exists(receipt.result_json::jsonb,'_posInitialPhysicalStockCount') AND jsonb_exists(receipt.result_json::jsonb,'_serviceInitialPhysicalStockCount') AND receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'kind'='service-initial-physical-stock-count'
+ AND goods.mapping->>'chart_id'=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'chartId' AND goods.mapping->>'inventory_account_id'=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'inventoryAccountId' AND goods.mapping->>'currency'=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'currency'"#,
+    " \n",
+    r#" WHERE to_regclass('inventory_service_initial_physical_sources') IS NOT NULL AND NOT jsonb_exists(receipt.result_json::jsonb,'_initialPhysicalStockCount') AND NOT jsonb_exists(receipt.result_json::jsonb,'_manufacturingInitialPhysicalStockCount') AND NOT jsonb_exists(receipt.result_json::jsonb,'_posInitialPhysicalStockCount') AND jsonb_exists(receipt.result_json::jsonb,'_serviceInitialPhysicalStockCount') AND receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'kind'='service-initial-physical-stock-count'
  AND receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'countId'=c.id AND receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'companyId'=c.company_id
  AND receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'branchId'=c.branch_id AND receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'warehouseId'=c.warehouse_id AND receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'productId'=line.product_id AND receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'countCommandId'=receipt.command_id
  AND receipt.result_json::jsonb->>'id'=c.id AND receipt.result_json::jsonb->>'status'='draft' AND receipt.result_json::jsonb->>'version'='1'
  AND line.snapshot_quantity_milli=0 AND line.snapshot_value_minor=0 AND line.snapshot_version=0 AND c.quality_hold_id IS NULL
- AND (SELECT count(*) FROM inventory_count_lines actual WHERE actual.count_id=c.id)=1) source WHERE id=? AND company_id=? AND (?::text IS NULL OR branch_id=?)"#);
+ AND (SELECT count(*) FROM inventory_count_lines actual WHERE actual.count_id=c.id)=1) source WHERE id=? AND company_id=? AND (?::text IS NULL OR branch_id=?)"#
+);
 const READ_SERVICE_COUNT_SOURCE_PROOF: NativeStatement = NativeStatement {
     kind: RD_SERVICE_COUNT_SOURCE_PROOF,
     sql: SQL_RD_SERVICE_COUNT_SOURCE_PROOF,
@@ -954,7 +957,8 @@ const READ_SERVICE_COUNT_SOURCE_PROOF: NativeStatement = NativeStatement {
 /// branch-scoped outer predicate as the manufacturing/POS source images);
 /// the caller supplies `[id, company_id, branch_id, branch_id]` on its unit.
 pub const RD_SERVICE_COUNT_SOURCE_IMAGE: &str = "inventory_rd_service_count_source_image";
-const SQL_RD_SERVICE_COUNT_SOURCE_IMAGE: &str = concat!(r#"SELECT image FROM (SELECT c.id,c.company_id,c.journal_id,
+const SQL_RD_SERVICE_COUNT_SOURCE_IMAGE: &str = concat!(
+    r#"SELECT image FROM (SELECT c.id,c.company_id,c.journal_id,
  jsonb_build_object('count',to_jsonb(c),'lines',(SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM inventory_count_lines l WHERE l.count_id=c.id),
  'lots',(SELECT jsonb_agg(to_jsonb(lot) ORDER BY lot.id) FROM inventory_count_lot_lines lot JOIN inventory_count_lines l ON l.id=lot.count_line_id WHERE l.count_id=c.id),
  'decisions',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM inventory_count_decisions d WHERE d.count_id=c.id),
@@ -970,14 +974,17 @@ const SQL_RD_SERVICE_COUNT_SOURCE_IMAGE: &str = concat!(r#"SELECT image FROM (SE
  AND receipt.authority_json::jsonb->>'companyId'=receipt.record_id AND receipt.result_json::jsonb->>'id'=receipt.record_id AND receipt.result_json::jsonb->>'version'='1'
  AND receipt.result_json::jsonb->>'status'=CASE receipt.operation WHEN 'commerce.service-parts-posting-setup.initialize' THEN 'configured' ELSE 'confirmed-existing' END
  AND receipt.result_json::jsonb->'_servicePartsPostingSetup'->>'kind'='service-parts-posting-setup' AND receipt.result_json::jsonb->'_servicePartsPostingSetup'->>'companyId'=receipt.record_id AND receipt.result_json::jsonb->'_servicePartsPostingSetup'->>'commandId'=receipt.command_id AND receipt.result_json::jsonb->'_servicePartsPostingSetup'->'mapping'->>'company_id'=receipt.record_id) goods ON goods.command_id=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'serviceSetupCommandId' AND goods.company_id=c.company_id AND goods.request_hash=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'serviceSetupRequestHash'
- AND goods.mapping->>'chart_id'=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'chartId' AND goods.mapping->>'inventory_account_id'=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'inventoryAccountId' AND goods.mapping->>'currency'=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'currency'"#, " \n", r#" WHERE to_regclass('inventory_service_initial_physical_sources') IS NOT NULL AND NOT jsonb_exists(receipt.result_json::jsonb,'_initialPhysicalStockCount') AND NOT jsonb_exists(receipt.result_json::jsonb,'_manufacturingInitialPhysicalStockCount') AND NOT jsonb_exists(receipt.result_json::jsonb,'_posInitialPhysicalStockCount') AND jsonb_exists(receipt.result_json::jsonb,'_serviceInitialPhysicalStockCount') AND receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'kind'='service-initial-physical-stock-count'
+ AND goods.mapping->>'chart_id'=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'chartId' AND goods.mapping->>'inventory_account_id'=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'inventoryAccountId' AND goods.mapping->>'currency'=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'currency'"#,
+    " \n",
+    r#" WHERE to_regclass('inventory_service_initial_physical_sources') IS NOT NULL AND NOT jsonb_exists(receipt.result_json::jsonb,'_initialPhysicalStockCount') AND NOT jsonb_exists(receipt.result_json::jsonb,'_manufacturingInitialPhysicalStockCount') AND NOT jsonb_exists(receipt.result_json::jsonb,'_posInitialPhysicalStockCount') AND jsonb_exists(receipt.result_json::jsonb,'_serviceInitialPhysicalStockCount') AND receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'kind'='service-initial-physical-stock-count'
  AND receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'countId'=c.id AND receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'companyId'=c.company_id
  AND receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'branchId'=c.branch_id AND receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'warehouseId'=c.warehouse_id AND receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'productId'=line.product_id AND receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'countCommandId'=receipt.command_id
  AND receipt.result_json::jsonb->>'id'=c.id AND receipt.result_json::jsonb->>'status'='draft' AND receipt.result_json::jsonb->>'version'='1'
  AND line.snapshot_quantity_milli=0 AND line.snapshot_value_minor=0 AND line.snapshot_version=0 AND c.quality_hold_id IS NULL
  AND (SELECT count(*) FROM inventory_count_lines actual WHERE actual.count_id=c.id)=1) source ON source.id=c.id AND source.company_id=c.company_id
  LEFT JOIN command_receipts receipt ON receipt.operation='inventory.count.create' AND receipt.record_id=c.id AND c.id='count-'||receipt.command_id
- LEFT JOIN command_receipts mapping ON mapping.command_id=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'serviceSetupCommandId') source WHERE id=? AND company_id=? AND EXISTS(SELECT 1 FROM inventory_counts c WHERE c.id=source.id AND (?::text IS NULL OR c.branch_id=?))"#);
+ LEFT JOIN command_receipts mapping ON mapping.command_id=receipt.result_json::jsonb->'_serviceInitialPhysicalStockCount'->>'serviceSetupCommandId') source WHERE id=? AND company_id=? AND EXISTS(SELECT 1 FROM inventory_counts c WHERE c.id=source.id AND (?::text IS NULL OR c.branch_id=?))"#
+);
 const READ_SERVICE_COUNT_SOURCE_IMAGE: NativeStatement = NativeStatement {
     kind: RD_SERVICE_COUNT_SOURCE_IMAGE,
     sql: SQL_RD_SERVICE_COUNT_SOURCE_IMAGE,
@@ -1016,7 +1023,8 @@ const READ_INVENTORY_RD_POS_COUNT_SOURCE_IMAGE: NativeStatement = NativeStatemen
 
 /// Owner-native fixed read `inventory_rd_initial_entry_initial_history`. The Rust registry owns the exact
 /// statement; the caller supplies the original binds on its open unit.
-pub const INVENTORY_RD_INITIAL_ENTRY_INITIAL_HISTORY: &str = "inventory_rd_initial_entry_initial_history";
+pub const INVENTORY_RD_INITIAL_ENTRY_INITIAL_HISTORY: &str =
+    "inventory_rd_initial_entry_initial_history";
 const SQL_INVENTORY_RD_INITIAL_ENTRY_INITIAL_HISTORY: &str = concat!(
     r#"WITH initial_entry_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) initial_entry_scope CROSS JOIN initial_entry_clock
  WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=? AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
@@ -1074,7 +1082,8 @@ const READ_INVENTORY_RD_INITIAL_ENTRY_INITIAL_NEW: NativeStatement = NativeState
 
 /// Owner-native fixed read `inventory_rd_initial_entry_manufacturing_history`. The Rust registry owns the exact
 /// statement; the caller supplies the original binds on its open unit.
-pub const INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_HISTORY: &str = "inventory_rd_initial_entry_manufacturing_history";
+pub const INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_HISTORY: &str =
+    "inventory_rd_initial_entry_manufacturing_history";
 const SQL_INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_HISTORY: &str = concat!(
     r#"WITH initial_entry_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) initial_entry_scope CROSS JOIN initial_entry_clock
  WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=? AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
@@ -1111,7 +1120,8 @@ const READ_INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_HISTORY: NativeStatement = N
 
 /// Owner-native fixed read `inventory_rd_initial_entry_manufacturing_new`. The Rust registry owns the exact
 /// statement; the caller supplies the original binds on its open unit.
-pub const INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_NEW: &str = "inventory_rd_initial_entry_manufacturing_new";
+pub const INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_NEW: &str =
+    "inventory_rd_initial_entry_manufacturing_new";
 const SQL_INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_NEW: &str = r#"WITH initial_entry_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) initial_entry_scope CROSS JOIN initial_entry_clock
  WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=? AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
     AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
@@ -1192,7 +1202,8 @@ const READ_INVENTORY_RD_INITIAL_ENTRY_POS_NEW: NativeStatement = NativeStatement
 
 /// Owner-native fixed read `inventory_rd_initial_entry_service_history`. The Rust registry owns the exact
 /// statement; the caller supplies the original binds on its open unit.
-pub const INVENTORY_RD_INITIAL_ENTRY_SERVICE_HISTORY: &str = "inventory_rd_initial_entry_service_history";
+pub const INVENTORY_RD_INITIAL_ENTRY_SERVICE_HISTORY: &str =
+    "inventory_rd_initial_entry_service_history";
 const SQL_INVENTORY_RD_INITIAL_ENTRY_SERVICE_HISTORY: &str = concat!(
     r#"WITH initial_entry_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) initial_entry_scope CROSS JOIN initial_entry_clock
  WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=? AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
@@ -1319,20 +1330,68 @@ macro_rules! inventory_counts_where {
         )
     };
 }
-const SQL_INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_CURRENT: &str = concat!("SELECT 1 FROM inventory_counts c WHERE c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND ", inventory_counts_where!("TRUE", enforced), " LIMIT 1");
-const SQL_INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_CURRENT: &str = concat!(include_str!("native-inventory-counts-head.sql"), inventory_counts_where!("TRUE", enforced), " ORDER BY c.updated_at DESC LIMIT 250");
-const SQL_INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_CURRENT: &str = concat!("SELECT 1 FROM inventory_counts c WHERE c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND ", inventory_counts_where!("TRUE", plain), " LIMIT 1");
-const SQL_INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_CURRENT: &str = concat!(include_str!("native-inventory-counts-head.sql"), inventory_counts_where!("TRUE", plain), " ORDER BY c.updated_at DESC LIMIT 250");
-const SQL_INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_STALE: &str = concat!("SELECT 1 FROM inventory_counts c WHERE c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND ", inventory_counts_where!("FALSE", enforced), " LIMIT 1");
-const SQL_INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_STALE: &str = concat!(include_str!("native-inventory-counts-head.sql"), inventory_counts_where!("FALSE", enforced), " ORDER BY c.updated_at DESC LIMIT 250");
-const SQL_INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_STALE: &str = concat!("SELECT 1 FROM inventory_counts c WHERE c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND ", inventory_counts_where!("FALSE", plain), " LIMIT 1");
-const SQL_INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_STALE: &str = concat!(include_str!("native-inventory-counts-head.sql"), inventory_counts_where!("FALSE", plain), " ORDER BY c.updated_at DESC LIMIT 250");
-const SQL_INVENTORY_RD_COUNT_HISTORY_LIST_CONTEXTLESS: &str = concat!(include_str!("native-inventory-counts-head.sql"), "TRUE ORDER BY c.updated_at DESC LIMIT 250");
-const SQL_INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_CURRENT: &str = concat!(include_str!("native-inventory-counts-page-head.sql"), inventory_counts_where!("TRUE", enforced));
-const SQL_INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_CURRENT: &str = concat!(include_str!("native-inventory-counts-page-head.sql"), inventory_counts_where!("TRUE", plain));
-const SQL_INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_STALE: &str = concat!(include_str!("native-inventory-counts-page-head.sql"), inventory_counts_where!("FALSE", enforced));
-const SQL_INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_STALE: &str = concat!(include_str!("native-inventory-counts-page-head.sql"), inventory_counts_where!("FALSE", plain));
-pub const INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_CURRENT: &str = "inventory_rd_count_history_probe_enforced_current";
+const SQL_INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_CURRENT: &str = concat!(
+    "SELECT 1 FROM inventory_counts c WHERE c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND ",
+    inventory_counts_where!("TRUE", enforced),
+    " LIMIT 1"
+);
+const SQL_INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_CURRENT: &str = concat!(
+    include_str!("native-inventory-counts-head.sql"),
+    inventory_counts_where!("TRUE", enforced),
+    " ORDER BY c.updated_at DESC LIMIT 250"
+);
+const SQL_INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_CURRENT: &str = concat!(
+    "SELECT 1 FROM inventory_counts c WHERE c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND ",
+    inventory_counts_where!("TRUE", plain),
+    " LIMIT 1"
+);
+const SQL_INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_CURRENT: &str = concat!(
+    include_str!("native-inventory-counts-head.sql"),
+    inventory_counts_where!("TRUE", plain),
+    " ORDER BY c.updated_at DESC LIMIT 250"
+);
+const SQL_INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_STALE: &str = concat!(
+    "SELECT 1 FROM inventory_counts c WHERE c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND ",
+    inventory_counts_where!("FALSE", enforced),
+    " LIMIT 1"
+);
+const SQL_INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_STALE: &str = concat!(
+    include_str!("native-inventory-counts-head.sql"),
+    inventory_counts_where!("FALSE", enforced),
+    " ORDER BY c.updated_at DESC LIMIT 250"
+);
+const SQL_INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_STALE: &str = concat!(
+    "SELECT 1 FROM inventory_counts c WHERE c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND ",
+    inventory_counts_where!("FALSE", plain),
+    " LIMIT 1"
+);
+const SQL_INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_STALE: &str = concat!(
+    include_str!("native-inventory-counts-head.sql"),
+    inventory_counts_where!("FALSE", plain),
+    " ORDER BY c.updated_at DESC LIMIT 250"
+);
+const SQL_INVENTORY_RD_COUNT_HISTORY_LIST_CONTEXTLESS: &str = concat!(
+    include_str!("native-inventory-counts-head.sql"),
+    "TRUE ORDER BY c.updated_at DESC LIMIT 250"
+);
+const SQL_INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_CURRENT: &str = concat!(
+    include_str!("native-inventory-counts-page-head.sql"),
+    inventory_counts_where!("TRUE", enforced)
+);
+const SQL_INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_CURRENT: &str = concat!(
+    include_str!("native-inventory-counts-page-head.sql"),
+    inventory_counts_where!("TRUE", plain)
+);
+const SQL_INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_STALE: &str = concat!(
+    include_str!("native-inventory-counts-page-head.sql"),
+    inventory_counts_where!("FALSE", enforced)
+);
+const SQL_INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_STALE: &str = concat!(
+    include_str!("native-inventory-counts-page-head.sql"),
+    inventory_counts_where!("FALSE", plain)
+);
+pub const INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_CURRENT: &str =
+    "inventory_rd_count_history_probe_enforced_current";
 const READ_INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_CURRENT: NativeStatement = NativeStatement {
     kind: INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_CURRENT,
     sql: SQL_INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_CURRENT,
@@ -1340,7 +1399,8 @@ const READ_INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_CURRENT: NativeStatement = 
     scope: "holding",
 };
 
-pub const INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_CURRENT: &str = "inventory_rd_count_history_list_enforced_current";
+pub const INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_CURRENT: &str =
+    "inventory_rd_count_history_list_enforced_current";
 const READ_INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_CURRENT: NativeStatement = NativeStatement {
     kind: INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_CURRENT,
     sql: SQL_INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_CURRENT,
@@ -1348,7 +1408,8 @@ const READ_INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_CURRENT: NativeStatement = N
     scope: "holding",
 };
 
-pub const INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_CURRENT: &str = "inventory_rd_count_history_probe_plain_current";
+pub const INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_CURRENT: &str =
+    "inventory_rd_count_history_probe_plain_current";
 const READ_INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_CURRENT: NativeStatement = NativeStatement {
     kind: INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_CURRENT,
     sql: SQL_INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_CURRENT,
@@ -1356,7 +1417,8 @@ const READ_INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_CURRENT: NativeStatement = Nat
     scope: "holding",
 };
 
-pub const INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_CURRENT: &str = "inventory_rd_count_history_list_plain_current";
+pub const INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_CURRENT: &str =
+    "inventory_rd_count_history_list_plain_current";
 const READ_INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_CURRENT: NativeStatement = NativeStatement {
     kind: INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_CURRENT,
     sql: SQL_INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_CURRENT,
@@ -1364,7 +1426,8 @@ const READ_INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_CURRENT: NativeStatement = Nati
     scope: "holding",
 };
 
-pub const INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_STALE: &str = "inventory_rd_count_history_probe_enforced_stale";
+pub const INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_STALE: &str =
+    "inventory_rd_count_history_probe_enforced_stale";
 const READ_INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_STALE: NativeStatement = NativeStatement {
     kind: INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_STALE,
     sql: SQL_INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_STALE,
@@ -1372,7 +1435,8 @@ const READ_INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_STALE: NativeStatement = Na
     scope: "holding",
 };
 
-pub const INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_STALE: &str = "inventory_rd_count_history_list_enforced_stale";
+pub const INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_STALE: &str =
+    "inventory_rd_count_history_list_enforced_stale";
 const READ_INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_STALE: NativeStatement = NativeStatement {
     kind: INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_STALE,
     sql: SQL_INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_STALE,
@@ -1380,7 +1444,8 @@ const READ_INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_STALE: NativeStatement = Nat
     scope: "holding",
 };
 
-pub const INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_STALE: &str = "inventory_rd_count_history_probe_plain_stale";
+pub const INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_STALE: &str =
+    "inventory_rd_count_history_probe_plain_stale";
 const READ_INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_STALE: NativeStatement = NativeStatement {
     kind: INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_STALE,
     sql: SQL_INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_STALE,
@@ -1388,7 +1453,8 @@ const READ_INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_STALE: NativeStatement = Nativ
     scope: "holding",
 };
 
-pub const INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_STALE: &str = "inventory_rd_count_history_list_plain_stale";
+pub const INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_STALE: &str =
+    "inventory_rd_count_history_list_plain_stale";
 const READ_INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_STALE: NativeStatement = NativeStatement {
     kind: INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_STALE,
     sql: SQL_INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_STALE,
@@ -1396,7 +1462,8 @@ const READ_INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_STALE: NativeStatement = Native
     scope: "holding",
 };
 
-pub const INVENTORY_RD_COUNT_HISTORY_LIST_CONTEXTLESS: &str = "inventory_rd_count_history_list_contextless";
+pub const INVENTORY_RD_COUNT_HISTORY_LIST_CONTEXTLESS: &str =
+    "inventory_rd_count_history_list_contextless";
 const READ_INVENTORY_RD_COUNT_HISTORY_LIST_CONTEXTLESS: NativeStatement = NativeStatement {
     kind: INVENTORY_RD_COUNT_HISTORY_LIST_CONTEXTLESS,
     sql: SQL_INVENTORY_RD_COUNT_HISTORY_LIST_CONTEXTLESS,
@@ -1445,7 +1512,8 @@ const READ_INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_STALE: NativeStatement = Native
 };
 
 pub const INVENTORY_RD_COUNT_INITIAL_DESTINATIONS: &str = "inventory_rd_count_initial_destinations";
-const SQL_INVENTORY_RD_COUNT_INITIAL_DESTINATIONS: &str = include_str!("native-inventory-count-record-destinations.sql");
+const SQL_INVENTORY_RD_COUNT_INITIAL_DESTINATIONS: &str =
+    include_str!("native-inventory-count-record-destinations.sql");
 const READ_INVENTORY_RD_COUNT_INITIAL_DESTINATIONS: NativeStatement = NativeStatement {
     kind: INVENTORY_RD_COUNT_INITIAL_DESTINATIONS,
     sql: SQL_INVENTORY_RD_COUNT_INITIAL_DESTINATIONS,
@@ -1481,7 +1549,8 @@ const READ_INVENTORY_RD_TRANSIT_LINES: NativeStatement = NativeStatement {
 };
 
 pub const INVENTORY_RD_LANDED_ATTACHMENT_IMAGE: &str = "inventory_rd_landed_attachment_image";
-const SQL_INVENTORY_RD_LANDED_ATTACHMENT_IMAGE: &str = include_str!("native-inventory-landed-attachment-image.sql");
+const SQL_INVENTORY_RD_LANDED_ATTACHMENT_IMAGE: &str =
+    include_str!("native-inventory-landed-attachment-image.sql");
 const READ_INVENTORY_RD_LANDED_ATTACHMENT_IMAGE: NativeStatement = NativeStatement {
     kind: INVENTORY_RD_LANDED_ATTACHMENT_IMAGE,
     sql: SQL_INVENTORY_RD_LANDED_ATTACHMENT_IMAGE,
@@ -1499,7 +1568,8 @@ const READ_INVENTORY_RD_LANDED_SOURCE: NativeStatement = NativeStatement {
 };
 
 pub const INVENTORY_RD_QUALITY_COUNT_SOURCE: &str = "inventory_rd_quality_count_source";
-const SQL_INVENTORY_RD_QUALITY_COUNT_SOURCE: &str = include_str!("native-inventory-quality-count-source.sql");
+const SQL_INVENTORY_RD_QUALITY_COUNT_SOURCE: &str =
+    include_str!("native-inventory-quality-count-source.sql");
 const READ_INVENTORY_RD_QUALITY_COUNT_SOURCE: NativeStatement = NativeStatement {
     kind: INVENTORY_RD_QUALITY_COUNT_SOURCE,
     sql: SQL_INVENTORY_RD_QUALITY_COUNT_SOURCE,
@@ -1508,7 +1578,8 @@ const READ_INVENTORY_RD_QUALITY_COUNT_SOURCE: NativeStatement = NativeStatement 
 };
 
 pub const INVENTORY_RD_QUALITY_PRODUCT_ENTRY: &str = "inventory_rd_quality_product_entry";
-const SQL_INVENTORY_RD_QUALITY_PRODUCT_ENTRY: &str = include_str!("native-inventory-quality-product-entry.sql");
+const SQL_INVENTORY_RD_QUALITY_PRODUCT_ENTRY: &str =
+    include_str!("native-inventory-quality-product-entry.sql");
 const READ_INVENTORY_RD_QUALITY_PRODUCT_ENTRY: NativeStatement = NativeStatement {
     kind: INVENTORY_RD_QUALITY_PRODUCT_ENTRY,
     sql: SQL_INVENTORY_RD_QUALITY_PRODUCT_ENTRY,
@@ -1658,7 +1729,8 @@ const READ_EXECUTIVE_AVAILABLE_STOCK_POINT: NativeStatement = NativeStatement {
     scope: "holding",
 };
 
-pub const RD_EXECUTIVE_INVENTORY_SHORTAGE_POINT: &str = "inventory_rd_executive_inventory_shortage_point";
+pub const RD_EXECUTIVE_INVENTORY_SHORTAGE_POINT: &str =
+    "inventory_rd_executive_inventory_shortage_point";
 const READ_EXECUTIVE_INVENTORY_SHORTAGE_POINT: NativeStatement = NativeStatement {
     kind: RD_EXECUTIVE_INVENTORY_SHORTAGE_POINT,
     sql: r#"SELECT * FROM (WITH reservations AS (
@@ -1682,7 +1754,8 @@ const READ_EXECUTIVE_INVENTORY_SHORTAGE_POINT: NativeStatement = NativeStatement
     scope: "holding",
 };
 
-pub const RD_EXECUTIVE_STOCKED_LOCATION_POINT: &str = "inventory_rd_executive_stocked_location_point";
+pub const RD_EXECUTIVE_STOCKED_LOCATION_POINT: &str =
+    "inventory_rd_executive_stocked_location_point";
 const READ_EXECUTIVE_STOCKED_LOCATION_POINT: NativeStatement = NativeStatement {
     kind: RD_EXECUTIVE_STOCKED_LOCATION_POINT,
     sql: r#"SELECT * FROM (WITH reservations AS (
@@ -1702,11 +1775,16 @@ const READ_EXECUTIVE_STOCKED_LOCATION_POINT: NativeStatement = NativeStatement {
     scope: "holding",
 };
 
-pub const RD_EXECUTIVE_INVENTORY_MOVEMENT_POINT: &str = "inventory_rd_executive_inventory_movement_point";
-pub const RD_EXECUTIVE_AVAILABLE_STOCK_SEARCH: &str = "inventory_rd_executive_available_stock_search";
-pub const RD_EXECUTIVE_INVENTORY_SHORTAGE_SEARCH: &str = "inventory_rd_executive_inventory_shortage_search";
-pub const RD_EXECUTIVE_STOCKED_LOCATION_SEARCH: &str = "inventory_rd_executive_stocked_location_search";
-pub const RD_EXECUTIVE_INVENTORY_MOVEMENT_SEARCH: &str = "inventory_rd_executive_inventory_movement_search";
+pub const RD_EXECUTIVE_INVENTORY_MOVEMENT_POINT: &str =
+    "inventory_rd_executive_inventory_movement_point";
+pub const RD_EXECUTIVE_AVAILABLE_STOCK_SEARCH: &str =
+    "inventory_rd_executive_available_stock_search";
+pub const RD_EXECUTIVE_INVENTORY_SHORTAGE_SEARCH: &str =
+    "inventory_rd_executive_inventory_shortage_search";
+pub const RD_EXECUTIVE_STOCKED_LOCATION_SEARCH: &str =
+    "inventory_rd_executive_stocked_location_search";
+pub const RD_EXECUTIVE_INVENTORY_MOVEMENT_SEARCH: &str =
+    "inventory_rd_executive_inventory_movement_search";
 const READ_EXECUTIVE_INVENTORY_MOVEMENT_POINT: NativeStatement = NativeStatement {
     kind: RD_EXECUTIVE_INVENTORY_MOVEMENT_POINT,
     sql: r#"SELECT l.id,l.source_type,l.source_id,l.source_number,l.movement_date,l.quantity_milli::text quantity_milli,p.unit,p.sku,p.name product_name,w.id warehouse_id,w.name warehouse_name
@@ -1720,7 +1798,8 @@ const READ_EXECUTIVE_INVENTORY_MOVEMENT_POINT: NativeStatement = NativeStatement
 /// reads. Each plan is the exact statement the retired TypeScript literals
 /// bound with the closed Commerce projections inlined; the caller executes it
 /// on its already-open unit with the same bind and `.all()` shape.
-pub const RD_COMMERCE_RETURN_ALLOCATIONS_RETURNED: &str = "inventory_rd_commerce_return_allocations_returned";
+pub const RD_COMMERCE_RETURN_ALLOCATIONS_RETURNED: &str =
+    "inventory_rd_commerce_return_allocations_returned";
 const READ_COMMERCE_RETURN_ALLOCATIONS_RETURNED: NativeStatement = NativeStatement {
     kind: RD_COMMERCE_RETURN_ALLOCATIONS_RETURNED,
     sql: r#"SELECT a.*,l.lot_code,l.serial_number,l.expiry_date,COALESCE((SELECT SUM(ra.quantity_milli) FROM (SELECT "id","return_line_id","fulfillment_allocation_id","lot_id","quantity_milli","value_minor","snapshot_quantity_milli","snapshot_value_minor","snapshot_version" FROM commerce_return_lot_allocations) ra JOIN (SELECT "id","return_id","fulfillment_line_id","product_id","quantity_milli","value_minor","subtotal_minor","tax_minor","ordinal","condition_code","condition_note","quality_due_date","expected_subtotal_minor" FROM commerce_return_lines) rl ON rl.id=ra.return_line_id JOIN (SELECT "id","company_id","branch_id","order_id","fulfillment_id","invoice_id","kind","number","return_date","reason","status","subtotal_minor","tax_minor","total_minor","stock_journal_id","credit_journal_id","version","requested_by","approved_by","created_at","updated_at","credited_minor","refund_minor","base_credit_minor","base_credited_minor","base_refund_minor","fx_journal_id","goods_fx_journal_id" FROM commerce_returns) r ON r.id=rl.return_id WHERE ra.fulfillment_allocation_id=a.id AND r.status!='rejected'),0) returned_milli FROM inventory_fulfillment_lot_allocations a JOIN inventory_lots l ON l.id=a.lot_id JOIN (SELECT "id","fulfillment_id","order_line_id","quantity_milli","value_minor","subtotal_minor","tax_minor","stock_currency" FROM commerce_fulfillment_lines) fl ON fl.id=a.fulfillment_line_id JOIN (SELECT "id","order_id","number","fulfillment_date","created_by","created_at","journal_id","invoice_id","version","evidence_note" FROM commerce_fulfillments) f ON f.id=fl.fulfillment_id WHERE f.order_id=? ORDER BY f.created_at,a.id"#,
@@ -1728,7 +1807,8 @@ const READ_COMMERCE_RETURN_ALLOCATIONS_RETURNED: NativeStatement = NativeStateme
     scope: "holding",
 };
 
-pub const RD_COMMERCE_RETURN_ALLOCATIONS_ORDER: &str = "inventory_rd_commerce_return_allocations_order";
+pub const RD_COMMERCE_RETURN_ALLOCATIONS_ORDER: &str =
+    "inventory_rd_commerce_return_allocations_order";
 const READ_COMMERCE_RETURN_ALLOCATIONS_ORDER: NativeStatement = NativeStatement {
     kind: RD_COMMERCE_RETURN_ALLOCATIONS_ORDER,
     sql: r#"SELECT a.*,rl.return_id,l.lot_code,l.serial_number FROM (SELECT "id","return_line_id","fulfillment_allocation_id","lot_id","quantity_milli","value_minor","snapshot_quantity_milli","snapshot_value_minor","snapshot_version" FROM commerce_return_lot_allocations) a JOIN (SELECT "id","return_id","fulfillment_line_id","product_id","quantity_milli","value_minor","subtotal_minor","tax_minor","ordinal","condition_code","condition_note","quality_due_date","expected_subtotal_minor" FROM commerce_return_lines) rl ON rl.id=a.return_line_id JOIN inventory_lots l ON l.id=a.lot_id JOIN (SELECT "id","company_id","branch_id","order_id","fulfillment_id","invoice_id","kind","number","return_date","reason","status","subtotal_minor","tax_minor","total_minor","stock_journal_id","credit_journal_id","version","requested_by","approved_by","created_at","updated_at","credited_minor","refund_minor","base_credit_minor","base_credited_minor","base_refund_minor","fx_journal_id","goods_fx_journal_id" FROM commerce_returns) r ON r.id=rl.return_id WHERE r.order_id=? ORDER BY r.created_at,a.id"#,
@@ -1736,7 +1816,8 @@ const READ_COMMERCE_RETURN_ALLOCATIONS_ORDER: NativeStatement = NativeStatement 
     scope: "holding",
 };
 
-pub const RD_COMMERCE_RETURN_ALLOCATIONS_LINE: &str = "inventory_rd_commerce_return_allocations_line";
+pub const RD_COMMERCE_RETURN_ALLOCATIONS_LINE: &str =
+    "inventory_rd_commerce_return_allocations_line";
 const READ_COMMERCE_RETURN_ALLOCATIONS_LINE: NativeStatement = NativeStatement {
     kind: RD_COMMERCE_RETURN_ALLOCATIONS_LINE,
     sql: r#"SELECT a.*,l.tracking_mode FROM (SELECT "id","return_line_id","fulfillment_allocation_id","lot_id","quantity_milli","value_minor","snapshot_quantity_milli","snapshot_value_minor","snapshot_version" FROM commerce_return_lot_allocations) a JOIN inventory_lots l ON l.id=a.lot_id WHERE a.return_line_id=? ORDER BY a.id"#,
@@ -1748,7 +1829,8 @@ const READ_COMMERCE_RETURN_ALLOCATIONS_LINE: NativeStatement = NativeStatement {
 /// read. The plan is the exact statement the retired literal bound, with the
 /// Manufacturing specification projection and the Quality hold exclusion
 /// resolved; the caller executes it with the same three binds and `.all()`.
-pub const RD_PRODUCTION_AVAILABLE_MATERIAL_LOTS: &str = "inventory_rd_production_available_material_lots";
+pub const RD_PRODUCTION_AVAILABLE_MATERIAL_LOTS: &str =
+    "inventory_rd_production_available_material_lots";
 const READ_PRODUCTION_AVAILABLE_MATERIAL_LOTS: NativeStatement = NativeStatement {
     kind: RD_PRODUCTION_AVAILABLE_MATERIAL_LOTS,
     sql: r#"SELECT l.*,b.quantity_milli,b.version balance_version FROM inventory_lots l JOIN inventory_lot_balances b ON b.lot_id=l.id
@@ -1933,28 +2015,39 @@ pub const GUARD_COUNT_FILE_OWNER: &str = "inventory_guard_count_file_owner";
 pub const GUARD_NO_LATER_LEDGER_MOVEMENT: &str = "inventory_guard_no_later_ledger_movement";
 pub const GUARD_NO_LOT_BALANCE: &str = "inventory_guard_no_lot_balance";
 pub const GUARD_LOT_BALANCE_TUPLE: &str = "inventory_guard_lot_balance_tuple";
-pub const GUARD_COMMERCE_ORDER_LINE_AVAILABLE: &str = "inventory_guard_commerce_order_line_available";
+pub const GUARD_COMMERCE_ORDER_LINE_AVAILABLE: &str =
+    "inventory_guard_commerce_order_line_available";
 pub const GUARD_TRANSFER_FILE_OWNER: &str = "inventory_guard_transfer_file_owner";
 pub const GUARD_TRANSIT_FILE_OWNER: &str = "inventory_guard_transit_file_owner";
 pub const GUARD_ATTACHMENT_OWNER_COUNTS: &str = "inventory_guard_attachment_owner_counts";
 pub const GUARD_ATTACHMENT_OWNER_TRANSFERS: &str = "inventory_guard_attachment_owner_transfers";
 pub const GUARD_ATTACHMENT_OWNER_TRANSIT: &str = "inventory_guard_attachment_owner_transit";
 pub const GUARD_ATTACHMENT_OWNER_LOTS: &str = "inventory_guard_attachment_owner_lots";
-pub const GUARD_ATTACHMENT_OWNER_LANDED_COSTS: &str = "inventory_guard_attachment_owner_landed_costs";
+pub const GUARD_ATTACHMENT_OWNER_LANDED_COSTS: &str =
+    "inventory_guard_attachment_owner_landed_costs";
 pub const GUARD_COUNT_AUTHORITY: &str = "inventory_guard_count_authority";
 pub const GUARD_TRANSFER_AUTHORITY: &str = "inventory_guard_transfer_authority";
 pub const GUARD_TRANSIT_AUTHORITY: &str = "inventory_guard_transit_authority";
-pub const GUARD_COUNT_FILE_INITIAL_SOURCE_DEV: &str = "inventory_guard_count_file_initial_source_dev";
-pub const GUARD_COUNT_FILE_INITIAL_SOURCE_PROD: &str = "inventory_guard_count_file_initial_source_prod";
-pub const GUARD_COUNT_FILE_SERVICE_SOURCE_DEV: &str = "inventory_guard_count_file_service_source_dev";
-pub const GUARD_COUNT_FILE_SERVICE_SOURCE_PROD: &str = "inventory_guard_count_file_service_source_prod";
+pub const GUARD_COUNT_FILE_INITIAL_SOURCE_DEV: &str =
+    "inventory_guard_count_file_initial_source_dev";
+pub const GUARD_COUNT_FILE_INITIAL_SOURCE_PROD: &str =
+    "inventory_guard_count_file_initial_source_prod";
+pub const GUARD_COUNT_FILE_SERVICE_SOURCE_DEV: &str =
+    "inventory_guard_count_file_service_source_dev";
+pub const GUARD_COUNT_FILE_SERVICE_SOURCE_PROD: &str =
+    "inventory_guard_count_file_service_source_prod";
 pub const GUARD_COUNT_FILE_POS_SOURCE_DEV: &str = "inventory_guard_count_file_pos_source_dev";
 pub const GUARD_COUNT_FILE_POS_SOURCE_PROD: &str = "inventory_guard_count_file_pos_source_prod";
-pub const GUARD_COUNT_FILE_MANUFACTURING_SOURCE_DEV: &str = "inventory_guard_count_file_manufacturing_source_dev";
-pub const GUARD_COUNT_FILE_MANUFACTURING_SOURCE_PROD: &str = "inventory_guard_count_file_manufacturing_source_prod";
+pub const GUARD_COUNT_FILE_MANUFACTURING_SOURCE_DEV: &str =
+    "inventory_guard_count_file_manufacturing_source_dev";
+pub const GUARD_COUNT_FILE_MANUFACTURING_SOURCE_PROD: &str =
+    "inventory_guard_count_file_manufacturing_source_prod";
 
-pub const INVENTORY_GUARD_LANDED_ATTACHMENT_SOURCE: &str = "inventory_guard_landed_attachment_source";
-const GUARD_INVENTORY_GUARD_LANDED_ATTACHMENT_SOURCE: NativeGuardStatement = NativeGuardStatement { kind: INVENTORY_GUARD_LANDED_ATTACHMENT_SOURCE, condition: r#"EXISTS(SELECT 1 FROM (SELECT s.*,NULL::text department_id FROM (SELECT c.id,c.company_id,c.branch_id,receipt.warehouse_id,c.fulfillment_id,receipt.order_id,receipt.warehouse_active,
+pub const INVENTORY_GUARD_LANDED_ATTACHMENT_SOURCE: &str =
+    "inventory_guard_landed_attachment_source";
+const GUARD_INVENTORY_GUARD_LANDED_ATTACHMENT_SOURCE: NativeGuardStatement = NativeGuardStatement {
+    kind: INVENTORY_GUARD_LANDED_ATTACHMENT_SOURCE,
+    condition: r#"EXISTS(SELECT 1 FROM (SELECT s.*,NULL::text department_id FROM (SELECT c.id,c.company_id,c.branch_id,receipt.warehouse_id,c.fulfillment_id,receipt.order_id,receipt.warehouse_active,
  jsonb_build_object('cost',to_jsonb(c)-'version'-'updated_at'-'status'-'approved_by'-'review_reason'-'journal_id','receipt',receipt.witness,'lines',COALESCE((SELECT jsonb_agg(to_jsonb(line) ORDER BY line.id) FROM inventory_landed_cost_lines line WHERE line.landed_cost_id=c.id),'[]'::jsonb),'lots',COALESCE((SELECT jsonb_agg(to_jsonb(lot) ORDER BY lot.id) FROM inventory_landed_cost_lots lot JOIN inventory_landed_cost_lines line ON line.id=lot.landed_cost_line_id WHERE line.landed_cost_id=c.id),'[]'::jsonb)) witness
  FROM inventory_landed_costs c JOIN (SELECT f.id,o.id order_id,o.company_id,o.branch_id,o.warehouse_id,f.journal_id,w.status='active' warehouse_active,
  jsonb_build_object('receipt',jsonb_build_array(f.id,f.order_id,f.fulfillment_date,f.journal_id,f.created_at),'order',jsonb_build_array(o.id,o.company_id,o.branch_id,o.warehouse_id,o.kind,o.currency),'lines',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',fl.id,'orderLine',fl.order_line_id,'product',ol.product_id,'kind',ol.item_type,'quantity',fl.quantity_milli,'value',fl.value_minor,'lots',COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM inventory_fulfillment_lot_allocations a WHERE a.fulfillment_line_id=fl.id),'[]'::jsonb)) ORDER BY fl.id) FROM commerce_fulfillment_lines fl JOIN commerce_order_lines ol ON ol.id=fl.order_line_id AND ol.order_id=o.id WHERE fl.fulfillment_id=f.id),'[]'::jsonb)) witness
@@ -1967,7 +2060,9 @@ const GUARD_INVENTORY_GUARD_LANDED_ATTACHMENT_SOURCE: NativeGuardStatement = Nat
     AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_role_allows(g.role,g.company_id,'inventory.prepare')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=landed_file_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=landed_file_scope.department_id)))"#, bind_count: 12 };
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=landed_file_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=landed_file_scope.department_id)))"#,
+    bind_count: 12,
+};
 
 const GUARDS: &[NativeGuardStatement] = &[
     NativeGuardStatement {
@@ -2254,7 +2349,8 @@ pub const LOCK_COUNT_SOURCE_RECEIPTS: &str = "inventory_lock_count_source_receip
 pub const LOCK_COUNT_SOURCE_INVENTORY: &str = "inventory_lock_count_source_inventory";
 pub const LOCK_COUNT_SOURCE_INVENTORY_LEDGER: &str = "inventory_lock_count_source_inventory_ledger";
 pub const LOCK_ATTACHMENT_READ_SOURCES: &str = "inventory_lock_attachment_read_sources";
-pub const LOCK_MANUFACTURING_PACKAGE_OBLIGATIONS: &str = "inventory_lock_manufacturing_package_obligations";
+pub const LOCK_MANUFACTURING_PACKAGE_OBLIGATIONS: &str =
+    "inventory_lock_manufacturing_package_obligations";
 pub const LOCK_POS_PACKAGE_OBLIGATIONS: &str = "inventory_lock_pos_package_obligations";
 pub const LOCK_SALES_PACKAGE_OBLIGATIONS: &str = "inventory_lock_sales_package_obligations";
 pub const LOCK_SUPPLY_PACKAGE_OBLIGATIONS: &str = "inventory_lock_supply_package_obligations";
@@ -2264,12 +2360,16 @@ pub const LOCK_COUNT_ATTACHMENT_COUNT: &str = "inventory_lock_count_attachment_c
 pub const LOCK_TRANSFER_ATTACHMENT_TRANSFER: &str = "inventory_lock_transfer_attachment_transfer";
 pub const LOCK_TRANSFER_ATTACHMENT_TRANSIT: &str = "inventory_lock_transfer_attachment_transit";
 pub const LOCK_ASSIGNMENT_ROW: &str = "inventory_lock_assignment_row";
-pub const INVENTORY_LOCK_COMMERCE_ATTACHMENT_STOCK_SOURCES: &str = "inventory_lock_commerce_attachment_stock_sources";
-pub const INVENTORY_LOCK_COMMERCE_OWNER_STOCK_SOURCES: &str = "inventory_lock_commerce_owner_stock_sources";
-pub const INVENTORY_LOCK_COMMERCE_OWNER_MOVEMENT_SOURCES: &str = "inventory_lock_commerce_owner_movement_sources";
+pub const INVENTORY_LOCK_COMMERCE_ATTACHMENT_STOCK_SOURCES: &str =
+    "inventory_lock_commerce_attachment_stock_sources";
+pub const INVENTORY_LOCK_COMMERCE_OWNER_STOCK_SOURCES: &str =
+    "inventory_lock_commerce_owner_stock_sources";
+pub const INVENTORY_LOCK_COMMERCE_OWNER_MOVEMENT_SOURCES: &str =
+    "inventory_lock_commerce_owner_movement_sources";
 pub const INVENTORY_LOCK_FINANCE_TRANSFER_SOURCES: &str = "inventory_lock_finance_transfer_sources";
 pub const INVENTORY_LOCK_LANDED_COST_SOURCES: &str = "inventory_lock_landed_cost_sources";
-pub const INVENTORY_LOCK_MAINTENANCE_SETTLEMENT_SOURCES: &str = "inventory_lock_maintenance_settlement_sources";
+pub const INVENTORY_LOCK_MAINTENANCE_SETTLEMENT_SOURCES: &str =
+    "inventory_lock_maintenance_settlement_sources";
 pub const INVENTORY_LOCK_POSTING_STOCK_SOURCES: &str = "inventory_lock_posting_stock_sources";
 
 const LOCKS: &[NativeLockStatement] = &[
@@ -2392,7 +2492,6 @@ const LOCKS: &[NativeLockStatement] = &[
 pub fn lock_statement(kind: &str) -> Option<&'static NativeLockStatement> {
     LOCKS.iter().find(|lock| lock.kind == kind)
 }
-
 
 pub fn is_read(kind: &str) -> bool {
     matches!(
@@ -2596,7 +2695,8 @@ const READ_RD_EXECUTIVE_INVENTORY_MOVEMENT_SEARCH: NativeStatement = NativeState
 };
 
 /// Native successor of the hospitality addon obligation read `inventory_rd_hospitality_addon_pos_restaurant`.
-pub const RD_HOSPITALITY_ADDON_POS_RESTAURANT: &str = "inventory_rd_hospitality_addon_pos_restaurant";
+pub const RD_HOSPITALITY_ADDON_POS_RESTAURANT: &str =
+    "inventory_rd_hospitality_addon_pos_restaurant";
 const SQL_READ_HOSPITALITY_ADDON_POS_RESTAURANT: &str = r#"WITH scope AS (SELECT ?::text company_id,?::text package_id)
     SELECT 'reservation' kind,concat(r.fulfillment_id,':',r.warehouse_id,':',r.product_id) id,r.version,r.quantity_milli amount,true pending FROM (SELECT f.package_id,f.company_id,r.fulfillment_id,r.warehouse_id,r.product_id,r.quantity_milli,f.version FROM pos_reservations r JOIN (SELECT DISTINCT s.package_id,f.company_id,f.id,f.version,f.state,f.kind,f.cost_minor,f.quantity_milli,f.currency,f.accounts_json FROM (SELECT 'pos-restaurant'::text package_id,s.* FROM pos_sales s JOIN pos_registers r ON r.id=s.register_id AND r.company_id=s.company_id
   WHERE s.service_mode IN ('dine_in','takeaway') OR r.mode='restaurant' OR EXISTS(SELECT 1 FROM pos_lines l JOIN pos_fulfillments f ON f.id=l.fulfillment_id AND f.company_id=s.company_id WHERE l.sale_id=s.id AND f.kind='recipe')) s JOIN pos_lines l ON l.sale_id=s.id JOIN pos_fulfillments f ON f.id=l.fulfillment_id AND f.company_id=s.company_id) f ON f.id=r.fulfillment_id) r,scope WHERE r.company_id=scope.company_id AND r.package_id=scope.package_id
@@ -2609,7 +2709,12 @@ const SQL_READ_HOSPITALITY_ADDON_POS_RESTAURANT: &str = r#"WITH scope AS (SELECT
       AND NOT EXISTS(SELECT 1 FROM (SELECT f.package_id,m.* FROM pos_stock_moves m JOIN (SELECT DISTINCT s.package_id,f.company_id,f.id,f.version,f.state,f.kind,f.cost_minor,f.quantity_milli,f.currency,f.accounts_json FROM (SELECT 'pos-restaurant'::text package_id,s.* FROM pos_sales s JOIN pos_registers r ON r.id=s.register_id AND r.company_id=s.company_id
   WHERE s.service_mode IN ('dine_in','takeaway') OR r.mode='restaurant' OR EXISTS(SELECT 1 FROM pos_lines l JOIN pos_fulfillments f ON f.id=l.fulfillment_id AND f.company_id=s.company_id WHERE l.sale_id=s.id AND f.kind='recipe')) s JOIN pos_lines l ON l.sale_id=s.id JOIN pos_fulfillments f ON f.id=l.fulfillment_id AND f.company_id=s.company_id) f ON f.id=m.fulfillment_id AND f.company_id=m.company_id) m WHERE m.company_id=f.company_id AND m.package_id=f.package_id AND m.fulfillment_id=f.id AND m.kind IN ('sale','kitchen'))
     ORDER BY kind,id"#;
-const READ_HOSPITALITY_ADDON_POS_RESTAURANT: NativeStatement = NativeStatement { kind: RD_HOSPITALITY_ADDON_POS_RESTAURANT, sql: SQL_READ_HOSPITALITY_ADDON_POS_RESTAURANT, bind_count: 2, scope: "holding" };
+const READ_HOSPITALITY_ADDON_POS_RESTAURANT: NativeStatement = NativeStatement {
+    kind: RD_HOSPITALITY_ADDON_POS_RESTAURANT,
+    sql: SQL_READ_HOSPITALITY_ADDON_POS_RESTAURANT,
+    bind_count: 2,
+    scope: "holding",
+};
 
 /// Native successor of the hospitality addon obligation read `inventory_rd_hospitality_addon_pos_hotel`.
 pub const RD_HOSPITALITY_ADDON_POS_HOTEL: &str = "inventory_rd_hospitality_addon_pos_hotel";
@@ -2633,7 +2738,12 @@ const SQL_READ_HOSPITALITY_ADDON_POS_HOTEL: &str = r#"WITH scope AS (SELECT ?::t
     WHERE source.company_id=s.company_id AND p.branch_id=s.branch_id AND source.source_key='pos:'||s.id||':'||s.id)
     OR EXISTS(SELECT 1 FROM pos_room_charge_reversal_requests request WHERE request.company_id=s.company_id AND request.sale_id=s.id)) s JOIN pos_lines l ON l.sale_id=s.id JOIN pos_fulfillments f ON f.id=l.fulfillment_id AND f.company_id=s.company_id) f ON f.id=m.fulfillment_id AND f.company_id=m.company_id) m WHERE m.company_id=f.company_id AND m.package_id=f.package_id AND m.fulfillment_id=f.id AND m.kind IN ('sale','kitchen'))
     ORDER BY kind,id"#;
-const READ_HOSPITALITY_ADDON_POS_HOTEL: NativeStatement = NativeStatement { kind: RD_HOSPITALITY_ADDON_POS_HOTEL, sql: SQL_READ_HOSPITALITY_ADDON_POS_HOTEL, bind_count: 2, scope: "holding" };
+const READ_HOSPITALITY_ADDON_POS_HOTEL: NativeStatement = NativeStatement {
+    kind: RD_HOSPITALITY_ADDON_POS_HOTEL,
+    sql: SQL_READ_HOSPITALITY_ADDON_POS_HOTEL,
+    bind_count: 2,
+    scope: "holding",
+};
 
 /// Native successor of the hospitality addon obligation read `inventory_rd_hospitality_addon_pms_minibar`.
 pub const RD_HOSPITALITY_ADDON_PMS_MINIBAR: &str = "inventory_rd_hospitality_addon_pms_minibar";
@@ -2660,7 +2770,12 @@ const SQL_READ_HOSPITALITY_ADDON_PMS_MINIBAR: &str = r#"SELECT 'movement' kind,m
     WHERE r.kind='movement' AND r.data->>'kind' IN ('minibar.charge','linen.receive','linen.issue','linen.return','linen.wash','linen.clean','linen.loss')) SELECT m.package_id,m.company_id,m.property_id,m.id,m.version,m.warehouse_id,m.product_id,-(m.data->>'quantity')::bigint*1000 expected_quantity,m.data->>'kind' kind,
     s.warehouse_id actual_warehouse_id,s.product_id actual_product_id,s.quantity_milli,s.value_minor FROM movements m LEFT JOIN pms_stock_moves s ON s.id=m.id AND s.property_id=m.property_id
     WHERE m.data->>'kind' IN ('minibar.charge','linen.receive')) m LEFT JOIN commerce_stock s ON s.warehouse_id=m.warehouse_id AND s.product_id=m.product_id LEFT JOIN (SELECT "id","company_id","branch_id","code","name","status","version" FROM commerce_warehouses) w ON w.id=m.warehouse_id AND w.company_id=m.company_id LEFT JOIN (SELECT "id","company_id","sku","name","unit","price_minor","tax_bps","status","version","tracking_mode" FROM commerce_products) p ON p.id=m.product_id AND p.company_id=m.company_id WHERE m.company_id=? AND m.package_id=? ORDER BY kind,id"#;
-const READ_HOSPITALITY_ADDON_PMS_MINIBAR: NativeStatement = NativeStatement { kind: RD_HOSPITALITY_ADDON_PMS_MINIBAR, sql: SQL_READ_HOSPITALITY_ADDON_PMS_MINIBAR, bind_count: 2, scope: "holding" };
+const READ_HOSPITALITY_ADDON_PMS_MINIBAR: NativeStatement = NativeStatement {
+    kind: RD_HOSPITALITY_ADDON_PMS_MINIBAR,
+    sql: SQL_READ_HOSPITALITY_ADDON_PMS_MINIBAR,
+    bind_count: 2,
+    scope: "holding",
+};
 
 /// Native successor of the POS package obligation read `inventory_rd_pos_package_reservations`.
 pub const RD_POS_PACKAGE_RESERVATIONS: &str = "inventory_rd_pos_package_reservations";
@@ -2668,7 +2783,12 @@ const SQL_READ_POS_PACKAGE_RESERVATIONS: &str = r#"SELECT r.fulfillment_id,r.war
       s.quantity_milli available,s.version stock_version FROM (SELECT r.fulfillment_id,r.warehouse_id,r.product_id,r.quantity_milli,f.company_id,f.version FROM pos_reservations r JOIN pos_fulfillments f ON f.id=r.fulfillment_id) r
       LEFT JOIN commerce_stock s ON s.warehouse_id=r.warehouse_id AND s.product_id=r.product_id
       WHERE r.company_id=? ORDER BY r.fulfillment_id,r.warehouse_id,r.product_id"#;
-const READ_POS_PACKAGE_RESERVATIONS: NativeStatement = NativeStatement { kind: RD_POS_PACKAGE_RESERVATIONS, sql: SQL_READ_POS_PACKAGE_RESERVATIONS, bind_count: 1, scope: "holding" };
+const READ_POS_PACKAGE_RESERVATIONS: NativeStatement = NativeStatement {
+    kind: RD_POS_PACKAGE_RESERVATIONS,
+    sql: SQL_READ_POS_PACKAGE_RESERVATIONS,
+    bind_count: 1,
+    scope: "holding",
+};
 
 /// Native successor of the POS package obligation read `inventory_rd_pos_package_facts`.
 pub const RD_POS_PACKAGE_FACTS: &str = "inventory_rd_pos_package_facts";
@@ -2732,7 +2852,12 @@ const SQL_READ_POS_PACKAGE_FACTS: &str = r#"WITH scope AS (SELECT ?::text compan
  AND receipt.result_json::jsonb->'_posInitialPhysicalStockCount'->>'kind'='pos-initial-physical-stock-count' AND receipt.result_json::jsonb->'_posInitialPhysicalStockCount'->>'countId'=c.id AND receipt.result_json::jsonb->'_posInitialPhysicalStockCount'->>'companyId'=c.company_id AND receipt.result_json::jsonb->'_posInitialPhysicalStockCount'->>'branchId'=c.branch_id AND receipt.result_json::jsonb->'_posInitialPhysicalStockCount'->>'warehouseId'=c.warehouse_id AND receipt.result_json::jsonb->'_posInitialPhysicalStockCount'->>'productId'=line.product_id AND receipt.result_json::jsonb->'_posInitialPhysicalStockCount'->>'countCommandId'=receipt.command_id
  AND receipt.result_json::jsonb->>'id'=c.id AND receipt.result_json::jsonb->>'status'='draft' AND receipt.result_json::jsonb->>'version'='1' AND line.snapshot_quantity_milli=0 AND line.snapshot_value_minor=0 AND line.snapshot_version=0 AND c.quality_hold_id IS NULL AND (SELECT count(*) FROM inventory_count_lines actual WHERE actual.count_id=c.id)=1) source JOIN inventory_counts posted ON posted.id=source.id AND posted.company_id=source.company_id AND posted.status='posted' WHERE source.company_id=scope.company_id AND source.warehouse_id=stock.warehouse_id AND source.product_id=stock.product_id)
     ORDER BY kind,id"#;
-const READ_POS_PACKAGE_FACTS: NativeStatement = NativeStatement { kind: RD_POS_PACKAGE_FACTS, sql: SQL_READ_POS_PACKAGE_FACTS, bind_count: 1, scope: "holding" };
+const READ_POS_PACKAGE_FACTS: NativeStatement = NativeStatement {
+    kind: RD_POS_PACKAGE_FACTS,
+    sql: SQL_READ_POS_PACKAGE_FACTS,
+    bind_count: 1,
+    scope: "holding",
+};
 
 /// Native successor of the landed-cost attachment file scope read.
 pub const RD_LANDED_ATTACHMENT_FILE_SCOPE: &str = "inventory_rd_landed_attachment_file_scope";
@@ -2746,7 +2871,12 @@ const SQL_RD_LANDED_ATTACHMENT_FILE_SCOPE: &str = r#"SELECT 1 FROM (SELECT s.*,N
     AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_role_allows(g.role,g.company_id,'inventory.read')
     AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=landed_file_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=landed_file_scope.department_id))"#;
-const READ_LANDED_ATTACHMENT_FILE_SCOPE: NativeStatement = NativeStatement { kind: RD_LANDED_ATTACHMENT_FILE_SCOPE, sql: SQL_RD_LANDED_ATTACHMENT_FILE_SCOPE, bind_count: 8, scope: "holding" };
+const READ_LANDED_ATTACHMENT_FILE_SCOPE: NativeStatement = NativeStatement {
+    kind: RD_LANDED_ATTACHMENT_FILE_SCOPE,
+    sql: SQL_RD_LANDED_ATTACHMENT_FILE_SCOPE,
+    bind_count: 8,
+    scope: "holding",
+};
 /// Native successor of the supply package obligation read `inventory_rd_supply_package_obligations`.
 pub const RD_SUPPLY_PACKAGE_OBLIGATIONS: &str = "inventory_rd_supply_package_obligations";
 const SQL_RD_SUPPLY_PACKAGE_OBLIGATIONS: &str = r#"WITH scope AS(SELECT ?::text company_id,?::boolean full,?::boolean quality_addon,?::boolean advanced_addon),counts AS MATERIALIZED(
@@ -2910,7 +3040,12 @@ const SQL_RD_SUPPLY_PACKAGE_OBLIGATIONS: &str = r#"WITH scope AS(SELECT ?::text 
  UNION ALL SELECT 'invalid-stock',concat(stock.warehouse_id,':',stock.product_id),to_jsonb(stock),stock.quantity_milli<0 OR stock.value_minor<0
  FROM commerce_stock stock JOIN commerce_warehouses warehouse ON warehouse.id=stock.warehouse_id CROSS JOIN scope WHERE warehouse.company_id=scope.company_id AND scope.full
  ORDER BY kind,id"#;
-const READ_RD_SUPPLY_PACKAGE_OBLIGATIONS: NativeStatement = NativeStatement { kind: RD_SUPPLY_PACKAGE_OBLIGATIONS, sql: SQL_RD_SUPPLY_PACKAGE_OBLIGATIONS, bind_count: 4, scope: "holding" };
+const READ_RD_SUPPLY_PACKAGE_OBLIGATIONS: NativeStatement = NativeStatement {
+    kind: RD_SUPPLY_PACKAGE_OBLIGATIONS,
+    sql: SQL_RD_SUPPLY_PACKAGE_OBLIGATIONS,
+    bind_count: 4,
+    scope: "holding",
+};
 
 /// Native successor of the sales package obligation read (sales selection) `inventory_rd_sales_package_obligations_sales`.
 pub const RD_SALES_PACKAGE_OBLIGATIONS_SALES: &str = "inventory_rd_sales_package_obligations_sales";
@@ -3087,10 +3222,16 @@ const SQL_RD_SALES_PACKAGE_OBLIGATIONS_SALES: &str = r#"WITH scope AS(SELECT ?::
  AND line.snapshot_quantity_milli=0 AND line.snapshot_value_minor=0 AND line.snapshot_version=0 AND c.quality_hold_id IS NULL
  AND (SELECT count(*) FROM inventory_count_lines actual WHERE actual.count_id=c.id)=1) source JOIN inventory_counts posted_count ON posted_count.id=source.id AND posted_count.company_id=source.company_id AND posted_count.status='posted' WHERE source.company_id=scope.company_id AND source.warehouse_id=stock.warehouse_id AND source.product_id=stock.product_id)
  UNION ALL SELECT 'stock-invalid',concat(stock.warehouse_id,':',stock.product_id),to_jsonb(stock),stock.quantity_milli<0 OR stock.value_minor<0 FROM (SELECT * FROM commerce_stock) stock WHERE EXISTS(SELECT 1 FROM orders o JOIN (SELECT line.* FROM commerce_order_lines line JOIN commerce_orders parent ON parent.id=line.order_id WHERE parent.kind IN ('quote','sales')) line ON line.order_id=o.id WHERE o.warehouse_id=stock.warehouse_id AND line.product_id=stock.product_id) ORDER BY kind,id"#;
-const READ_RD_SALES_PACKAGE_OBLIGATIONS_SALES: NativeStatement = NativeStatement { kind: RD_SALES_PACKAGE_OBLIGATIONS_SALES, sql: SQL_RD_SALES_PACKAGE_OBLIGATIONS_SALES, bind_count: 1, scope: "holding" };
+const READ_RD_SALES_PACKAGE_OBLIGATIONS_SALES: NativeStatement = NativeStatement {
+    kind: RD_SALES_PACKAGE_OBLIGATIONS_SALES,
+    sql: SQL_RD_SALES_PACKAGE_OBLIGATIONS_SALES,
+    bind_count: 1,
+    scope: "holding",
+};
 
 /// Native successor of the sales package obligation read (ecommerce selection) `inventory_rd_sales_package_obligations_ecommerce`.
-pub const RD_SALES_PACKAGE_OBLIGATIONS_ECOMMERCE: &str = "inventory_rd_sales_package_obligations_ecommerce";
+pub const RD_SALES_PACKAGE_OBLIGATIONS_ECOMMERCE: &str =
+    "inventory_rd_sales_package_obligations_ecommerce";
 const SQL_RD_SALES_PACKAGE_OBLIGATIONS_ECOMMERCE: &str = r#"WITH scope AS(SELECT ?::text company_id),orders AS MATERIALIZED(SELECT o.* FROM (SELECT native.* FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native WHERE native.id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)) o,scope WHERE o.company_id=scope.company_id),deliveries AS MATERIALIZED(SELECT f.* FROM (SELECT native.* FROM (SELECT delivery.*,parent.company_id,parent.branch_id,parent.department_id,parent.party_id,parent.kind order_kind,parent.currency order_currency,parent.warehouse_id FROM commerce_fulfillments delivery JOIN commerce_orders parent ON parent.id=delivery.order_id WHERE parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)) f,scope WHERE f.company_id=scope.company_id),returns AS MATERIALIZED(SELECT r.* FROM (SELECT native.* FROM (SELECT returned.*,parent.company_id source_company,parent.branch_id source_branch,parent.department_id source_department,parent.kind order_kind,parent.party_id,parent.warehouse_id,parent.currency order_currency FROM commerce_returns returned LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)) r,scope WHERE r.company_id=scope.company_id OR r.source_company=scope.company_id),holds AS MATERIALIZED(SELECT h.* FROM (SELECT native.* FROM (WITH RECURSIVE anchors AS(
  SELECT h.id,h.company_id source_company FROM inventory_quality_holds h WHERE h.source_type='customer_return'
  UNION SELECT origin.hold_id,origin.company_id FROM (SELECT 'receipt'::text kind,a.quality_hold_id hold_id,o.company_id,o.branch_id,o.warehouse_id,ol.product_id,a.lot_id,a.id source_id,o.id owner_id,a.quantity_milli,a.value_minor,NULL::text created_by
@@ -3283,7 +3424,12 @@ const SQL_RD_SALES_PACKAGE_OBLIGATIONS_ECOMMERCE: &str = r#"WITH scope AS(SELECT
  AND line.snapshot_quantity_milli=0 AND line.snapshot_value_minor=0 AND line.snapshot_version=0 AND c.quality_hold_id IS NULL
  AND (SELECT count(*) FROM inventory_count_lines actual WHERE actual.count_id=c.id)=1) source JOIN inventory_counts posted_count ON posted_count.id=source.id AND posted_count.company_id=source.company_id AND posted_count.status='posted' WHERE source.company_id=scope.company_id AND source.warehouse_id=stock.warehouse_id AND source.product_id=stock.product_id)
  UNION ALL SELECT 'stock-invalid',concat(stock.warehouse_id,':',stock.product_id),to_jsonb(stock),stock.quantity_milli<0 OR stock.value_minor<0 FROM (SELECT * FROM commerce_stock) stock WHERE EXISTS(SELECT 1 FROM orders o JOIN (SELECT native.* FROM (SELECT line.* FROM commerce_order_lines line JOIN commerce_orders parent ON parent.id=line.order_id WHERE parent.kind IN ('quote','sales')) native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)) line ON line.order_id=o.id WHERE o.warehouse_id=stock.warehouse_id AND line.product_id=stock.product_id) ORDER BY kind,id"#;
-const READ_RD_SALES_PACKAGE_OBLIGATIONS_ECOMMERCE: NativeStatement = NativeStatement { kind: RD_SALES_PACKAGE_OBLIGATIONS_ECOMMERCE, sql: SQL_RD_SALES_PACKAGE_OBLIGATIONS_ECOMMERCE, bind_count: 1, scope: "holding" };
+const READ_RD_SALES_PACKAGE_OBLIGATIONS_ECOMMERCE: NativeStatement = NativeStatement {
+    kind: RD_SALES_PACKAGE_OBLIGATIONS_ECOMMERCE,
+    sql: SQL_RD_SALES_PACKAGE_OBLIGATIONS_ECOMMERCE,
+    bind_count: 1,
+    scope: "holding",
+};
 
 /// Native successor of the pms package obligation read `inventory_rd_pms_package_obligations`.
 pub const RD_PMS_PACKAGE_OBLIGATIONS: &str = "inventory_rd_pms_package_obligations";
@@ -3295,10 +3441,16 @@ const SQL_RD_PMS_PACKAGE_OBLIGATIONS: &str = r#"WITH scope AS (SELECT ?::text co
     UNION ALL SELECT 'stock',concat(s.warehouse_id,':',s.product_id),s.version,'invalid',s.quantity_milli FROM commerce_stock s,scope
       WHERE (s.quantity_milli<0 OR s.value_minor<0) AND EXISTS(SELECT 1 FROM (SELECT p.company_id,m.* FROM pms_stock_moves m JOIN pms_properties p ON p.id=m.property_id) m WHERE m.company_id=scope.company_id AND m.warehouse_id=s.warehouse_id AND m.product_id=s.product_id)
     ORDER BY kind,id"#;
-const READ_RD_PMS_PACKAGE_OBLIGATIONS: NativeStatement = NativeStatement { kind: RD_PMS_PACKAGE_OBLIGATIONS, sql: SQL_RD_PMS_PACKAGE_OBLIGATIONS, bind_count: 1, scope: "holding" };
+const READ_RD_PMS_PACKAGE_OBLIGATIONS: NativeStatement = NativeStatement {
+    kind: RD_PMS_PACKAGE_OBLIGATIONS,
+    sql: SQL_RD_PMS_PACKAGE_OBLIGATIONS,
+    bind_count: 1,
+    scope: "holding",
+};
 
 /// Native successor of the manufacturing package obligation read `inventory_rd_manufacturing_package_obligations`.
-pub const RD_MANUFACTURING_PACKAGE_OBLIGATIONS: &str = "inventory_rd_manufacturing_package_obligations";
+pub const RD_MANUFACTURING_PACKAGE_OBLIGATIONS: &str =
+    "inventory_rd_manufacturing_package_obligations";
 const SQL_RD_MANUFACTURING_PACKAGE_OBLIGATIONS: &str = r#"WITH scope AS(SELECT ?::text company_id,?::boolean full),orders AS MATERIALIZED(SELECT o.* FROM (SELECT o.*,COALESCE(valid.advanced,false) advanced,valid.id IS NOT NULL source_valid FROM manufacturing_orders o LEFT JOIN (SELECT o.id,o.company_id,o.branch_id,o.warehouse_id,recommendation.advanced,
  jsonb_build_object('order',jsonb_build_array(o.id,o.company_id,o.branch_id,o.warehouse_id,o.recommendation_id,o.specification_id,o.specification_version,o.planned_quantity_milli,o.created_by,o.created_at),'recommendation',recommendation.witness,'specification',specification.witness,'warehouse',jsonb_build_array(warehouse.id,warehouse.company_id,warehouse.branch_id)) witness
  FROM manufacturing_orders o JOIN (SELECT r.id,s.company_id,s.branch_id,s.warehouse_id,s.specification_id,s.specification_version,s.advanced,
@@ -3392,15 +3544,26 @@ const SQL_RD_MANUFACTURING_PACKAGE_OBLIGATIONS: &str = r#"WITH scope AS(SELECT ?
  UNION ALL SELECT 'transfer',t.id,to_jsonb(t)::text,true FROM inventory_transfers t,scope WHERE scope.full AND t.company_id=scope.company_id AND t.status NOT IN ('posted','cancelled','rejected')
  UNION ALL SELECT 'transit',t.id,to_jsonb(t)::text,true FROM inventory_transit t,scope WHERE scope.full AND t.company_id=scope.company_id AND t.status NOT IN ('completed','cancelled')
  UNION ALL SELECT 'valuation',l.id,to_jsonb(l)::text,true FROM inventory_landed_costs l,scope WHERE scope.full AND l.company_id=scope.company_id AND l.status NOT IN ('posted','cancelled','rejected') ORDER BY kind,id"#;
-const READ_RD_MANUFACTURING_PACKAGE_OBLIGATIONS: NativeStatement = NativeStatement { kind: RD_MANUFACTURING_PACKAGE_OBLIGATIONS, sql: SQL_RD_MANUFACTURING_PACKAGE_OBLIGATIONS, bind_count: 2, scope: "holding" };
+const READ_RD_MANUFACTURING_PACKAGE_OBLIGATIONS: NativeStatement = NativeStatement {
+    kind: RD_MANUFACTURING_PACKAGE_OBLIGATIONS,
+    sql: SQL_RD_MANUFACTURING_PACKAGE_OBLIGATIONS,
+    bind_count: 2,
+    scope: "holding",
+};
 
 /// Native successor of the executive metric read: inventory `inventory_rd_executive_metric_inventory`.
 pub const RD_EXECUTIVE_METRIC_INVENTORY: &str = "inventory_rd_executive_metric_inventory";
 const SQL_RD_EXECUTIVE_METRIC_INVENTORY: &str = r#"SELECT w.name label,count(*)::text value FROM commerce_stock s JOIN (SELECT "id","company_id","branch_id","code","name","status","version" FROM commerce_warehouses) w ON w.id=s.warehouse_id WHERE w.company_id=? AND s.quantity_milli>0 GROUP BY w.id,w.name ORDER BY 1"#;
-const READ_RD_EXECUTIVE_METRIC_INVENTORY: NativeStatement = NativeStatement { kind: RD_EXECUTIVE_METRIC_INVENTORY, sql: SQL_RD_EXECUTIVE_METRIC_INVENTORY, bind_count: 1, scope: "holding" };
+const READ_RD_EXECUTIVE_METRIC_INVENTORY: NativeStatement = NativeStatement {
+    kind: RD_EXECUTIVE_METRIC_INVENTORY,
+    sql: SQL_RD_EXECUTIVE_METRIC_INVENTORY,
+    bind_count: 1,
+    scope: "holding",
+};
 
 /// Native successor of the executive metric read: available-stock by product `inventory_rd_executive_metric_available_stock_product`.
-pub const RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_PRODUCT: &str = "inventory_rd_executive_metric_available_stock_product";
+pub const RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_PRODUCT: &str =
+    "inventory_rd_executive_metric_available_stock_product";
 const SQL_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_PRODUCT: &str = r#"WITH reservations AS (
   SELECT warehouse_id,product_id,sum(quantity_milli::numeric) quantity_milli
   FROM inventory_active_reservations GROUP BY warehouse_id,product_id
@@ -3417,10 +3580,16 @@ const SQL_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_PRODUCT: &str = r#"WITH reservatio
       SELECT min(group_label) label,unit,sum(available_milli)::text value FROM positions
       WHERE available_milli>0
       GROUP BY group_id,unit ORDER BY 1,2 LIMIT 101"#;
-const READ_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_PRODUCT: NativeStatement = NativeStatement { kind: RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_PRODUCT, sql: SQL_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_PRODUCT, bind_count: 3, scope: "holding" };
+const READ_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_PRODUCT: NativeStatement = NativeStatement {
+    kind: RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_PRODUCT,
+    sql: SQL_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_PRODUCT,
+    bind_count: 3,
+    scope: "holding",
+};
 
 /// Native successor of the executive metric read: available-stock by warehouse `inventory_rd_executive_metric_available_stock_warehouse`.
-pub const RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_WAREHOUSE: &str = "inventory_rd_executive_metric_available_stock_warehouse";
+pub const RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_WAREHOUSE: &str =
+    "inventory_rd_executive_metric_available_stock_warehouse";
 const SQL_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_WAREHOUSE: &str = r#"WITH reservations AS (
   SELECT warehouse_id,product_id,sum(quantity_milli::numeric) quantity_milli
   FROM inventory_active_reservations GROUP BY warehouse_id,product_id
@@ -3437,10 +3606,16 @@ const SQL_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_WAREHOUSE: &str = r#"WITH reservat
       SELECT min(group_label) label,unit,sum(available_milli)::text value FROM positions
       WHERE available_milli>0
       GROUP BY group_id,unit ORDER BY 1,2 LIMIT 101"#;
-const READ_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_WAREHOUSE: NativeStatement = NativeStatement { kind: RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_WAREHOUSE, sql: SQL_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_WAREHOUSE, bind_count: 3, scope: "holding" };
+const READ_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_WAREHOUSE: NativeStatement = NativeStatement {
+    kind: RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_WAREHOUSE,
+    sql: SQL_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_WAREHOUSE,
+    bind_count: 3,
+    scope: "holding",
+};
 
 /// Native successor of the executive metric read: available-stock default breakdown `inventory_rd_executive_metric_available_stock_default`.
-pub const RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_DEFAULT: &str = "inventory_rd_executive_metric_available_stock_default";
+pub const RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_DEFAULT: &str =
+    "inventory_rd_executive_metric_available_stock_default";
 const SQL_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_DEFAULT: &str = r#"WITH reservations AS (
   SELECT warehouse_id,product_id,sum(quantity_milli::numeric) quantity_milli
   FROM inventory_active_reservations GROUP BY warehouse_id,product_id
@@ -3457,10 +3632,16 @@ const SQL_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_DEFAULT: &str = r#"WITH reservatio
       SELECT min(group_label) label,unit,sum(available_milli)::text value FROM positions
       WHERE available_milli>0
       GROUP BY group_id,unit ORDER BY 1,2 LIMIT 101"#;
-const READ_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_DEFAULT: NativeStatement = NativeStatement { kind: RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_DEFAULT, sql: SQL_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_DEFAULT, bind_count: 3, scope: "holding" };
+const READ_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_DEFAULT: NativeStatement = NativeStatement {
+    kind: RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_DEFAULT,
+    sql: SQL_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_DEFAULT,
+    bind_count: 3,
+    scope: "holding",
+};
 
 /// Native successor of the executive metric read: inventory-shortages by product `inventory_rd_executive_metric_shortages_product`.
-pub const RD_EXECUTIVE_METRIC_SHORTAGES_PRODUCT: &str = "inventory_rd_executive_metric_shortages_product";
+pub const RD_EXECUTIVE_METRIC_SHORTAGES_PRODUCT: &str =
+    "inventory_rd_executive_metric_shortages_product";
 const SQL_RD_EXECUTIVE_METRIC_SHORTAGES_PRODUCT: &str = r#"WITH reservations AS (
   SELECT warehouse_id,product_id,sum(quantity_milli::numeric) quantity_milli
   FROM inventory_active_reservations GROUP BY warehouse_id,product_id
@@ -3479,10 +3660,16 @@ const SQL_RD_EXECUTIVE_METRIC_SHORTAGES_PRODUCT: &str = r#"WITH reservations AS 
       )
       SELECT min(group_label) label,count(*) FILTER(WHERE available_milli<reorder_point_milli)::text value,count(*)::text configured_count
       FROM positions GROUP BY group_id ORDER BY label LIMIT 101"#;
-const READ_RD_EXECUTIVE_METRIC_SHORTAGES_PRODUCT: NativeStatement = NativeStatement { kind: RD_EXECUTIVE_METRIC_SHORTAGES_PRODUCT, sql: SQL_RD_EXECUTIVE_METRIC_SHORTAGES_PRODUCT, bind_count: 3, scope: "holding" };
+const READ_RD_EXECUTIVE_METRIC_SHORTAGES_PRODUCT: NativeStatement = NativeStatement {
+    kind: RD_EXECUTIVE_METRIC_SHORTAGES_PRODUCT,
+    sql: SQL_RD_EXECUTIVE_METRIC_SHORTAGES_PRODUCT,
+    bind_count: 3,
+    scope: "holding",
+};
 
 /// Native successor of the executive metric read: inventory-shortages by warehouse `inventory_rd_executive_metric_shortages_warehouse`.
-pub const RD_EXECUTIVE_METRIC_SHORTAGES_WAREHOUSE: &str = "inventory_rd_executive_metric_shortages_warehouse";
+pub const RD_EXECUTIVE_METRIC_SHORTAGES_WAREHOUSE: &str =
+    "inventory_rd_executive_metric_shortages_warehouse";
 const SQL_RD_EXECUTIVE_METRIC_SHORTAGES_WAREHOUSE: &str = r#"WITH reservations AS (
   SELECT warehouse_id,product_id,sum(quantity_milli::numeric) quantity_milli
   FROM inventory_active_reservations GROUP BY warehouse_id,product_id
@@ -3501,10 +3688,16 @@ const SQL_RD_EXECUTIVE_METRIC_SHORTAGES_WAREHOUSE: &str = r#"WITH reservations A
       )
       SELECT min(group_label) label,count(*) FILTER(WHERE available_milli<reorder_point_milli)::text value,count(*)::text configured_count
       FROM positions GROUP BY group_id ORDER BY label LIMIT 101"#;
-const READ_RD_EXECUTIVE_METRIC_SHORTAGES_WAREHOUSE: NativeStatement = NativeStatement { kind: RD_EXECUTIVE_METRIC_SHORTAGES_WAREHOUSE, sql: SQL_RD_EXECUTIVE_METRIC_SHORTAGES_WAREHOUSE, bind_count: 3, scope: "holding" };
+const READ_RD_EXECUTIVE_METRIC_SHORTAGES_WAREHOUSE: NativeStatement = NativeStatement {
+    kind: RD_EXECUTIVE_METRIC_SHORTAGES_WAREHOUSE,
+    sql: SQL_RD_EXECUTIVE_METRIC_SHORTAGES_WAREHOUSE,
+    bind_count: 3,
+    scope: "holding",
+};
 
 /// Native successor of the executive metric read: inventory-shortages default breakdown `inventory_rd_executive_metric_shortages_default`.
-pub const RD_EXECUTIVE_METRIC_SHORTAGES_DEFAULT: &str = "inventory_rd_executive_metric_shortages_default";
+pub const RD_EXECUTIVE_METRIC_SHORTAGES_DEFAULT: &str =
+    "inventory_rd_executive_metric_shortages_default";
 const SQL_RD_EXECUTIVE_METRIC_SHORTAGES_DEFAULT: &str = r#"WITH reservations AS (
   SELECT warehouse_id,product_id,sum(quantity_milli::numeric) quantity_milli
   FROM inventory_active_reservations GROUP BY warehouse_id,product_id
@@ -3523,27 +3716,44 @@ const SQL_RD_EXECUTIVE_METRIC_SHORTAGES_DEFAULT: &str = r#"WITH reservations AS 
       )
       SELECT min(group_label) label,count(*) FILTER(WHERE available_milli<reorder_point_milli)::text value,count(*)::text configured_count
       FROM positions GROUP BY group_id ORDER BY label LIMIT 101"#;
-const READ_RD_EXECUTIVE_METRIC_SHORTAGES_DEFAULT: NativeStatement = NativeStatement { kind: RD_EXECUTIVE_METRIC_SHORTAGES_DEFAULT, sql: SQL_RD_EXECUTIVE_METRIC_SHORTAGES_DEFAULT, bind_count: 3, scope: "holding" };
+const READ_RD_EXECUTIVE_METRIC_SHORTAGES_DEFAULT: NativeStatement = NativeStatement {
+    kind: RD_EXECUTIVE_METRIC_SHORTAGES_DEFAULT,
+    sql: SQL_RD_EXECUTIVE_METRIC_SHORTAGES_DEFAULT,
+    bind_count: 3,
+    scope: "holding",
+};
 
 /// Native successor of the executive metric read: inventory-movements by movement-type `inventory_rd_executive_metric_movements_movement_type`.
-pub const RD_EXECUTIVE_METRIC_MOVEMENTS_MOVEMENT_TYPE: &str = "inventory_rd_executive_metric_movements_movement_type";
+pub const RD_EXECUTIVE_METRIC_MOVEMENTS_MOVEMENT_TYPE: &str =
+    "inventory_rd_executive_metric_movements_movement_type";
 const SQL_RD_EXECUTIVE_METRIC_MOVEMENTS_MOVEMENT_TYPE: &str = r#"SELECT l.source_type label,p.unit,sum(l.quantity_milli::numeric)::text value
       FROM inventory_ledger l
       JOIN (SELECT "id","company_id","branch_id","code","name","status","version" FROM commerce_warehouses) w ON w.id=l.warehouse_id AND w.company_id=?
       JOIN (SELECT "id","company_id","sku","name","unit","price_minor","tax_bps","status","version","tracking_mode","item_type" FROM commerce_products) p ON p.id=l.product_id AND p.company_id=w.company_id
       WHERE (?::text IS NULL OR w.branch_id=?) AND l.movement_date BETWEEN ? AND ? AND l.quantity_milli<>0
       GROUP BY 1,p.unit ORDER BY 1,2 LIMIT 101"#;
-const READ_RD_EXECUTIVE_METRIC_MOVEMENTS_MOVEMENT_TYPE: NativeStatement = NativeStatement { kind: RD_EXECUTIVE_METRIC_MOVEMENTS_MOVEMENT_TYPE, sql: SQL_RD_EXECUTIVE_METRIC_MOVEMENTS_MOVEMENT_TYPE, bind_count: 5, scope: "holding" };
+const READ_RD_EXECUTIVE_METRIC_MOVEMENTS_MOVEMENT_TYPE: NativeStatement = NativeStatement {
+    kind: RD_EXECUTIVE_METRIC_MOVEMENTS_MOVEMENT_TYPE,
+    sql: SQL_RD_EXECUTIVE_METRIC_MOVEMENTS_MOVEMENT_TYPE,
+    bind_count: 5,
+    scope: "holding",
+};
 
 /// Native successor of the executive metric read: inventory-movements by warehouse `inventory_rd_executive_metric_movements_warehouse`.
-pub const RD_EXECUTIVE_METRIC_MOVEMENTS_WAREHOUSE: &str = "inventory_rd_executive_metric_movements_warehouse";
+pub const RD_EXECUTIVE_METRIC_MOVEMENTS_WAREHOUSE: &str =
+    "inventory_rd_executive_metric_movements_warehouse";
 const SQL_RD_EXECUTIVE_METRIC_MOVEMENTS_WAREHOUSE: &str = r#"SELECT w.name label,p.unit,sum(l.quantity_milli::numeric)::text value
       FROM inventory_ledger l
       JOIN (SELECT "id","company_id","branch_id","code","name","status","version" FROM commerce_warehouses) w ON w.id=l.warehouse_id AND w.company_id=?
       JOIN (SELECT "id","company_id","sku","name","unit","price_minor","tax_bps","status","version","tracking_mode","item_type" FROM commerce_products) p ON p.id=l.product_id AND p.company_id=w.company_id
       WHERE (?::text IS NULL OR w.branch_id=?) AND l.movement_date BETWEEN ? AND ? AND l.quantity_milli<>0
       GROUP BY 1,p.unit ORDER BY 1,2 LIMIT 101"#;
-const READ_RD_EXECUTIVE_METRIC_MOVEMENTS_WAREHOUSE: NativeStatement = NativeStatement { kind: RD_EXECUTIVE_METRIC_MOVEMENTS_WAREHOUSE, sql: SQL_RD_EXECUTIVE_METRIC_MOVEMENTS_WAREHOUSE, bind_count: 5, scope: "holding" };
+const READ_RD_EXECUTIVE_METRIC_MOVEMENTS_WAREHOUSE: NativeStatement = NativeStatement {
+    kind: RD_EXECUTIVE_METRIC_MOVEMENTS_WAREHOUSE,
+    sql: SQL_RD_EXECUTIVE_METRIC_MOVEMENTS_WAREHOUSE,
+    bind_count: 5,
+    scope: "holding",
+};
 
 /// Native successor of the executive metric read: inventory-movements by unit `inventory_rd_executive_metric_movements_unit`.
 pub const RD_EXECUTIVE_METRIC_MOVEMENTS_UNIT: &str = "inventory_rd_executive_metric_movements_unit";
@@ -3553,22 +3763,38 @@ const SQL_RD_EXECUTIVE_METRIC_MOVEMENTS_UNIT: &str = r#"SELECT p.unit label,p.un
       JOIN (SELECT "id","company_id","sku","name","unit","price_minor","tax_bps","status","version","tracking_mode","item_type" FROM commerce_products) p ON p.id=l.product_id AND p.company_id=w.company_id
       WHERE (?::text IS NULL OR w.branch_id=?) AND l.movement_date BETWEEN ? AND ? AND l.quantity_milli<>0
       GROUP BY 1,p.unit ORDER BY 1,2 LIMIT 101"#;
-const READ_RD_EXECUTIVE_METRIC_MOVEMENTS_UNIT: NativeStatement = NativeStatement { kind: RD_EXECUTIVE_METRIC_MOVEMENTS_UNIT, sql: SQL_RD_EXECUTIVE_METRIC_MOVEMENTS_UNIT, bind_count: 5, scope: "holding" };
+const READ_RD_EXECUTIVE_METRIC_MOVEMENTS_UNIT: NativeStatement = NativeStatement {
+    kind: RD_EXECUTIVE_METRIC_MOVEMENTS_UNIT,
+    sql: SQL_RD_EXECUTIVE_METRIC_MOVEMENTS_UNIT,
+    bind_count: 5,
+    scope: "holding",
+};
 
 /// Native successor of the executive metric read: inventory-movements default breakdown `inventory_rd_executive_metric_movements_default`.
-pub const RD_EXECUTIVE_METRIC_MOVEMENTS_DEFAULT: &str = "inventory_rd_executive_metric_movements_default";
+pub const RD_EXECUTIVE_METRIC_MOVEMENTS_DEFAULT: &str =
+    "inventory_rd_executive_metric_movements_default";
 const SQL_RD_EXECUTIVE_METRIC_MOVEMENTS_DEFAULT: &str = r#"SELECT substring(l.movement_date,1,7) label,p.unit,sum(l.quantity_milli::numeric)::text value
       FROM inventory_ledger l
       JOIN (SELECT "id","company_id","branch_id","code","name","status","version" FROM commerce_warehouses) w ON w.id=l.warehouse_id AND w.company_id=?
       JOIN (SELECT "id","company_id","sku","name","unit","price_minor","tax_bps","status","version","tracking_mode","item_type" FROM commerce_products) p ON p.id=l.product_id AND p.company_id=w.company_id
       WHERE (?::text IS NULL OR w.branch_id=?) AND l.movement_date BETWEEN ? AND ? AND l.quantity_milli<>0
       GROUP BY 1,p.unit ORDER BY 1,2 LIMIT 101"#;
-const READ_RD_EXECUTIVE_METRIC_MOVEMENTS_DEFAULT: NativeStatement = NativeStatement { kind: RD_EXECUTIVE_METRIC_MOVEMENTS_DEFAULT, sql: SQL_RD_EXECUTIVE_METRIC_MOVEMENTS_DEFAULT, bind_count: 5, scope: "holding" };
+const READ_RD_EXECUTIVE_METRIC_MOVEMENTS_DEFAULT: NativeStatement = NativeStatement {
+    kind: RD_EXECUTIVE_METRIC_MOVEMENTS_DEFAULT,
+    sql: SQL_RD_EXECUTIVE_METRIC_MOVEMENTS_DEFAULT,
+    bind_count: 5,
+    scope: "holding",
+};
 
 /// Native successor of the calendar transit read: unenforced scope `inventory_rd_calendar_transit_plain`.
 pub const RD_CALENDAR_TRANSIT_PLAIN: &str = "inventory_rd_calendar_transit_plain";
 const SQL_RD_CALENDAR_TRANSIT_PLAIN: &str = r#"SELECT d.id,t.number,d.due_date,d.status,d.version,d.target_branch_id FROM inventory_transit d JOIN inventory_transfers t ON t.id=d.transfer_id AND t.company_id=d.company_id AND t.source_warehouse_id=d.source_warehouse_id AND t.target_warehouse_id=d.target_warehouse_id AND t.source_branch_id=d.source_branch_id AND t.target_branch_id=d.target_branch_id AND t.delivery_mode='transit' WHERE d.company_id=? AND (?::text IS NULL OR d.source_branch_id=? OR d.target_branch_id=?) AND (d.source_branch_id IN (SELECT jsonb_array_elements_text(?::jsonb)) OR d.target_branch_id IN (SELECT jsonb_array_elements_text(?::jsonb))) AND d.due_date>=? AND d.due_date<? AND d.status NOT IN ('completed','cancelled') AND (?='team' OR d.created_by=? OR d.approved_by=? OR d.dispatched_by=?) AND (?::text IS NULL OR d.created_by IN (SELECT user_id FROM (SELECT "id","user_id","company_id","legal_name","preferred_name","email","phone","country_code","status","version","created_by","created_at","updated_at","merged_into_id","work_email","work_phone" FROM hr_people) hr_people WHERE id=? AND company_id=d.company_id)) AND (?='' OR t.number ILIKE '%'||?||'%')  ORDER BY d.id LIMIT ?"#;
-const READ_RD_CALENDAR_TRANSIT_PLAIN: NativeStatement = NativeStatement { kind: RD_CALENDAR_TRANSIT_PLAIN, sql: SQL_RD_CALENDAR_TRANSIT_PLAIN, bind_count: 17, scope: "holding" };
+const READ_RD_CALENDAR_TRANSIT_PLAIN: NativeStatement = NativeStatement {
+    kind: RD_CALENDAR_TRANSIT_PLAIN,
+    sql: SQL_RD_CALENDAR_TRANSIT_PLAIN,
+    bind_count: 17,
+    scope: "holding",
+};
 
 /// Native successor of the calendar transit read: enforced purchased-capability and assignment scope `inventory_rd_calendar_transit_enforced`.
 pub const RD_CALENDAR_TRANSIT_ENFORCED: &str = "inventory_rd_calendar_transit_enforced";
@@ -3579,7 +3805,12 @@ const SQL_RD_CALENDAR_TRANSIT_ENFORCED: &str = r#"WITH transit_calendar_clock AS
     AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_role_allows(g.role,g.company_id,'inventory.read')
     AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=transit_calendar_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=transit_calendar_scope.department_id)) ORDER BY d.id LIMIT ?"#;
-const READ_RD_CALENDAR_TRANSIT_ENFORCED: NativeStatement = NativeStatement { kind: RD_CALENDAR_TRANSIT_ENFORCED, sql: SQL_RD_CALENDAR_TRANSIT_ENFORCED, bind_count: 22, scope: "holding" };
+const READ_RD_CALENDAR_TRANSIT_ENFORCED: NativeStatement = NativeStatement {
+    kind: RD_CALENDAR_TRANSIT_ENFORCED,
+    sql: SQL_RD_CALENDAR_TRANSIT_ENFORCED,
+    bind_count: 22,
+    scope: "holding",
+};
 
 /// Native successor of the attachment current-assignment read: no authority, no hr appointment `inventory_rd_attachment_current_plain`.
 pub const RD_ATTACHMENT_CURRENT_PLAIN: &str = "inventory_rd_attachment_current_plain";
@@ -3587,7 +3818,12 @@ const SQL_RD_ATTACHMENT_CURRENT_PLAIN: &str = r#"SELECT 1 FROM(SELECT ?::text co
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"#;
-const READ_RD_ATTACHMENT_CURRENT_PLAIN: NativeStatement = NativeStatement { kind: RD_ATTACHMENT_CURRENT_PLAIN, sql: SQL_RD_ATTACHMENT_CURRENT_PLAIN, bind_count: 19, scope: "holding" };
+const READ_RD_ATTACHMENT_CURRENT_PLAIN: NativeStatement = NativeStatement {
+    kind: RD_ATTACHMENT_CURRENT_PLAIN,
+    sql: SQL_RD_ATTACHMENT_CURRENT_PLAIN,
+    bind_count: 19,
+    scope: "holding",
+};
 
 /// Native successor of the attachment current-assignment read: authority, no hr appointment `inventory_rd_attachment_current_authority`.
 pub const RD_ATTACHMENT_CURRENT_AUTHORITY: &str = "inventory_rd_attachment_current_authority";
@@ -3595,7 +3831,12 @@ const SQL_RD_ATTACHMENT_CURRENT_AUTHORITY: &str = r#"SELECT 1 FROM(SELECT ?::tex
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=? AND c.company_id=? AND c.user_id=? AND c.assignment_id=? AND c.revision=? AND c.assignment_version=? AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"#;
-const READ_RD_ATTACHMENT_CURRENT_AUTHORITY: NativeStatement = NativeStatement { kind: RD_ATTACHMENT_CURRENT_AUTHORITY, sql: SQL_RD_ATTACHMENT_CURRENT_AUTHORITY, bind_count: 25, scope: "holding" };
+const READ_RD_ATTACHMENT_CURRENT_AUTHORITY: NativeStatement = NativeStatement {
+    kind: RD_ATTACHMENT_CURRENT_AUTHORITY,
+    sql: SQL_RD_ATTACHMENT_CURRENT_AUTHORITY,
+    bind_count: 25,
+    scope: "holding",
+};
 
 /// Native successor of the attachment current-assignment read: no authority, hr appointment `inventory_rd_attachment_current_hr`.
 pub const RD_ATTACHMENT_CURRENT_HR: &str = "inventory_rd_attachment_current_hr";
@@ -3603,7 +3844,12 @@ const SQL_RD_ATTACHMENT_CURRENT_HR: &str = r#"SELECT 1 FROM(SELECT ?::text compa
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM (SELECT "company_id","kind","scope_id","version","position_id","person_id","effective_at" FROM authority_seats) s JOIN (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active' WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id))"#;
-const READ_RD_ATTACHMENT_CURRENT_HR: NativeStatement = NativeStatement { kind: RD_ATTACHMENT_CURRENT_HR, sql: SQL_RD_ATTACHMENT_CURRENT_HR, bind_count: 23, scope: "holding" };
+const READ_RD_ATTACHMENT_CURRENT_HR: NativeStatement = NativeStatement {
+    kind: RD_ATTACHMENT_CURRENT_HR,
+    sql: SQL_RD_ATTACHMENT_CURRENT_HR,
+    bind_count: 23,
+    scope: "holding",
+};
 
 /// Native successor of the attachment current-assignment read: authority and hr appointment `inventory_rd_attachment_current_authority_hr`.
 pub const RD_ATTACHMENT_CURRENT_AUTHORITY_HR: &str = "inventory_rd_attachment_current_authority_hr";
@@ -3611,7 +3857,12 @@ const SQL_RD_ATTACHMENT_CURRENT_AUTHORITY_HR: &str = r#"SELECT 1 FROM(SELECT ?::
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=? AND c.company_id=? AND c.user_id=? AND c.assignment_id=? AND c.revision=? AND c.assignment_version=? AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM (SELECT "company_id","kind","scope_id","version","position_id","person_id","effective_at" FROM authority_seats) s JOIN (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active' WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id))"#;
-const READ_RD_ATTACHMENT_CURRENT_AUTHORITY_HR: NativeStatement = NativeStatement { kind: RD_ATTACHMENT_CURRENT_AUTHORITY_HR, sql: SQL_RD_ATTACHMENT_CURRENT_AUTHORITY_HR, bind_count: 29, scope: "holding" };
+const READ_RD_ATTACHMENT_CURRENT_AUTHORITY_HR: NativeStatement = NativeStatement {
+    kind: RD_ATTACHMENT_CURRENT_AUTHORITY_HR,
+    sql: SQL_RD_ATTACHMENT_CURRENT_AUTHORITY_HR,
+    bind_count: 29,
+    scope: "holding",
+};
 
 pub fn read_statement(kind: &str) -> Option<&'static NativeStatement> {
     match kind {
@@ -3676,20 +3927,48 @@ pub fn read_statement(kind: &str) -> Option<&'static NativeStatement> {
         RD_POS_COUNT_SOURCE_PROOF => Some(&READ_POS_COUNT_SOURCE_PROOF),
         RD_MANUFACTURING_COUNT_SOURCE_IMAGE => Some(&READ_MANUFACTURING_COUNT_SOURCE_IMAGE),
         RD_MANUFACTURING_COUNT_SOURCE_PROOF => Some(&READ_MANUFACTURING_COUNT_SOURCE_PROOF),
-        INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_CURRENT => Some(&READ_INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_CURRENT),
-        INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_CURRENT => Some(&READ_INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_CURRENT),
-        INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_CURRENT => Some(&READ_INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_CURRENT),
-        INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_CURRENT => Some(&READ_INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_CURRENT),
-        INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_STALE => Some(&READ_INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_STALE),
-        INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_STALE => Some(&READ_INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_STALE),
-        INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_STALE => Some(&READ_INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_STALE),
-        INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_STALE => Some(&READ_INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_STALE),
-        INVENTORY_RD_COUNT_HISTORY_LIST_CONTEXTLESS => Some(&READ_INVENTORY_RD_COUNT_HISTORY_LIST_CONTEXTLESS),
-        INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_CURRENT => Some(&READ_INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_CURRENT),
-        INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_CURRENT => Some(&READ_INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_CURRENT),
-        INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_STALE => Some(&READ_INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_STALE),
-        INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_STALE => Some(&READ_INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_STALE),
-        INVENTORY_RD_COUNT_INITIAL_DESTINATIONS => Some(&READ_INVENTORY_RD_COUNT_INITIAL_DESTINATIONS),
+        INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_CURRENT => {
+            Some(&READ_INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_CURRENT)
+        }
+        INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_CURRENT => {
+            Some(&READ_INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_CURRENT)
+        }
+        INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_CURRENT => {
+            Some(&READ_INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_CURRENT)
+        }
+        INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_CURRENT => {
+            Some(&READ_INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_CURRENT)
+        }
+        INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_STALE => {
+            Some(&READ_INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_STALE)
+        }
+        INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_STALE => {
+            Some(&READ_INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_STALE)
+        }
+        INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_STALE => {
+            Some(&READ_INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_STALE)
+        }
+        INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_STALE => {
+            Some(&READ_INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_STALE)
+        }
+        INVENTORY_RD_COUNT_HISTORY_LIST_CONTEXTLESS => {
+            Some(&READ_INVENTORY_RD_COUNT_HISTORY_LIST_CONTEXTLESS)
+        }
+        INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_CURRENT => {
+            Some(&READ_INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_CURRENT)
+        }
+        INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_CURRENT => {
+            Some(&READ_INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_CURRENT)
+        }
+        INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_STALE => {
+            Some(&READ_INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_STALE)
+        }
+        INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_STALE => {
+            Some(&READ_INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_STALE)
+        }
+        INVENTORY_RD_COUNT_INITIAL_DESTINATIONS => {
+            Some(&READ_INVENTORY_RD_COUNT_INITIAL_DESTINATIONS)
+        }
         INVENTORY_RD_TRANSIT_SCOPED => Some(&READ_INVENTORY_RD_TRANSIT_SCOPED),
         INVENTORY_RD_TRANSIT_LIST => Some(&READ_INVENTORY_RD_TRANSIT_LIST),
         INVENTORY_RD_TRANSIT_LINES => Some(&READ_INVENTORY_RD_TRANSIT_LINES),
@@ -3698,16 +3977,32 @@ pub fn read_statement(kind: &str) -> Option<&'static NativeStatement> {
         INVENTORY_RD_QUALITY_COUNT_SOURCE => Some(&READ_INVENTORY_RD_QUALITY_COUNT_SOURCE),
         INVENTORY_RD_QUALITY_PRODUCT_ENTRY => Some(&READ_INVENTORY_RD_QUALITY_PRODUCT_ENTRY),
         INVENTORY_RD_POS_COUNT_SOURCE_IMAGE => Some(&READ_INVENTORY_RD_POS_COUNT_SOURCE_IMAGE),
-        INVENTORY_RD_INITIAL_ENTRY_INITIAL_HISTORY => Some(&READ_INVENTORY_RD_INITIAL_ENTRY_INITIAL_HISTORY),
-        INVENTORY_RD_INITIAL_ENTRY_INITIAL_NEW => Some(&READ_INVENTORY_RD_INITIAL_ENTRY_INITIAL_NEW),
-        INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_HISTORY => Some(&READ_INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_HISTORY),
-        INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_NEW => Some(&READ_INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_NEW),
-        INVENTORY_RD_INITIAL_ENTRY_POS_HISTORY => Some(&READ_INVENTORY_RD_INITIAL_ENTRY_POS_HISTORY),
+        INVENTORY_RD_INITIAL_ENTRY_INITIAL_HISTORY => {
+            Some(&READ_INVENTORY_RD_INITIAL_ENTRY_INITIAL_HISTORY)
+        }
+        INVENTORY_RD_INITIAL_ENTRY_INITIAL_NEW => {
+            Some(&READ_INVENTORY_RD_INITIAL_ENTRY_INITIAL_NEW)
+        }
+        INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_HISTORY => {
+            Some(&READ_INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_HISTORY)
+        }
+        INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_NEW => {
+            Some(&READ_INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_NEW)
+        }
+        INVENTORY_RD_INITIAL_ENTRY_POS_HISTORY => {
+            Some(&READ_INVENTORY_RD_INITIAL_ENTRY_POS_HISTORY)
+        }
         INVENTORY_RD_INITIAL_ENTRY_POS_NEW => Some(&READ_INVENTORY_RD_INITIAL_ENTRY_POS_NEW),
-        INVENTORY_RD_INITIAL_ENTRY_SERVICE_HISTORY => Some(&READ_INVENTORY_RD_INITIAL_ENTRY_SERVICE_HISTORY),
-        INVENTORY_RD_INITIAL_ENTRY_SERVICE_NEW => Some(&READ_INVENTORY_RD_INITIAL_ENTRY_SERVICE_NEW),
+        INVENTORY_RD_INITIAL_ENTRY_SERVICE_HISTORY => {
+            Some(&READ_INVENTORY_RD_INITIAL_ENTRY_SERVICE_HISTORY)
+        }
+        INVENTORY_RD_INITIAL_ENTRY_SERVICE_NEW => {
+            Some(&READ_INVENTORY_RD_INITIAL_ENTRY_SERVICE_NEW)
+        }
         INVENTORY_RD_COUNT_SCOPE_ALLOWED => Some(&READ_INVENTORY_RD_COUNT_SCOPE_ALLOWED),
-        INVENTORY_RD_LANDED_COST_SCOPE_ALLOWED => Some(&READ_INVENTORY_RD_LANDED_COST_SCOPE_ALLOWED),
+        INVENTORY_RD_LANDED_COST_SCOPE_ALLOWED => {
+            Some(&READ_INVENTORY_RD_LANDED_COST_SCOPE_ALLOWED)
+        }
         INVENTORY_RD_TRANSFER_SCOPE_ALLOWED => Some(&READ_INVENTORY_RD_TRANSFER_SCOPE_ALLOWED),
         RD_SERVICE_COUNT_SOURCE_PROOF => Some(&READ_SERVICE_COUNT_SOURCE_PROOF),
         RD_SERVICE_COUNT_SOURCE_IMAGE => Some(&READ_SERVICE_COUNT_SOURCE_IMAGE),
@@ -3729,9 +4024,13 @@ pub fn read_statement(kind: &str) -> Option<&'static NativeStatement> {
         RD_EXECUTIVE_STOCKED_LOCATION_POINT => Some(&READ_EXECUTIVE_STOCKED_LOCATION_POINT),
         RD_EXECUTIVE_INVENTORY_MOVEMENT_POINT => Some(&READ_EXECUTIVE_INVENTORY_MOVEMENT_POINT),
         RD_EXECUTIVE_AVAILABLE_STOCK_SEARCH => Some(&READ_RD_EXECUTIVE_AVAILABLE_STOCK_SEARCH),
-        RD_EXECUTIVE_INVENTORY_SHORTAGE_SEARCH => Some(&READ_RD_EXECUTIVE_INVENTORY_SHORTAGE_SEARCH),
+        RD_EXECUTIVE_INVENTORY_SHORTAGE_SEARCH => {
+            Some(&READ_RD_EXECUTIVE_INVENTORY_SHORTAGE_SEARCH)
+        }
         RD_EXECUTIVE_STOCKED_LOCATION_SEARCH => Some(&READ_RD_EXECUTIVE_STOCKED_LOCATION_SEARCH),
-        RD_EXECUTIVE_INVENTORY_MOVEMENT_SEARCH => Some(&READ_RD_EXECUTIVE_INVENTORY_MOVEMENT_SEARCH),
+        RD_EXECUTIVE_INVENTORY_MOVEMENT_SEARCH => {
+            Some(&READ_RD_EXECUTIVE_INVENTORY_MOVEMENT_SEARCH)
+        }
         RD_COMMERCE_RETURN_ALLOCATIONS_RETURNED => Some(&READ_COMMERCE_RETURN_ALLOCATIONS_RETURNED),
         RD_COMMERCE_RETURN_ALLOCATIONS_ORDER => Some(&READ_COMMERCE_RETURN_ALLOCATIONS_ORDER),
         RD_COMMERCE_RETURN_ALLOCATIONS_LINE => Some(&READ_COMMERCE_RETURN_ALLOCATIONS_LINE),
@@ -3756,18 +4055,32 @@ pub fn read_statement(kind: &str) -> Option<&'static NativeStatement> {
         RD_COMMERCE_MOVEMENTS_PAGE => Some(&READ_COMMERCE_MOVEMENTS_PAGE),
         RD_SUPPLY_PACKAGE_OBLIGATIONS => Some(&READ_RD_SUPPLY_PACKAGE_OBLIGATIONS),
         RD_SALES_PACKAGE_OBLIGATIONS_SALES => Some(&READ_RD_SALES_PACKAGE_OBLIGATIONS_SALES),
-        RD_SALES_PACKAGE_OBLIGATIONS_ECOMMERCE => Some(&READ_RD_SALES_PACKAGE_OBLIGATIONS_ECOMMERCE),
+        RD_SALES_PACKAGE_OBLIGATIONS_ECOMMERCE => {
+            Some(&READ_RD_SALES_PACKAGE_OBLIGATIONS_ECOMMERCE)
+        }
         RD_PMS_PACKAGE_OBLIGATIONS => Some(&READ_RD_PMS_PACKAGE_OBLIGATIONS),
         RD_MANUFACTURING_PACKAGE_OBLIGATIONS => Some(&READ_RD_MANUFACTURING_PACKAGE_OBLIGATIONS),
         RD_EXECUTIVE_METRIC_INVENTORY => Some(&READ_RD_EXECUTIVE_METRIC_INVENTORY),
-        RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_PRODUCT => Some(&READ_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_PRODUCT),
-        RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_WAREHOUSE => Some(&READ_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_WAREHOUSE),
-        RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_DEFAULT => Some(&READ_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_DEFAULT),
+        RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_PRODUCT => {
+            Some(&READ_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_PRODUCT)
+        }
+        RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_WAREHOUSE => {
+            Some(&READ_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_WAREHOUSE)
+        }
+        RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_DEFAULT => {
+            Some(&READ_RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_DEFAULT)
+        }
         RD_EXECUTIVE_METRIC_SHORTAGES_PRODUCT => Some(&READ_RD_EXECUTIVE_METRIC_SHORTAGES_PRODUCT),
-        RD_EXECUTIVE_METRIC_SHORTAGES_WAREHOUSE => Some(&READ_RD_EXECUTIVE_METRIC_SHORTAGES_WAREHOUSE),
+        RD_EXECUTIVE_METRIC_SHORTAGES_WAREHOUSE => {
+            Some(&READ_RD_EXECUTIVE_METRIC_SHORTAGES_WAREHOUSE)
+        }
         RD_EXECUTIVE_METRIC_SHORTAGES_DEFAULT => Some(&READ_RD_EXECUTIVE_METRIC_SHORTAGES_DEFAULT),
-        RD_EXECUTIVE_METRIC_MOVEMENTS_MOVEMENT_TYPE => Some(&READ_RD_EXECUTIVE_METRIC_MOVEMENTS_MOVEMENT_TYPE),
-        RD_EXECUTIVE_METRIC_MOVEMENTS_WAREHOUSE => Some(&READ_RD_EXECUTIVE_METRIC_MOVEMENTS_WAREHOUSE),
+        RD_EXECUTIVE_METRIC_MOVEMENTS_MOVEMENT_TYPE => {
+            Some(&READ_RD_EXECUTIVE_METRIC_MOVEMENTS_MOVEMENT_TYPE)
+        }
+        RD_EXECUTIVE_METRIC_MOVEMENTS_WAREHOUSE => {
+            Some(&READ_RD_EXECUTIVE_METRIC_MOVEMENTS_WAREHOUSE)
+        }
         RD_EXECUTIVE_METRIC_MOVEMENTS_UNIT => Some(&READ_RD_EXECUTIVE_METRIC_MOVEMENTS_UNIT),
         RD_EXECUTIVE_METRIC_MOVEMENTS_DEFAULT => Some(&READ_RD_EXECUTIVE_METRIC_MOVEMENTS_DEFAULT),
         RD_CALENDAR_TRANSIT_PLAIN => Some(&READ_RD_CALENDAR_TRANSIT_PLAIN),
@@ -3780,7 +4093,6 @@ pub fn read_statement(kind: &str) -> Option<&'static NativeStatement> {
     }
 }
 
-
 /// Owner-planned caller-unit attachment version steps retired from
 /// `attachments-service-facts.ts`. The axum `command-plan` route resolves
 /// these write kinds only from this registry (in addition to reads); the
@@ -3788,7 +4100,8 @@ pub fn read_statement(kind: &str) -> Option<&'static NativeStatement> {
 /// same binds. The `inventory_lots` step carries no `updated_at` bind,
 /// matching the retired literal.
 pub const WR_ATTACHMENT_VERSION_COUNTS: &str = "inventory_write_attachment_version_counts";
-const SQL_WR_ATTACHMENT_VERSION_COUNTS: &str = r#"UPDATE inventory_counts SET version=version+1,updated_at=? WHERE id=? AND version=?"#;
+const SQL_WR_ATTACHMENT_VERSION_COUNTS: &str =
+    r#"UPDATE inventory_counts SET version=version+1,updated_at=? WHERE id=? AND version=?"#;
 const WRITE_ATTACHMENT_VERSION_COUNTS: NativeStatement = NativeStatement {
     kind: WR_ATTACHMENT_VERSION_COUNTS,
     sql: SQL_WR_ATTACHMENT_VERSION_COUNTS,
@@ -3796,7 +4109,8 @@ const WRITE_ATTACHMENT_VERSION_COUNTS: NativeStatement = NativeStatement {
     scope: "holding",
 };
 pub const WR_ATTACHMENT_VERSION_TRANSFERS: &str = "inventory_write_attachment_version_transfers";
-const SQL_WR_ATTACHMENT_VERSION_TRANSFERS: &str = r#"UPDATE inventory_transfers SET version=version+1,updated_at=? WHERE id=? AND version=?"#;
+const SQL_WR_ATTACHMENT_VERSION_TRANSFERS: &str =
+    r#"UPDATE inventory_transfers SET version=version+1,updated_at=? WHERE id=? AND version=?"#;
 const WRITE_ATTACHMENT_VERSION_TRANSFERS: NativeStatement = NativeStatement {
     kind: WR_ATTACHMENT_VERSION_TRANSFERS,
     sql: SQL_WR_ATTACHMENT_VERSION_TRANSFERS,
@@ -3804,7 +4118,8 @@ const WRITE_ATTACHMENT_VERSION_TRANSFERS: NativeStatement = NativeStatement {
     scope: "holding",
 };
 pub const WR_ATTACHMENT_VERSION_TRANSIT: &str = "inventory_write_attachment_version_transit";
-const SQL_WR_ATTACHMENT_VERSION_TRANSIT: &str = r#"UPDATE inventory_transit SET version=version+1,updated_at=? WHERE id=? AND version=?"#;
+const SQL_WR_ATTACHMENT_VERSION_TRANSIT: &str =
+    r#"UPDATE inventory_transit SET version=version+1,updated_at=? WHERE id=? AND version=?"#;
 const WRITE_ATTACHMENT_VERSION_TRANSIT: NativeStatement = NativeStatement {
     kind: WR_ATTACHMENT_VERSION_TRANSIT,
     sql: SQL_WR_ATTACHMENT_VERSION_TRANSIT,
@@ -3812,15 +4127,18 @@ const WRITE_ATTACHMENT_VERSION_TRANSIT: NativeStatement = NativeStatement {
     scope: "holding",
 };
 pub const WR_ATTACHMENT_VERSION_LOTS: &str = "inventory_write_attachment_version_lots";
-const SQL_WR_ATTACHMENT_VERSION_LOTS: &str = r#"UPDATE inventory_lots SET version=version+1 WHERE id=? AND version=?"#;
+const SQL_WR_ATTACHMENT_VERSION_LOTS: &str =
+    r#"UPDATE inventory_lots SET version=version+1 WHERE id=? AND version=?"#;
 const WRITE_ATTACHMENT_VERSION_LOTS: NativeStatement = NativeStatement {
     kind: WR_ATTACHMENT_VERSION_LOTS,
     sql: SQL_WR_ATTACHMENT_VERSION_LOTS,
     bind_count: 2,
     scope: "holding",
 };
-pub const WR_ATTACHMENT_VERSION_LANDED_COSTS: &str = "inventory_write_attachment_version_landed_costs";
-const SQL_WR_ATTACHMENT_VERSION_LANDED_COSTS: &str = r#"UPDATE inventory_landed_costs SET version=version+1,updated_at=? WHERE id=? AND version=?"#;
+pub const WR_ATTACHMENT_VERSION_LANDED_COSTS: &str =
+    "inventory_write_attachment_version_landed_costs";
+const SQL_WR_ATTACHMENT_VERSION_LANDED_COSTS: &str =
+    r#"UPDATE inventory_landed_costs SET version=version+1,updated_at=? WHERE id=? AND version=?"#;
 const WRITE_ATTACHMENT_VERSION_LANDED_COSTS: NativeStatement = NativeStatement {
     kind: WR_ATTACHMENT_VERSION_LANDED_COSTS,
     sql: SQL_WR_ATTACHMENT_VERSION_LANDED_COSTS,
@@ -4036,7 +4354,10 @@ mod tests {
             assert!(is_read(kind));
             let read = read_statement(kind).expect("read kind");
             let trimmed = read.sql.trim_start();
-            assert!(trimmed.starts_with("SELECT") || trimmed.starts_with("WITH"), "{kind}");
+            assert!(
+                trimmed.starts_with("SELECT") || trimmed.starts_with("WITH"),
+                "{kind}"
+            );
             assert_eq!(read.sql.matches('?').count(), read.bind_count, "{kind}");
             assert_eq!(read.scope, "holding", "{kind}");
         }
@@ -4056,17 +4377,26 @@ mod tests {
         assert!(ledger.sql.contains("FROM inventory_ledger m"));
         assert!(ledger.sql.contains("JOIN (SELECT \"id\",\"company_id\",\"sku\",\"name\",\"unit\",\"price_minor\",\"tax_bps\",\"status\",\"version\",\"tracking_mode\",\"item_type\" FROM commerce_products) p"));
         assert!(ledger.sql.contains("LEFT JOIN (SELECT \"id\",\"company_id\",\"name\",\"base_currency\",\"accounting_basis\",\"status\",\"version\",\"created_by\",\"created_at\",\"updated_at\" FROM finance_charts) c"));
-        assert!(ledger.sql.ends_with("WHERE m.id=? AND w.company_id=? AND (?::text IS NULL OR w.branch_id=?)"));
+        assert!(
+            ledger.sql.ends_with(
+                "WHERE m.id=? AND w.company_id=? AND (?::text IS NULL OR w.branch_id=?)"
+            )
+        );
 
         let lot = read_statement(RD_LOT_SUPPLEMENT_ROW).expect("read kind");
         assert_eq!(lot.bind_count, 5);
-        assert!(lot.sql.starts_with("SELECT l.*,p.sku,p.name,p.unit FROM inventory_lots l"));
+        assert!(
+            lot.sql
+                .starts_with("SELECT l.*,p.sku,p.name,p.unit FROM inventory_lots l")
+        );
         assert!(lot.sql.contains("EXISTS(SELECT 1 FROM inventory_lot_balances b JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"code\",\"name\",\"status\",\"version\" FROM commerce_warehouses) w ON w.id=b.warehouse_id WHERE b.lot_id=l.id AND w.company_id=? AND (?::text IS NULL OR w.branch_id=?))"));
 
         let stock = read_statement(RD_STOCK_SUPPLEMENT_ROW).expect("read kind");
         assert_eq!(stock.bind_count, 5);
         assert!(stock.sql.contains("COALESCE((SELECT SUM(r.quantity_milli) FROM inventory_active_reservations r WHERE r.warehouse_id=s.warehouse_id AND r.product_id=s.product_id),0) reserved_milli"));
-        assert!(stock.sql.contains("inventory_quarantined_quantity(s.warehouse_id,s.product_id) quarantined_milli"));
+        assert!(stock.sql.contains(
+            "inventory_quarantined_quantity(s.warehouse_id,s.product_id) quarantined_milli"
+        ));
         assert!(stock.sql.ends_with("WHERE s.product_id=? AND s.warehouse_id=? AND w.company_id=? AND (?::text IS NULL OR w.branch_id=?)"));
     }
 
@@ -4077,7 +4407,10 @@ mod tests {
     fn document_posting_preview_read_plans_match_retired_owner_statements() {
         let count = read_statement(RD_STOCK_COUNT_ROW).expect("read kind");
         assert_eq!(count.bind_count, 2);
-        assert_eq!(count.sql, "SELECT * FROM inventory_counts WHERE company_id=? AND id=?");
+        assert_eq!(
+            count.sql,
+            "SELECT * FROM inventory_counts WHERE company_id=? AND id=?"
+        );
 
         let deltas = read_statement(RD_STOCK_COUNT_DELTAS).expect("read kind");
         assert_eq!(deltas.bind_count, 1);
@@ -4122,7 +4455,10 @@ mod tests {
         let status = read_statement(RD_COUNT_STATUS).expect("read kind");
         assert!(is_read(RD_COUNT_STATUS));
         assert_eq!(status.bind_count, 2);
-        assert_eq!(status.sql, "SELECT status FROM inventory_counts WHERE id=? AND company_id=?");
+        assert_eq!(
+            status.sql,
+            "SELECT status FROM inventory_counts WHERE id=? AND company_id=?"
+        );
     }
 
     /// Parity witness for the service-count persisted marker: the native plan
@@ -4169,8 +4505,14 @@ mod tests {
         assert!(is_read(RD_LOT_BALANCE_VERSION) && is_read(RD_TRANSFER_STATUS));
         assert_eq!(lot.bind_count, 2);
         assert_eq!(transfer.bind_count, 2);
-        assert_eq!(lot.sql, "SELECT version FROM inventory_lot_balances WHERE lot_id=? AND warehouse_id=?");
-        assert_eq!(transfer.sql, "SELECT status FROM inventory_transfers WHERE id=? AND company_id=?");
+        assert_eq!(
+            lot.sql,
+            "SELECT version FROM inventory_lot_balances WHERE lot_id=? AND warehouse_id=?"
+        );
+        assert_eq!(
+            transfer.sql,
+            "SELECT status FROM inventory_transfers WHERE id=? AND company_id=?"
+        );
     }
 
     /// Parity witness for the owner-local `pos-core-facts` read family: each
@@ -4326,7 +4668,11 @@ mod tests {
         assert!(read.sql.starts_with("WITH allocations AS MATERIALIZED(SELECT a.* FROM inventory_fulfillment_lot_allocations a"));
         assert!(read.sql.contains("lots AS MATERIALIZED(SELECT l.* FROM inventory_lots l WHERE l.company_id=? AND(l.id IN(SELECT lot_id FROM allocations)"));
         assert!(read.sql.contains("FROM inventory_order_reservations r WHERE r.order_line_id IN(SELECT jsonb_array_elements_text(?::jsonb))"));
-        assert!(read.sql.contains("FROM inventory_lot_balances b JOIN lots l ON l.id=b.lot_id))::text image"));
+        assert!(
+            read.sql.contains(
+                "FROM inventory_lot_balances b JOIN lots l ON l.id=b.lot_id))::text image"
+            )
+        );
         assert!(!read.sql.contains("commerce_"));
     }
 
@@ -4389,7 +4735,10 @@ mod tests {
             "SELECT * FROM inventory_order_reservations WHERE order_line_id=? AND quantity_milli>consumed_milli+released_milli AND expires_at>floor(extract(epoch FROM statement_timestamp())*1000)::bigint ORDER BY created_at,id"
         );
         assert_eq!(reservations.bind_count, 1);
-        assert_eq!(reservations.sql.matches('?').count(), reservations.bind_count);
+        assert_eq!(
+            reservations.sql.matches('?').count(),
+            reservations.bind_count
+        );
         assert_eq!(reservations.scope, "holding");
 
         let balance = read_statement(RD_LOT_BALANCE_BY_LOT_WAREHOUSE).expect("read kind");
@@ -4478,11 +4827,15 @@ mod tests {
         let cases = [
             (
                 RD_TRANSIT_DETAIL_LOTS,
-                format!("SELECT tl.*,l.lot_code,l.serial_number,l.expiry_date,{pending_loss} pending_loss_milli FROM inventory_transit_lots tl JOIN inventory_lots l ON l.id=tl.lot_id JOIN inventory_transit_lines line ON line.id=tl.transit_line_id WHERE line.transit_id=? ORDER BY line.id,l.expiry_date NULLS LAST,l.id"),
+                format!(
+                    "SELECT tl.*,l.lot_code,l.serial_number,l.expiry_date,{pending_loss} pending_loss_milli FROM inventory_transit_lots tl JOIN inventory_lots l ON l.id=tl.lot_id JOIN inventory_transit_lines line ON line.id=tl.transit_line_id WHERE line.transit_id=? ORDER BY line.id,l.expiry_date NULLS LAST,l.id"
+                ),
             ),
             (
                 RD_SELECTABLE_TRANSIT_LOTS,
-                format!("SELECT tl.*,{pending_loss} pending_loss_milli FROM inventory_transit_lots tl WHERE tl.transit_line_id=? ORDER BY tl.id"),
+                format!(
+                    "SELECT tl.*,{pending_loss} pending_loss_milli FROM inventory_transit_lots tl WHERE tl.transit_line_id=? ORDER BY tl.id"
+                ),
             ),
         ];
         for (kind, expected) in cases {
@@ -4502,12 +4855,28 @@ mod tests {
     fn count_attachment_point_read_plans_match_retired_owner_statements() {
         let image = read_statement(RD_COUNT_ATTACHMENT_IMAGE).expect("read kind");
         assert_eq!(image.bind_count, 2);
-        assert!(image.sql.starts_with("SELECT jsonb_build_object('count',to_jsonb(count_file_source)"));
-        assert!(image.sql.ends_with("FROM inventory_counts count_file_source WHERE id=? AND company_id=?"));
+        assert!(
+            image
+                .sql
+                .starts_with("SELECT jsonb_build_object('count',to_jsonb(count_file_source)")
+        );
+        assert!(
+            image
+                .sql
+                .ends_with("FROM inventory_counts count_file_source WHERE id=? AND company_id=?")
+        );
         let quality = read_statement(RD_COUNT_ATTACHMENT_QUALITY_IMAGE).expect("read kind");
         assert_eq!(quality.bind_count, 2);
-        assert!(quality.sql.starts_with("SELECT to_jsonb(disposal)::text image FROM ("));
-        assert!(quality.sql.ends_with("WHERE id=? AND company_id=? AND kind='customer-return'"));
+        assert!(
+            quality
+                .sql
+                .starts_with("SELECT to_jsonb(disposal)::text image FROM (")
+        );
+        assert!(
+            quality
+                .sql
+                .ends_with("WHERE id=? AND company_id=? AND kind='customer-return'")
+        );
         assert_eq!(
             quality.sql,
             count_attachment_quality_image_sql!(),
@@ -4548,8 +4917,16 @@ mod tests {
             assert!(!upper.contains("FOR UPDATE"), "{}", guard.kind);
             assert!(!upper.contains("FOR SHARE"), "{}", guard.kind);
             assert!(!upper.contains("LOCK TABLE"), "{}", guard.kind);
-            assert_eq!(guard.condition.matches('?').count(), guard.bind_count, "{}", guard.kind);
-            assert_eq!(guard_statement(guard.kind).map(|item| item.kind), Some(guard.kind));
+            assert_eq!(
+                guard.condition.matches('?').count(),
+                guard.bind_count,
+                "{}",
+                guard.kind
+            );
+            assert_eq!(
+                guard_statement(guard.kind).map(|item| item.kind),
+                Some(guard.kind)
+            );
         }
         assert_eq!(
             guard_statement(GUARD_COUNT_FILE_OWNER).map(|item| item.condition),
@@ -4586,7 +4963,8 @@ mod tests {
             assert!(page.sql.starts_with("SELECT c.*,w.name warehouse_name,chart.base_currency currency,c.updated_at::text AS page_key,"), "{kind}");
             assert!(page.sql.contains("FROM inventory_counts c JOIN commerce_warehouses w ON w.id=c.warehouse_id JOIN commerce_settings s ON s.company_id=c.company_id JOIN finance_charts chart ON chart.id=s.chart_id AND chart.company_id=s.company_id WHERE c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND (?='' OR c.status=?) AND (?='' OR strpos(lower(c.number||' '||w.name||' '||c.reason),lower(?))>0) AND EXISTS(WITH count_list_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM count_list_clock WHERE CASE WHEN EXISTS(SELECT 1 FROM (SELECT record_id id,authority_json::jsonb->>'companyId' company_id FROM command_receipts WHERE operation='inventory.count.create'"), "{kind}");
         }
-        let current = read_statement(INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_CURRENT).expect("read kind");
+        let current =
+            read_statement(INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_CURRENT).expect("read kind");
         let stale = read_statement(INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_STALE).expect("read kind");
         assert!(current.sql.contains("THEN TRUE AND (CASE WHEN"));
         assert!(current.sql.ends_with("END)"));
@@ -4631,56 +5009,256 @@ mod tests {
     fn retired_ts_read_plans_match_owner_literals() {
         use sha2::{Digest, Sha256};
         let cases = [
-            (RD_ATTACHMENT_MANUFACTURING_COUNT_IMAGE, 2, "4ceea1c19212b911dc76995fd8f3a7443bfa960b8de2f2e36f8f577b0c6cb25c"),
-            (RD_COUNT_MARKED_EXISTS, 2, "7e10dbfef7a85db5268523e7343be3e87676718b68d1428b564444d801b4f527"),
-            (RD_INITIAL_COUNT_SOURCE_PROOF, 4, "a827d6f9411094fe5ca64b0e9928b8f246da5305b205352aa2966a74f5c40f67"),
-            (RD_POS_COUNT_SOURCE_PROOF, 4, "e87ffb50566c32447641abf8aa408b8b2d957f2e41a21191bc5b8641502dc8a0"),
-            (RD_MANUFACTURING_COUNT_SOURCE_IMAGE, 4, "f00766ea04b1238185293a3f96ebff17e52efefb7ab0fa7ac45423d4f6f030c6"),
-            (INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_CURRENT, 3, "e521ec2cf92fe0eab161be712601112188d7468415f42cceb53405ebb0f233dd"),
-            (INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_CURRENT, 3, "1c2dbd5e4e0d95b1032a2e5b43255b971f978d11481151c4d7b4102a5bfccf5b"),
-            (INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_CURRENT, 3, "045ad675a13dc89250686c48cda5b596a8d28ce5d6faa3a3955f26c6fa7b54f5"),
-            (INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_CURRENT, 3, "d6bd121edd3dc7865554ce73b99e3b28b35e2205d6bb1f61f41c4a4f050c2d46"),
-            (INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_STALE, 3, "599a45d8b2e3f8a9150c130bc08d944702ae0edd9dbb77c998e14dfa67601a0a"),
-            (INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_STALE, 3, "04f124cf4578edd0eb1fc1b383aebaa9d6833209a305655e5d7ece44412fc72b"),
-            (INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_STALE, 3, "96f68f8b1b9d200e7b33ecdd6a23f7475b2908d93336ebee8730d37381c99b3e"),
-            (INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_STALE, 3, "5a8a52949379ffc674048bb8e52990d613b57b97c9250d2f55668de81dde295b"),
-            (INVENTORY_RD_COUNT_HISTORY_LIST_CONTEXTLESS, 3, "def452257f0a4422099b3856362e7f45b220a4c1963d69a82d4fc36c34a5c54e"),
-            (INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_CURRENT, 7, "e738bd105a85dd5f8ea4e90533c1aff1881f9b3a6e74d59d9fcace038bf8fc71"),
-            (INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_CURRENT, 7, "bf4c89cf3c210a609440811dcacb2bdcd438506322cd2064bb452886306a46b9"),
-            (INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_STALE, 7, "a93e1be2fd819b2522030ee8e007b1fa113be68319d0723b9eb02bd313191eb7"),
-            (INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_STALE, 7, "58a281994654391b7088e3b99b1356a0756f61be37bb6a905fcf67ebde480494"),
-            (INVENTORY_RD_COUNT_INITIAL_DESTINATIONS, 4, "c296ea59d15e2fc60ca25da0736a0872ec027c14fb677a627ea7d1889b6f36bc"),
-            (INVENTORY_RD_TRANSIT_SCOPED, 5, "2055af71a8420e49ef85356e6d444810d012e7b4dc7e66558b0529518f501c00"),
-            (INVENTORY_RD_TRANSIT_LIST, 4, "ee513271ce234e197b95fcdfbff088f5796aeb87c9ee82ceb6687aac984de0d9"),
-            (INVENTORY_RD_TRANSIT_LINES, 1, "211b207a57d3025513e10b246e7d48d222357df450819a3e046295ea114ecbe5"),
-            (INVENTORY_RD_LANDED_ATTACHMENT_IMAGE, 2, "a943b343f59de9af98db257e1f28184bd2f82615fca607cb22f498173de662c8"),
-            (INVENTORY_RD_LANDED_SOURCE, 4, "2a402ce5bdae7464e5f5c9fb225d33805845b5e7ceeea4f94abe03cd578e4b4c"),
-            (INVENTORY_RD_QUALITY_COUNT_SOURCE, 4, "1917cc45bac5b7d133e407308073a9726a69394c8189c32c35269d0a47559d90"),
-            (INVENTORY_RD_QUALITY_PRODUCT_ENTRY, 9, "da3b393e0d8163330e05c5908f3fdaf62ccc0f2a780e49209b59a8d8bddd4797"),
-            (INVENTORY_RD_POS_COUNT_SOURCE_IMAGE, 4, "358cb80ec4ec42d15128b1c42e590c229164e64460364d00fd1374624d78abc1"),
-            (INVENTORY_RD_INITIAL_ENTRY_INITIAL_HISTORY, 9, "cbfcfeb0ccd099128a1c7b2188a42f5c1a7f4abf9bc238b44e7399d083c6a297"),
-            (INVENTORY_RD_INITIAL_ENTRY_INITIAL_NEW, 12, "d6e3d60799e4daf68c474227e914cf2e9f2b9c8378383aef646929255db46ba9"),
-            (INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_HISTORY, 9, "af151c9514e178c97192c063860107056fda4231b74210e34a97c361ec2f2730"),
-            (INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_NEW, 12, "a56432584da5b500297e954e7101a5494f875e44a069c75d8222aea7dc52fa6d"),
-            (INVENTORY_RD_INITIAL_ENTRY_POS_HISTORY, 9, "91f0d65f065f30dc38959b088eba4e0b1b3858d9563f0c60a8bd2ba99e54f5b1"),
-            (INVENTORY_RD_INITIAL_ENTRY_POS_NEW, 12, "f50cc409a94f666d010382684772ce66f0fedf7307a759a8b08d1c70c808ef1b"),
-            (INVENTORY_RD_INITIAL_ENTRY_SERVICE_HISTORY, 9, "cbaec1cf960edb64f2e13fb48bf73a83be4c6fb288d40836788d6a4a353086fb"),
-            (INVENTORY_RD_INITIAL_ENTRY_SERVICE_NEW, 12, "2e37d34f4afa33d855b148f92a0b5744450fd7674758793a4952495d557b6231"),
-            (INVENTORY_RD_COUNT_SCOPE_ALLOWED, 6, "6518beb62bb2382c5963495d74633ab091f0ffcc14f2c3c7d3ea73c2861117a9"),
-            (INVENTORY_RD_LANDED_COST_SCOPE_ALLOWED, 6, "186970a460ef6162efe0f959c7ab3e390ca45161abb2697cd523f6992b20dd7c"),
-            (INVENTORY_RD_TRANSFER_SCOPE_ALLOWED, 6, "9ac25a7e251cd6cec3cc8fe0787e712992cd25d8799c12f182dbc83b174c0b37"),
-            (RD_MANUFACTURING_COUNT_SOURCE_PROOF, 4, "984135d7e5cdeb47da2bd91ea0153ae3cac4042b1894c168579c081ac422768d"),
-            (RD_SERVICE_COUNT_SOURCE_PROOF, 4, "7d213ea0b1884ae1db1afb20165af9ee65d064aa3dbc55e6e16e36047e046613"),
-            (RD_SERVICE_COUNT_SOURCE_IMAGE, 4, "f3b258fdac4f05cbc1a78203cabea4ebee86f9244a37f046607f802cd550e13c"),
-            (RD_COUNT_SCOPED, 4, "576f07da21c42d72f77392888ee6884669590cea4d0f0bc77f2000bdbf05a3eb"),
-            (RD_COUNT_LINES, 2, "a84972a1f5146f6bf2f07a7cf8417c987f2475618ee4306e9ab3654fd550dae7"),
-            (RD_COUNT_DECISIONS, 2, "b1783196e5ecd575315e44479ad7fcb621d1eb8a74513442d1d163c274738de4"),
-            (RD_COMMERCE_STOCK_RESERVATIONS, 3, "3d6735da6fac066fd942aaaff880f47169ca85e993bf6e8d98c43d6825ce305d"),
-            (RD_COMMERCE_LEDGER_HEAD, 3, "b496bdd89e95558db2c73259310767d925fb4a92740fa749a6507dc2e80fef78"),
-            (RD_COMMERCE_ORDER_LINE_STOCK, 1, "821115bfe08c391f8913edb7f51ab088f25f5619d4a3ee3396756357a39c5f14"),
-            (RD_COMMERCE_ORDER_RESERVATIONS, 1, "dbe7fe4c95ee9625e98d14ed4ddc97950fc91a1901dd0645b065d604f19d65e4"),
-            (RD_COMMERCE_LOT_AVAILABILITY, 2, "5548d737c70c0f5c8ed649c182c004a5381d440734b1912b85915b11d57a6b05"),
-            (RD_COMMERCE_QUALITY_HOLD_LINES, 1, "96869f23e936404bf5959925598575697f1fd9ab745974aac20531304182fc81"),
+            (
+                RD_ATTACHMENT_MANUFACTURING_COUNT_IMAGE,
+                2,
+                "4ceea1c19212b911dc76995fd8f3a7443bfa960b8de2f2e36f8f577b0c6cb25c",
+            ),
+            (
+                RD_COUNT_MARKED_EXISTS,
+                2,
+                "7e10dbfef7a85db5268523e7343be3e87676718b68d1428b564444d801b4f527",
+            ),
+            (
+                RD_INITIAL_COUNT_SOURCE_PROOF,
+                4,
+                "a827d6f9411094fe5ca64b0e9928b8f246da5305b205352aa2966a74f5c40f67",
+            ),
+            (
+                RD_POS_COUNT_SOURCE_PROOF,
+                4,
+                "e87ffb50566c32447641abf8aa408b8b2d957f2e41a21191bc5b8641502dc8a0",
+            ),
+            (
+                RD_MANUFACTURING_COUNT_SOURCE_IMAGE,
+                4,
+                "f00766ea04b1238185293a3f96ebff17e52efefb7ab0fa7ac45423d4f6f030c6",
+            ),
+            (
+                INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_CURRENT,
+                3,
+                "e521ec2cf92fe0eab161be712601112188d7468415f42cceb53405ebb0f233dd",
+            ),
+            (
+                INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_CURRENT,
+                3,
+                "1c2dbd5e4e0d95b1032a2e5b43255b971f978d11481151c4d7b4102a5bfccf5b",
+            ),
+            (
+                INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_CURRENT,
+                3,
+                "045ad675a13dc89250686c48cda5b596a8d28ce5d6faa3a3955f26c6fa7b54f5",
+            ),
+            (
+                INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_CURRENT,
+                3,
+                "d6bd121edd3dc7865554ce73b99e3b28b35e2205d6bb1f61f41c4a4f050c2d46",
+            ),
+            (
+                INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_STALE,
+                3,
+                "599a45d8b2e3f8a9150c130bc08d944702ae0edd9dbb77c998e14dfa67601a0a",
+            ),
+            (
+                INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_STALE,
+                3,
+                "04f124cf4578edd0eb1fc1b383aebaa9d6833209a305655e5d7ece44412fc72b",
+            ),
+            (
+                INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_STALE,
+                3,
+                "96f68f8b1b9d200e7b33ecdd6a23f7475b2908d93336ebee8730d37381c99b3e",
+            ),
+            (
+                INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_STALE,
+                3,
+                "5a8a52949379ffc674048bb8e52990d613b57b97c9250d2f55668de81dde295b",
+            ),
+            (
+                INVENTORY_RD_COUNT_HISTORY_LIST_CONTEXTLESS,
+                3,
+                "def452257f0a4422099b3856362e7f45b220a4c1963d69a82d4fc36c34a5c54e",
+            ),
+            (
+                INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_CURRENT,
+                7,
+                "e738bd105a85dd5f8ea4e90533c1aff1881f9b3a6e74d59d9fcace038bf8fc71",
+            ),
+            (
+                INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_CURRENT,
+                7,
+                "bf4c89cf3c210a609440811dcacb2bdcd438506322cd2064bb452886306a46b9",
+            ),
+            (
+                INVENTORY_RD_COUNT_HISTORY_PAGE_ENFORCED_STALE,
+                7,
+                "a93e1be2fd819b2522030ee8e007b1fa113be68319d0723b9eb02bd313191eb7",
+            ),
+            (
+                INVENTORY_RD_COUNT_HISTORY_PAGE_PLAIN_STALE,
+                7,
+                "58a281994654391b7088e3b99b1356a0756f61be37bb6a905fcf67ebde480494",
+            ),
+            (
+                INVENTORY_RD_COUNT_INITIAL_DESTINATIONS,
+                4,
+                "c296ea59d15e2fc60ca25da0736a0872ec027c14fb677a627ea7d1889b6f36bc",
+            ),
+            (
+                INVENTORY_RD_TRANSIT_SCOPED,
+                5,
+                "2055af71a8420e49ef85356e6d444810d012e7b4dc7e66558b0529518f501c00",
+            ),
+            (
+                INVENTORY_RD_TRANSIT_LIST,
+                4,
+                "ee513271ce234e197b95fcdfbff088f5796aeb87c9ee82ceb6687aac984de0d9",
+            ),
+            (
+                INVENTORY_RD_TRANSIT_LINES,
+                1,
+                "211b207a57d3025513e10b246e7d48d222357df450819a3e046295ea114ecbe5",
+            ),
+            (
+                INVENTORY_RD_LANDED_ATTACHMENT_IMAGE,
+                2,
+                "a943b343f59de9af98db257e1f28184bd2f82615fca607cb22f498173de662c8",
+            ),
+            (
+                INVENTORY_RD_LANDED_SOURCE,
+                4,
+                "2a402ce5bdae7464e5f5c9fb225d33805845b5e7ceeea4f94abe03cd578e4b4c",
+            ),
+            (
+                INVENTORY_RD_QUALITY_COUNT_SOURCE,
+                4,
+                "1917cc45bac5b7d133e407308073a9726a69394c8189c32c35269d0a47559d90",
+            ),
+            (
+                INVENTORY_RD_QUALITY_PRODUCT_ENTRY,
+                9,
+                "da3b393e0d8163330e05c5908f3fdaf62ccc0f2a780e49209b59a8d8bddd4797",
+            ),
+            (
+                INVENTORY_RD_POS_COUNT_SOURCE_IMAGE,
+                4,
+                "358cb80ec4ec42d15128b1c42e590c229164e64460364d00fd1374624d78abc1",
+            ),
+            (
+                INVENTORY_RD_INITIAL_ENTRY_INITIAL_HISTORY,
+                9,
+                "cbfcfeb0ccd099128a1c7b2188a42f5c1a7f4abf9bc238b44e7399d083c6a297",
+            ),
+            (
+                INVENTORY_RD_INITIAL_ENTRY_INITIAL_NEW,
+                12,
+                "d6e3d60799e4daf68c474227e914cf2e9f2b9c8378383aef646929255db46ba9",
+            ),
+            (
+                INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_HISTORY,
+                9,
+                "af151c9514e178c97192c063860107056fda4231b74210e34a97c361ec2f2730",
+            ),
+            (
+                INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_NEW,
+                12,
+                "a56432584da5b500297e954e7101a5494f875e44a069c75d8222aea7dc52fa6d",
+            ),
+            (
+                INVENTORY_RD_INITIAL_ENTRY_POS_HISTORY,
+                9,
+                "91f0d65f065f30dc38959b088eba4e0b1b3858d9563f0c60a8bd2ba99e54f5b1",
+            ),
+            (
+                INVENTORY_RD_INITIAL_ENTRY_POS_NEW,
+                12,
+                "f50cc409a94f666d010382684772ce66f0fedf7307a759a8b08d1c70c808ef1b",
+            ),
+            (
+                INVENTORY_RD_INITIAL_ENTRY_SERVICE_HISTORY,
+                9,
+                "cbaec1cf960edb64f2e13fb48bf73a83be4c6fb288d40836788d6a4a353086fb",
+            ),
+            (
+                INVENTORY_RD_INITIAL_ENTRY_SERVICE_NEW,
+                12,
+                "2e37d34f4afa33d855b148f92a0b5744450fd7674758793a4952495d557b6231",
+            ),
+            (
+                INVENTORY_RD_COUNT_SCOPE_ALLOWED,
+                6,
+                "6518beb62bb2382c5963495d74633ab091f0ffcc14f2c3c7d3ea73c2861117a9",
+            ),
+            (
+                INVENTORY_RD_LANDED_COST_SCOPE_ALLOWED,
+                6,
+                "186970a460ef6162efe0f959c7ab3e390ca45161abb2697cd523f6992b20dd7c",
+            ),
+            (
+                INVENTORY_RD_TRANSFER_SCOPE_ALLOWED,
+                6,
+                "9ac25a7e251cd6cec3cc8fe0787e712992cd25d8799c12f182dbc83b174c0b37",
+            ),
+            (
+                RD_MANUFACTURING_COUNT_SOURCE_PROOF,
+                4,
+                "984135d7e5cdeb47da2bd91ea0153ae3cac4042b1894c168579c081ac422768d",
+            ),
+            (
+                RD_SERVICE_COUNT_SOURCE_PROOF,
+                4,
+                "7d213ea0b1884ae1db1afb20165af9ee65d064aa3dbc55e6e16e36047e046613",
+            ),
+            (
+                RD_SERVICE_COUNT_SOURCE_IMAGE,
+                4,
+                "f3b258fdac4f05cbc1a78203cabea4ebee86f9244a37f046607f802cd550e13c",
+            ),
+            (
+                RD_COUNT_SCOPED,
+                4,
+                "576f07da21c42d72f77392888ee6884669590cea4d0f0bc77f2000bdbf05a3eb",
+            ),
+            (
+                RD_COUNT_LINES,
+                2,
+                "a84972a1f5146f6bf2f07a7cf8417c987f2475618ee4306e9ab3654fd550dae7",
+            ),
+            (
+                RD_COUNT_DECISIONS,
+                2,
+                "b1783196e5ecd575315e44479ad7fcb621d1eb8a74513442d1d163c274738de4",
+            ),
+            (
+                RD_COMMERCE_STOCK_RESERVATIONS,
+                3,
+                "3d6735da6fac066fd942aaaff880f47169ca85e993bf6e8d98c43d6825ce305d",
+            ),
+            (
+                RD_COMMERCE_LEDGER_HEAD,
+                3,
+                "b496bdd89e95558db2c73259310767d925fb4a92740fa749a6507dc2e80fef78",
+            ),
+            (
+                RD_COMMERCE_ORDER_LINE_STOCK,
+                1,
+                "821115bfe08c391f8913edb7f51ab088f25f5619d4a3ee3396756357a39c5f14",
+            ),
+            (
+                RD_COMMERCE_ORDER_RESERVATIONS,
+                1,
+                "dbe7fe4c95ee9625e98d14ed4ddc97950fc91a1901dd0645b065d604f19d65e4",
+            ),
+            (
+                RD_COMMERCE_LOT_AVAILABILITY,
+                2,
+                "5548d737c70c0f5c8ed649c182c004a5381d440734b1912b85915b11d57a6b05",
+            ),
+            (
+                RD_COMMERCE_QUALITY_HOLD_LINES,
+                1,
+                "96869f23e936404bf5959925598575697f1fd9ab745974aac20531304182fc81",
+            ),
         ];
         for (kind, binds, hash) in cases {
             let read = read_statement(kind).expect("read kind");
@@ -4688,28 +5266,92 @@ mod tests {
             assert_eq!(read.bind_count, binds, "{kind}");
             assert_eq!(read.sql.matches('?').count(), binds, "{kind}");
             assert_eq!(read.scope, "holding", "{kind}");
-            assert_eq!(format!("{:x}", Sha256::digest(read.sql.as_bytes())), hash, "{kind}");
+            assert_eq!(
+                format!("{:x}", Sha256::digest(read.sql.as_bytes())),
+                hash,
+                "{kind}"
+            );
         }
         let guards = [
-            (GUARD_NO_LATER_LEDGER_MOVEMENT, 3, "87b88cd800d00e8ad2de52763bf995de70ae7799b6a22bb27fba30594d4d8a8b"),
-            (GUARD_NO_LOT_BALANCE, 2, "995dc9f94e60f2a66a042e420ea8713f7e361da226aa1de5ce802da4abb87f86"),
-            (GUARD_LOT_BALANCE_TUPLE, 5, "82a45db68382385a41317efd71093041962517f215f51366e11650a8932293dd"),
-            (GUARD_COUNT_AUTHORITY, 11, "8734b028a17a0f04a1538f9699848bcf7065dcb1115709c1caa071e310a86da3"),
-            (GUARD_TRANSFER_AUTHORITY, 18, "0abc5aec3dc8fdb19c98cdf1cc64e1b38f08a0ab3ecfdebf7b2be113dff44365"),
-            (GUARD_TRANSIT_AUTHORITY, 18, "24fde5bc6858b26028b738f57b989379277feb32cbd8433308c5819b0da10b62"),
-            (GUARD_COUNT_FILE_INITIAL_SOURCE_DEV, 3, "577a84091328f66ec4648dfed549ed7239b08c79e4d4a62ef2dca797934b4fa2"),
-            (GUARD_COUNT_FILE_INITIAL_SOURCE_PROD, 3, "d7c78685a3c99bbe987ad1909bd8e065dc618a1750fb4ad59555cfe4c73c9ba1"),
-            (GUARD_COUNT_FILE_SERVICE_SOURCE_DEV, 3, "e68f35064fbf90e0d9498630505c018b91359c309b106f69317019f7c66f0149"),
-            (GUARD_COUNT_FILE_SERVICE_SOURCE_PROD, 3, "1f369b781aad5f9b45d4ee1f2a6985dfdd0a675844a8ecb654a9741d6eadea28"),
-            (GUARD_COUNT_FILE_POS_SOURCE_DEV, 3, "ed0b650226ad6abe97464b93c09acababd3e2097be56a86f2699d74bde477a63"),
-            (GUARD_COUNT_FILE_POS_SOURCE_PROD, 3, "fbf4e791328b455aa87489ae38daacaa43d722135720339509123ad12efaf654"),
-            (GUARD_COUNT_FILE_MANUFACTURING_SOURCE_DEV, 3, "c365c2d11b369f000001ec3d08d0ce481cba4307a565a90e76cfa8ad4168549c"),
-            (GUARD_COUNT_FILE_MANUFACTURING_SOURCE_PROD, 3, "1ccef71aacbd955c137bfdfb2d8073f7422e026dac8b962f45cbcbb05fa5762b"),
+            (
+                GUARD_NO_LATER_LEDGER_MOVEMENT,
+                3,
+                "87b88cd800d00e8ad2de52763bf995de70ae7799b6a22bb27fba30594d4d8a8b",
+            ),
+            (
+                GUARD_NO_LOT_BALANCE,
+                2,
+                "995dc9f94e60f2a66a042e420ea8713f7e361da226aa1de5ce802da4abb87f86",
+            ),
+            (
+                GUARD_LOT_BALANCE_TUPLE,
+                5,
+                "82a45db68382385a41317efd71093041962517f215f51366e11650a8932293dd",
+            ),
+            (
+                GUARD_COUNT_AUTHORITY,
+                11,
+                "8734b028a17a0f04a1538f9699848bcf7065dcb1115709c1caa071e310a86da3",
+            ),
+            (
+                GUARD_TRANSFER_AUTHORITY,
+                18,
+                "0abc5aec3dc8fdb19c98cdf1cc64e1b38f08a0ab3ecfdebf7b2be113dff44365",
+            ),
+            (
+                GUARD_TRANSIT_AUTHORITY,
+                18,
+                "24fde5bc6858b26028b738f57b989379277feb32cbd8433308c5819b0da10b62",
+            ),
+            (
+                GUARD_COUNT_FILE_INITIAL_SOURCE_DEV,
+                3,
+                "577a84091328f66ec4648dfed549ed7239b08c79e4d4a62ef2dca797934b4fa2",
+            ),
+            (
+                GUARD_COUNT_FILE_INITIAL_SOURCE_PROD,
+                3,
+                "d7c78685a3c99bbe987ad1909bd8e065dc618a1750fb4ad59555cfe4c73c9ba1",
+            ),
+            (
+                GUARD_COUNT_FILE_SERVICE_SOURCE_DEV,
+                3,
+                "e68f35064fbf90e0d9498630505c018b91359c309b106f69317019f7c66f0149",
+            ),
+            (
+                GUARD_COUNT_FILE_SERVICE_SOURCE_PROD,
+                3,
+                "1f369b781aad5f9b45d4ee1f2a6985dfdd0a675844a8ecb654a9741d6eadea28",
+            ),
+            (
+                GUARD_COUNT_FILE_POS_SOURCE_DEV,
+                3,
+                "ed0b650226ad6abe97464b93c09acababd3e2097be56a86f2699d74bde477a63",
+            ),
+            (
+                GUARD_COUNT_FILE_POS_SOURCE_PROD,
+                3,
+                "fbf4e791328b455aa87489ae38daacaa43d722135720339509123ad12efaf654",
+            ),
+            (
+                GUARD_COUNT_FILE_MANUFACTURING_SOURCE_DEV,
+                3,
+                "c365c2d11b369f000001ec3d08d0ce481cba4307a565a90e76cfa8ad4168549c",
+            ),
+            (
+                GUARD_COUNT_FILE_MANUFACTURING_SOURCE_PROD,
+                3,
+                "1ccef71aacbd955c137bfdfb2d8073f7422e026dac8b962f45cbcbb05fa5762b",
+            ),
         ];
         for (kind, binds, hash) in guards {
             let guard = guard_statement(kind).expect("guard kind");
             assert_eq!(guard.bind_count, binds, "{kind}");
-            assert_eq!(format!("{:x}", Sha256::digest(guard.condition.as_bytes())), hash, "{kind}");
+            assert_eq!(
+                format!("{:x}", Sha256::digest(guard.condition.as_bytes())),
+                hash,
+                "{kind}"
+            );
         }
     }
 
@@ -4721,20 +5363,76 @@ mod tests {
     fn residual_fixed_read_plans_match_owner_literals() {
         use sha2::{Digest, Sha256};
         let reads = [
-            (RD_ATTACHMENT_IMAGE_STOCK_COUNT, 2, "3a38586dcb5ae4485e25e7d0f7da4f86caab2cd6e680a357e9f34657cbda0c02"),
-            (RD_ATTACHMENT_IMAGE_LANDED_COST, 2, "acb47ad9497af9461af6bbcf77a30e9c280a7b26060e57ff461f444c974375c6"),
-            (RD_ATTACHMENT_IMAGE_LOT, 2, "036836c46827cd1fad86d6966799e8ff6b996ec6d1d0fa9edec054c2959b2d66"),
-            (RD_ATTACHMENT_IMAGE_TRANSIT, 2, "a5629c304a13306f2a9692f1ae9c17d957c8c434a027d937e667cea275421c52"),
-            (RD_ATTACHMENT_IMAGE_TRANSFER, 2, "3dce4afbe9d4a37f03a504ff05d0df7fb5a5a3e396406ec664ea2af2715efb0d"),
-            (RD_SCHEMA_READY_INITIAL, 0, "8e6bc21c6d5f1da7cdfae0f6f95f35f6e0940d1c27dc5f94cb5054d208851416"),
-            (RD_SCHEMA_READY_MANUFACTURING, 0, "3f2a83929f0ba5927a4a2e27614a7ac3a2336f72c33594389f3660b4f274da06"),
-            (RD_SCHEMA_READY_POS, 0, "514ac56a5e239321cf73674c65a3f6808d09eaa60b6a450e0b81e47101975a74"),
-            (RD_TRANSFER_PURCHASE_SOURCE, 5, "ddc155289c3052c71810b6aa50c03580820bdca8643def2d41b073aebe2447fc"),
-            (RD_TRANSIT_PURCHASE_SOURCE, 5, "fcb8b71df53dc0c564761a70c2878d05d389f96ba9190d2fea6132a80e5e2abc"),
-            (RD_RECORD_EXISTS_TRANSFER, 1, "442f71a64fe6572e77e21c4e84fce32c3bd8bca4145809520d076d76e8f53cd0"),
-            (RD_RECORD_EXISTS_TRANSIT, 1, "a72fc3851adc90618ecdbfebcaa84580f5949185a10789377b434f36501c5453"),
-            (RD_RECORD_EXISTS_LANDED_COST, 1, "e39707d9d02d95547b9520081a24842010609a10e4f398a5c8d151400875f2b2"),
-            (RD_COMMERCE_LOT_RECORDS, 3, "c0861bc65018e7de73b04f5c9a56409aea1f7c748c77eb5fb481f65a96ecfc4f"),
+            (
+                RD_ATTACHMENT_IMAGE_STOCK_COUNT,
+                2,
+                "3a38586dcb5ae4485e25e7d0f7da4f86caab2cd6e680a357e9f34657cbda0c02",
+            ),
+            (
+                RD_ATTACHMENT_IMAGE_LANDED_COST,
+                2,
+                "acb47ad9497af9461af6bbcf77a30e9c280a7b26060e57ff461f444c974375c6",
+            ),
+            (
+                RD_ATTACHMENT_IMAGE_LOT,
+                2,
+                "036836c46827cd1fad86d6966799e8ff6b996ec6d1d0fa9edec054c2959b2d66",
+            ),
+            (
+                RD_ATTACHMENT_IMAGE_TRANSIT,
+                2,
+                "a5629c304a13306f2a9692f1ae9c17d957c8c434a027d937e667cea275421c52",
+            ),
+            (
+                RD_ATTACHMENT_IMAGE_TRANSFER,
+                2,
+                "3dce4afbe9d4a37f03a504ff05d0df7fb5a5a3e396406ec664ea2af2715efb0d",
+            ),
+            (
+                RD_SCHEMA_READY_INITIAL,
+                0,
+                "8e6bc21c6d5f1da7cdfae0f6f95f35f6e0940d1c27dc5f94cb5054d208851416",
+            ),
+            (
+                RD_SCHEMA_READY_MANUFACTURING,
+                0,
+                "3f2a83929f0ba5927a4a2e27614a7ac3a2336f72c33594389f3660b4f274da06",
+            ),
+            (
+                RD_SCHEMA_READY_POS,
+                0,
+                "514ac56a5e239321cf73674c65a3f6808d09eaa60b6a450e0b81e47101975a74",
+            ),
+            (
+                RD_TRANSFER_PURCHASE_SOURCE,
+                5,
+                "ddc155289c3052c71810b6aa50c03580820bdca8643def2d41b073aebe2447fc",
+            ),
+            (
+                RD_TRANSIT_PURCHASE_SOURCE,
+                5,
+                "fcb8b71df53dc0c564761a70c2878d05d389f96ba9190d2fea6132a80e5e2abc",
+            ),
+            (
+                RD_RECORD_EXISTS_TRANSFER,
+                1,
+                "442f71a64fe6572e77e21c4e84fce32c3bd8bca4145809520d076d76e8f53cd0",
+            ),
+            (
+                RD_RECORD_EXISTS_TRANSIT,
+                1,
+                "a72fc3851adc90618ecdbfebcaa84580f5949185a10789377b434f36501c5453",
+            ),
+            (
+                RD_RECORD_EXISTS_LANDED_COST,
+                1,
+                "e39707d9d02d95547b9520081a24842010609a10e4f398a5c8d151400875f2b2",
+            ),
+            (
+                RD_COMMERCE_LOT_RECORDS,
+                3,
+                "c0861bc65018e7de73b04f5c9a56409aea1f7c748c77eb5fb481f65a96ecfc4f",
+            ),
         ];
         for (kind, binds, hash) in reads {
             let read = read_statement(kind).expect("read kind");
@@ -4742,20 +5440,48 @@ mod tests {
             assert_eq!(read.bind_count, binds, "{kind}");
             assert_eq!(read.sql.matches('?').count(), binds, "{kind}");
             assert_eq!(read.scope, "holding", "{kind}");
-            assert_eq!(format!("{:x}", Sha256::digest(read.sql.as_bytes())), hash, "{kind}");
+            assert_eq!(
+                format!("{:x}", Sha256::digest(read.sql.as_bytes())),
+                hash,
+                "{kind}"
+            );
         }
         let guards = [
-            (GUARD_ATTACHMENT_OWNER_COUNTS, 3, "2c5c55045658c189bc205dffc1c90c84455b5a4643a72e28d3e9ef452fb35fe0"),
-            (GUARD_ATTACHMENT_OWNER_TRANSFERS, 3, "3354eaeb62d79884f6a37b48931b6d6aec076f90d1199bc4487e7825dc168554"),
-            (GUARD_ATTACHMENT_OWNER_TRANSIT, 3, "9db7130735ed9dd6e51fc868a3a5c7159eed0a841b5dc290379edfddc9b08f50"),
-            (GUARD_ATTACHMENT_OWNER_LOTS, 3, "a964c24d02638d3b3368a13bc574d7656d8342e715ed7fcbaa66cca506481529"),
-            (GUARD_ATTACHMENT_OWNER_LANDED_COSTS, 3, "5157b6925f252e24efb9663a73e0113864bb76bc1539956a828d225db256f8bc"),
+            (
+                GUARD_ATTACHMENT_OWNER_COUNTS,
+                3,
+                "2c5c55045658c189bc205dffc1c90c84455b5a4643a72e28d3e9ef452fb35fe0",
+            ),
+            (
+                GUARD_ATTACHMENT_OWNER_TRANSFERS,
+                3,
+                "3354eaeb62d79884f6a37b48931b6d6aec076f90d1199bc4487e7825dc168554",
+            ),
+            (
+                GUARD_ATTACHMENT_OWNER_TRANSIT,
+                3,
+                "9db7130735ed9dd6e51fc868a3a5c7159eed0a841b5dc290379edfddc9b08f50",
+            ),
+            (
+                GUARD_ATTACHMENT_OWNER_LOTS,
+                3,
+                "a964c24d02638d3b3368a13bc574d7656d8342e715ed7fcbaa66cca506481529",
+            ),
+            (
+                GUARD_ATTACHMENT_OWNER_LANDED_COSTS,
+                3,
+                "5157b6925f252e24efb9663a73e0113864bb76bc1539956a828d225db256f8bc",
+            ),
         ];
         for (kind, binds, hash) in guards {
             let guard = guard_statement(kind).expect("guard kind");
             assert_eq!(guard.bind_count, binds, "{kind}");
             assert_eq!(guard.condition.matches('?').count(), binds, "{kind}");
-            assert_eq!(format!("{:x}", Sha256::digest(guard.condition.as_bytes())), hash, "{kind}");
+            assert_eq!(
+                format!("{:x}", Sha256::digest(guard.condition.as_bytes())),
+                hash,
+                "{kind}"
+            );
         }
     }
 
@@ -4767,20 +5493,76 @@ mod tests {
     fn transfer_executive_commerce_and_attachment_read_plans_match_owner_literals() {
         use sha2::{Digest, Sha256};
         let cases = [
-            (RD_TRANSFER_OPTION_LOTS, 3, "5b8afab42c969501820be668090673500f4cd0436827d165546abd702d2d3099"),
-            (RD_TRANSFER_DETAIL_LINES, 2, "702692b09c08d3147cd33f7874a722cc09b366031e05349cc09ebb381bacefc2"),
-            (RD_TRANSFER_DETAIL_ALLOCATIONS, 2, "68251fd9231a19e1dd2a23f8588475e9fd11b7f45bae0cd12dbbb28f6f9dd962"),
-            (RD_TRANSFER_DETAIL_DECISIONS, 2, "c80bdf5acda44e6c87f7b185a8a4371d53805599b56f70d25cc1af496976c254"),
-            (RD_EXECUTIVE_AVAILABLE_STOCK_POINT, 5, "d6d3072b8b1e69a574cf7b1df2fdbc7ad741056f5bae974540180f2e5ab25e09"),
-            (RD_EXECUTIVE_INVENTORY_SHORTAGE_POINT, 5, "8accc1157ab966f8bd4ebe0af3c92f3c1317464c320883f933c4535197823008"),
-            (RD_EXECUTIVE_STOCKED_LOCATION_POINT, 3, "7d09f61af85e9982d6e6607d26d6b3914881b4f1243811e4b6db1d63aeb6dafc"),
-            (RD_EXECUTIVE_INVENTORY_MOVEMENT_POINT, 6, "4f405bea0626bd0a3e24482de44cc4a85fb4b4da002d4b4f12119c020652db6a"),
-            (RD_COMMERCE_RETURN_ALLOCATIONS_RETURNED, 1, "81c17721f5a183a87416da722a9649240e87be61d16894519be1ca956bee8c64"),
-            (RD_COMMERCE_RETURN_ALLOCATIONS_ORDER, 1, "8d05fba315cc833d932288d6fc68313d4ee426d90be9b02996afb6825eaa1981"),
-            (RD_COMMERCE_RETURN_ALLOCATIONS_LINE, 1, "47f496a257559a197f6f8f5cd4d9f6f3ee7eba6c3c0f8393f9d55a9399bf4c2c"),
-            (RD_PRODUCTION_AVAILABLE_MATERIAL_LOTS, 3, "5c27f8ca8d65c9cf6eec92f5884493d5b2241f5ec844a93d2c888c759982bf41"),
-            (RD_TRANSFER_ATTACHMENT_IMAGE, 2, "f47e972f64770a09830e1052519dcc1203851fadaf9a03455c305263b97871fe"),
-            (RD_TRANSIT_ATTACHMENT_IMAGE, 2, "8ac0b7493b2a125dd093211b4377aa780d887333660204189897be778527619a"),
+            (
+                RD_TRANSFER_OPTION_LOTS,
+                3,
+                "5b8afab42c969501820be668090673500f4cd0436827d165546abd702d2d3099",
+            ),
+            (
+                RD_TRANSFER_DETAIL_LINES,
+                2,
+                "702692b09c08d3147cd33f7874a722cc09b366031e05349cc09ebb381bacefc2",
+            ),
+            (
+                RD_TRANSFER_DETAIL_ALLOCATIONS,
+                2,
+                "68251fd9231a19e1dd2a23f8588475e9fd11b7f45bae0cd12dbbb28f6f9dd962",
+            ),
+            (
+                RD_TRANSFER_DETAIL_DECISIONS,
+                2,
+                "c80bdf5acda44e6c87f7b185a8a4371d53805599b56f70d25cc1af496976c254",
+            ),
+            (
+                RD_EXECUTIVE_AVAILABLE_STOCK_POINT,
+                5,
+                "d6d3072b8b1e69a574cf7b1df2fdbc7ad741056f5bae974540180f2e5ab25e09",
+            ),
+            (
+                RD_EXECUTIVE_INVENTORY_SHORTAGE_POINT,
+                5,
+                "8accc1157ab966f8bd4ebe0af3c92f3c1317464c320883f933c4535197823008",
+            ),
+            (
+                RD_EXECUTIVE_STOCKED_LOCATION_POINT,
+                3,
+                "7d09f61af85e9982d6e6607d26d6b3914881b4f1243811e4b6db1d63aeb6dafc",
+            ),
+            (
+                RD_EXECUTIVE_INVENTORY_MOVEMENT_POINT,
+                6,
+                "4f405bea0626bd0a3e24482de44cc4a85fb4b4da002d4b4f12119c020652db6a",
+            ),
+            (
+                RD_COMMERCE_RETURN_ALLOCATIONS_RETURNED,
+                1,
+                "81c17721f5a183a87416da722a9649240e87be61d16894519be1ca956bee8c64",
+            ),
+            (
+                RD_COMMERCE_RETURN_ALLOCATIONS_ORDER,
+                1,
+                "8d05fba315cc833d932288d6fc68313d4ee426d90be9b02996afb6825eaa1981",
+            ),
+            (
+                RD_COMMERCE_RETURN_ALLOCATIONS_LINE,
+                1,
+                "47f496a257559a197f6f8f5cd4d9f6f3ee7eba6c3c0f8393f9d55a9399bf4c2c",
+            ),
+            (
+                RD_PRODUCTION_AVAILABLE_MATERIAL_LOTS,
+                3,
+                "5c27f8ca8d65c9cf6eec92f5884493d5b2241f5ec844a93d2c888c759982bf41",
+            ),
+            (
+                RD_TRANSFER_ATTACHMENT_IMAGE,
+                2,
+                "f47e972f64770a09830e1052519dcc1203851fadaf9a03455c305263b97871fe",
+            ),
+            (
+                RD_TRANSIT_ATTACHMENT_IMAGE,
+                2,
+                "8ac0b7493b2a125dd093211b4377aa780d887333660204189897be778527619a",
+            ),
         ];
         for (kind, binds, hash) in cases {
             let read = read_statement(kind).expect("read kind");
@@ -4788,17 +5570,37 @@ mod tests {
             assert_eq!(read.bind_count, binds, "{kind}");
             assert_eq!(read.sql.matches('?').count(), binds, "{kind}");
             assert_eq!(read.scope, "holding", "{kind}");
-            assert_eq!(format!("{:x}", Sha256::digest(read.sql.as_bytes())), hash, "{kind}");
+            assert_eq!(
+                format!("{:x}", Sha256::digest(read.sql.as_bytes())),
+                hash,
+                "{kind}"
+            );
         }
         let guards = [
-            (GUARD_COMMERCE_ORDER_LINE_AVAILABLE, 2, "ae0b6469fce542b437ebba62ae6480d38815a65004db5ab7ce054f20ae919e7d"),
-            (GUARD_TRANSFER_FILE_OWNER, 3, "044bca981b38a8bc0a9b67c3b968360bd041227ee68c8d3731016a0232d057cd"),
-            (GUARD_TRANSIT_FILE_OWNER, 3, "5c23f8234ff67e2596d72ee51e79be21d2038c7932486e5ae773e44b16dabece"),
+            (
+                GUARD_COMMERCE_ORDER_LINE_AVAILABLE,
+                2,
+                "ae0b6469fce542b437ebba62ae6480d38815a65004db5ab7ce054f20ae919e7d",
+            ),
+            (
+                GUARD_TRANSFER_FILE_OWNER,
+                3,
+                "044bca981b38a8bc0a9b67c3b968360bd041227ee68c8d3731016a0232d057cd",
+            ),
+            (
+                GUARD_TRANSIT_FILE_OWNER,
+                3,
+                "5c23f8234ff67e2596d72ee51e79be21d2038c7932486e5ae773e44b16dabece",
+            ),
         ];
         for (kind, binds, hash) in guards {
             let guard = guard_statement(kind).expect("guard kind");
             assert_eq!(guard.bind_count, binds, "{kind}");
-            assert_eq!(format!("{:x}", Sha256::digest(guard.condition.as_bytes())), hash, "{kind}");
+            assert_eq!(
+                format!("{:x}", Sha256::digest(guard.condition.as_bytes())),
+                hash,
+                "{kind}"
+            );
         }
     }
 
@@ -4808,38 +5610,142 @@ mod tests {
         use sha2::{Digest, Sha256};
         assert_eq!(LOCKS.len(), 22);
         for lock in LOCKS {
-            assert!(lock.sql.starts_with("LOCK TABLE ") || lock.sql.ends_with(" FOR SHARE"), "{}", lock.kind);
-            assert_eq!(lock.sql.matches('?').count(), lock.bind_count, "{}", lock.kind);
-            assert_eq!(lock_statement(lock.kind).map(|item| item.kind), Some(lock.kind));
+            assert!(
+                lock.sql.starts_with("LOCK TABLE ") || lock.sql.ends_with(" FOR SHARE"),
+                "{}",
+                lock.kind
+            );
+            assert_eq!(
+                lock.sql.matches('?').count(),
+                lock.bind_count,
+                "{}",
+                lock.kind
+            );
+            assert_eq!(
+                lock_statement(lock.kind).map(|item| item.kind),
+                Some(lock.kind)
+            );
         }
         let cases = [
-            (LOCK_COMPANY_PACKAGE_GRANTS, "LOCK TABLE company_package_grants IN SHARE ROW EXCLUSIVE MODE", "9d7685f95c72197e69c77248f8e37c174ddb3470c044c0380936934cf2d122bb"),
-            (LOCK_COUNT_SOURCE_RECEIPTS, "LOCK TABLE command_receipts IN SHARE ROW EXCLUSIVE MODE", "b7fbc2728fbf3b494eea3420e82c1dfd63a86afa59a258418c55834e08432d02"),
-            (LOCK_COUNT_SOURCE_INVENTORY, "LOCK TABLE inventory_counts,inventory_count_lines,inventory_count_lot_lines,inventory_count_decisions,inventory_adjustment_moves,inventory_lots,inventory_lot_balances,inventory_lot_moves,inventory_order_reservations,inventory_quality_holds IN SHARE ROW EXCLUSIVE MODE", "fc8ca93928163d9a7ebaca2c7021d5f97988d927c3470161b3d74e72c4cc2aa9"),
-            (LOCK_COUNT_SOURCE_INVENTORY_LEDGER, "LOCK TABLE inventory_ledger,inventory_counts,inventory_count_lines,inventory_count_lot_lines,inventory_count_decisions,inventory_adjustment_moves,inventory_lots,inventory_lot_balances,inventory_lot_moves,inventory_order_reservations,inventory_quality_holds IN SHARE ROW EXCLUSIVE MODE", "82fdf0c544ada52e168351d73fd81677ea8685f4e69b3b0165f56446e52e7634"),
-            (LOCK_ATTACHMENT_READ_SOURCES, "LOCK TABLE inventory_counts,inventory_count_lines,inventory_count_lot_lines,inventory_count_decisions,inventory_adjustment_moves,inventory_transfers,inventory_transfer_lines,inventory_transfer_lot_allocations,inventory_transfer_decisions,inventory_transfer_moves,inventory_transit,inventory_transit_lines,inventory_transit_events,inventory_transit_lots,inventory_transit_lot_events,inventory_landed_costs,inventory_landed_cost_lines,inventory_landed_cost_lots,inventory_landed_cost_events,inventory_landed_cost_moves,inventory_lots,inventory_lot_balances,inventory_lot_moves,inventory_fulfillment_lot_allocations IN SHARE ROW EXCLUSIVE MODE", "9c045568781b12ced037b61b1b7f1f2916ed9263bd39d7d940735254a82d4eb2"),
-            (LOCK_MANUFACTURING_PACKAGE_OBLIGATIONS, "LOCK TABLE command_receipts,inventory_count_lot_lines,inventory_count_decisions,inventory_adjustment_moves,commerce_stock,inventory_lots,inventory_lot_balances,inventory_counts,inventory_count_lines,inventory_transfers,inventory_transfer_lines,inventory_transit,inventory_transit_lines,inventory_transit_events,inventory_landed_costs,inventory_landed_cost_lines IN SHARE MODE", "7d7af636d5dea5e4b2cb87ae13a6ea69a3c391489ef95aab980f285a61cc6ba8"),
-            (LOCK_POS_PACKAGE_OBLIGATIONS, "LOCK TABLE command_receipts,pos_receipts,pos_audit,commerce_stock,inventory_counts,inventory_count_lines,inventory_count_decisions,inventory_adjustment_moves,inventory_transfers,inventory_transfer_lines,inventory_transit,inventory_transit_lines,inventory_transit_events,inventory_landed_costs,inventory_landed_cost_lines IN SHARE MODE", "091c3b9b613ca0ceaa7a62e6e164aee2399280c5aa25eb77a92e930aa7863686"),
-            (LOCK_SALES_PACKAGE_OBLIGATIONS, "LOCK TABLE inventory_order_reservations,inventory_lots,inventory_lot_balances,inventory_lot_moves,inventory_fulfillment_lot_allocations,inventory_counts,inventory_count_lines,inventory_count_lot_lines,inventory_count_decisions,inventory_adjustment_moves,command_receipts IN SHARE MODE", "96cda5b12fa1e1ee93d572d773f13102c3bcc6533b6cde483feb993af3e053ed"),
-            (LOCK_SUPPLY_PACKAGE_OBLIGATIONS, "LOCK TABLE commerce_stock,commerce_warehouses,inventory_lots,inventory_lot_balances,\n inventory_counts,inventory_count_lines,inventory_count_lot_lines,inventory_count_decisions,inventory_adjustment_moves,\n inventory_transfers,inventory_transfer_lines,inventory_transfer_decisions,inventory_transfer_moves,inventory_transfer_lot_allocations,\n inventory_transit,inventory_transit_lines,inventory_transit_events,inventory_transit_lots,inventory_transit_lot_events,\n inventory_landed_costs,inventory_landed_cost_lines,inventory_landed_cost_lots,inventory_landed_cost_events,inventory_landed_cost_moves,command_receipts IN SHARE MODE", "270149d09ccfe3b2a02314dd8a8a661b3eb6c6aa6b7c5abda7172c9db5c482e0"),
-            (LOCK_PMS_PACKAGE_OBLIGATIONS, "LOCK TABLE commerce_stock,inventory_counts,inventory_count_lines,inventory_transfers,inventory_transfer_lines,inventory_transit,inventory_transit_lines,inventory_transit_events,inventory_landed_costs,inventory_landed_cost_lines IN SHARE MODE", "5cb0bcdf1d03fbc444e9d76317b2ad3ded36064e06c53a55fc436dc7d02f029a"),
-            (LOCK_HOSPITALITY_STOCK, "LOCK TABLE commerce_stock IN SHARE MODE", "a13535644c68fccb07a95a14b2b3a3979a6f8bfdb09418ebe0eea211f9d1522b"),
-            (LOCK_COUNT_ATTACHMENT_COUNT, "SELECT id FROM inventory_counts WHERE id=? AND company_id=? FOR SHARE", "e39ba2247ad035faa63f10061d484282a2ce2de3a2e98b3beeda5e9dd3f58952"),
-            (LOCK_TRANSFER_ATTACHMENT_TRANSFER, "SELECT id FROM inventory_transfers WHERE id=? AND company_id=? FOR SHARE", "d0163cc7a7627fcf23be9da6d8aa02081654546fa3edfbe6e6da84dbc5d3d95c"),
-            (LOCK_TRANSFER_ATTACHMENT_TRANSIT, "SELECT id FROM inventory_transit WHERE id=? AND company_id=? FOR SHARE", "e76933a7ff12e4fdbdd3af7b3b2b3ac48c35f8af158b7a93c9e7817d7d940261"),
-            (LOCK_ASSIGNMENT_ROW, "SELECT id FROM assignments WHERE id=? AND company_id=? FOR SHARE", "7a8aa15bcdbf52ad4f4dd847d48ea625d6b4c34fef35cd50ad7ce4c7ace4080e"),
-            (INVENTORY_LOCK_COMMERCE_ATTACHMENT_STOCK_SOURCES, "LOCK TABLE inventory_order_reservations,inventory_fulfillment_lot_allocations,inventory_lots,inventory_lot_balances IN SHARE ROW EXCLUSIVE MODE", "a51d85ee66fa266700baa3de580c73ff5eb247d0724402ced95bd59cc7d9de3b"),
-            (INVENTORY_LOCK_COMMERCE_OWNER_STOCK_SOURCES, "LOCK TABLE inventory_order_reservations,inventory_lots,inventory_lot_balances,inventory_lot_moves,inventory_fulfillment_lot_allocations IN SHARE ROW EXCLUSIVE MODE", "8d96f3c2959ecfc8f9e513c89e941d448748e2334de462c6ddff0f0fce6d382d"),
-            (INVENTORY_LOCK_COMMERCE_OWNER_MOVEMENT_SOURCES, "LOCK TABLE inventory_counts,inventory_adjustment_moves,inventory_transfers,inventory_transfer_moves,inventory_transit,inventory_transit_lines,inventory_transit_events IN SHARE MODE", "1bf4a034e5a2e2bb652fc15aedd1a7d45f62facf890ab4774474c204aa3118ed"),
-            (INVENTORY_LOCK_FINANCE_TRANSFER_SOURCES, "LOCK TABLE inventory_transfers,inventory_transit,inventory_transit_lines,inventory_transit_events IN SHARE MODE", "0443f2f642125ae640790d769e9473af0f9257acae9e3b6a6c21d3bd2885442c"),
-            (INVENTORY_LOCK_LANDED_COST_SOURCES, "LOCK TABLE inventory_landed_costs,inventory_landed_cost_lines,inventory_landed_cost_lots,inventory_landed_cost_events IN SHARE MODE", "e736416267418213f35e0d0a830fc8894fbe5167599ce942220274a8a886642a"),
-            (INVENTORY_LOCK_MAINTENANCE_SETTLEMENT_SOURCES, "LOCK TABLE operational_inventory_consumptions,operational_inventory_consumption_lots,inventory_lots,inventory_lot_moves,commerce_products,commerce_warehouses IN SHARE MODE", "5d652017162d018d4d563a1e6e023ee7d5e5f160046bbd90bc89337263e0e315"),
-            (INVENTORY_LOCK_POSTING_STOCK_SOURCES, "LOCK TABLE inventory_counts,inventory_ledger,inventory_lot_balances IN SHARE MODE", "0d1463302f466433c422347a3527af7b6a458f03da6c7dd4ada6796eacc7808d"),
+            (
+                LOCK_COMPANY_PACKAGE_GRANTS,
+                "LOCK TABLE company_package_grants IN SHARE ROW EXCLUSIVE MODE",
+                "9d7685f95c72197e69c77248f8e37c174ddb3470c044c0380936934cf2d122bb",
+            ),
+            (
+                LOCK_COUNT_SOURCE_RECEIPTS,
+                "LOCK TABLE command_receipts IN SHARE ROW EXCLUSIVE MODE",
+                "b7fbc2728fbf3b494eea3420e82c1dfd63a86afa59a258418c55834e08432d02",
+            ),
+            (
+                LOCK_COUNT_SOURCE_INVENTORY,
+                "LOCK TABLE inventory_counts,inventory_count_lines,inventory_count_lot_lines,inventory_count_decisions,inventory_adjustment_moves,inventory_lots,inventory_lot_balances,inventory_lot_moves,inventory_order_reservations,inventory_quality_holds IN SHARE ROW EXCLUSIVE MODE",
+                "fc8ca93928163d9a7ebaca2c7021d5f97988d927c3470161b3d74e72c4cc2aa9",
+            ),
+            (
+                LOCK_COUNT_SOURCE_INVENTORY_LEDGER,
+                "LOCK TABLE inventory_ledger,inventory_counts,inventory_count_lines,inventory_count_lot_lines,inventory_count_decisions,inventory_adjustment_moves,inventory_lots,inventory_lot_balances,inventory_lot_moves,inventory_order_reservations,inventory_quality_holds IN SHARE ROW EXCLUSIVE MODE",
+                "82fdf0c544ada52e168351d73fd81677ea8685f4e69b3b0165f56446e52e7634",
+            ),
+            (
+                LOCK_ATTACHMENT_READ_SOURCES,
+                "LOCK TABLE inventory_counts,inventory_count_lines,inventory_count_lot_lines,inventory_count_decisions,inventory_adjustment_moves,inventory_transfers,inventory_transfer_lines,inventory_transfer_lot_allocations,inventory_transfer_decisions,inventory_transfer_moves,inventory_transit,inventory_transit_lines,inventory_transit_events,inventory_transit_lots,inventory_transit_lot_events,inventory_landed_costs,inventory_landed_cost_lines,inventory_landed_cost_lots,inventory_landed_cost_events,inventory_landed_cost_moves,inventory_lots,inventory_lot_balances,inventory_lot_moves,inventory_fulfillment_lot_allocations IN SHARE ROW EXCLUSIVE MODE",
+                "9c045568781b12ced037b61b1b7f1f2916ed9263bd39d7d940735254a82d4eb2",
+            ),
+            (
+                LOCK_MANUFACTURING_PACKAGE_OBLIGATIONS,
+                "LOCK TABLE command_receipts,inventory_count_lot_lines,inventory_count_decisions,inventory_adjustment_moves,commerce_stock,inventory_lots,inventory_lot_balances,inventory_counts,inventory_count_lines,inventory_transfers,inventory_transfer_lines,inventory_transit,inventory_transit_lines,inventory_transit_events,inventory_landed_costs,inventory_landed_cost_lines IN SHARE MODE",
+                "7d7af636d5dea5e4b2cb87ae13a6ea69a3c391489ef95aab980f285a61cc6ba8",
+            ),
+            (
+                LOCK_POS_PACKAGE_OBLIGATIONS,
+                "LOCK TABLE command_receipts,pos_receipts,pos_audit,commerce_stock,inventory_counts,inventory_count_lines,inventory_count_decisions,inventory_adjustment_moves,inventory_transfers,inventory_transfer_lines,inventory_transit,inventory_transit_lines,inventory_transit_events,inventory_landed_costs,inventory_landed_cost_lines IN SHARE MODE",
+                "091c3b9b613ca0ceaa7a62e6e164aee2399280c5aa25eb77a92e930aa7863686",
+            ),
+            (
+                LOCK_SALES_PACKAGE_OBLIGATIONS,
+                "LOCK TABLE inventory_order_reservations,inventory_lots,inventory_lot_balances,inventory_lot_moves,inventory_fulfillment_lot_allocations,inventory_counts,inventory_count_lines,inventory_count_lot_lines,inventory_count_decisions,inventory_adjustment_moves,command_receipts IN SHARE MODE",
+                "96cda5b12fa1e1ee93d572d773f13102c3bcc6533b6cde483feb993af3e053ed",
+            ),
+            (
+                LOCK_SUPPLY_PACKAGE_OBLIGATIONS,
+                "LOCK TABLE commerce_stock,commerce_warehouses,inventory_lots,inventory_lot_balances,\n inventory_counts,inventory_count_lines,inventory_count_lot_lines,inventory_count_decisions,inventory_adjustment_moves,\n inventory_transfers,inventory_transfer_lines,inventory_transfer_decisions,inventory_transfer_moves,inventory_transfer_lot_allocations,\n inventory_transit,inventory_transit_lines,inventory_transit_events,inventory_transit_lots,inventory_transit_lot_events,\n inventory_landed_costs,inventory_landed_cost_lines,inventory_landed_cost_lots,inventory_landed_cost_events,inventory_landed_cost_moves,command_receipts IN SHARE MODE",
+                "270149d09ccfe3b2a02314dd8a8a661b3eb6c6aa6b7c5abda7172c9db5c482e0",
+            ),
+            (
+                LOCK_PMS_PACKAGE_OBLIGATIONS,
+                "LOCK TABLE commerce_stock,inventory_counts,inventory_count_lines,inventory_transfers,inventory_transfer_lines,inventory_transit,inventory_transit_lines,inventory_transit_events,inventory_landed_costs,inventory_landed_cost_lines IN SHARE MODE",
+                "5cb0bcdf1d03fbc444e9d76317b2ad3ded36064e06c53a55fc436dc7d02f029a",
+            ),
+            (
+                LOCK_HOSPITALITY_STOCK,
+                "LOCK TABLE commerce_stock IN SHARE MODE",
+                "a13535644c68fccb07a95a14b2b3a3979a6f8bfdb09418ebe0eea211f9d1522b",
+            ),
+            (
+                LOCK_COUNT_ATTACHMENT_COUNT,
+                "SELECT id FROM inventory_counts WHERE id=? AND company_id=? FOR SHARE",
+                "e39ba2247ad035faa63f10061d484282a2ce2de3a2e98b3beeda5e9dd3f58952",
+            ),
+            (
+                LOCK_TRANSFER_ATTACHMENT_TRANSFER,
+                "SELECT id FROM inventory_transfers WHERE id=? AND company_id=? FOR SHARE",
+                "d0163cc7a7627fcf23be9da6d8aa02081654546fa3edfbe6e6da84dbc5d3d95c",
+            ),
+            (
+                LOCK_TRANSFER_ATTACHMENT_TRANSIT,
+                "SELECT id FROM inventory_transit WHERE id=? AND company_id=? FOR SHARE",
+                "e76933a7ff12e4fdbdd3af7b3b2b3ac48c35f8af158b7a93c9e7817d7d940261",
+            ),
+            (
+                LOCK_ASSIGNMENT_ROW,
+                "SELECT id FROM assignments WHERE id=? AND company_id=? FOR SHARE",
+                "7a8aa15bcdbf52ad4f4dd847d48ea625d6b4c34fef35cd50ad7ce4c7ace4080e",
+            ),
+            (
+                INVENTORY_LOCK_COMMERCE_ATTACHMENT_STOCK_SOURCES,
+                "LOCK TABLE inventory_order_reservations,inventory_fulfillment_lot_allocations,inventory_lots,inventory_lot_balances IN SHARE ROW EXCLUSIVE MODE",
+                "a51d85ee66fa266700baa3de580c73ff5eb247d0724402ced95bd59cc7d9de3b",
+            ),
+            (
+                INVENTORY_LOCK_COMMERCE_OWNER_STOCK_SOURCES,
+                "LOCK TABLE inventory_order_reservations,inventory_lots,inventory_lot_balances,inventory_lot_moves,inventory_fulfillment_lot_allocations IN SHARE ROW EXCLUSIVE MODE",
+                "8d96f3c2959ecfc8f9e513c89e941d448748e2334de462c6ddff0f0fce6d382d",
+            ),
+            (
+                INVENTORY_LOCK_COMMERCE_OWNER_MOVEMENT_SOURCES,
+                "LOCK TABLE inventory_counts,inventory_adjustment_moves,inventory_transfers,inventory_transfer_moves,inventory_transit,inventory_transit_lines,inventory_transit_events IN SHARE MODE",
+                "1bf4a034e5a2e2bb652fc15aedd1a7d45f62facf890ab4774474c204aa3118ed",
+            ),
+            (
+                INVENTORY_LOCK_FINANCE_TRANSFER_SOURCES,
+                "LOCK TABLE inventory_transfers,inventory_transit,inventory_transit_lines,inventory_transit_events IN SHARE MODE",
+                "0443f2f642125ae640790d769e9473af0f9257acae9e3b6a6c21d3bd2885442c",
+            ),
+            (
+                INVENTORY_LOCK_LANDED_COST_SOURCES,
+                "LOCK TABLE inventory_landed_costs,inventory_landed_cost_lines,inventory_landed_cost_lots,inventory_landed_cost_events IN SHARE MODE",
+                "e736416267418213f35e0d0a830fc8894fbe5167599ce942220274a8a886642a",
+            ),
+            (
+                INVENTORY_LOCK_MAINTENANCE_SETTLEMENT_SOURCES,
+                "LOCK TABLE operational_inventory_consumptions,operational_inventory_consumption_lots,inventory_lots,inventory_lot_moves,commerce_products,commerce_warehouses IN SHARE MODE",
+                "5d652017162d018d4d563a1e6e023ee7d5e5f160046bbd90bc89337263e0e315",
+            ),
+            (
+                INVENTORY_LOCK_POSTING_STOCK_SOURCES,
+                "LOCK TABLE inventory_counts,inventory_ledger,inventory_lot_balances IN SHARE MODE",
+                "0d1463302f466433c422347a3527af7b6a458f03da6c7dd4ada6796eacc7808d",
+            ),
         ];
         for (kind, sql, hash) in cases {
             let lock = lock_statement(kind).expect("lock kind");
             assert_eq!(lock.sql, sql, "{kind}");
-            assert_eq!(format!("{:x}", Sha256::digest(lock.sql.as_bytes())), hash, "{kind}");
+            assert_eq!(
+                format!("{:x}", Sha256::digest(lock.sql.as_bytes())),
+                hash,
+                "{kind}"
+            );
         }
         assert!(lock_statement("inventory_lock_unknown").is_none());
     }
@@ -4854,35 +5760,127 @@ mod tests {
     fn nine_site_inventory_read_plans_match_retired_owner_statements() {
         use sha2::{Digest, Sha256};
         let cases = [
-            (RD_SUPPLY_PACKAGE_OBLIGATIONS, 4, "044f9eba411caae433e3f37a5ae12c9d0bcf86789e4f1d6ad4ab9942d262ea2f"),
-            (RD_SALES_PACKAGE_OBLIGATIONS_SALES, 1, "546253787b6ac510ab7afb7deeb082f1903755192cb1d540961ccc285b0c7da2"),
-            (RD_SALES_PACKAGE_OBLIGATIONS_ECOMMERCE, 1, "7b6f3af624ff84f94d1d52099e14a40a3086b3daf4f058d4f03aabb826ee90d3"),
-            (RD_PMS_PACKAGE_OBLIGATIONS, 1, "bed9aef727a5e45e78348abc4c1b91872aacc383c4a45918c692a9918d34aa51"),
-            (RD_MANUFACTURING_PACKAGE_OBLIGATIONS, 2, "3c55a3d0d6ce2423f0a4a1bde80fba933d93bc3f71c7152593d107be3334a468"),
-            (RD_EXECUTIVE_METRIC_INVENTORY, 1, "062f76c0c2a13987242e8058ab14b6a846b3e4e97de57aea4d6bd4ae354139fc"),
-            (RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_PRODUCT, 3, "4c0a1a7a389ce418ebedbb3a25d22afdd81a075b3c82dfe0564063e49ab6c8c1"),
-            (RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_WAREHOUSE, 3, "046ce780f4677f7c4d6ee1418fddf05c10ca5355ebf64b2a922ef4b207553a11"),
-            (RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_DEFAULT, 3, "1e72e74897066ff4dc0007f889737a38404193a768b04f978534bcd3c90e1233"),
-            (RD_EXECUTIVE_METRIC_SHORTAGES_PRODUCT, 3, "3f26c04869f0cf3adeb2d952513c07b2a40ccd4e08d3ceb6c6f9e297d1afce12"),
-            (RD_EXECUTIVE_METRIC_SHORTAGES_WAREHOUSE, 3, "b4f23d1073ffef994fdcc1c196e71dbfec94f1cc9a5f73d9253ccc41c25aba85"),
-            (RD_EXECUTIVE_METRIC_SHORTAGES_DEFAULT, 3, "845a4f5d7e918d07cc0fafdc0ee7539b6cb1140bb6db46a610ead2ae3c4904a7"),
-            (RD_EXECUTIVE_METRIC_MOVEMENTS_MOVEMENT_TYPE, 5, "ac57a49ad6e593fcf9b23a3be0f7ac96cbc080e58649b35286e7f06fd4839464"),
-            (RD_EXECUTIVE_METRIC_MOVEMENTS_WAREHOUSE, 5, "d763a9cade1764b4f8c78984fe6dfded70ab31e1879943900eb0a2212655303c"),
-            (RD_EXECUTIVE_METRIC_MOVEMENTS_UNIT, 5, "12fbe6bfad427463c31954496d7e7af10a5a0671ad29be19425d0d4157bcf431"),
-            (RD_EXECUTIVE_METRIC_MOVEMENTS_DEFAULT, 5, "64d31b24b49099f7e99e8fc35eed5d19ab612a555b1ea8cd5f3afd4c31ffb6ee"),
-            (RD_CALENDAR_TRANSIT_PLAIN, 17, "d5e3d8eb18dbcdc0f6f1359e88143be0024be22a97188f88e89b1d619145c748"),
-            (RD_CALENDAR_TRANSIT_ENFORCED, 22, "adf680e0b01392b125212b693aa034e8bded3de7a1d7f81e655358de27089e42"),
-            (RD_ATTACHMENT_CURRENT_PLAIN, 19, "16f054a1c0db37ea50c4c715ba46a251787b26e2117013213363c2b56bb3fedb"),
-            (RD_ATTACHMENT_CURRENT_AUTHORITY, 25, "044ee8ff82d257d4f002404f5109ea827d842747a4b5b41dcee1d14423097291"),
-            (RD_ATTACHMENT_CURRENT_HR, 23, "0c383ccf8c99b7d313f8d825d52b1e3eadf52122ead5f488a7cabd366a03dfb8"),
-            (RD_ATTACHMENT_CURRENT_AUTHORITY_HR, 29, "5eb5a14399822e0f2639ff17ed809b9265852538abc01d3dd9dc2dc0ec478149"),
+            (
+                RD_SUPPLY_PACKAGE_OBLIGATIONS,
+                4,
+                "044f9eba411caae433e3f37a5ae12c9d0bcf86789e4f1d6ad4ab9942d262ea2f",
+            ),
+            (
+                RD_SALES_PACKAGE_OBLIGATIONS_SALES,
+                1,
+                "546253787b6ac510ab7afb7deeb082f1903755192cb1d540961ccc285b0c7da2",
+            ),
+            (
+                RD_SALES_PACKAGE_OBLIGATIONS_ECOMMERCE,
+                1,
+                "7b6f3af624ff84f94d1d52099e14a40a3086b3daf4f058d4f03aabb826ee90d3",
+            ),
+            (
+                RD_PMS_PACKAGE_OBLIGATIONS,
+                1,
+                "bed9aef727a5e45e78348abc4c1b91872aacc383c4a45918c692a9918d34aa51",
+            ),
+            (
+                RD_MANUFACTURING_PACKAGE_OBLIGATIONS,
+                2,
+                "3c55a3d0d6ce2423f0a4a1bde80fba933d93bc3f71c7152593d107be3334a468",
+            ),
+            (
+                RD_EXECUTIVE_METRIC_INVENTORY,
+                1,
+                "062f76c0c2a13987242e8058ab14b6a846b3e4e97de57aea4d6bd4ae354139fc",
+            ),
+            (
+                RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_PRODUCT,
+                3,
+                "4c0a1a7a389ce418ebedbb3a25d22afdd81a075b3c82dfe0564063e49ab6c8c1",
+            ),
+            (
+                RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_WAREHOUSE,
+                3,
+                "046ce780f4677f7c4d6ee1418fddf05c10ca5355ebf64b2a922ef4b207553a11",
+            ),
+            (
+                RD_EXECUTIVE_METRIC_AVAILABLE_STOCK_DEFAULT,
+                3,
+                "1e72e74897066ff4dc0007f889737a38404193a768b04f978534bcd3c90e1233",
+            ),
+            (
+                RD_EXECUTIVE_METRIC_SHORTAGES_PRODUCT,
+                3,
+                "3f26c04869f0cf3adeb2d952513c07b2a40ccd4e08d3ceb6c6f9e297d1afce12",
+            ),
+            (
+                RD_EXECUTIVE_METRIC_SHORTAGES_WAREHOUSE,
+                3,
+                "b4f23d1073ffef994fdcc1c196e71dbfec94f1cc9a5f73d9253ccc41c25aba85",
+            ),
+            (
+                RD_EXECUTIVE_METRIC_SHORTAGES_DEFAULT,
+                3,
+                "845a4f5d7e918d07cc0fafdc0ee7539b6cb1140bb6db46a610ead2ae3c4904a7",
+            ),
+            (
+                RD_EXECUTIVE_METRIC_MOVEMENTS_MOVEMENT_TYPE,
+                5,
+                "ac57a49ad6e593fcf9b23a3be0f7ac96cbc080e58649b35286e7f06fd4839464",
+            ),
+            (
+                RD_EXECUTIVE_METRIC_MOVEMENTS_WAREHOUSE,
+                5,
+                "d763a9cade1764b4f8c78984fe6dfded70ab31e1879943900eb0a2212655303c",
+            ),
+            (
+                RD_EXECUTIVE_METRIC_MOVEMENTS_UNIT,
+                5,
+                "12fbe6bfad427463c31954496d7e7af10a5a0671ad29be19425d0d4157bcf431",
+            ),
+            (
+                RD_EXECUTIVE_METRIC_MOVEMENTS_DEFAULT,
+                5,
+                "64d31b24b49099f7e99e8fc35eed5d19ab612a555b1ea8cd5f3afd4c31ffb6ee",
+            ),
+            (
+                RD_CALENDAR_TRANSIT_PLAIN,
+                17,
+                "d5e3d8eb18dbcdc0f6f1359e88143be0024be22a97188f88e89b1d619145c748",
+            ),
+            (
+                RD_CALENDAR_TRANSIT_ENFORCED,
+                22,
+                "adf680e0b01392b125212b693aa034e8bded3de7a1d7f81e655358de27089e42",
+            ),
+            (
+                RD_ATTACHMENT_CURRENT_PLAIN,
+                19,
+                "16f054a1c0db37ea50c4c715ba46a251787b26e2117013213363c2b56bb3fedb",
+            ),
+            (
+                RD_ATTACHMENT_CURRENT_AUTHORITY,
+                25,
+                "044ee8ff82d257d4f002404f5109ea827d842747a4b5b41dcee1d14423097291",
+            ),
+            (
+                RD_ATTACHMENT_CURRENT_HR,
+                23,
+                "0c383ccf8c99b7d313f8d825d52b1e3eadf52122ead5f488a7cabd366a03dfb8",
+            ),
+            (
+                RD_ATTACHMENT_CURRENT_AUTHORITY_HR,
+                29,
+                "5eb5a14399822e0f2639ff17ed809b9265852538abc01d3dd9dc2dc0ec478149",
+            ),
         ];
         for (kind, binds, hash) in cases {
             let read = read_statement(kind).expect("read kind");
             assert_eq!(read.bind_count, binds, "{kind}");
             assert_eq!(read.sql.matches('?').count(), binds, "{kind}");
             assert_eq!(read.scope, "holding", "{kind}");
-            assert_eq!(format!("{:x}", Sha256::digest(read.sql.as_bytes())), hash, "{kind}");
+            assert_eq!(
+                format!("{:x}", Sha256::digest(read.sql.as_bytes())),
+                hash,
+                "{kind}"
+            );
         }
     }
     #[test]
@@ -4905,11 +5903,31 @@ mod tests {
     fn attachment_version_steps_match_retired_owner_statements() {
         use sha2::{Digest, Sha256};
         let cases = [
-            (WR_ATTACHMENT_VERSION_COUNTS, 3usize, "2953802af787d52a0fd2ef4a488ef34e04ba9e60c42bb394b0f052394d4f998c"),
-            (WR_ATTACHMENT_VERSION_TRANSFERS, 3usize, "68dbe4f21e804532700d3d1fc4a87bfc52855b4788f29599a924f60ea0afdd12"),
-            (WR_ATTACHMENT_VERSION_TRANSIT, 3usize, "fa3f3afa6779b9943c6a227db1494b0e460a544a6623581e5540a9f72cb900a6"),
-            (WR_ATTACHMENT_VERSION_LOTS, 2usize, "591333d86970154b7dfb813a616c0bbdd5bcdb8ae9ff65eb84e7b52b74d1d3ce"),
-            (WR_ATTACHMENT_VERSION_LANDED_COSTS, 3usize, "f13ce36faf558576492d0e06c6dafc73f3a85724959c79fb11302336164c5cb2"),
+            (
+                WR_ATTACHMENT_VERSION_COUNTS,
+                3usize,
+                "2953802af787d52a0fd2ef4a488ef34e04ba9e60c42bb394b0f052394d4f998c",
+            ),
+            (
+                WR_ATTACHMENT_VERSION_TRANSFERS,
+                3usize,
+                "68dbe4f21e804532700d3d1fc4a87bfc52855b4788f29599a924f60ea0afdd12",
+            ),
+            (
+                WR_ATTACHMENT_VERSION_TRANSIT,
+                3usize,
+                "fa3f3afa6779b9943c6a227db1494b0e460a544a6623581e5540a9f72cb900a6",
+            ),
+            (
+                WR_ATTACHMENT_VERSION_LOTS,
+                2usize,
+                "591333d86970154b7dfb813a616c0bbdd5bcdb8ae9ff65eb84e7b52b74d1d3ce",
+            ),
+            (
+                WR_ATTACHMENT_VERSION_LANDED_COSTS,
+                3usize,
+                "f13ce36faf558576492d0e06c6dafc73f3a85724959c79fb11302336164c5cb2",
+            ),
         ];
         for (kind, binds, hash) in cases {
             let write = write_statement(kind).expect("write kind");
@@ -4917,12 +5935,15 @@ mod tests {
             assert_eq!(write.sql.matches('?').count(), binds, "{kind}");
             assert_eq!(write.scope, "holding", "{kind}");
             assert!(write.sql.starts_with("UPDATE "), "{kind}");
-            assert_eq!(format!("{:x}", Sha256::digest(write.sql.as_bytes())), hash, "{kind}");
+            assert_eq!(
+                format!("{:x}", Sha256::digest(write.sql.as_bytes())),
+                hash,
+                "{kind}"
+            );
             assert!(is_write(kind), "{kind}");
             assert!(read_statement(kind).is_none(), "{kind}");
         }
         assert!(write_statement(RD_ATTACHMENT_OPERATIONAL_TRANSFER).is_none());
         assert!(write_statement("inventory_write_not_registered").is_none());
     }
-
 }

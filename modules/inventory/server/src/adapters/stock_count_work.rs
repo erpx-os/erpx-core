@@ -36,9 +36,10 @@
 //! which already encodes the retained edit/review predicates.
 use crate::adapters::flow_purchase_guard::statement_sql;
 use crate::adapters::native_command_sql::{
-    INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_CURRENT, INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_STALE,
-    INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_CURRENT, INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_STALE,
-    INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_CURRENT, INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_STALE,
+    INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_CURRENT,
+    INVENTORY_RD_COUNT_HISTORY_LIST_ENFORCED_STALE, INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_CURRENT,
+    INVENTORY_RD_COUNT_HISTORY_LIST_PLAIN_STALE, INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_CURRENT,
+    INVENTORY_RD_COUNT_HISTORY_PROBE_ENFORCED_STALE,
     INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_CURRENT, INVENTORY_RD_COUNT_HISTORY_PROBE_PLAIN_STALE,
 };
 use crate::adapters::native_transfer_list::valid_id;
@@ -161,7 +162,10 @@ pub fn stock_count_work_probe_kind(
     }
 }
 
-fn map_row(row: &sqlx::postgres::PgRow, access: Option<&StockCountSourceAccess>) -> Result<StockCountWorkRow, Error> {
+fn map_row(
+    row: &sqlx::postgres::PgRow,
+    access: Option<&StockCountSourceAccess>,
+) -> Result<StockCountWorkRow, Error> {
     let err = || Error::from(unavailable());
     Ok(StockCountWorkRow {
         id: row.try_get("id").map_err(|_| err())?,
@@ -171,9 +175,7 @@ fn map_row(row: &sqlx::postgres::PgRow, access: Option<&StockCountSourceAccess>)
         created_by: row.try_get("created_by").map_err(|_| err())?,
         prepared_by: row.try_get("prepared_by").map_err(|_| err())?,
         approved_by: row.try_get("approved_by").map_err(|_| err())?,
-        initial_physical_source: row
-            .try_get("initial_physical_source")
-            .map_err(|_| err())?,
+        initial_physical_source: row.try_get("initial_physical_source").map_err(|_| err())?,
         manufacturing_initial_physical_source: row
             .try_get("manufacturing_initial_physical_source")
             .map_err(|_| err())?,
@@ -378,11 +380,13 @@ mod tests {
             };
             let mut enforced_historyless = historyless;
             enforced_historyless.enforced = true;
-            let rows = read_stock_count_work_rows(&mut tx, &holding, Some(&enforced_historyless), true)
-                .await
-                .unwrap();
+            let rows =
+                read_stock_count_work_rows(&mut tx, &holding, Some(&enforced_historyless), true)
+                    .await
+                    .unwrap();
             assert!(
-                rows.iter().all(|row| row.id == "count-1" || row.id == "count-2"),
+                rows.iter()
+                    .all(|row| row.id == "count-1" || row.id == "count-2"),
                 "enforced history probe admits only retained-history rows: {:?}",
                 rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>()
             );

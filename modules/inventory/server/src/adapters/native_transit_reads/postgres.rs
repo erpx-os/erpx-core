@@ -10,8 +10,8 @@ use crate::adapters::native_transit_reads::application::{
     InventoryTransitRead, TransitDetail, TransitReadFuture,
 };
 use crate::adapters::native_transit_reads::domain::{
-    invalid, not_found, unavailable, TransitDetailRequest, TransitListRequest, DETAIL_VALUE_COUNT,
-    LIST_VALUE_COUNT,
+    DETAIL_VALUE_COUNT, LIST_VALUE_COUNT, TransitDetailRequest, TransitListRequest, invalid,
+    not_found, unavailable,
 };
 use erpx_platform_runtime_server::public::http_support::serde_json::Value;
 use erpx_platform_runtime_server::public::postgres::{
@@ -68,7 +68,7 @@ fn bind_values<'q>(
                     return Err(invalid(
                         "INVENTORY_TRANSIT_BIND_INVALID",
                         "Bounded scalars only.",
-                    ))
+                    ));
                 }
             },
             Value::String(text) => query.bind(text),
@@ -76,7 +76,7 @@ fn bind_values<'q>(
                 return Err(invalid(
                     "INVENTORY_TRANSIT_BIND_INVALID",
                     "Bounded scalars only.",
-                ))
+                ));
             }
         };
     }
@@ -226,8 +226,10 @@ mod tests {
         );
         assert!(!statement(LINES_SQL, "__l").contains('?'));
         assert!(statement(LOTS_SQL, "__l").contains("pending_loss_milli"));
-        assert!(statement(EVENTS_SQL, "__e")
-            .contains("resolution FROM inventory_transit_events e WHERE e.transit_id=$1"));
+        assert!(
+            statement(EVENTS_SQL, "__e")
+                .contains("resolution FROM inventory_transit_events e WHERE e.transit_id=$1")
+        );
     }
 
     #[test]

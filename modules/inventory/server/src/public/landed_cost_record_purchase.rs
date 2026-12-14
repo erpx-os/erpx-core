@@ -6,5 +6,5 @@
 //! mode: the joined `(where, binds)` scope. The commerce mode gate
 //! stays caller-side; composition binds this only in enforced mode.
 pub use crate::adapters::landed_cost_record_purchase::{
-    landed_cost_source_read_scope_records_enforced, LandedCostRecordActor,
+    LandedCostRecordActor, landed_cost_source_read_scope_records_enforced,
 };

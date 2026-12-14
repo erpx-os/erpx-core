@@ -378,7 +378,10 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert_eq!(body, serde_json::json!({"data": {"kind": "order", "id": "ord-1"}}));
+        assert_eq!(
+            body,
+            serde_json::json!({"data": {"kind": "order", "id": "ord-1"}})
+        );
         let (status, body) = http(
             addr,
             &post(
@@ -389,7 +392,10 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert_eq!(body, serde_json::json!({"data": {"id": "leave-1", "version": 5}}));
+        assert_eq!(
+            body,
+            serde_json::json!({"data": {"id": "leave-1", "version": 5}})
+        );
         assert_eq!(
             seen.lock().unwrap().as_slice(),
             ["resolve:order:ord-1", "assign:leave:leave-1:review:u2:3:k1"]

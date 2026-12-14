@@ -1,7 +1,9 @@
 //! Immutable consumption facts for an independent Finance reviewer. This port
 //! neither checks operational worker rights nor grants stock/posting authority.
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, HoldingId, RecordId};
+use erpx_platform_shared_server::public::{
+    BusinessError, CompanyId, FailureKind, HoldingId, RecordId,
+};
 use sqlx::{Connection, PgConnection, Row};
 type Error = PgTransactionError<BusinessError>;
 type Unit = (String, i32, String, String);

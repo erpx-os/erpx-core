@@ -95,10 +95,7 @@ mod tests {
             validate_row(row(-1, 0, 0, 0)).unwrap_err().code,
             "INVENTORY_AVAILABILITY_INVALID"
         );
-        assert_eq!(
-            validate_row(row(1, 0, 0, 0)).unwrap().quantity_milli,
-            1
-        );
+        assert_eq!(validate_row(row(1, 0, 0, 0)).unwrap().quantity_milli, 1);
         let mut zero_version = row(1, 0, 0, 0);
         zero_version.version = 0;
         assert_eq!(

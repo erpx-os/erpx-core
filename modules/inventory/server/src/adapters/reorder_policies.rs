@@ -163,7 +163,10 @@ pub async fn read_reorder_transition_source(
 
 fn snapshot(reason: &str, fields: &[(&str, serde_json::Value)]) -> serde_json::Value {
     let mut object = serde_json::Map::new();
-    object.insert("reason".into(), serde_json::Value::String(reason.to_owned()));
+    object.insert(
+        "reason".into(),
+        serde_json::Value::String(reason.to_owned()),
+    );
     for (key, value) in fields {
         object.insert((*key).to_owned(), value.clone());
     }
@@ -258,10 +261,22 @@ pub async fn apply_reorder_save(
     let snapshot = snapshot(
         &plan.reason,
         &[
-            ("warehouseId", serde_json::Value::String(plan.warehouse_id.clone())),
-            ("productId", serde_json::Value::String(plan.product_id.clone())),
-            ("proposedReorderPointMilli", milli_value(Some(plan.point_milli))),
-            ("currentReorderPointMilli", milli_value(plan.current_reorder_point_milli)),
+            (
+                "warehouseId",
+                serde_json::Value::String(plan.warehouse_id.clone()),
+            ),
+            (
+                "productId",
+                serde_json::Value::String(plan.product_id.clone()),
+            ),
+            (
+                "proposedReorderPointMilli",
+                milli_value(Some(plan.point_milli)),
+            ),
+            (
+                "currentReorderPointMilli",
+                milli_value(plan.current_reorder_point_milli),
+            ),
         ],
     );
     sqlx::query(
@@ -350,8 +365,14 @@ pub async fn apply_reorder_transition(
                 "action",
                 serde_json::Value::String(plan.action.as_str().to_owned()),
             ),
-            ("currentReorderPointMilli", milli_value(plan.current_reorder_point_milli)),
-            ("proposedReorderPointMilli", milli_value(plan.proposed_reorder_point_milli)),
+            (
+                "currentReorderPointMilli",
+                milli_value(plan.current_reorder_point_milli),
+            ),
+            (
+                "proposedReorderPointMilli",
+                milli_value(plan.proposed_reorder_point_milli),
+            ),
         ],
     );
     sqlx::query(

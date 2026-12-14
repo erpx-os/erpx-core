@@ -17,7 +17,9 @@ use erpx_commerce_server::public::receipt::{
     CommerceReceiptStock, PreparedStockReceipt, ReceiptPlanLine, ReceiptStockApplied,
     ReceiptStockAppliedAllocation, ReceiptStockAppliedLine, ReceiptStockRequest,
 };
-use erpx_platform_runtime_server::public::postgres::{PgWorkFuture, PgTransactionError, PersistenceError};
+use erpx_platform_runtime_server::public::postgres::{
+    PersistenceError, PgTransactionError, PgWorkFuture,
+};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::{Connection, PgConnection};
 
@@ -34,20 +36,40 @@ pub struct InventoryReceiptApplied {
 }
 
 fn image_changed() -> Error {
-    BusinessError::new(FailureKind::Conflict,"STOCK_RECEIPT_SOURCE_CHANGED","The original stock receipt source changed.").into()
+    BusinessError::new(
+        FailureKind::Conflict,
+        "STOCK_RECEIPT_SOURCE_CHANGED",
+        "The original stock receipt source changed.",
+    )
+    .into()
 }
 async fn receipt_unit(c: &mut PgConnection) -> Result<Unit, Error> {
-    if !c.is_in_transaction() || sqlx::query_scalar::<_,String>("SHOW transaction_isolation").fetch_one(&mut *c).await? != "serializable" {
+    if !c.is_in_transaction()
+        || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
+            .fetch_one(&mut *c)
+            .await?
+            != "serializable"
+    {
         return Err(PersistenceError::new("INVENTORY_OWNER_TRANSACTION_REQUIRED").into());
     }
     let locked: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='relation' AND granted AND mode='ShareRowExclusiveLock' AND relation IN ('commerce_orders'::regclass,'commerce_order_lines'::regclass,'commerce_fulfillments'::regclass,'commerce_fulfillment_lines'::regclass,'commerce_stock'::regclass,'commerce_stock_moves'::regclass,'inventory_lots'::regclass,'inventory_lot_balances'::regclass,'inventory_lot_moves'::regclass,'inventory_fulfillment_lot_allocations'::regclass,'inventory_quality_holds'::regclass,'pos_reservations'::regclass,'inventory_order_reservations'::regclass,'field_service_part_reservations'::regclass,'manufacturing_material_reservations'::regclass)").fetch_one(&mut *c).await?;
-    if locked != 15 { return Err(PersistenceError::new("INVENTORY_RECEIPT_LOCKS_REQUIRED").into()); }
+    if locked != 15 {
+        return Err(PersistenceError::new("INVENTORY_RECEIPT_LOCKS_REQUIRED").into());
+    }
     Ok(sqlx::query_as("SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text").fetch_one(c).await?)
 }
-async fn stock_balance(c: &mut PgConnection, warehouse: &str, product: &str) -> Result<Option<Balance>, Error> {
+async fn stock_balance(
+    c: &mut PgConnection,
+    warehouse: &str,
+    product: &str,
+) -> Result<Option<Balance>, Error> {
     Ok(sqlx::query_as("SELECT quantity_milli,value_minor,version FROM commerce_stock WHERE warehouse_id=$1 AND product_id=$2").bind(warehouse).bind(product).fetch_optional(c).await?)
 }
-async fn lot_balance(c: &mut PgConnection, warehouse: &str, lot: &str) -> Result<Option<Balance>, Error> {
+async fn lot_balance(
+    c: &mut PgConnection,
+    warehouse: &str,
+    lot: &str,
+) -> Result<Option<Balance>, Error> {
     Ok(sqlx::query_as("SELECT quantity_milli,value_minor,version FROM inventory_lot_balances WHERE warehouse_id=$1 AND lot_id=$2").bind(warehouse).bind(lot).fetch_optional(c).await?)
 }
 
@@ -190,72 +212,159 @@ where
         now: i64,
     ) -> PgWorkFuture<'a, Self::Applied, BusinessError> {
         Box::pin(async move {
-            let mut savepoint=c.begin().await?;
-            let result: Result<InventoryReceiptApplied,Error> = async {
-            let c=&mut *savepoint;
-            let unit = receipt_unit(c).await?;
-            let mut pre = Vec::with_capacity(plan.lines.len());
-            for line in &plan.lines {
-                let stock=stock_balance(c,&plan.warehouse_id,&line.product_id).await?;
-                let mut lots=Vec::with_capacity(line.allocations.len());
-                for allocation in &line.allocations {
-                    lots.push(match &allocation.existing_lot_id { Some(id)=>lot_balance(c,&plan.warehouse_id,id).await?,None=>None });
+            let mut savepoint = c.begin().await?;
+            let result: Result<InventoryReceiptApplied, Error> = async {
+                let c = &mut *savepoint;
+                let unit = receipt_unit(c).await?;
+                let mut pre = Vec::with_capacity(plan.lines.len());
+                for line in &plan.lines {
+                    let stock = stock_balance(c, &plan.warehouse_id, &line.product_id).await?;
+                    let mut lots = Vec::with_capacity(line.allocations.len());
+                    for allocation in &line.allocations {
+                        lots.push(match &allocation.existing_lot_id {
+                            Some(id) => lot_balance(c, &plan.warehouse_id, id).await?,
+                            None => None,
+                        });
+                    }
+                    pre.push((stock, lots));
                 }
-                pre.push((stock,lots));
-            }
-            let facts = apply_stock_receipt(
-                c,
-                plan,
-                fulfillment_id,
-                command_key,
-                actor,
-                now,
-                &mut self.quality,
-            )
-            .await?;
-            if facts.fulfillment_id!=fulfillment_id || facts.order_id!=plan.order_id || facts.lines.len()!=plan.lines.len() { return Err(image_changed()); }
-            for (i,(line,actual)) in plan.lines.iter().zip(&facts.lines).enumerate() {
-                if actual.line_id!=line.line_id || actual.fulfillment_line_id!=format!("{fulfillment_id}-{i}") || actual.stock_move_id!=format!("{fulfillment_id}-{i}") || actual.quantity_milli!=line.quantity_milli || actual.value_minor!=line.stock_value_minor || actual.allocations.len()!=line.allocations.len() { return Err(image_changed()); }
-                for (j,(allocation,actual)) in line.allocations.iter().zip(&actual.allocations).enumerate() {
-                    if actual.id!=format!("lot-allocation-{fulfillment_id}-{i}-{}",allocation.allocation_index) || allocation.allocation_index!=j || actual.quantity_milli!=allocation.quantity_milli || actual.value_minor!=allocation.value_minor || actual.lot_code!=allocation.lot_code || actual.serial_number!=allocation.serial_number || allocation.existing_lot_id.as_ref().is_some_and(|id|id!=&actual.lot_id) { return Err(image_changed()); }
+                let facts = apply_stock_receipt(
+                    c,
+                    plan,
+                    fulfillment_id,
+                    command_key,
+                    actor,
+                    now,
+                    &mut self.quality,
+                )
+                .await?;
+                if facts.fulfillment_id != fulfillment_id
+                    || facts.order_id != plan.order_id
+                    || facts.lines.len() != plan.lines.len()
+                {
+                    return Err(image_changed());
                 }
-            }
-            if !facts.replayed {
-                let mut stocks=std::collections::BTreeMap::<String,Balance>::new();
-                let mut balances=std::collections::BTreeMap::<String,Balance>::new();
-                for (i,line) in plan.lines.iter().enumerate() {
-                    let stock=stocks.entry(line.product_id.clone()).or_insert(pre[i].0.unwrap_or((0,0,0)));
-                    stock.0=stock.0.checked_add(line.quantity_milli).ok_or_else(image_changed)?;
-                    stock.1=stock.1.checked_add(line.stock_value_minor).ok_or_else(image_changed)?;
-                    let hold_count=line.allocations.iter().filter(|a|a.disposition==ReceiptDisposition::Quarantine).count() as i64;
-                    stock.2=stock.2.checked_add(1).and_then(|v|v.checked_add(hold_count)).ok_or_else(image_changed)?;
-                    for (j,allocation) in line.allocations.iter().enumerate() {
-                        let id=&facts.lines[i].allocations[j].lot_id;
-                        let balance=balances.entry(id.clone()).or_insert(pre[i].1[j].unwrap_or((0,0,0)));
-                        balance.0=balance.0.checked_add(allocation.quantity_milli).ok_or_else(image_changed)?;
-                        balance.1=balance.1.checked_add(allocation.value_minor).ok_or_else(image_changed)?;
-                        balance.2=balance.2.checked_add(1).ok_or_else(image_changed)?;
+                for (i, (line, actual)) in plan.lines.iter().zip(&facts.lines).enumerate() {
+                    if actual.line_id != line.line_id
+                        || actual.fulfillment_line_id != format!("{fulfillment_id}-{i}")
+                        || actual.stock_move_id != format!("{fulfillment_id}-{i}")
+                        || actual.quantity_milli != line.quantity_milli
+                        || actual.value_minor != line.stock_value_minor
+                        || actual.allocations.len() != line.allocations.len()
+                    {
+                        return Err(image_changed());
+                    }
+                    for (j, (allocation, actual)) in
+                        line.allocations.iter().zip(&actual.allocations).enumerate()
+                    {
+                        if actual.id
+                            != format!(
+                                "lot-allocation-{fulfillment_id}-{i}-{}",
+                                allocation.allocation_index
+                            )
+                            || allocation.allocation_index != j
+                            || actual.quantity_milli != allocation.quantity_milli
+                            || actual.value_minor != allocation.value_minor
+                            || actual.lot_code != allocation.lot_code
+                            || actual.serial_number != allocation.serial_number
+                            || allocation
+                                .existing_lot_id
+                                .as_ref()
+                                .is_some_and(|id| id != &actual.lot_id)
+                        {
+                            return Err(image_changed());
+                        }
                     }
                 }
-                for (product,expected) in stocks { if stock_balance(c,&plan.warehouse_id,&product).await?.as_ref()!=Some(&expected) { return Err(image_changed()); } }
-                for (id,expected) in balances { if lot_balance(c,&plan.warehouse_id,&id).await?.as_ref()!=Some(&expected) { return Err(image_changed()); } }
-            }
-            let mut images=Vec::with_capacity(plan.lines.len());
-            for (i,line) in plan.lines.iter().enumerate() {
-                let stock=stock_balance(c,&plan.warehouse_id,&line.product_id).await?.ok_or_else(image_changed)?;
-                let mut lots=Vec::with_capacity(line.allocations.len());
-                for (j,_) in line.allocations.iter().enumerate() {
-                    let id=&facts.lines[i].allocations[j].lot_id;
-                    let balance=lot_balance(c,&plan.warehouse_id,id).await?.ok_or_else(image_changed)?;
-                    lots.push((id.clone(),balance));
+                if !facts.replayed {
+                    let mut stocks = std::collections::BTreeMap::<String, Balance>::new();
+                    let mut balances = std::collections::BTreeMap::<String, Balance>::new();
+                    for (i, line) in plan.lines.iter().enumerate() {
+                        let stock = stocks
+                            .entry(line.product_id.clone())
+                            .or_insert(pre[i].0.unwrap_or((0, 0, 0)));
+                        stock.0 = stock
+                            .0
+                            .checked_add(line.quantity_milli)
+                            .ok_or_else(image_changed)?;
+                        stock.1 = stock
+                            .1
+                            .checked_add(line.stock_value_minor)
+                            .ok_or_else(image_changed)?;
+                        let hold_count = line
+                            .allocations
+                            .iter()
+                            .filter(|a| a.disposition == ReceiptDisposition::Quarantine)
+                            .count() as i64;
+                        stock.2 = stock
+                            .2
+                            .checked_add(1)
+                            .and_then(|v| v.checked_add(hold_count))
+                            .ok_or_else(image_changed)?;
+                        for (j, allocation) in line.allocations.iter().enumerate() {
+                            let id = &facts.lines[i].allocations[j].lot_id;
+                            let balance = balances
+                                .entry(id.clone())
+                                .or_insert(pre[i].1[j].unwrap_or((0, 0, 0)));
+                            balance.0 = balance
+                                .0
+                                .checked_add(allocation.quantity_milli)
+                                .ok_or_else(image_changed)?;
+                            balance.1 = balance
+                                .1
+                                .checked_add(allocation.value_minor)
+                                .ok_or_else(image_changed)?;
+                            balance.2 = balance.2.checked_add(1).ok_or_else(image_changed)?;
+                        }
+                    }
+                    for (product, expected) in stocks {
+                        if stock_balance(c, &plan.warehouse_id, &product)
+                            .await?
+                            .as_ref()
+                            != Some(&expected)
+                        {
+                            return Err(image_changed());
+                        }
+                    }
+                    for (id, expected) in balances {
+                        if lot_balance(c, &plan.warehouse_id, &id).await?.as_ref()
+                            != Some(&expected)
+                        {
+                            return Err(image_changed());
+                        }
+                    }
                 }
-                images.push((line.product_id.clone(),stock,lots));
+                let mut images = Vec::with_capacity(plan.lines.len());
+                for (i, line) in plan.lines.iter().enumerate() {
+                    let stock = stock_balance(c, &plan.warehouse_id, &line.product_id)
+                        .await?
+                        .ok_or_else(image_changed)?;
+                    let mut lots = Vec::with_capacity(line.allocations.len());
+                    for (j, _) in line.allocations.iter().enumerate() {
+                        let id = &facts.lines[i].allocations[j].lot_id;
+                        let balance = lot_balance(c, &plan.warehouse_id, id)
+                            .await?
+                            .ok_or_else(image_changed)?;
+                        lots.push((id.clone(), balance));
+                    }
+                    images.push((line.product_id.clone(), stock, lots));
+                }
+                Ok(InventoryReceiptApplied {
+                    facts,
+                    unit,
+                    images,
+                })
             }
-            Ok(InventoryReceiptApplied {facts,unit,images})
-            }.await;
+            .await;
             match result {
-                Ok(applied)=>{savepoint.commit().await?;Ok(applied)}
-                Err(error)=>{savepoint.rollback().await?;Err(error)}
+                Ok(applied) => {
+                    savepoint.commit().await?;
+                    Ok(applied)
+                }
+                Err(error) => {
+                    savepoint.rollback().await?;
+                    Err(error)
+                }
             }
         })
     }
@@ -271,10 +380,23 @@ where
         applied: &'a Self::Applied,
     ) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move {
-            if receipt_unit(c).await? != applied.unit || applied.images.len()!=plan.lines.len() { return Err(image_changed()); }
-            for (i,(product,stock,lots)) in applied.images.iter().enumerate() {
-                if product!=&plan.lines[i].product_id || stock_balance(c,&plan.warehouse_id,product).await?.as_ref()!=Some(stock) { return Err(image_changed()); }
-                for (id,balance) in lots { if lot_balance(c,&plan.warehouse_id,id).await?.as_ref()!=Some(balance) { return Err(image_changed()); } }
+            if receipt_unit(c).await? != applied.unit || applied.images.len() != plan.lines.len() {
+                return Err(image_changed());
+            }
+            for (i, (product, stock, lots)) in applied.images.iter().enumerate() {
+                if product != &plan.lines[i].product_id
+                    || stock_balance(c, &plan.warehouse_id, product)
+                        .await?
+                        .as_ref()
+                        != Some(stock)
+                {
+                    return Err(image_changed());
+                }
+                for (id, balance) in lots {
+                    if lot_balance(c, &plan.warehouse_id, id).await?.as_ref() != Some(balance) {
+                        return Err(image_changed());
+                    }
+                }
             }
             require_stock_receipt_applied(c, plan, &applied.facts).await?;
             Ok(())

@@ -246,13 +246,12 @@ pub async fn read_supply_inventory_package_obligations(
                 "The Supply inventory obligation source is unavailable.",
             ));
         }
-        let fact_json =
-            serde_json::to_string(&fact).map_err(|_| {
-                invalid(
-                    "SUPPLY_INVENTORY_PACKAGE_OBLIGATION_INVALID",
-                    "The Supply inventory obligation source is unavailable.",
-                )
-            })?;
+        let fact_json = serde_json::to_string(&fact).map_err(|_| {
+            invalid(
+                "SUPPLY_INVENTORY_PACKAGE_OBLIGATION_INVALID",
+                "The Supply inventory obligation source is unavailable.",
+            )
+        })?;
         facts.push(SupplyObligationFact {
             kind,
             id,

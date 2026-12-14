@@ -6,10 +6,10 @@ use erpx_commerce_server::public::field_service_reservation::{
     CurrentFieldServiceStockScope, FieldServiceStockScopeRequest,
     read_current_field_service_stock_scope,
 };
+use erpx_platform_shared_server::public::CommandKey;
 use erpx_quality_server::public::field_service_reservation::{
     CurrentFieldServiceReservationHolds, read_field_service_reservation_holds,
 };
-use erpx_platform_shared_server::public::CommandKey;
 
 #[derive(Clone, Eq, PartialEq)]
 pub struct FieldServiceNewReservationBinding {

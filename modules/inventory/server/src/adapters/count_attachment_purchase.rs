@@ -225,7 +225,11 @@ impl InventoryPurchaseAccessPort for UnavailableInventoryPurchaseAccessPort {
 }
 
 fn witness_missing(message: &'static str) -> BusinessError {
-    BusinessError::new(FailureKind::NotFound, "ATTACHMENT_TARGET_NOT_FOUND", message)
+    BusinessError::new(
+        FailureKind::NotFound,
+        "ATTACHMENT_TARGET_NOT_FOUND",
+        message,
+    )
 }
 
 fn kind_witness_missing(kind: MarkedCountKind) -> BusinessError {
@@ -336,10 +340,7 @@ pub async fn count_attachment_purchase_scope_pg(
     .fetch_optional(&mut *connection)
     .await?;
     let Some(witness) = witness else {
-        return Err(witness_missing(
-            "The original physical count source is unavailable.",
-        )
-        .into());
+        return Err(witness_missing("The original physical count source is unavailable.").into());
     };
     let base = CountAttachmentPurchaseScope {
         company_id: actor.company_id.clone(),
@@ -375,7 +376,10 @@ pub async fn count_attachment_purchase_scope_pg(
             settle_existing: false,
             history: false,
         };
-        let supply = accesses.get(COUNT_ATTACHMENT_CAPABILITY).copied().unwrap_or(denied);
+        let supply = accesses
+            .get(COUNT_ATTACHMENT_CAPABILITY)
+            .copied()
+            .unwrap_or(denied);
         if purpose.granted(&supply) {
             return Ok(Some(base));
         }
@@ -412,14 +416,20 @@ pub async fn count_attachment_purchase_scope_pg(
     Ok(Some(scope))
 }
 
-fn to_axes(accesses: &BTreeMap<String, InventoryPurchasedAccess>, capabilities: &[&str]) -> BTreeMap<String, CountCapabilityAxes> {
+fn to_axes(
+    accesses: &BTreeMap<String, InventoryPurchasedAccess>,
+    capabilities: &[&str],
+) -> BTreeMap<String, CountCapabilityAxes> {
     let mut out = BTreeMap::new();
     for capability in capabilities {
-        let axes = accesses.get(*capability).copied().unwrap_or(InventoryPurchasedAccess {
-            new_work: false,
-            settle_existing: false,
-            history: false,
-        });
+        let axes = accesses
+            .get(*capability)
+            .copied()
+            .unwrap_or(InventoryPurchasedAccess {
+                new_work: false,
+                settle_existing: false,
+                history: false,
+            });
         out.insert(
             (*capability).to_owned(),
             CountCapabilityAxes {
@@ -462,7 +472,15 @@ pub async fn authorize_count_attachment_purchase_pg(
     // can 404) before the purchased read.
     if kind == Some(MarkedCountKind::Service) {
         count_attachment_purchase_scope_pg(
-            connection, actor, target_type, id, purpose, mode, now, facts, authority,
+            connection,
+            actor,
+            target_type,
+            id,
+            purpose,
+            mode,
+            now,
+            facts,
+            authority,
         )
         .await?;
     }
@@ -471,7 +489,13 @@ pub async fn authorize_count_attachment_purchase_pg(
     let mut marked_axes = BTreeMap::new();
     if let Some(kind) = kind {
         let accesses = facts
-            .purchased_accesses(connection, &actor.company_id, kind.capabilities(), InventoryEnforcementMode::Enforced, now)
+            .purchased_accesses(
+                connection,
+                &actor.company_id,
+                kind.capabilities(),
+                InventoryEnforcementMode::Enforced,
+                now,
+            )
             .await
             .map_err(Error::from)?;
         marked_axes = to_axes(&accesses, kind.capabilities());
@@ -509,7 +533,15 @@ pub async fn authorize_count_attachment_purchase_pg(
         }
     }
     let Some(scope) = count_attachment_purchase_scope_pg(
-        connection, actor, target_type, id, purpose, mode, now, facts, authority,
+        connection,
+        actor,
+        target_type,
+        id,
+        purpose,
+        mode,
+        now,
+        facts,
+        authority,
     )
     .await?
     else {
@@ -522,7 +554,13 @@ pub async fn authorize_count_attachment_purchase_pg(
     };
     for capability in scope.capabilities() {
         let accesses = facts
-            .purchased_accesses(connection, &actor.company_id, &[capability], check_mode, now)
+            .purchased_accesses(
+                connection,
+                &actor.company_id,
+                &[capability],
+                check_mode,
+                now,
+            )
             .await
             .map_err(Error::from)?;
         let denied = InventoryPurchasedAccess {
@@ -580,7 +618,10 @@ mod tests {
     impl FakeFacts {
         fn new(entries: &[(&str, InventoryPurchasedAccess)]) -> Self {
             Self {
-                map: entries.iter().map(|(cap, axes)| (cap.to_string(), *axes)).collect(),
+                map: entries
+                    .iter()
+                    .map(|(cap, axes)| (cap.to_string(), *axes))
+                    .collect(),
             }
         }
 
@@ -622,11 +663,13 @@ mod tests {
                             if granted {
                                 axes(true, true, true)
                             } else {
-                                map.get(*capability).copied().unwrap_or(InventoryPurchasedAccess {
-                                    new_work: false,
-                                    settle_existing: false,
-                                    history: false,
-                                })
+                                map.get(*capability)
+                                    .copied()
+                                    .unwrap_or(InventoryPurchasedAccess {
+                                        new_work: false,
+                                        settle_existing: false,
+                                        history: false,
+                                    })
                             },
                         )
                     })
@@ -685,7 +728,10 @@ mod tests {
             CountAttachmentPurpose::for_operation(CountAttachmentOperation::Bind),
             CountAttachmentPurpose::SettleExisting
         );
-        assert_eq!(CountAttachmentOperation::from_wire("revoke-history"), Some(CountAttachmentOperation::RevokeHistory));
+        assert_eq!(
+            CountAttachmentOperation::from_wire("revoke-history"),
+            Some(CountAttachmentOperation::RevokeHistory)
+        );
         assert_eq!(CountAttachmentOperation::from_wire("nope"), None);
     }
 
@@ -779,8 +825,15 @@ mod tests {
             // Outside the family: no witness, no reads.
             assert_eq!(
                 authorize_count_attachment_purchase_pg(
-                    &mut transaction, &actor(), "inventory_transfer", "count-plain", write, enforced, now,
-                    &FakeFacts::granted(), &allow,
+                    &mut transaction,
+                    &actor(),
+                    "inventory_transfer",
+                    "count-plain",
+                    write,
+                    enforced,
+                    now,
+                    &FakeFacts::granted(),
+                    &allow,
                 )
                 .await
                 .unwrap(),
@@ -790,8 +843,15 @@ mod tests {
             // the count exists.
             assert_eq!(
                 authorize_count_attachment_purchase_pg(
-                    &mut transaction, &actor(), "stock_count", "count-plain", write,
-                    InventoryEnforcementMode::Disabled, now, &FakeFacts::granted(), &allow,
+                    &mut transaction,
+                    &actor(),
+                    "stock_count",
+                    "count-plain",
+                    write,
+                    InventoryEnforcementMode::Disabled,
+                    now,
+                    &FakeFacts::granted(),
+                    &allow,
                 )
                 .await
                 .unwrap(),
@@ -801,8 +861,15 @@ mod tests {
             // Standard aggregate path: supply.counts headline, no
             // per-kind witnesses.
             let scope = authorize_count_attachment_purchase_pg(
-                &mut transaction, &actor(), "stock_count", "count-plain", write, enforced, now,
-                &FakeFacts::granted(), &allow,
+                &mut transaction,
+                &actor(),
+                "stock_count",
+                "count-plain",
+                write,
+                enforced,
+                now,
+                &FakeFacts::granted(),
+                &allow,
             )
             .await
             .unwrap()
@@ -819,8 +886,15 @@ mod tests {
             assert_eq!(
                 code(
                     authorize_count_attachment_purchase_pg(
-                        &mut transaction, &actor(), "stock_count", "count-plain", write, enforced, now,
-                        &no_history, &allow,
+                        &mut transaction,
+                        &actor(),
+                        "stock_count",
+                        "count-plain",
+                        write,
+                        enforced,
+                        now,
+                        &no_history,
+                        &allow,
                     )
                     .await
                     .unwrap_err()
@@ -838,8 +912,15 @@ mod tests {
             assert_eq!(
                 code(
                     authorize_count_attachment_purchase_pg(
-                        &mut transaction, &actor(), "inventory_stock_count", "count-plain", write, enforced, now,
-                        &no_settle, &allow,
+                        &mut transaction,
+                        &actor(),
+                        "inventory_stock_count",
+                        "count-plain",
+                        write,
+                        enforced,
+                        now,
+                        &no_settle,
+                        &allow,
                     )
                     .await
                     .unwrap_err()
@@ -856,20 +937,38 @@ mod tests {
             assert_eq!(
                 code(
                     authorize_count_attachment_purchase_pg(
-                        &mut transaction, &actor(), "stock_count", "count-missing", write, enforced, now,
-                        &FakeFacts::granted(), &allow,
+                        &mut transaction,
+                        &actor(),
+                        "stock_count",
+                        "count-missing",
+                        write,
+                        enforced,
+                        now,
+                        &FakeFacts::granted(),
+                        &allow,
                     )
                     .await
                     .unwrap_err()
                 ),
-                (FailureKind::NotFound, "COUNT_NOT_FOUND", "Stock count not found in this workspace.")
+                (
+                    FailureKind::NotFound,
+                    "COUNT_NOT_FOUND",
+                    "Stock count not found in this workspace."
+                )
             );
 
             // Marked initial branch: first capability + remaining
             // kind set, enforced checks, initial witness present.
             let marked = authorize_count_attachment_purchase_pg(
-                &mut transaction, &actor(), "stock_count", "count-cmd-init", write, enforced, now,
-                &FakeFacts::granted(), &allow,
+                &mut transaction,
+                &actor(),
+                "stock_count",
+                "count-cmd-init",
+                write,
+                enforced,
+                now,
+                &FakeFacts::granted(),
+                &allow,
             )
             .await
             .unwrap()
@@ -886,8 +985,15 @@ mod tests {
             assert_eq!(
                 code(
                     authorize_count_attachment_purchase_pg(
-                        &mut transaction, &actor(), "stock_count", "count-cmd-init", write, enforced, now,
-                        &FakeFacts::granted(), &deny,
+                        &mut transaction,
+                        &actor(),
+                        "stock_count",
+                        "count-cmd-init",
+                        write,
+                        enforced,
+                        now,
+                        &FakeFacts::granted(),
+                        &deny,
                     )
                     .await
                     .unwrap_err()
@@ -905,8 +1011,15 @@ mod tests {
             assert_eq!(
                 code(
                     authorize_count_attachment_purchase_pg(
-                        &mut transaction, &actor(), "stock_count", "count-svc", write, enforced, now,
-                        &FakeFacts::granted(), &allow,
+                        &mut transaction,
+                        &actor(),
+                        "stock_count",
+                        "count-svc",
+                        write,
+                        enforced,
+                        now,
+                        &FakeFacts::granted(),
+                        &allow,
                     )
                     .await
                     .unwrap_err()
@@ -927,8 +1040,15 @@ mod tests {
                 ("inventory.stock-core", axes(true, true, true)),
             ]);
             let quality = authorize_count_attachment_purchase_pg(
-                &mut transaction, &actor(), "stock_count", "quality-scrap-plain", write, enforced, now,
-                &quality_facts, &allow,
+                &mut transaction,
+                &actor(),
+                "stock_count",
+                "quality-scrap-plain",
+                write,
+                enforced,
+                now,
+                &quality_facts,
+                &allow,
             )
             .await
             .unwrap()

@@ -36,8 +36,7 @@ impl CurrentQualityScrapLots {
 
     pub async fn require_current(&self, c: &mut PgConnection) -> Result<(), Error> {
         if unit(c).await? != self.unit
-            || read(c, &self.company, &self.product_id, &self.warehouse_id).await?
-                != self.facts
+            || read(c, &self.company, &self.product_id, &self.warehouse_id).await? != self.facts
         {
             return Err(changed());
         }

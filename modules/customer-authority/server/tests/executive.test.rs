@@ -16,15 +16,25 @@ struct Fake {
 }
 
 impl ExecutiveSource for Fake {
-    fn metric_rows<'a>(&'a mut self, _: &'a ExecutiveMetricQuery) -> ExecutiveFuture<'a, Vec<RawMetricRow>> {
+    fn metric_rows<'a>(
+        &'a mut self,
+        _: &'a ExecutiveMetricQuery,
+    ) -> ExecutiveFuture<'a, Vec<RawMetricRow>> {
         let rows = self.metric.clone();
         Box::pin(async move { Ok(rows) })
     }
-    fn duplicate_search<'a>(&'a mut self, _: &'a DuplicateSearchQuery) -> ExecutiveFuture<'a, Vec<DuplicateReviewEvidenceRow>> {
+    fn duplicate_search<'a>(
+        &'a mut self,
+        _: &'a DuplicateSearchQuery,
+    ) -> ExecutiveFuture<'a, Vec<DuplicateReviewEvidenceRow>> {
         let rows = self.duplicates.clone();
         Box::pin(async move { Ok(rows) })
     }
-    fn duplicate_read<'a>(&'a mut self, company_id: &'a str, id: &'a str) -> ExecutiveFuture<'a, Option<DuplicateReviewEvidenceRow>> {
+    fn duplicate_read<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        id: &'a str,
+    ) -> ExecutiveFuture<'a, Option<DuplicateReviewEvidenceRow>> {
         let row = self
             .duplicates
             .iter()
@@ -33,11 +43,20 @@ impl ExecutiveSource for Fake {
             .filter(|_| !company_id.is_empty());
         Box::pin(async move { Ok(row) })
     }
-    fn identity_search<'a>(&'a mut self, _: &'a IdentitySearchQuery) -> ExecutiveFuture<'a, Vec<IdentityChangeEvidenceRow>> {
+    fn identity_search<'a>(
+        &'a mut self,
+        _: &'a IdentitySearchQuery,
+    ) -> ExecutiveFuture<'a, Vec<IdentityChangeEvidenceRow>> {
         let rows = self.identities.clone();
         Box::pin(async move { Ok(rows) })
     }
-    fn identity_read<'a>(&'a mut self, _: &'a str, _: i64, _: i64, _: &'a str) -> ExecutiveFuture<'a, Option<IdentityChangeEvidenceRow>> {
+    fn identity_read<'a>(
+        &'a mut self,
+        _: &'a str,
+        _: i64,
+        _: i64,
+        _: &'a str,
+    ) -> ExecutiveFuture<'a, Option<IdentityChangeEvidenceRow>> {
         let row = self.identities.first().cloned();
         Box::pin(async move { Ok(row) })
     }
@@ -108,7 +127,10 @@ async fn metric_and_evidence_searches_return_pinned_shapes() {
     )
     .await
     .unwrap();
-    assert_eq!(rows[0].to_json(), json!({"label": "Pending reviews", "value": "1"}));
+    assert_eq!(
+        rows[0].to_json(),
+        json!({"label": "Pending reviews", "value": "1"})
+    );
 
     let found = executive_duplicate_search(
         &mut fake,
@@ -124,7 +146,11 @@ async fn metric_and_evidence_searches_return_pinned_shapes() {
     .unwrap();
     assert_eq!(found[0].to_json()["left_name"], "Left");
     assert_eq!(
-        executive_duplicate_read(&mut fake, "company-1", "row-1").await.unwrap().unwrap().id,
+        executive_duplicate_read(&mut fake, "company-1", "row-1")
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
         "row-1"
     );
 

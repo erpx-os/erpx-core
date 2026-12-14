@@ -12,13 +12,11 @@ pub mod http;
 pub mod postgres;
 
 pub use application::{
-    detail_envelope, list_envelope, InventoryTransitRead, TransitDetail, TransitReadFuture,
+    InventoryTransitRead, TransitDetail, TransitReadFuture, detail_envelope, list_envelope,
 };
 pub use domain::{
-    not_found, unavailable, valid_id, valid_slug, TransitDetailRequest, TransitListRequest,
-    DETAIL_PATH, DETAIL_VALUE_COUNT, LIST_PATH, LIST_VALUE_COUNT,
+    DETAIL_PATH, DETAIL_VALUE_COUNT, LIST_PATH, LIST_VALUE_COUNT, TransitDetailRequest,
+    TransitListRequest, not_found, unavailable, valid_id, valid_slug,
 };
-pub use http::{router, router_for_holdings, router_with_reader, TransitTarget};
-pub use postgres::{
-    PgInventoryTransitRead, EVENTS_SQL, LINES_SQL, LIST_SQL, LOTS_SQL, SCOPED_SQL,
-};
+pub use http::{TransitTarget, router, router_for_holdings, router_with_reader};
+pub use postgres::{EVENTS_SQL, LINES_SQL, LIST_SQL, LOTS_SQL, PgInventoryTransitRead, SCOPED_SQL};

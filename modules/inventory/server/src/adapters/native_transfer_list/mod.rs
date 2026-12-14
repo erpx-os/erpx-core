@@ -10,9 +10,9 @@ pub mod domain;
 pub mod http;
 pub mod postgres;
 
-pub use application::{envelope, InventoryTransferListRead, TransferListFuture};
+pub use application::{InventoryTransferListRead, TransferListFuture, envelope};
 pub use domain::{
-    valid_id, valid_slug, TransferListRequest, TransferListResponse, READ_PATH, VALUE_COUNT,
+    READ_PATH, TransferListRequest, TransferListResponse, VALUE_COUNT, valid_id, valid_slug,
 };
-pub use http::{router, router_for_holdings, router_with_reader, TransferTarget};
-pub use postgres::{statement, PgInventoryTransferListRead, OWNER_SQL};
+pub use http::{TransferTarget, router, router_for_holdings, router_with_reader};
+pub use postgres::{OWNER_SQL, PgInventoryTransferListRead, statement};

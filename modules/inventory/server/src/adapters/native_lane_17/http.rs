@@ -39,10 +39,7 @@ fn missing() -> BusinessError {
 }
 
 fn invalid(code: &'static str) -> BusinessError {
-    BusinessError::invalid(
-        code,
-        "Use one bounded native Inventory owner read.",
-    )
+    BusinessError::invalid(code, "Use one bounded native Inventory owner read.")
 }
 
 fn configuration_invalid() -> BusinessError {
@@ -59,7 +56,11 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
         return Err(invalid("INVENTORY_LANE17_REQUEST_INVALID"));
     }
     first
-        .map(|value| value.to_str().map_err(|_| invalid("INVENTORY_LANE17_REQUEST_INVALID")))
+        .map(|value| {
+            value
+                .to_str()
+                .map_err(|_| invalid("INVENTORY_LANE17_REQUEST_INVALID"))
+        })
         .transpose()
 }
 
@@ -156,7 +157,9 @@ pub fn router_for_holdings(
 fn parse_body(bytes: &[u8]) -> Result<LaneReadRequest, BusinessError> {
     let body: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| invalid("INVENTORY_LANE17_REQUEST_INVALID"))?;
-    let object = body.as_object().ok_or_else(|| invalid("INVENTORY_LANE17_REQUEST_INVALID"))?;
+    let object = body
+        .as_object()
+        .ok_or_else(|| invalid("INVENTORY_LANE17_REQUEST_INVALID"))?;
     if object.len() != 2 {
         return Err(invalid("INVENTORY_LANE17_REQUEST_INVALID"));
     }
@@ -217,18 +220,31 @@ mod tests {
 
     #[test]
     fn body_parse_admits_only_the_closed_kind_and_scalar_values() {
-        let request = parse_body(br#"{"kind":"landed_cost_scoped","values":["cost-1","company-1",null,null]}"#).unwrap();
+        let request = parse_body(
+            br#"{"kind":"landed_cost_scoped","values":["cost-1","company-1",null,null]}"#,
+        )
+        .unwrap();
         assert_eq!(request.kind, LaneReadKind::LandedCostScoped);
         assert_eq!(request.values.len(), 4);
         assert!(parse_body(br#"{"kind":"other","values":[]}"#).is_err());
         assert!(parse_body(br#"{"kind":"landed_cost_scoped"}"#).is_err());
         assert!(parse_body(br#"{"kind":"landed_cost_scoped","values":[],"extra":1}"#).is_err());
-        assert!(parse_body(br#"{"kind":"landed_cost_scoped","values":[{"x":1},"company-1",null,null]}"#).is_ok());
+        assert!(
+            parse_body(
+                br#"{"kind":"landed_cost_scoped","values":[{"x":1},"company-1",null,null]}"#
+            )
+            .is_ok()
+        );
         // A non-scalar is rejected by request validation, not by parsing.
         let bad = LaneReadRequest {
             company: "company-1".into(),
             kind: LaneReadKind::LandedCostScoped,
-            values: vec![json!({"x": 1}), json!("company-1"), json!(null), json!(null)],
+            values: vec![
+                json!({"x": 1}),
+                json!("company-1"),
+                json!(null),
+                json!(null),
+            ],
         };
         assert!(bad.validate().is_err());
     }
@@ -240,8 +256,14 @@ mod tests {
 
     #[test]
     fn error_status_mapping_is_closed() {
-        assert_eq!(status(FailureKind::InvalidInput), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            status(FailureKind::InvalidInput),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
         assert_eq!(status(FailureKind::NotFound), StatusCode::NOT_FOUND);
-        assert_eq!(status(FailureKind::Unavailable), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            status(FailureKind::Unavailable),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 }

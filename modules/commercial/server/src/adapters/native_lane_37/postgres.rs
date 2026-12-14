@@ -14,10 +14,10 @@ use crate::adapters::native_lane_37::application::{
 };
 use crate::adapters::native_lane_37::domain::{
     AssignmentEvent, CurrentSnapshotFact, MemberEvent, MeterRowFact, ProjectionFacts, RoleEvent,
-    SeatEvent, SeatHistoryRows, SeatSnapshotFact, SeatSummaryFacts, SeatSummaryRowFact,
-    SnapshotHeaderFact, SQL_ASSIGNMENTS_PG, SQL_COVERAGE_PG, SQL_MEMBERS_PG,
-    SQL_PROJECTION_CURRENT_PG, SQL_PROJECTION_METERS_PG, SQL_PROJECTION_SNAPSHOTS_PG,
-    SQL_ROLES_PG, SQL_SEAT_SUMMARY_ROWS_PG, SQL_SEAT_SUMMARY_SNAPSHOT_PG,
+    SQL_ASSIGNMENTS_PG, SQL_COVERAGE_PG, SQL_MEMBERS_PG, SQL_PROJECTION_CURRENT_PG,
+    SQL_PROJECTION_METERS_PG, SQL_PROJECTION_SNAPSHOTS_PG, SQL_ROLES_PG, SQL_SEAT_SUMMARY_ROWS_PG,
+    SQL_SEAT_SUMMARY_SNAPSHOT_PG, SeatEvent, SeatHistoryRows, SeatSnapshotFact, SeatSummaryFacts,
+    SeatSummaryRowFact, SnapshotHeaderFact,
 };
 
 fn unavailable() -> BusinessError {

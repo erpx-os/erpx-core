@@ -8,11 +8,11 @@
 //! like the landed-cost detail mount — this router never authorizes by
 //! itself and never accepts a predicate, a reader or SQL from the request.
 
-use crate::adapters::native_reorder_reads::domain::{invalid_request, valid_slug, LIST_PATH};
+use crate::adapters::native_reorder_reads::domain::{LIST_PATH, invalid_request, valid_slug};
 use erpx_platform_runtime_server::public::http_support::serde_json::Value;
 use erpx_platform_runtime_server::public::http_support::{
-    header, routing::get, serde_json, HeaderMap, HeaderValue, IntoResponse, Json, Path, Request,
-    Response, Router, State, StatusCode,
+    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    header, routing::get, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::collections::BTreeMap;

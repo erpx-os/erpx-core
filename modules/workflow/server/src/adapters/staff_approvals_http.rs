@@ -425,11 +425,7 @@ mod tests {
         // Foreign origin is rejected before the key check (TS order).
         let (status, body) = http(
             addr,
-            &post(
-                path,
-                &[("Origin", "https://evil.example.test")],
-                GOOD,
-            ),
+            &post(path, &[("Origin", "https://evil.example.test")], GOOD),
         )
         .await;
         assert_eq!(status, 403);

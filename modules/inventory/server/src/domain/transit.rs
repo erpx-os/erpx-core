@@ -9,8 +9,7 @@
 //! Finance journal and Files evidence inside the same serializable unit.
 use super::service_initial_physical_count::{js_trim, valid_date};
 use super::valuation::{
-    TransitValuation, require_dispatch_date, safe, scaled_inventory_value,
-    transit_quantity_value,
+    TransitValuation, require_dispatch_date, safe, scaled_inventory_value, transit_quantity_value,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Deserialize;
@@ -345,9 +344,8 @@ fn positive_quantity(value: &str) -> Result<i64, BusinessError> {
         || whole.len() > 12
         || !whole.bytes().all(|b| b.is_ascii_digit())
         || parts.next().is_some()
-        || fraction.is_some_and(|f| {
-            f.is_empty() || f.len() > 3 || !f.bytes().all(|b| b.is_ascii_digit())
-        })
+        || fraction
+            .is_some_and(|f| f.is_empty() || f.len() > 3 || !f.bytes().all(|b| b.is_ascii_digit()))
     {
         return Err(invalid_quantity());
     }
@@ -366,7 +364,12 @@ fn positive_quantity(value: &str) -> Result<i64, BusinessError> {
     Ok(quantity)
 }
 
-fn require_identity(value: &str, min: usize, max: usize, code: &'static str) -> Result<String, BusinessError> {
+fn require_identity(
+    value: &str,
+    min: usize,
+    max: usize,
+    code: &'static str,
+) -> Result<String, BusinessError> {
     let trimmed = js_trim(value);
     let length = trimmed.chars().count();
     if length < min || length > max {
@@ -483,7 +486,10 @@ pub fn plan_dispatch(
     require_attachments(&input.attachment_set_ids)?;
     let date = input.date.clone();
     if !valid_date(&date) {
-        return Err(invalid("DISPATCH_DATE_INVALID", "Use a valid dispatch date."));
+        return Err(invalid(
+            "DISPATCH_DATE_INVALID",
+            "Use a valid dispatch date.",
+        ));
     }
     let reference = require_identity(
         &input.tracking_reference,
@@ -737,9 +743,7 @@ pub fn plan_loss_decision(
         .events
         .iter()
         .find(|event| {
-            event.id == input.proposal_id
-                && event.kind == "loss_requested"
-                && !event.resolved
+            event.id == input.proposal_id && event.kind == "loss_requested" && !event.resolved
         })
         .ok_or_else(|| {
             BusinessError::new(
@@ -754,12 +758,10 @@ pub fn plan_loss_decision(
             "The decision cannot precede its proposal.",
         ));
     }
-    let line = source.line(
-        proposal
-            .line_id
-            .as_deref()
-            .ok_or_else(|| invalid("LOSS_REQUEST_NOT_FOUND", "Pending discrepancy not found."))?,
-    )?;
+    let line =
+        source.line(proposal.line_id.as_deref().ok_or_else(|| {
+            invalid("LOSS_REQUEST_NOT_FOUND", "Pending discrepancy not found.")
+        })?)?;
     let quantity = proposal.quantity_milli;
     if quantity <= 0 {
         return Err(invalid(
@@ -772,7 +774,11 @@ pub fn plan_loss_decision(
     let mut value = 0_i64;
     if approved {
         if input.period_id.as_deref().unwrap_or_default().is_empty()
-            || input.expense_account_id.as_deref().unwrap_or_default().is_empty()
+            || input
+                .expense_account_id
+                .as_deref()
+                .unwrap_or_default()
+                .is_empty()
         {
             return Err(invalid(
                 "LOSS_ACCOUNT_REQUIRED",
@@ -781,16 +787,13 @@ pub fn plan_loss_decision(
         }
         if proposed_lots.is_empty() {
             let mut valuation = line.valuation();
-            valuation.pending_loss_milli = valuation
-                .pending_loss_milli
-                .saturating_sub(quantity)
-                .max(0);
+            valuation.pending_loss_milli =
+                valuation.pending_loss_milli.saturating_sub(quantity).max(0);
             value = transit_quantity_value(&valuation, quantity)?;
         } else {
             for proposed in proposed_lots {
-                let cumulative = safe(
-                    proposed.received_milli + proposed.lost_milli + proposed.quantity_milli,
-                )?;
+                let cumulative =
+                    safe(proposed.received_milli + proposed.lost_milli + proposed.quantity_milli)?;
                 let lot_value = scaled_inventory_value(
                     proposed.total_value_minor,
                     cumulative,
@@ -840,10 +843,7 @@ pub fn plan_cancel(
 
 /// Cumulative transport value for one line outcome, exposed for the adapter's
 /// target-stock overflow admission. It never authorizes a write.
-pub fn line_outcome_value(
-    line: &TransitLine,
-    quantity_milli: i64,
-) -> Result<i64, BusinessError> {
+pub fn line_outcome_value(line: &TransitLine, quantity_milli: i64) -> Result<i64, BusinessError> {
     transit_quantity_value(&line.valuation(), quantity_milli)
 }
 
@@ -936,7 +936,9 @@ mod tests {
         assert_eq!(plan.lines[0].lots.len(), 2);
         assert_eq!(plan.lines[0].lots[1].quantity_milli, 6_000);
         assert_eq!(
-            plan_dispatch(&source("in_transit"), &input).unwrap_err().code,
+            plan_dispatch(&source("in_transit"), &input)
+                .unwrap_err()
+                .code,
             "TRANSIT_NOT_READY"
         );
         let mut stale = input;
@@ -977,7 +979,9 @@ mod tests {
         let mut mismatch = input;
         mismatch.lines[0].quantity = "5.000".into();
         assert_eq!(
-            plan_receive(&source, &mismatch, "receiver", &[]).unwrap_err().code,
+            plan_receive(&source, &mismatch, "receiver", &[])
+                .unwrap_err()
+                .code,
             "TRANSIT_LOT_TOTAL_MISMATCH"
         );
         assert_eq!(
@@ -1024,19 +1028,29 @@ mod tests {
             ("receiver", vec!["dispatcher".to_string()]),
         ] {
             let error = plan_receive(&source, &input, actor, &aliases).unwrap_err();
-            assert_eq!(error.code, "INDEPENDENT_RECEIVER_REQUIRED", "{actor} {aliases:?}");
+            assert_eq!(
+                error.code, "INDEPENDENT_RECEIVER_REQUIRED",
+                "{actor} {aliases:?}"
+            );
             assert_eq!(error.kind, super::FailureKind::Forbidden, "{actor}");
         }
         assert!(plan_receive(&source, &input, "receiver", &[]).is_ok());
 
         // Order: independence refuses before the dispatch-date check.
-        let early = TransitReceiveInput { date: "2026-10-31".into(), ..input };
+        let early = TransitReceiveInput {
+            date: "2026-10-31".into(),
+            ..input
+        };
         assert_eq!(
-            plan_receive(&source, &early, "creator", &[]).unwrap_err().code,
+            plan_receive(&source, &early, "creator", &[])
+                .unwrap_err()
+                .code,
             "INDEPENDENT_RECEIVER_REQUIRED"
         );
         assert_eq!(
-            plan_receive(&source, &early, "receiver", &[]).unwrap_err().code,
+            plan_receive(&source, &early, "receiver", &[])
+                .unwrap_err()
+                .code,
             "RECEIPT_DATE_INVALID"
         );
     }
@@ -1061,7 +1075,9 @@ mod tests {
         let mut untracked = input;
         untracked.allocations.clear();
         assert_eq!(
-            plan_loss_request(&source, &untracked, "receiver", &[]).unwrap_err().code,
+            plan_loss_request(&source, &untracked, "receiver", &[])
+                .unwrap_err()
+                .code,
             "TRANSIT_LOT_REQUIRED"
         );
     }
@@ -1091,7 +1107,10 @@ mod tests {
             ("receiver", vec!["creator".to_string()]),
         ] {
             let error = plan_loss_request(&source, &input, actor, &aliases).unwrap_err();
-            assert_eq!(error.code, "INDEPENDENT_RECEIVER_REQUIRED", "{actor} {aliases:?}");
+            assert_eq!(
+                error.code, "INDEPENDENT_RECEIVER_REQUIRED",
+                "{actor} {aliases:?}"
+            );
             assert_eq!(error.kind, super::FailureKind::Forbidden, "{actor}");
         }
         assert!(plan_loss_request(&source, &input, "receiver", &[]).is_ok());
@@ -1104,11 +1123,15 @@ mod tests {
             ..input.clone()
         };
         assert_eq!(
-            plan_loss_request(&source, &early_unknown, "creator", &[]).unwrap_err().code,
+            plan_loss_request(&source, &early_unknown, "creator", &[])
+                .unwrap_err()
+                .code,
             "INDEPENDENT_RECEIVER_REQUIRED"
         );
         assert_eq!(
-            plan_loss_request(&source, &early_unknown, "receiver", &[]).unwrap_err().code,
+            plan_loss_request(&source, &early_unknown, "receiver", &[])
+                .unwrap_err()
+                .code,
             "RECEIPT_DATE_INVALID"
         );
     }

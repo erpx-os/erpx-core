@@ -104,10 +104,7 @@ pub async fn executive_identity_read<S: ExecutiveSource>(
     window_to_exclusive_ms: i64,
     id: &str,
 ) -> Result<Option<IdentityChangeEvidenceRow>, BusinessError> {
-    if !bounded(company_id)
-        || !bounded(id)
-        || window_from_ms >= window_to_exclusive_ms
-    {
+    if !bounded(company_id) || !bounded(id) || window_from_ms >= window_to_exclusive_ms {
         return Err(invalid());
     }
     source
@@ -118,9 +115,7 @@ pub async fn executive_identity_read<S: ExecutiveSource>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::executive::{
-        ExecutiveWindow, METRIC_DUPLICATE_REVIEWS_PENDING,
-    };
+    use crate::domain::executive::{ExecutiveWindow, METRIC_DUPLICATE_REVIEWS_PENDING};
 
     #[derive(Default)]
     struct Fake {
@@ -205,7 +200,9 @@ mod tests {
             }],
             ..Fake::default()
         };
-        let rows = executive_metric_rows(&mut fake, metric_query()).await.unwrap();
+        let rows = executive_metric_rows(&mut fake, metric_query())
+            .await
+            .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(fake.calls, 1);
         let mut bad = metric_query();
@@ -228,12 +225,18 @@ mod tests {
             ..Fake::default()
         };
         assert_eq!(
-            executive_duplicate_search(&mut fake, query.clone()).await.unwrap().len(),
+            executive_duplicate_search(&mut fake, query.clone())
+                .await
+                .unwrap()
+                .len(),
             2
         );
         fake.duplicates.push(dup_row("c"));
         assert_eq!(
-            executive_duplicate_search(&mut fake, query).await.unwrap_err().code,
+            executive_duplicate_search(&mut fake, query)
+                .await
+                .unwrap_err()
+                .code,
             unavailable().code
         );
     }
@@ -241,10 +244,16 @@ mod tests {
     #[tokio::test]
     async fn point_reads_reject_unbounded_scope_before_the_source() {
         let mut fake = Fake::default();
-        assert!(executive_duplicate_read(&mut fake, "", "row-1").await.is_err());
-        assert!(executive_identity_read(&mut fake, "company-1", 5, 5, "row-1")
-            .await
-            .is_err());
+        assert!(
+            executive_duplicate_read(&mut fake, "", "row-1")
+                .await
+                .is_err()
+        );
+        assert!(
+            executive_identity_read(&mut fake, "company-1", 5, 5, "row-1")
+                .await
+                .is_err()
+        );
         assert_eq!(fake.calls, 0);
     }
 }

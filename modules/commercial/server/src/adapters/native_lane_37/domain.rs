@@ -8,7 +8,7 @@
 
 use erpx_platform_shared_server::public::BusinessError;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Byte-identical statements retained from the retired r4 `coverageProbe`
 /// and r3 `seatHistorySql` renderers. Kept verbatim as the SQL oracle;
@@ -98,17 +98,12 @@ pub const PROJECTION_SQL_ORACLE: &[&str] = &[
 // These reads carry no caller-unit transaction or lock semantics, so the
 // owner executes them here (read-execute) instead of planning them for the
 // caller to run.
-pub const SQL_SEAT_SUMMARY_SNAPSHOT: &str =
-    "SELECT snapshot_id,seat_coverage,seat_source_count FROM billing_usage_snapshots WHERE holding_id=? AND month=?";
-pub const SQL_SEAT_SUMMARY_ROWS: &str =
-    "SELECT intervals_json::text intervals_json,snapshot_id FROM billing_seat_usage WHERE holding_id=? AND month=?";
-pub const SQL_SEAT_SUMMARY_SNAPSHOT_PG: &str =
-    "SELECT snapshot_id,seat_coverage,seat_source_count FROM billing_usage_snapshots WHERE holding_id=$1 AND month=$2";
-pub const SQL_SEAT_SUMMARY_ROWS_PG: &str =
-    "SELECT intervals_json::text intervals_json,snapshot_id FROM billing_seat_usage WHERE holding_id=$1 AND month=$2";
+pub const SQL_SEAT_SUMMARY_SNAPSHOT: &str = "SELECT snapshot_id,seat_coverage,seat_source_count FROM billing_usage_snapshots WHERE holding_id=? AND month=?";
+pub const SQL_SEAT_SUMMARY_ROWS: &str = "SELECT intervals_json::text intervals_json,snapshot_id FROM billing_seat_usage WHERE holding_id=? AND month=?";
+pub const SQL_SEAT_SUMMARY_SNAPSHOT_PG: &str = "SELECT snapshot_id,seat_coverage,seat_source_count FROM billing_usage_snapshots WHERE holding_id=$1 AND month=$2";
+pub const SQL_SEAT_SUMMARY_ROWS_PG: &str = "SELECT intervals_json::text intervals_json,snapshot_id FROM billing_seat_usage WHERE holding_id=$1 AND month=$2";
 
-pub const SEAT_SUMMARY_SQL_ORACLE: &[&str] =
-    &[SQL_SEAT_SUMMARY_SNAPSHOT, SQL_SEAT_SUMMARY_ROWS];
+pub const SEAT_SUMMARY_SQL_ORACLE: &[&str] = &[SQL_SEAT_SUMMARY_SNAPSHOT, SQL_SEAT_SUMMARY_ROWS];
 
 /// One historical event row, projected identically to the TS `Event` type.
 #[derive(Clone, Debug, Eq, PartialEq)]

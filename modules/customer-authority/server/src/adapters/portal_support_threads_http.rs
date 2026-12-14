@@ -25,10 +25,8 @@ pub struct CustomerThreadsRequest<'a> {
 }
 
 pub trait CustomerThreadBackend: Send + Sync {
-    fn execute<'a>(
-        &'a self,
-        request: CustomerThreadsRequest<'a>,
-    ) -> ThreadsFuture<'a, Vec<Thread>>;
+    fn execute<'a>(&'a self, request: CustomerThreadsRequest<'a>)
+    -> ThreadsFuture<'a, Vec<Thread>>;
 }
 
 pub struct CustomerThreadTarget {
@@ -98,16 +96,13 @@ fn target<'a>(
 fn valid_response(value: &Value) -> bool {
     value.as_object().is_some_and(|object| {
         object.len() == 4
-            && [
-                "id",
-                "version",
-                "message",
-                "publishedAt",
-            ]
-            .iter()
-            .all(|key| object.contains_key(*key))
+            && ["id", "version", "message", "publishedAt"]
+                .iter()
+                .all(|key| object.contains_key(*key))
             && object["id"].as_str().is_some_and(|id| !id.is_empty())
-            && object["version"].as_i64().is_some_and(|version| version >= 0)
+            && object["version"]
+                .as_i64()
+                .is_some_and(|version| version >= 0)
             && object["message"].as_str().is_some()
             && object["publishedAt"].as_i64().is_some_and(|at| at >= 0)
     })
@@ -133,9 +128,7 @@ fn valid_thread(value: &Value) -> bool {
             && object["note"].as_str().is_some()
             && (object["response"].is_null() || valid_response(&object["response"]))
             && (object["acknowledgedAt"].is_null()
-                || object["acknowledgedAt"]
-                    .as_i64()
-                    .is_some_and(|at| at >= 0))
+                || object["acknowledgedAt"].as_i64().is_some_and(|at| at >= 0))
             && (object["closedAt"].is_null()
                 || object["closedAt"].as_i64().is_some_and(|at| at >= 0))
     })
@@ -249,10 +242,7 @@ pub fn portal_support_threads_router(
         }
     }
     Ok(Router::new()
-        .route(
-            CUSTOMER_THREADS_PATH,
-            get(customer_threads_handler),
-        )
+        .route(CUSTOMER_THREADS_PATH, get(customer_threads_handler))
         .with_state(Arc::new(CustomerThreadState { targets: map })))
 }
 
@@ -298,18 +288,13 @@ mod tests {
             origin: "https://acme.example.test".into(),
             backend: Arc::new(Probe { seen: seen.clone() }),
         };
-        (
-            portal_support_threads_router(vec![target]).unwrap(),
-            seen,
-        )
+        (portal_support_threads_router(vec![target]).unwrap(), seen)
     }
 
     async fn get_request(path: &str) -> (u16, String) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let (router, _) = router();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let _ = serve(listener, router).await;
@@ -339,10 +324,8 @@ mod tests {
 
     #[tokio::test]
     async fn serves_the_complete_thread_payload() {
-        let (status, text) = get_request(
-            "/api/v1/portals/acme/customer-access/support/threads/binding-1",
-        )
-        .await;
+        let (status, text) =
+            get_request("/api/v1/portals/acme/customer-access/support/threads/binding-1").await;
         assert_eq!(status, 200, "{text}");
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
         let value: Value = serde_json::from_str(body).unwrap();
@@ -356,10 +339,9 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_query_selectors() {
-        let (status, text) = get_request(
-            "/api/v1/portals/acme/customer-access/support/threads/binding-1?all=1",
-        )
-        .await;
+        let (status, text) =
+            get_request("/api/v1/portals/acme/customer-access/support/threads/binding-1?all=1")
+                .await;
         assert_eq!(status, 422, "{text}");
     }
 }

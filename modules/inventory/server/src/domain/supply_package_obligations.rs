@@ -106,7 +106,13 @@ mod tests {
     fn rejects_any_scope_mismatch() {
         assert!(scope("company", "supply", 1, "inventory", 0));
         assert!(scope("company", "supply-quality", 1, "inventory", 1));
-        assert!(scope("company", "supply-advanced", 1, "inventory", 9_007_199_254_740_991));
+        assert!(scope(
+            "company",
+            "supply-advanced",
+            1,
+            "inventory",
+            9_007_199_254_740_991
+        ));
         assert!(!scope("", "supply", 1, "inventory", 0));
         assert!(!scope("company", "sales", 1, "inventory", 0));
         assert!(!scope("company", "supply", 2, "inventory", 0));
@@ -130,10 +136,7 @@ mod tests {
             ..facts[0].clone()
         }];
         assert_ne!(first, supply_obligation_revision("company", 1, &settled));
-        assert_ne!(
-            first,
-            supply_obligation_revision("other", 1, &facts)
-        );
+        assert_ne!(first, supply_obligation_revision("other", 1, &facts));
         assert_eq!(supply_obligation_outstanding(&facts), 1);
         assert_eq!(supply_obligation_outstanding(&settled), 0);
     }

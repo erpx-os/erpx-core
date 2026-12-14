@@ -7,16 +7,16 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use erpx_platform_runtime_server::public::http_support::{
-    header, routing::get, serde_json, HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path,
-    Query, Request, Response, Router, State, StatusCode,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Query, Request, Response, Router,
+    State, StatusCode, header, routing::get, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Deserialize;
 
 use crate::adapters::native_lane_37::application::{
-    handler, projection_facts_handler, seat_summary_handler, EmptyProjectionFactsRead,
-    EmptySeatSummaryRead, ProjectionFactsRead, ReadRequest, SeatHistoryRead, SeatSummaryRead,
+    EmptyProjectionFactsRead, EmptySeatSummaryRead, ProjectionFactsRead, ReadRequest,
+    SeatHistoryRead, SeatSummaryRead, handler, projection_facts_handler, seat_summary_handler,
 };
 use crate::adapters::native_lane_37::domain::{valid_id, valid_month, valid_slug};
 use crate::adapters::native_lane_37::postgres::{
@@ -196,14 +196,7 @@ pub fn router_with_readers(
     Ok(router_from_state(configured_state(
         entries
             .into_iter()
-            .map(|(target, seat)| {
-                (
-                    target,
-                    seat,
-                    projection.clone(),
-                    seat_summary.clone(),
-                )
-            })
+            .map(|(target, seat)| (target, seat, projection.clone(), seat_summary.clone()))
             .collect(),
     )?))
 }
@@ -368,15 +361,17 @@ mod tests {
 
     #[test]
     fn configuration_requires_exact_distinct_targets() {
-        assert!(router_with_reader(
-            Arc::new(EmptySeatHistoryRead),
-            vec![Lane37Target {
-                host: "acme.jesadakorn.com".to_owned(),
-                holding_slug: "acme".to_owned(),
-                holding_id: "holding-1".to_owned(),
-            }],
-        )
-        .is_ok());
+        assert!(
+            router_with_reader(
+                Arc::new(EmptySeatHistoryRead),
+                vec![Lane37Target {
+                    host: "acme.jesadakorn.com".to_owned(),
+                    holding_slug: "acme".to_owned(),
+                    holding_id: "holding-1".to_owned(),
+                }],
+            )
+            .is_ok()
+        );
         assert_eq!(
             router_with_reader(Arc::new(EmptySeatHistoryRead), vec![])
                 .unwrap_err()
@@ -464,10 +459,7 @@ mod tests {
             &acme_target.projection,
             &northstar_target.projection
         ));
-        assert!(Arc::ptr_eq(
-            &acme_target.seat_summary,
-            &acme_seat_summary
-        ));
+        assert!(Arc::ptr_eq(&acme_target.seat_summary, &acme_seat_summary));
         assert!(Arc::ptr_eq(
             &northstar_target.seat_summary,
             &northstar_seat_summary

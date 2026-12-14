@@ -16,9 +16,9 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use sqlx::AssertSqlSafe;
 use sqlx::postgres::PgArguments;
 use sqlx::query::QueryScalar;
-use sqlx::AssertSqlSafe;
 
 type RowQuery<'q> = QueryScalar<'q, sqlx::Postgres, String, PgArguments>;
 
@@ -68,7 +68,10 @@ pub fn statement() -> String {
     )
 }
 
-fn bind_values<'q>(mut query: RowQuery<'q>, values: Vec<Value>) -> Result<RowQuery<'q>, BusinessError> {
+fn bind_values<'q>(
+    mut query: RowQuery<'q>,
+    values: Vec<Value>,
+) -> Result<RowQuery<'q>, BusinessError> {
     for value in values {
         query = match value {
             Value::Null => query.bind(Option::<&str>::None),
@@ -112,14 +115,18 @@ impl InventoryTransferListRead for PgInventoryTransferListRead {
                         }
                         let mut statement =
                             sqlx::query_scalar::<_, String>(AssertSqlSafe(statement()));
-                        statement = bind_values(statement, values).map_err(PgTransactionError::Business)?;
+                        statement =
+                            bind_values(statement, values).map_err(PgTransactionError::Business)?;
                         let texts = statement
                             .fetch_all(&mut *connection)
                             .await
                             .map_err(|_| PgTransactionError::Business(unavailable()))?;
                         texts
                             .into_iter()
-                            .map(|text| serde_json::from_str(&text).map_err(|_| PgTransactionError::Business(unavailable())))
+                            .map(|text| {
+                                serde_json::from_str(&text)
+                                    .map_err(|_| PgTransactionError::Business(unavailable()))
+                            })
                             .collect::<Result<Vec<Value>, PgTransactionError<BusinessError>>>()
                     })
                 })
@@ -143,7 +150,9 @@ mod tests {
         let sql = statement();
         assert!(sql.starts_with("SELECT to_jsonb(__transfer_list)::text FROM (SELECT t.*"));
         assert!(sql.contains("t.company_id=$1"));
-        assert!(sql.contains("($2::text IS NULL OR t.source_branch_id=$3 OR t.target_branch_id=$4)"));
+        assert!(
+            sql.contains("($2::text IS NULL OR t.source_branch_id=$3 OR t.target_branch_id=$4)")
+        );
         assert!(sql.contains("ORDER BY t.updated_at DESC LIMIT 250"));
         assert!(!sql.contains('?'));
         assert_eq!(sql.match_indices('$').count(), VALUE_COUNT);
@@ -153,11 +162,7 @@ mod tests {
     fn projection_preserves_every_typescript_transfer_row_field_group() {
         // The TS adapter selects `t.*` plus exactly these three aliases. The
         // native wrapper projects the whole derived row, so all three survive.
-        for field in [
-            "source_warehouse_name",
-            "target_warehouse_name",
-            "currency",
-        ] {
+        for field in ["source_warehouse_name", "target_warehouse_name", "currency"] {
             assert!(OWNER_SQL.contains(field));
         }
         assert!(OWNER_SQL.contains("SELECT t.*,"));
@@ -184,11 +189,13 @@ mod tests {
         let query = sqlx::query_scalar::<_, String>(AssertSqlSafe(
             "SELECT to_jsonb(r)::text FROM (SELECT 1 AS n) r",
         ));
-        assert!(bind_values(
-            query,
-            vec![json!("company-1"), json!(null), json!(null), json!(null)]
-        )
-        .is_ok());
+        assert!(
+            bind_values(
+                query,
+                vec![json!("company-1"), json!(null), json!(null), json!(null)]
+            )
+            .is_ok()
+        );
         let query = sqlx::query_scalar::<_, String>(AssertSqlSafe(
             "SELECT to_jsonb(r)::text FROM (SELECT 1 AS n) r",
         ));

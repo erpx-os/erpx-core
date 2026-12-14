@@ -46,9 +46,9 @@ fn configuration_invalid() -> BusinessError {
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 128
-        && slug
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
 }
 
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
@@ -223,7 +223,9 @@ async fn current(
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
-    state.read(request.headers(), &slug, request.uri().query()).await
+    state
+        .read(request.headers(), &slug, request.uri().query())
+        .await
 }
 
 #[cfg(test)]
@@ -278,7 +280,10 @@ mod tests {
             "private, no-store"
         );
         assert_eq!(
-            state.read(&headers(), "other", Some("id=work-1")).await.status(),
+            state
+                .read(&headers(), "other", Some("id=work-1"))
+                .await
+                .status(),
             StatusCode::NOT_FOUND
         );
         assert_eq!(
@@ -357,17 +362,11 @@ mod tests {
 
         let acme = headers();
         let mut north = headers();
-        north.insert(
-            header::HOST,
-            HeaderValue::from_static("north.example.com"),
-        );
+        north.insert(header::HOST, HeaderValue::from_static("north.example.com"));
         assert_eq!(injected_marker(&state, &acme, "acme").await, "acme-pool");
         assert_eq!(injected_marker(&state, &north, "north").await, "north-pool");
         assert_eq!(
-            state
-                .read(&north, "acme", Some("id=work-1"))
-                .await
-                .status(),
+            state.read(&north, "acme", Some("id=work-1")).await.status(),
             StatusCode::NOT_FOUND
         );
     }

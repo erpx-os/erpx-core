@@ -10,12 +10,10 @@
 //! from the request.
 
 use crate::adapters::native_transfer_options::application::TransferOptionsData;
-use crate::adapters::native_transfer_options::domain::{
-    OPTIONS_PATH, invalid_request, valid_slug,
-};
+use crate::adapters::native_transfer_options::domain::{OPTIONS_PATH, invalid_request, valid_slug};
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, header, routing::get, serde_json,
+    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    header, routing::get, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::collections::BTreeMap;
@@ -119,7 +117,9 @@ pub fn router(targets: Vec<TransferOptionsTarget>) -> Result<Router, BusinessErr
     }
     Ok(Router::new()
         .route(OPTIONS_PATH, get(read))
-        .with_state(Arc::new(OptionsState { targets: configured })))
+        .with_state(Arc::new(OptionsState {
+            targets: configured,
+        })))
 }
 
 async fn read(
@@ -130,7 +130,9 @@ async fn read(
     let headers = request.headers().clone();
     let result = async move {
         if !valid_slug(&slug) {
-            return Err(invalid_request("INVENTORY_TRANSFER_OPTIONS_REQUEST_INVALID"));
+            return Err(invalid_request(
+                "INVENTORY_TRANSFER_OPTIONS_REQUEST_INVALID",
+            ));
         }
         let host = headers
             .get(header::HOST)
@@ -240,9 +242,7 @@ mod tests {
     }
 
     async fn call(addr: SocketAddr, method: &str, path: &str, host: &str) -> Reply {
-        let raw = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-        );
+        let raw = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
         let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
         stream.write_all(raw.as_bytes()).await.expect("write");
         let mut bytes = Vec::new();
@@ -270,10 +270,7 @@ mod tests {
         let (mut hostless, _) = target(Mode::Options);
         hostless.host = String::new();
         match router(vec![hostless]) {
-            Err(error) => assert_eq!(
-                error.code,
-                "INVENTORY_TRANSFER_OPTIONS_CONFIG_INVALID"
-            ),
+            Err(error) => assert_eq!(error.code, "INVENTORY_TRANSFER_OPTIONS_CONFIG_INVALID"),
             Ok(_) => panic!("hostless target must be rejected"),
         }
         let (mut bad_slug, _) = target(Mode::Options);

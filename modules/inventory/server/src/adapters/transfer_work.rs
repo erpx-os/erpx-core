@@ -110,10 +110,7 @@ fn unavailable() -> BusinessError {
     )
 }
 
-fn map_row(
-    row: &Value,
-    access: Option<&TransferSourceAccess>,
-) -> Result<TransferWorkRow, Error> {
+fn map_row(row: &Value, access: Option<&TransferSourceAccess>) -> Result<TransferWorkRow, Error> {
     let err = || Error::from(unavailable());
     let text = |key: &str| -> Result<String, Error> {
         row.get(key)
@@ -121,9 +118,8 @@ fn map_row(
             .map(str::to_owned)
             .ok_or_else(err)
     };
-    let optional_text = |key: &str| -> Option<String> {
-        row.get(key).and_then(Value::as_str).map(str::to_owned)
-    };
+    let optional_text =
+        |key: &str| -> Option<String> { row.get(key).and_then(Value::as_str).map(str::to_owned) };
     Ok(TransferWorkRow {
         id: text("id")?,
         number: text("number")?,

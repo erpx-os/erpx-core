@@ -82,7 +82,11 @@ fn first_statement(inner_sql: &str, alias: &str) -> String {
     format!("SELECT to_jsonb({alias})::text FROM ({inner_sql}) {alias}")
 }
 
-async fn rows(connection: &mut PgConnection, sql: &str, binds: &[Option<String>]) -> TxResult<Vec<Value>> {
+async fn rows(
+    connection: &mut PgConnection,
+    sql: &str,
+    binds: &[Option<String>],
+) -> TxResult<Vec<Value>> {
     let mut query = sqlx::query_scalar::<_, String>(AssertSqlSafe(sql));
     for bind in binds {
         query = match bind {
@@ -97,7 +101,11 @@ async fn rows(connection: &mut PgConnection, sql: &str, binds: &[Option<String>]
     serde_json::from_str(&text).map_err(|_| PgTransactionError::Business(unavailable()))
 }
 
-async fn first(connection: &mut PgConnection, sql: &str, binds: &[Option<String>]) -> TxResult<Option<Value>> {
+async fn first(
+    connection: &mut PgConnection,
+    sql: &str,
+    binds: &[Option<String>],
+) -> TxResult<Option<Value>> {
     let mut query = sqlx::query_scalar::<_, String>(AssertSqlSafe(sql));
     for bind in binds {
         query = match bind {
@@ -143,20 +151,37 @@ impl PgInitialPhysicalSourcePort {
 }
 
 impl InitialPhysicalSourcePort for PgInitialPhysicalSourcePort {
-    fn goods<'a>(&'a self, connection: &'a mut PgConnection, company: &'a str) -> PgWorkFuture<'a, Option<Value>, BusinessError> {
+    fn goods<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company: &'a str,
+    ) -> PgWorkFuture<'a, Option<Value>, BusinessError> {
         Box::pin(async move {
             let sql = first_statement(&numbered(SQL_GOODS), "__initial_goods");
             first(connection, &sql, &[opt(company)]).await
         })
     }
 
-    fn masters<'a>(&'a self, connection: &'a mut PgConnection, company: &'a str, branch: Option<&'a str>, warehouse_id: &'a str, product_id: &'a str) -> PgWorkFuture<'a, Option<(Value, Value)>, BusinessError> {
+    fn masters<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company: &'a str,
+        branch: Option<&'a str>,
+        warehouse_id: &'a str,
+        product_id: &'a str,
+    ) -> PgWorkFuture<'a, Option<(Value, Value)>, BusinessError> {
         Box::pin(async move {
-            let warehouse_sql = first_statement(&numbered(SQL_WAREHOUSE_ACTIVE), "__initial_warehouse");
+            let warehouse_sql =
+                first_statement(&numbered(SQL_WAREHOUSE_ACTIVE), "__initial_warehouse");
             let warehouse = first(
                 connection,
                 &warehouse_sql,
-                &[opt(warehouse_id), opt(company), branch.map(str::to_owned), branch.map(str::to_owned)],
+                &[
+                    opt(warehouse_id),
+                    opt(company),
+                    branch.map(str::to_owned),
+                    branch.map(str::to_owned),
+                ],
             )
             .await?;
             let product_sql = first_statement(&numbered(SQL_PRODUCT_ACTIVE), "__initial_product");
@@ -168,37 +193,78 @@ impl InitialPhysicalSourcePort for PgInitialPhysicalSourcePort {
         })
     }
 
-    fn finance<'a>(&'a self, connection: &'a mut PgConnection, company: &'a str, date: &'a str) -> PgWorkFuture<'a, FinanceFacts, BusinessError> {
+    fn finance<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company: &'a str,
+        date: &'a str,
+    ) -> PgWorkFuture<'a, FinanceFacts, BusinessError> {
         Box::pin(async move {
-            let config_sql = first_statement(&numbered(SQL_VARIANCE_CONFIG), "__initial_finance_config");
+            let config_sql =
+                first_statement(&numbered(SQL_VARIANCE_CONFIG), "__initial_finance_config");
             let config = first(connection, &config_sql, &[opt(company)]).await?;
             let periods_sql = rows_statement(&numbered(SQL_OPEN_PERIODS), "__initial_periods");
-            let periods = rows(connection, &periods_sql, &[opt(company), opt(date), opt(date)]).await?;
-            let period = if periods.len() == 1 { Some(periods[0].clone()) } else { None };
+            let periods = rows(
+                connection,
+                &periods_sql,
+                &[opt(company), opt(date), opt(date)],
+            )
+            .await?;
+            let period = if periods.len() == 1 {
+                Some(periods[0].clone())
+            } else {
+                None
+            };
             let Some(config) = config else {
-                return Ok(FinanceFacts { config: None, period, image: fallback_image(&periods) });
+                return Ok(FinanceFacts {
+                    config: None,
+                    period,
+                    image: fallback_image(&periods),
+                });
             };
             let image_sql = numbered(SQL_FINANCE_IMAGE);
             let mut query = sqlx::query_scalar::<_, String>(AssertSqlSafe(image_sql.as_str()));
             query = query
                 .bind(date)
                 .bind(date)
-                .bind(text_of(&config, "inventory_account_id").ok_or_else(|| PgTransactionError::Business(unavailable()))?)
-                .bind(text_of(&config, "variance_account_id").ok_or_else(|| PgTransactionError::Business(unavailable()))?)
-                .bind(text_of(&config, "chart_id").ok_or_else(|| PgTransactionError::Business(unavailable()))?)
+                .bind(
+                    text_of(&config, "inventory_account_id")
+                        .ok_or_else(|| PgTransactionError::Business(unavailable()))?,
+                )
+                .bind(
+                    text_of(&config, "variance_account_id")
+                        .ok_or_else(|| PgTransactionError::Business(unavailable()))?,
+                )
+                .bind(
+                    text_of(&config, "chart_id")
+                        .ok_or_else(|| PgTransactionError::Business(unavailable()))?,
+                )
                 .bind(company);
             let image: Option<String> = query
                 .fetch_optional(&mut *connection)
                 .await
                 .map_err(|_| PgTransactionError::Business(unavailable()))?;
             Ok(match image {
-                Some(image) => FinanceFacts { config: Some(config), period, image },
-                None => FinanceFacts { config: None, period, image: fallback_image(&periods) },
+                Some(image) => FinanceFacts {
+                    config: Some(config),
+                    period,
+                    image,
+                },
+                None => FinanceFacts {
+                    config: None,
+                    period,
+                    image: fallback_image(&periods),
+                },
             })
         })
     }
 
-    fn prior_history<'a>(&'a self, connection: &'a mut PgConnection, warehouse_id: &'a str, product_id: &'a str) -> PgWorkFuture<'a, bool, BusinessError> {
+    fn prior_history<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        warehouse_id: &'a str,
+        product_id: &'a str,
+    ) -> PgWorkFuture<'a, bool, BusinessError> {
         Box::pin(async move {
             // Retained binds: three warehouse/product pair repeats
             // per existence arm, then the excluded count id twice
@@ -225,20 +291,37 @@ impl InitialPhysicalSourcePort for PgInitialPhysicalSourcePort {
         })
     }
 
-    fn choices<'a>(&'a self, connection: &'a mut PgConnection, company: &'a str, branch: Option<&'a str>) -> PgWorkFuture<'a, InitialChoices, BusinessError> {
+    fn choices<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company: &'a str,
+        branch: Option<&'a str>,
+    ) -> PgWorkFuture<'a, InitialChoices, BusinessError> {
         Box::pin(async move {
-            let warehouses_sql = rows_statement(&numbered(SQL_WAREHOUSES_CHOICES), "__initial_choice_warehouses");
+            let warehouses_sql = rows_statement(
+                &numbered(SQL_WAREHOUSES_CHOICES),
+                "__initial_choice_warehouses",
+            );
             let warehouses = rows(
                 connection,
                 &warehouses_sql,
-                &[opt(company), branch.map(str::to_owned), branch.map(str::to_owned)],
+                &[
+                    opt(company),
+                    branch.map(str::to_owned),
+                    branch.map(str::to_owned),
+                ],
             )
             .await?;
-            let products_sql = rows_statement(&numbered(SQL_PRODUCTS_CHOICES), "__initial_choice_products");
+            let products_sql =
+                rows_statement(&numbered(SQL_PRODUCTS_CHOICES), "__initial_choice_products");
             let products = rows(connection, &products_sql, &[opt(company)]).await?;
             let nodes_sql = rows_statement(&numbered(SQL_ORG_NODES), "__initial_org_nodes");
             let nodes = rows(connection, &nodes_sql, &[opt(company)]).await?;
-            Ok(InitialChoices { warehouses, products, nodes })
+            Ok(InitialChoices {
+                warehouses,
+                products,
+                nodes,
+            })
         })
     }
 }
@@ -251,22 +334,53 @@ mod tests {
     fn hash(value: &str) -> String {
         let mut hasher = Sha256::new();
         hasher.update(value.as_bytes());
-        hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     #[test]
     fn owner_sql_is_the_byte_identical_retained_statement() {
         // Oracle: SHA-256 of the exact SQL text in the Commerce,
         // Finance and Organization owner registries.
-        assert_eq!(hash(SQL_GOODS), "27dbdecfd99ca41b312ef2a880498086c27120ae75002ebee84dc6092849c7aa");
-        assert_eq!(hash(SQL_WAREHOUSES_CHOICES), "d3958291948e2955d70e1cd5f42ea24490fe3a5e1fdfffb9f0bc016d273c115f");
-        assert_eq!(hash(SQL_PRODUCTS_CHOICES), "9f7f17f9a4e004ad60a665eddaafa85c3ad159d6f1ee3c7cdba9a8579e4b9bb3");
-        assert_eq!(hash(SQL_WAREHOUSE_ACTIVE), "1b45871c7a70b331960a57f87b897398248966ec2f3a6e6afbaf5e03f9d36af5");
-        assert_eq!(hash(SQL_PRODUCT_ACTIVE), "e73c8a8e58ee3ceab81af2d8d4209b434e6af2440f479219555b5b1b7c3e6daa");
-        assert_eq!(hash(SQL_VARIANCE_CONFIG), "69211f115612c74c4e4959b73f779a1f542f8e0d84259779c7f675958b2de654");
-        assert_eq!(hash(SQL_OPEN_PERIODS), "219f41870b52e72f69efb4eaed82d21b82ed2e8b10f7e7691103533c75217ebe");
-        assert_eq!(hash(SQL_FINANCE_IMAGE), "43ebce47dd0e65f5acb3c557b4ec77f370da7fbfc586a1d7e2b13f86d3b9c6d9");
-        assert_eq!(hash(SQL_ORG_NODES), "884e6239956ea25739936acc37fdee49c341f7dfa062478905c548507826a501");
+        assert_eq!(
+            hash(SQL_GOODS),
+            "27dbdecfd99ca41b312ef2a880498086c27120ae75002ebee84dc6092849c7aa"
+        );
+        assert_eq!(
+            hash(SQL_WAREHOUSES_CHOICES),
+            "d3958291948e2955d70e1cd5f42ea24490fe3a5e1fdfffb9f0bc016d273c115f"
+        );
+        assert_eq!(
+            hash(SQL_PRODUCTS_CHOICES),
+            "9f7f17f9a4e004ad60a665eddaafa85c3ad159d6f1ee3c7cdba9a8579e4b9bb3"
+        );
+        assert_eq!(
+            hash(SQL_WAREHOUSE_ACTIVE),
+            "1b45871c7a70b331960a57f87b897398248966ec2f3a6e6afbaf5e03f9d36af5"
+        );
+        assert_eq!(
+            hash(SQL_PRODUCT_ACTIVE),
+            "e73c8a8e58ee3ceab81af2d8d4209b434e6af2440f479219555b5b1b7c3e6daa"
+        );
+        assert_eq!(
+            hash(SQL_VARIANCE_CONFIG),
+            "69211f115612c74c4e4959b73f779a1f542f8e0d84259779c7f675958b2de654"
+        );
+        assert_eq!(
+            hash(SQL_OPEN_PERIODS),
+            "219f41870b52e72f69efb4eaed82d21b82ed2e8b10f7e7691103533c75217ebe"
+        );
+        assert_eq!(
+            hash(SQL_FINANCE_IMAGE),
+            "43ebce47dd0e65f5acb3c557b4ec77f370da7fbfc586a1d7e2b13f86d3b9c6d9"
+        );
+        assert_eq!(
+            hash(SQL_ORG_NODES),
+            "884e6239956ea25739936acc37fdee49c341f7dfa062478905c548507826a501"
+        );
     }
 
     #[test]
@@ -312,6 +426,9 @@ mod tests {
     fn pg_port_constructs_and_satisfies_its_trait() {
         fn source_port<T: InitialPhysicalSourcePort>() {}
         source_port::<PgInitialPhysicalSourcePort>();
-        assert_eq!(PgInitialPhysicalSourcePort::default(), PgInitialPhysicalSourcePort::new());
+        assert_eq!(
+            PgInitialPhysicalSourcePort::default(),
+            PgInitialPhysicalSourcePort::new()
+        );
     }
 }

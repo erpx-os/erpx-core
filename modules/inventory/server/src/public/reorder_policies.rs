@@ -8,6 +8,6 @@ pub use crate::domain::reorder_policies::{
 };
 
 pub use crate::adapters::reorder_policies::{
-    apply_reorder_save, apply_reorder_transition, lock_reorder_sources,
-    read_reorder_save_source, read_reorder_transition_source,
+    apply_reorder_save, apply_reorder_transition, lock_reorder_sources, read_reorder_save_source,
+    read_reorder_transition_source,
 };

@@ -208,8 +208,12 @@ impl PackageLifecycleReviewSigner {
             return Err(self.invalid());
         }
         let signature = URL_SAFE_NO_PAD.decode(mac).map_err(|_| self.invalid())?;
-        hmac::verify(&self.key, format!("{}:{body}", self.domain).as_bytes(), &signature)
-            .map_err(|_| self.invalid())?;
+        hmac::verify(
+            &self.key,
+            format!("{}:{body}", self.domain).as_bytes(),
+            &signature,
+        )
+        .map_err(|_| self.invalid())?;
         let claims: PackageReviewClaims =
             serde_json::from_slice(&URL_SAFE_NO_PAD.decode(body).map_err(|_| self.invalid())?)
                 .map_err(|_| self.invalid())?;
@@ -320,7 +324,8 @@ impl<C: erpx_platform_shared_server::public::Clock + Sync>
         &mut self,
         c: &mut sqlx::PgConnection,
         input: &crate::application::grant_commands::GrantChange,
-    ) -> Result<(), erpx_platform_runtime_server::public::postgres::PgTransactionError<BusinessError>> {
+    ) -> Result<(), erpx_platform_runtime_server::public::postgres::PgTransactionError<BusinessError>>
+    {
         use sqlx::Connection;
         if !c.is_in_transaction()
             || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
@@ -339,7 +344,8 @@ impl<C: erpx_platform_shared_server::public::Clock + Sync>
         &mut self,
         c: &mut sqlx::PgConnection,
         preview: &crate::application::grant_batches::GrantBatchPreview,
-    ) -> Result<(), erpx_platform_runtime_server::public::postgres::PgTransactionError<BusinessError>> {
+    ) -> Result<(), erpx_platform_runtime_server::public::postgres::PgTransactionError<BusinessError>>
+    {
         self.comparison(preview)?;
         if self.unit.is_some() {
             return Err(invalid().into());
@@ -355,7 +361,8 @@ impl<C: erpx_platform_shared_server::public::Clock + Sync>
         &mut self,
         c: &mut sqlx::PgConnection,
         preview: &crate::application::grant_batches::GrantBatchPreview,
-    ) -> Result<(), erpx_platform_runtime_server::public::postgres::PgTransactionError<BusinessError>> {
+    ) -> Result<(), erpx_platform_runtime_server::public::postgres::PgTransactionError<BusinessError>>
+    {
         let unit:(String,i32,String,String)=sqlx::query_as("SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text").fetch_one(c).await?;
         if self.unit.as_ref() != Some(&unit) {
             return Err(invalid().into());
@@ -376,7 +383,10 @@ mod tests {
     #[test]
     fn catalogue_hash_matches_typescript_snapshot() {
         let catalogue = current_package_catalogue().expect("catalogue");
-        assert_eq!(digest(&json(catalogue.definitions()).unwrap()), "2033ac93b28021d52a6dd1dea5ddbfb3f9a895645ace500a194ec113439865f7");
+        assert_eq!(
+            digest(&json(catalogue.definitions()).unwrap()),
+            "2033ac93b28021d52a6dd1dea5ddbfb3f9a895645ace500a194ec113439865f7"
+        );
     }
 
     /// TS-issued legacy token verifies under the Rust legacy signer, and
@@ -385,7 +395,10 @@ mod tests {
     #[test]
     fn legacy_signer_interoperates_with_typescript_tokens() {
         let catalogue = current_package_catalogue().expect("catalogue");
-        let signer = PackageLifecycleReviewSigner::new_legacy_migration("g5-legacy-test-secret-0123456789abcdef").unwrap();
+        let signer = PackageLifecycleReviewSigner::new_legacy_migration(
+            "g5-legacy-test-secret-0123456789abcdef",
+        )
+        .unwrap();
         let actor = PackageReviewActor {
             user_id: "user-1".into(),
             session_id: "sess-1".into(),
@@ -409,20 +422,45 @@ mod tests {
             company_id: "company-1".into(),
             expected_revision: "b".repeat(64),
             idempotency_key: "idem-1234567890ab".into(),
-            changes: vec![BatchChange { expected_version: 0, grant: crate::domain::packages::CompanyPackageGrant {
-                company_id: "company-1".into(), package_id: "sales".into(), package_version: 1,
-                state: "active".into(), starts_at: 1735689600000 - 10000, ends_at: None, version: 1,
-                reason: "seed".into(), evidence: "seed-ev".into(),
-            } }],
+            changes: vec![BatchChange {
+                expected_version: 0,
+                grant: crate::domain::packages::CompanyPackageGrant {
+                    company_id: "company-1".into(),
+                    package_id: "sales".into(),
+                    package_version: 1,
+                    state: "active".into(),
+                    starts_at: 1735689600000 - 10000,
+                    ends_at: None,
+                    version: 1,
+                    reason: "seed".into(),
+                    evidence: "seed-ev".into(),
+                },
+            }],
         };
         let claims = signer.read("eyJ2ZXJzaW9uIjoxLCJob2xkaW5nSWQiOiJoMDAzIiwiY29tcGFueUlkIjoiY29tcGFueS0xIiwiYWN0b3IiOnsidXNlcklkIjoidXNlci0xIiwic2Vzc2lvbklkIjoic2Vzcy0xIiwiYXNzaWdubWVudElkIjoiYXNnLTkiLCJyb2xlIjoicGxhdGZvcm0tY29tbWVyY2lhbCIsInJvbGVSZXZpc2lvbiI6NH0sInJlcXVlc3RIYXNoIjoiZWE4MzhjY2JlMjE4NjkwNzA5NDc4NTg2NWNlNTc5NmJhYzk4MzBhYzE1N2U1ZDk5MTYyY2ZjMjlkN2I1NDRjYyIsImF1dGhvcml0eVJldmlzaW9uIjoiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsImNhdGFsb2d1ZUhhc2giOiIyMDMzYWM5M2IyODAyMWQ1MmE2ZGQxZGVhNWRkYmZiM2Y5YTg5NTY0NWFjZTUwMGExOTRlYzExMzQzOTg2NWY3IiwiaXNzdWVkQXQiOjE3MzU2ODk2MDAwMDAsImV4cGlyZXNBdCI6MTczNTY4OTkwMDAwMH0.gBwutnRDR7tKqt21sRwtYV_BIuoMS5vXTyfqFomXEPE", &catalogue, &actor, "h003", &batch, 1735689600000).expect("ts token verifies");
-        assert_eq!(claims.request_hash, "ea838ccbe2186907094785865ce5796bac9830ac157e5d99162cfc29d7b544cc");
+        assert_eq!(
+            claims.request_hash,
+            "ea838ccbe2186907094785865ce5796bac9830ac157e5d99162cfc29d7b544cc"
+        );
         assert_eq!(claims.authority_revision, "a".repeat(64));
-        let issued = signer.issue(&catalogue, actor.clone(), "h003", &batch, &"a".repeat(64), 1735689600000).expect("issue");
-        assert_eq!(issued.token, "eyJ2ZXJzaW9uIjoxLCJob2xkaW5nSWQiOiJoMDAzIiwiY29tcGFueUlkIjoiY29tcGFueS0xIiwiYWN0b3IiOnsidXNlcklkIjoidXNlci0xIiwic2Vzc2lvbklkIjoic2Vzcy0xIiwiYXNzaWdubWVudElkIjoiYXNnLTkiLCJyb2xlIjoicGxhdGZvcm0tY29tbWVyY2lhbCIsInJvbGVSZXZpc2lvbiI6NH0sInJlcXVlc3RIYXNoIjoiZWE4MzhjY2JlMjE4NjkwNzA5NDc4NTg2NWNlNTc5NmJhYzk4MzBhYzE1N2U1ZDk5MTYyY2ZjMjlkN2I1NDRjYyIsImF1dGhvcml0eVJldmlzaW9uIjoiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsImNhdGFsb2d1ZUhhc2giOiIyMDMzYWM5M2IyODAyMWQ1MmE2ZGQxZGVhNWRkYmZiM2Y5YTg5NTY0NWFjZTUwMGExOTRlYzExMzQzOTg2NWY3IiwiaXNzdWVkQXQiOjE3MzU2ODk2MDAwMDAsImV4cGlyZXNBdCI6MTczNTY4OTkwMDAwMH0.gBwutnRDR7tKqt21sRwtYV_BIuoMS5vXTyfqFomXEPE");
+        let issued = signer
+            .issue(
+                &catalogue,
+                actor.clone(),
+                "h003",
+                &batch,
+                &"a".repeat(64),
+                1735689600000,
+            )
+            .expect("issue");
+        assert_eq!(
+            issued.token,
+            "eyJ2ZXJzaW9uIjoxLCJob2xkaW5nSWQiOiJoMDAzIiwiY29tcGFueUlkIjoiY29tcGFueS0xIiwiYWN0b3IiOnsidXNlcklkIjoidXNlci0xIiwic2Vzc2lvbklkIjoic2Vzcy0xIiwiYXNzaWdubWVudElkIjoiYXNnLTkiLCJyb2xlIjoicGxhdGZvcm0tY29tbWVyY2lhbCIsInJvbGVSZXZpc2lvbiI6NH0sInJlcXVlc3RIYXNoIjoiZWE4MzhjY2JlMjE4NjkwNzA5NDc4NTg2NWNlNTc5NmJhYzk4MzBhYzE1N2U1ZDk5MTYyY2ZjMjlkN2I1NDRjYyIsImF1dGhvcml0eVJldmlzaW9uIjoiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsImNhdGFsb2d1ZUhhc2giOiIyMDMzYWM5M2IyODAyMWQ1MmE2ZGQxZGVhNWRkYmZiM2Y5YTg5NTY0NWFjZTUwMGExOTRlYzExMzQzOTg2NWY3IiwiaXNzdWVkQXQiOjE3MzU2ODk2MDAwMDAsImV4cGlyZXNBdCI6MTczNTY4OTkwMDAwMH0.gBwutnRDR7tKqt21sRwtYV_BIuoMS5vXTyfqFomXEPE"
+        );
         assert_eq!(issued.expires_at, 1735689900000);
         // Lifecycle signer must reject the legacy-domain token, and vice versa.
-        let lifecycle = PackageLifecycleReviewSigner::new("g5-legacy-test-secret-0123456789abcdef").unwrap();
+        let lifecycle =
+            PackageLifecycleReviewSigner::new("g5-legacy-test-secret-0123456789abcdef").unwrap();
         assert!(lifecycle.read("eyJ2ZXJzaW9uIjoxLCJob2xkaW5nSWQiOiJoMDAzIiwiY29tcGFueUlkIjoiY29tcGFueS0xIiwiYWN0b3IiOnsidXNlcklkIjoidXNlci0xIiwic2Vzc2lvbklkIjoic2Vzcy0xIiwiYXNzaWdubWVudElkIjoiYXNnLTkiLCJyb2xlIjoicGxhdGZvcm0tY29tbWVyY2lhbCIsInJvbGVSZXZpc2lvbiI6NH0sInJlcXVlc3RIYXNoIjoiZWE4MzhjY2JlMjE4NjkwNzA5NDc4NTg2NWNlNTc5NmJhYzk4MzBhYzE1N2U1ZDk5MTYyY2ZjMjlkN2I1NDRjYyIsImF1dGhvcml0eVJldmlzaW9uIjoiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsImNhdGFsb2d1ZUhhc2giOiIyMDMzYWM5M2IyODAyMWQ1MmE2ZGQxZGVhNWRkYmZiM2Y5YTg5NTY0NWFjZTUwMGExOTRlYzExMzQzOTg2NWY3IiwiaXNzdWVkQXQiOjE3MzU2ODk2MDAwMDAsImV4cGlyZXNBdCI6MTczNTY4OTkwMDAwMH0.gBwutnRDR7tKqt21sRwtYV_BIuoMS5vXTyfqFomXEPE", &catalogue, &actor, "h003", &batch, 1735689600000).is_err());
     }
 }

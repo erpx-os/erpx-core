@@ -40,7 +40,8 @@ pub const APPROVAL_INSTANCES: &str = r#"SELECT "id","company_id","branch_id","de
 pub const APPROVAL_STEPS: &str = r#"SELECT "id","instance_id","ordinal","approver_user_id","authority","state","approver_pool_json","required_role","stage","route_snapshot_json" FROM approval_steps"#;
 pub const AUDIT_EVENTS: &str = r#"SELECT "id","command_id","actor_id","assignment_id","action","record_type","record_id","record_version","purpose","created_at","authority_json" FROM audit_events"#;
 pub const APPROVAL_DECISIONS: &str = r#"SELECT "id","instance_id","step_id","action","actor_user_id","previous_approver_user_id","approver_user_id","reason","reviewed_version","command_id","created_at","authority_json","insertion_order" FROM approval_decisions"#;
-pub const APPROVAL_INSTANCE_STATE_PREFIX: &str = "EXISTS(SELECT 1 FROM approval_instances WHERE id=? AND version=? AND state='";
+pub const APPROVAL_INSTANCE_STATE_PREFIX: &str =
+    "EXISTS(SELECT 1 FROM approval_instances WHERE id=? AND version=? AND state='";
 pub const PENDING_INSTANCE_AND_STEP: &str = "EXISTS(SELECT 1 FROM approval_instances WHERE id=? AND version=? AND state='pending' AND current_step=?) AND EXISTS(SELECT 1 FROM approval_steps WHERE id=? AND ";
 pub const NO_APPROVAL_STEP_EXISTS: &str = "NOT EXISTS(SELECT 1 FROM approval_steps";
 pub const FLOW_DEFAULTS_MAX_REVISION: &str = "SELECT COALESCE(MAX(revision),0)";
@@ -61,7 +62,9 @@ pub const PAYROLL_PAYMENT_BATCH: &str = "(SELECT CASE status WHEN 'draft' THEN '
 
 /// Render the shared table-exists guard for a closed table and caller tail.
 pub fn table_exists_guard(table: &str, tail: &str) -> String {
-    TABLE_EXISTS_GUARD.replace("{table}", table).replace("{tail}", tail)
+    TABLE_EXISTS_GUARD
+        .replace("{table}", table)
+        .replace("{tail}", tail)
 }
 
 /// Render the closed `erpx_json_each` expansion for a caller expression.
@@ -81,7 +84,9 @@ pub fn participant(kind: &str, alias: &str, user: &str, union: &str, role: &str)
 
 /// Render the participant role-check span for a cross-owner `from` span.
 pub fn participant_role_check(from: &str, active: &str) -> String {
-    PARTICIPANT_ROLE_CHECK.replace("{from}", from).replace("{active}", active)
+    PARTICIPANT_ROLE_CHECK
+        .replace("{from}", from)
+        .replace("{active}", active)
 }
 
 /// Render the order-fulfilled EXISTS head for a cross-owner `from` span.
@@ -113,7 +118,10 @@ pub fn fragments() -> &'static BTreeMap<String, String> {
             ("approvalSteps", APPROVAL_STEPS),
             ("auditEvents", AUDIT_EVENTS),
             ("approvalDecisions", APPROVAL_DECISIONS),
-            ("approvalInstanceStatePrefix", APPROVAL_INSTANCE_STATE_PREFIX),
+            (
+                "approvalInstanceStatePrefix",
+                APPROVAL_INSTANCE_STATE_PREFIX,
+            ),
             ("pendingInstanceAndStep", PENDING_INSTANCE_AND_STEP),
             ("noApprovalStepExists", NO_APPROVAL_STEP_EXISTS),
             ("participant", PARTICIPANT),
@@ -124,8 +132,14 @@ pub fn fragments() -> &'static BTreeMap<String, String> {
             ("expensePolicyExists", EXPENSE_POLICY_EXISTS),
             ("payrollPaymentBatch", PAYROLL_PAYMENT_BATCH),
             ("financeSourceRevision", FINANCE_SOURCE_REVISION),
-            ("payrollCancellationFlowRoutesFrom", PAYROLL_CANCELLATION_FLOW_ROUTES_FROM),
-            ("peopleLifecycleCommandReceiptsFrom", PEOPLE_LIFECYCLE_COMMAND_RECEIPTS_FROM),
+            (
+                "payrollCancellationFlowRoutesFrom",
+                PAYROLL_CANCELLATION_FLOW_ROUTES_FROM,
+            ),
+            (
+                "peopleLifecycleCommandReceiptsFrom",
+                PEOPLE_LIFECYCLE_COMMAND_RECEIPTS_FROM,
+            ),
         ]
         .into_iter()
         .map(|(key, value)| (key.to_string(), value.to_string()))
@@ -152,26 +166,126 @@ mod tests {
     #[test]
     fn contract_is_byte_exact_to_the_retired_typescript_tokens() {
         let expected = [
-            ("selectHead", "976e3c585c9435e5846708abb0cdf6cb9cb4ce733ddfe7924fd29b6e43141ddb", 7, 0),
-            ("tableExistsGuard", "4e35fec929aa42bf7155c9a03e7e0632614841ba3a09b22cf40a620ba405b95e", 41, 0),
-            ("jsonEach", "a0dac20155c06addc155ecf0cc352a67c453256ce94c82d4a19c931bd8ad8b3d", 40, 0),
-            ("approvalInstances", "0ead25b9add24af95a1dbed3c02b4765ee85c4948b1e86d9c981ccce8170fbfe", 251, 0),
-            ("approvalSteps", "8ef0cce32ed76153265573b847df84d734e1d1cae633c5e129899479d8ed5cd0", 161, 0),
-            ("auditEvents", "b2cb1c386524f7cc7b2a821639165f1e3b1174b4aee3b1abf4044668b74e34bd", 161, 0),
-            ("approvalDecisions", "2ea420e0cfd5d4ee44a434b794bcda4eec8e536734d586c07a81e074d03c4081", 220, 0),
-            ("approvalInstanceStatePrefix", "bd81d7afd58ef3e0724e31ae6b80aa63fb509332eb2e84b8a870a263737fa425", 76, 2),
-            ("pendingInstanceAndStep", "4ec2791843403261db2a55cb5b152f4ae22e6ffdd933bedf16178c24296a9903", 160, 4),
-            ("noApprovalStepExists", "229084d5029d20e74ab83d16ef5384883a2356b225c2abe78d4d6b648551baae", 39, 0),
-            ("participant", "76fac731a6bf439305e45d18131fbcfb30a3d752a98d33f1902dc3ad9eb183b6", 305, 0),
-            ("participantRoleCheck", "1eca9519dfe30f53e183c5b38fef98fc3f291f9d720a2f5963b531bbc87b0c57", 666, 0),
-            ("orderFulfilledExists", "8c2615e1a97bfa79530badbfde9dbb483a7dcc34611516d6538087703af5467c", 52, 0),
-            ("flowDefaultsMaxRevision", "347395e653aa35d75b24906ef1a31338a0e8fdaa5c3eead29ada02a3cbd16d1f", 32, 0),
-            ("approvalIndex", "3d7d9d3456bd774c813c84322b5168984518d187c20c19f7e8e17dbe604de721", 132, 0),
-            ("expensePolicyExists", "d17b321b24d006fa0cbd8c6ef036e2af42b33a5621bc683f8ac28861a7d39519", 262, 0),
-            ("payrollPaymentBatch", "2a8aebed131f5f41f738fd2bb9990739fc7186d7a432b33baf7918cdc5e6c4ff", 255, 0),
-            ("financeSourceRevision", "42dd5c64614ccc6ffee4486464e43775ecac48015e4bba59124eccba2faeaadc", 316, 1),
-            ("payrollCancellationFlowRoutesFrom", "2dd40b31ce9f7af5581a9ab7f6c56804c0ec11e2b01d43673da13c9bc416d2b9", 120, 0),
-            ("peopleLifecycleCommandReceiptsFrom", "997135dc314cc6b9702482d0a85f240c573e6906612a2bc4619f2e3e3e2a776b", 159, 0),
+            (
+                "selectHead",
+                "976e3c585c9435e5846708abb0cdf6cb9cb4ce733ddfe7924fd29b6e43141ddb",
+                7,
+                0,
+            ),
+            (
+                "tableExistsGuard",
+                "4e35fec929aa42bf7155c9a03e7e0632614841ba3a09b22cf40a620ba405b95e",
+                41,
+                0,
+            ),
+            (
+                "jsonEach",
+                "a0dac20155c06addc155ecf0cc352a67c453256ce94c82d4a19c931bd8ad8b3d",
+                40,
+                0,
+            ),
+            (
+                "approvalInstances",
+                "0ead25b9add24af95a1dbed3c02b4765ee85c4948b1e86d9c981ccce8170fbfe",
+                251,
+                0,
+            ),
+            (
+                "approvalSteps",
+                "8ef0cce32ed76153265573b847df84d734e1d1cae633c5e129899479d8ed5cd0",
+                161,
+                0,
+            ),
+            (
+                "auditEvents",
+                "b2cb1c386524f7cc7b2a821639165f1e3b1174b4aee3b1abf4044668b74e34bd",
+                161,
+                0,
+            ),
+            (
+                "approvalDecisions",
+                "2ea420e0cfd5d4ee44a434b794bcda4eec8e536734d586c07a81e074d03c4081",
+                220,
+                0,
+            ),
+            (
+                "approvalInstanceStatePrefix",
+                "bd81d7afd58ef3e0724e31ae6b80aa63fb509332eb2e84b8a870a263737fa425",
+                76,
+                2,
+            ),
+            (
+                "pendingInstanceAndStep",
+                "4ec2791843403261db2a55cb5b152f4ae22e6ffdd933bedf16178c24296a9903",
+                160,
+                4,
+            ),
+            (
+                "noApprovalStepExists",
+                "229084d5029d20e74ab83d16ef5384883a2356b225c2abe78d4d6b648551baae",
+                39,
+                0,
+            ),
+            (
+                "participant",
+                "76fac731a6bf439305e45d18131fbcfb30a3d752a98d33f1902dc3ad9eb183b6",
+                305,
+                0,
+            ),
+            (
+                "participantRoleCheck",
+                "1eca9519dfe30f53e183c5b38fef98fc3f291f9d720a2f5963b531bbc87b0c57",
+                666,
+                0,
+            ),
+            (
+                "orderFulfilledExists",
+                "8c2615e1a97bfa79530badbfde9dbb483a7dcc34611516d6538087703af5467c",
+                52,
+                0,
+            ),
+            (
+                "flowDefaultsMaxRevision",
+                "347395e653aa35d75b24906ef1a31338a0e8fdaa5c3eead29ada02a3cbd16d1f",
+                32,
+                0,
+            ),
+            (
+                "approvalIndex",
+                "3d7d9d3456bd774c813c84322b5168984518d187c20c19f7e8e17dbe604de721",
+                132,
+                0,
+            ),
+            (
+                "expensePolicyExists",
+                "d17b321b24d006fa0cbd8c6ef036e2af42b33a5621bc683f8ac28861a7d39519",
+                262,
+                0,
+            ),
+            (
+                "payrollPaymentBatch",
+                "2a8aebed131f5f41f738fd2bb9990739fc7186d7a432b33baf7918cdc5e6c4ff",
+                255,
+                0,
+            ),
+            (
+                "financeSourceRevision",
+                "42dd5c64614ccc6ffee4486464e43775ecac48015e4bba59124eccba2faeaadc",
+                316,
+                1,
+            ),
+            (
+                "payrollCancellationFlowRoutesFrom",
+                "2dd40b31ce9f7af5581a9ab7f6c56804c0ec11e2b01d43673da13c9bc416d2b9",
+                120,
+                0,
+            ),
+            (
+                "peopleLifecycleCommandReceiptsFrom",
+                "997135dc314cc6b9702482d0a85f240c573e6906612a2bc4619f2e3e3e2a776b",
+                159,
+                0,
+            ),
         ];
         assert_eq!(fragments().len(), expected.len());
         for (key, hash, len, binds) in expected {
@@ -212,13 +326,22 @@ mod tests {
                     .map(|offset| start + offset)
                     .unwrap_or_else(|| panic!("{key} has an unclosed placeholder"));
                 let token = &rest[start..=end];
-                assert!(ALLOWED.contains(&token), "{key} has unexpected token {token}");
+                assert!(
+                    ALLOWED.contains(&token),
+                    "{key} has unexpected token {token}"
+                );
                 rest = &rest[end + 1..];
             }
         }
         assert_eq!(fragment("selectHead"), Some("SELECT "));
-        assert_eq!(fragment("tableExistsGuard"), Some("EXISTS(SELECT 1 FROM {table} WHERE {tail}"));
-        assert_eq!(fragment("jsonEach"), Some("SELECT value FROM erpx_json_each({expr})"));
+        assert_eq!(
+            fragment("tableExistsGuard"),
+            Some("EXISTS(SELECT 1 FROM {table} WHERE {tail}")
+        );
+        assert_eq!(
+            fragment("jsonEach"),
+            Some("SELECT value FROM erpx_json_each({expr})")
+        );
     }
 
     /// Cross-owner projections are substituted by their owning package; the
@@ -246,19 +369,28 @@ mod tests {
                 "contract copied a cross-owner projection: {copied}"
             );
         }
-        assert!(fragment("participant").expect("participant").contains("{union}"));
-        assert!(fragment("participant").expect("participant").contains("{role}"));
-        assert!(fragment("expensePolicyExists").expect("expense").contains("{index}"));
+        assert!(
+            fragment("participant")
+                .expect("participant")
+                .contains("{union}")
+        );
+        assert!(
+            fragment("participant")
+                .expect("participant")
+                .contains("{role}")
+        );
+        assert!(
+            fragment("expensePolicyExists")
+                .expect("expense")
+                .contains("{index}")
+        );
     }
 
     /// Builders render their templates byte-identically for the same inputs
     /// the retired split-and-join chains supplied, in brace order.
     #[test]
     fn builders_render_the_templates() {
-        assert_eq!(
-            table_exists_guard("{table}", "{tail}"),
-            TABLE_EXISTS_GUARD
-        );
+        assert_eq!(table_exists_guard("{table}", "{tail}"), TABLE_EXISTS_GUARD);
         assert_eq!(json_each("{expr}"), JSON_EACH);
         assert_eq!(
             participant("{kind}", "{alias}", "{user}", "{union}", "{role}"),
@@ -269,10 +401,7 @@ mod tests {
             PARTICIPANT_ROLE_CHECK
         );
         assert_eq!(order_fulfilled_exists("{from}"), ORDER_FULFILLED_EXISTS);
-        assert_eq!(
-            expense_policy_exists("{index}"),
-            EXPENSE_POLICY_EXISTS
-        );
+        assert_eq!(expense_policy_exists("{index}"), EXPENSE_POLICY_EXISTS);
         assert_eq!(payroll_payment_batch("{from}"), PAYROLL_PAYMENT_BATCH);
         assert_eq!(
             table_exists_guard("flow_routes", "company_id=? AND version=?)"),
@@ -294,7 +423,8 @@ mod tests {
             EXPENSE_POLICY_EXISTS.replace("{index}", APPROVAL_INDEX)
         );
         assert!(
-            payroll_payment_batch("FROM hr_payment_batches").ends_with("END FROM hr_payment_batches ")
+            payroll_payment_batch("FROM hr_payment_batches")
+                .ends_with("END FROM hr_payment_batches ")
         );
     }
 }

@@ -7,8 +7,8 @@
 //! serializable unit.
 use crate::domain::transfers::{
     LotBalance, LotSnapshot, StockSnapshot, TransferAction, TransferAllocationRecord,
-    TransferLineRecord, TransferRecord, TransferSavePlan, TransferSaveSource, TransitPostingConfig,
-    TransferTransitionPlan, TransferTransitionSource, Warehouse,
+    TransferLineRecord, TransferRecord, TransferSavePlan, TransferSaveSource,
+    TransferTransitionPlan, TransferTransitionSource, TransitPostingConfig, Warehouse,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -261,8 +261,8 @@ pub async fn read_transfer_save_source(
             })?;
         let mut lots = Vec::with_capacity(line.allocations.len());
         for allocation in &line.allocations {
-            if let Some(lot) = read_lot(c, company, &line.product_id, &source.id, &allocation.lot_id)
-                .await?
+            if let Some(lot) =
+                read_lot(c, company, &line.product_id, &source.id, &allocation.lot_id).await?
             {
                 lots.push(lot);
             }
@@ -277,10 +277,7 @@ pub async fn read_transfer_save_source(
     })
 }
 
-async fn read_lines(
-    c: &mut PgConnection,
-    id: &str,
-) -> Result<Vec<TransferLineRecord>, Error> {
+async fn read_lines(c: &mut PgConnection, id: &str) -> Result<Vec<TransferLineRecord>, Error> {
     let rows = sqlx::query(
         "SELECT l.id,l.product_id,l.product_version,l.description,l.unit,\
          p.tracking_mode,l.quantity_milli,l.value_minor,l.source_quantity_milli,\
@@ -340,7 +337,11 @@ async fn read_allocations(
         .map_err(Into::into)
 }
 
-async fn read_periods(c: &mut PgConnection, company: &str, date: &str) -> Result<Vec<String>, Error> {
+async fn read_periods(
+    c: &mut PgConnection,
+    company: &str,
+    date: &str,
+) -> Result<Vec<String>, Error> {
     let rows: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM finance_periods WHERE company_id=$1 AND state='open' \
          AND start_date<=$2 AND end_date>=$2",
@@ -419,9 +420,8 @@ pub async fn read_transfer_transition_source(
                 .await?
                 .ok_or_else(changed)?,
         );
-        target_stock.push(
-            read_stock(c, company, &transfer.target_warehouse_id, &line.product_id).await?,
-        );
+        target_stock
+            .push(read_stock(c, company, &transfer.target_warehouse_id, &line.product_id).await?);
         let mut lots = Vec::new();
         for allocation in allocations
             .iter()
@@ -826,7 +826,7 @@ mod tests {
     use super::apply_transfer_transition;
     use super::fixture;
     use crate::domain::transfers::{
-        TransitCreationLine, TransitCreationPlan, TransferAction, TransferTransitionPlan,
+        TransferAction, TransferTransitionPlan, TransitCreationLine, TransitCreationPlan,
     };
     use sqlx::{Connection, Row};
 

@@ -5,9 +5,7 @@
 //! operation, and no caller-supplied predicate reaches these constants.
 
 use super::application::{DetailFuture, InitialStockDetailRead};
-use super::domain::{
-    CountRow, DecisionRow, DetailQuery, DetailRow, LineRow, LotRow,
-};
+use super::domain::{CountRow, DecisionRow, DetailQuery, DetailRow, LineRow, LotRow};
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::{PgPool, Row};

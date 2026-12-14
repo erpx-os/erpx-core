@@ -26,9 +26,9 @@ pub use backend::{
     UnavailableLandedOptionsPurchasePort,
 };
 pub use domain::{
-    BLOCKER_MESSAGE, FOR_ORDER_PATH, OPTIONS_PATH,
-    access_changed_closed, access_changed_stale, finance_scope_required, package_required,
-    permission_required, posted_receipt_required, unavailable, valid_id, valid_slug,
+    BLOCKER_MESSAGE, FOR_ORDER_PATH, OPTIONS_PATH, access_changed_closed, access_changed_stale,
+    finance_scope_required, package_required, permission_required, posted_receipt_required,
+    unavailable, valid_id, valid_slug,
 };
 pub use http::{
     InventoryLandedOptionsHttpBackend, LandedForOrderHttpFuture, LandedForOrderHttpRequest,

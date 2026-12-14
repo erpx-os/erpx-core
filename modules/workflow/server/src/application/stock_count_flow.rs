@@ -143,21 +143,30 @@ pub trait StockCountFlowOwnerPorts: Send {
 /// checks remain separate, and this function confers no authorization.
 pub fn normalize_stock_count_assignment(
     input: &str,
-) -> Result<crate::domain::command_json::CommandJson, erpx_platform_shared_server::public::BusinessError> {
+) -> Result<
+    crate::domain::command_json::CommandJson,
+    erpx_platform_shared_server::public::BusinessError,
+> {
     normalize_assignment(input, false)
 }
 
 /// Normalize the generic Flow route: Zod strips unknown keys and permits saving defaults.
 pub fn normalize_generic_stock_count_assignment(
     input: &str,
-) -> Result<crate::domain::command_json::CommandJson, erpx_platform_shared_server::public::BusinessError> {
+) -> Result<
+    crate::domain::command_json::CommandJson,
+    erpx_platform_shared_server::public::BusinessError,
+> {
     normalize_assignment(input, true)
 }
 
 fn normalize_assignment(
     input: &str,
     generic: bool,
-) -> Result<crate::domain::command_json::CommandJson, erpx_platform_shared_server::public::BusinessError> {
+) -> Result<
+    crate::domain::command_json::CommandJson,
+    erpx_platform_shared_server::public::BusinessError,
+> {
     use erpx_platform_shared_server::public::BusinessError;
     let invalid =
         || BusinessError::invalid("VALIDATION_FAILED", "Use a valid Count Flow assignment.");

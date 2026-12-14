@@ -305,9 +305,10 @@ pub async fn apply_initial_count_transition(
     };
     if (action.action != CountAction::Post && action.journal_id.is_some())
         || (action.action != CountAction::Submit && action.reason.is_none())
-        || action.reason.as_deref().is_some_and(|r| {
-            js_trim(r).chars().count() < 3 || js_trim(r).chars().count() > 2000
-        })
+        || action
+            .reason
+            .as_deref()
+            .is_some_and(|r| js_trim(r).chars().count() < 3 || js_trim(r).chars().count() > 2000)
     {
         return Err(invalid());
     }

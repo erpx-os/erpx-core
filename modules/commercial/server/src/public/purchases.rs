@@ -37,15 +37,15 @@ pub use crate::application::purchases::{
 pub use crate::domain::company_access::{
     CompanyCapabilityAdmission, CompanyPackageOverview, CompanyPurchaseAdmission,
 };
+pub use crate::domain::legacy_lease::{
+    effective_authority_permissions, effective_work_modules, legacy_module_compatibility,
+};
+pub use crate::domain::legacy_packages::{
+    LegacyCompanyModuleAccess, LegacyModuleCompatibility, LegacyModuleWitness,
+    LegacyPackagePreview, LegacyPackagePreviewInput, LegacyRoutineAccess, legacy_package_preview,
+};
 pub use crate::domain::packages::{
     CapabilityPurpose, CommercialCatalogue, CompanyPackageGrant, CompanyPackageHistoryRight,
     PackageDecision, PackageDecisionCode, PackageDefinition, PackageEnforcementMode,
 };
 pub use crate::domain::purchase_wire_revision::purchase_wire_revision;
-pub use crate::domain::legacy_packages::{
-    LegacyCompanyModuleAccess, LegacyModuleCompatibility, LegacyModuleWitness,
-    LegacyPackagePreview, LegacyPackagePreviewInput, LegacyRoutineAccess, legacy_package_preview,
-};
-pub use crate::domain::legacy_lease::{
-    effective_authority_permissions, effective_work_modules, legacy_module_compatibility,
-};

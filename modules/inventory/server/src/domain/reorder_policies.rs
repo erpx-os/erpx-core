@@ -214,7 +214,10 @@ pub fn plan_save(
         branch_id: warehouse.branch_id.clone(),
         point_milli: point,
         reason,
-        version: source.policy.as_ref().map_or(1, |policy| policy.version + 1),
+        version: source
+            .policy
+            .as_ref()
+            .map_or(1, |policy| policy.version + 1),
         revise: source.policy.is_some(),
         expected_version: input.expected_version,
         warehouse_version: warehouse.version,

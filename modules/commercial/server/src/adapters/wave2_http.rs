@@ -5,13 +5,15 @@
 //! business-error mapping. Account session resolution, selected Company and the
 //! serializable Holding transaction are composition responsibilities behind
 //! [`GrantSaveHttpBackend`]. The router never executes SQL itself.
+use crate::adapters::wave2_postgres::PgGrantSavePlan;
+use crate::application::wave2::save_grant;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
 };
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, TimestampMillis};
-use crate::adapters::wave2_postgres::PgGrantSavePlan;
-use crate::application::wave2::save_grant;
+use erpx_platform_shared_server::public::{
+    BusinessError, CommandKey, FailureKind, TimestampMillis,
+};
 use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -261,7 +263,6 @@ async fn save(
     }
 }
 
-
 fn caller(headers: &HeaderMap) -> Result<String, BusinessError> {
     unique_header(headers, CONTEXT_USER)?
         .filter(|value| !value.is_empty() && value.len() <= 200)
@@ -414,7 +415,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let body = r#"{"companyId":"c","packageId":"p"}"#;
         let response = http(

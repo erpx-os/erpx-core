@@ -61,10 +61,7 @@ impl<'c> PgPortalSupportThreads<'c> {
 }
 
 impl PortalThreadSource for PgPortalSupportThreads<'_> {
-    fn identity_exists<'a>(
-        &'a mut self,
-        query: &'a ThreadsQuery,
-    ) -> ThreadsFuture<'a, bool> {
+    fn identity_exists<'a>(&'a mut self, query: &'a ThreadsQuery) -> ThreadsFuture<'a, bool> {
         Box::pin(async move {
             let sql = plan_sql(RD_BINDING_IDENTITY_EXISTS);
             let row = sqlx::query(AssertSqlSafe(sql))
@@ -78,10 +75,7 @@ impl PortalThreadSource for PgPortalSupportThreads<'_> {
         })
     }
 
-    fn request_id<'a>(
-        &'a mut self,
-        query: &'a ThreadsQuery,
-    ) -> ThreadsFuture<'a, Option<String>> {
+    fn request_id<'a>(&'a mut self, query: &'a ThreadsQuery) -> ThreadsFuture<'a, Option<String>> {
         Box::pin(async move {
             let sql = plan_sql(RD_SUPPORT_REQUEST_ID);
             let id = sqlx::query_scalar::<_, String>(AssertSqlSafe(sql))

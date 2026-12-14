@@ -16,9 +16,9 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use sqlx::AssertSqlSafe;
 use sqlx::postgres::PgArguments;
 use sqlx::query::QueryScalar;
-use sqlx::AssertSqlSafe;
 
 type RowQuery<'q> = QueryScalar<'q, sqlx::Postgres, String, PgArguments>;
 
@@ -68,7 +68,10 @@ pub fn statement() -> String {
     )
 }
 
-fn bind_values<'q>(mut query: RowQuery<'q>, values: Vec<Value>) -> Result<RowQuery<'q>, BusinessError> {
+fn bind_values<'q>(
+    mut query: RowQuery<'q>,
+    values: Vec<Value>,
+) -> Result<RowQuery<'q>, BusinessError> {
     for value in values {
         query = match value {
             Value::Null => query.bind(Option::<&str>::None),
@@ -115,8 +118,8 @@ impl InventoryTransferDetailRead for PgInventoryTransferDetailRead {
                         }
                         let mut statement =
                             sqlx::query_scalar::<_, String>(AssertSqlSafe(statement()));
-                        statement = bind_values(statement, values)
-                            .map_err(PgTransactionError::Business)?;
+                        statement =
+                            bind_values(statement, values).map_err(PgTransactionError::Business)?;
                         let text = statement
                             .fetch_optional(&mut *connection)
                             .await
@@ -148,18 +151,16 @@ mod tests {
         let sql = statement();
         assert!(sql.starts_with("SELECT to_jsonb(__transfer_detail)::text FROM (SELECT t.*"));
         assert!(sql.contains("WHERE t.id=$1 AND t.company_id=$2"));
-        assert!(sql.contains("($3::text IS NULL OR t.source_branch_id=$4 OR t.target_branch_id=$5)"));
+        assert!(
+            sql.contains("($3::text IS NULL OR t.source_branch_id=$4 OR t.target_branch_id=$5)")
+        );
         assert!(!sql.contains('?'));
         assert_eq!(sql.match_indices('$').count(), VALUE_COUNT);
     }
 
     #[test]
     fn projection_preserves_every_typescript_transfer_row_field_group() {
-        for field in [
-            "source_warehouse_name",
-            "target_warehouse_name",
-            "currency",
-        ] {
+        for field in ["source_warehouse_name", "target_warehouse_name", "currency"] {
             assert!(OWNER_SQL.contains(field));
         }
         assert!(OWNER_SQL.contains("SELECT t.*,"));
@@ -186,17 +187,19 @@ mod tests {
         let query = sqlx::query_scalar::<_, String>(AssertSqlSafe(
             "SELECT to_jsonb(r)::text FROM (SELECT 1 AS n) r",
         ));
-        assert!(bind_values(
-            query,
-            vec![
-                json!("transfer-1"),
-                json!("company-1"),
-                json!(null),
-                json!(null),
-                json!(null)
-            ]
-        )
-        .is_ok());
+        assert!(
+            bind_values(
+                query,
+                vec![
+                    json!("transfer-1"),
+                    json!("company-1"),
+                    json!(null),
+                    json!(null),
+                    json!(null)
+                ]
+            )
+            .is_ok()
+        );
         let query = sqlx::query_scalar::<_, String>(AssertSqlSafe(
             "SELECT to_jsonb(r)::text FROM (SELECT 1 AS n) r",
         ));

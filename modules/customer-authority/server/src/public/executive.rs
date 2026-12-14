@@ -9,9 +9,9 @@ pub use crate::application::executive::{
     executive_identity_read, executive_identity_search, executive_metric_rows,
 };
 pub use crate::domain::executive::{
-    DUPLICATE_READ_KIND, DAY_MS, DuplicateReviewEvidenceRow, DuplicateSearchQuery,
+    DAY_MS, DUPLICATE_READ_KIND, DuplicateReviewEvidenceRow, DuplicateSearchQuery,
     ExecutiveMetricQuery, ExecutiveWindow, IDENTITY_READ_KIND, IdentityChangeEvidenceRow,
-    IdentitySearchQuery, MAX_EVIDENCE_LIMIT, METRICS, METRIC_DUPLICATE_REVIEWS_PENDING,
-    METRIC_IDENTITY_CHANGE_EVENTS, RawMetricRow, invalid, metric_kind, normalized_query,
+    IdentitySearchQuery, MAX_EVIDENCE_LIMIT, METRIC_DUPLICATE_REVIEWS_PENDING,
+    METRIC_IDENTITY_CHANGE_EVENTS, METRICS, RawMetricRow, invalid, metric_kind, normalized_query,
     unavailable, validate_metric_rows,
 };

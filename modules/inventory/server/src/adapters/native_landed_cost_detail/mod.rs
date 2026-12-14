@@ -11,13 +11,11 @@ pub mod application;
 pub mod domain;
 pub mod http;
 
-pub use application::{
-    LandedCostDetail, LandedCostDetailActor, read_landed_cost_detail_pg,
-};
+pub use application::{LandedCostDetail, LandedCostDetailActor, read_landed_cost_detail_pg};
 pub use domain::{
     LANDED_COST_CAPABILITIES, READ_PATH, not_found, unavailable, valid_id, valid_slug,
 };
 pub use http::{
-    InventoryLandedCostDetailHttpBackend, LandedCostDetailHttpFuture,
-    LandedCostDetailHttpRequest, LandedCostDetailTarget, router,
+    InventoryLandedCostDetailHttpBackend, LandedCostDetailHttpFuture, LandedCostDetailHttpRequest,
+    LandedCostDetailTarget, router,
 };

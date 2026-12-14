@@ -26,17 +26,39 @@ pub const FLOW_ADVANCE_KIND: &str = "wf_flow_flowaftereffects";
 /// Exact per-kind UPDATE statement. Binds: kind, command key, company id, record id.
 pub fn flow_advance_sql(kind: &str) -> Option<&'static str> {
     Some(match kind {
-        "expense" => r#"UPDATE flow_events e SET next_step_key=(CASE WHEN d.workflow_stage='department_approval' AND EXISTS(SELECT 1 FROM approval_steps s JOIN approval_instances i ON i.id=s.instance_id WHERE i.record_type='expense' AND i.record_id=d.id AND i.company_id=d.company_id AND s.ordinal=(SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1) AND jsonb_exists(s.route_snapshot_json::jsonb,'departmentPolicyVersion')) THEN 'department_approval_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text WHEN d.workflow_version=2 THEN d.workflow_stage ELSE CASE d.status WHEN 'in_review' THEN 'department_approval' WHEN 'approved' THEN 'gl_posting' WHEN 'posted' THEN 'payment' WHEN 'rejected' THEN 'draft' ELSE d.status END END),next_user_id=(r.steps_json::jsonb -> (CASE WHEN d.workflow_stage='department_approval' AND EXISTS(SELECT 1 FROM approval_steps s JOIN approval_instances i ON i.id=s.instance_id WHERE i.record_type='expense' AND i.record_id=d.id AND i.company_id=d.company_id AND s.ordinal=(SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1) AND jsonb_exists(s.route_snapshot_json::jsonb,'departmentPolicyVersion')) THEN 'department_approval_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text WHEN d.workflow_version=2 THEN d.workflow_stage ELSE CASE d.status WHEN 'in_review' THEN 'department_approval' WHEN 'approved' THEN 'gl_posting' WHEN 'posted' THEN 'payment' WHEN 'rejected' THEN 'draft' ELSE d.status END END) ->> 'primaryUserId') FROM finance_expenses d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#,
-        "invoice" => r#"UPDATE flow_events e SET next_step_key=(CASE WHEN d.status='partially_paid' THEN 'posted' ELSE d.status END),next_user_id=(r.steps_json::jsonb -> (CASE WHEN d.status='partially_paid' THEN 'posted' ELSE d.status END) ->> 'primaryUserId') FROM finance_invoices d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#,
-        "journal" => r#"UPDATE flow_events e SET next_step_key=(d.status),next_user_id=(r.steps_json::jsonb -> (d.status) ->> 'primaryUserId') FROM finance_journals d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#,
-        "leave" => r#"UPDATE flow_events e SET next_step_key=(CASE WHEN d.state='pending_approval' THEN 'approval_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text ELSE d.state END),next_user_id=(r.steps_json::jsonb -> (CASE WHEN d.state='pending_approval' THEN 'approval_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text ELSE d.state END) ->> 'primaryUserId') FROM leave_requests d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#,
-        "order" => r#"UPDATE flow_events e SET next_step_key=(CASE WHEN d.state='partially_fulfilled' THEN 'confirmed' WHEN d.state='fulfilled' AND EXISTS(SELECT 1 FROM (SELECT "id","order_id","number","fulfillment_date","created_by","created_at","journal_id","invoice_id","version","evidence_note" FROM commerce_fulfillments) f JOIN (SELECT "id","company_id","chart_id","period_id","journal_number","entry_date","currency","fx_rate_micros","source_type","source_id","memo","status","is_opening","version","created_by","posted_by","posted_at","reversed_by","reversed_at","created_at","updated_at" FROM finance_journals) j ON j.id=f.journal_id WHERE f.order_id=d.id AND j.status IN ('draft','in_review')) THEN 'stock_gl' WHEN d.state='fulfilled' AND EXISTS(SELECT 1 FROM (SELECT "id","order_id","number","fulfillment_date","created_by","created_at","journal_id","invoice_id","version","evidence_note" FROM commerce_fulfillments) f WHERE f.order_id=d.id AND f.invoice_id IS NULL) THEN 'invoicing' ELSE d.state END),next_user_id=(r.steps_json::jsonb -> (CASE WHEN d.state='partially_fulfilled' THEN 'confirmed' WHEN d.state='fulfilled' AND EXISTS(SELECT 1 FROM (SELECT "id","order_id","number","fulfillment_date","created_by","created_at","journal_id","invoice_id","version","evidence_note" FROM commerce_fulfillments) f JOIN (SELECT "id","company_id","chart_id","period_id","journal_number","entry_date","currency","fx_rate_micros","source_type","source_id","memo","status","is_opening","version","created_by","posted_by","posted_at","reversed_by","reversed_at","created_at","updated_at" FROM finance_journals) j ON j.id=f.journal_id WHERE f.order_id=d.id AND j.status IN ('draft','in_review')) THEN 'stock_gl' WHEN d.state='fulfilled' AND EXISTS(SELECT 1 FROM (SELECT "id","order_id","number","fulfillment_date","created_by","created_at","journal_id","invoice_id","version","evidence_note" FROM commerce_fulfillments) f WHERE f.order_id=d.id AND f.invoice_id IS NULL) THEN 'invoicing' ELSE d.state END) ->> 'primaryUserId') FROM commerce_orders d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#,
-        "payroll" => r#"UPDATE flow_events e SET next_step_key=(CASE WHEN d.status='posted' THEN COALESCE((SELECT CASE status WHEN 'draft' THEN 'payment_draft' WHEN 'approved' THEN 'payment_approved' WHEN 'exported' THEN 'payment_exported' WHEN 'partially_settled' THEN 'payment_partially_settled' WHEN 'settled' THEN 'payment_settled' ELSE 'posted' END FROM (SELECT "id","company_id","source_type","source_id","currency","status","format_code","file_key","file_checksum","total_minor","version","created_by","approved_by","exported_at","created_at","updated_at","bank_account_id","retry_requested_by" FROM hr_payment_batches) hr_payment_batches WHERE company_id=d.company_id AND source_type='payroll' AND source_id=d.id AND status<>'cancelled' ORDER BY created_at DESC,id DESC LIMIT 1),'posted') ELSE d.status END),next_user_id=(r.steps_json::jsonb -> (CASE WHEN d.status='posted' THEN COALESCE((SELECT CASE status WHEN 'draft' THEN 'payment_draft' WHEN 'approved' THEN 'payment_approved' WHEN 'exported' THEN 'payment_exported' WHEN 'partially_settled' THEN 'payment_partially_settled' WHEN 'settled' THEN 'payment_settled' ELSE 'posted' END FROM (SELECT "id","company_id","source_type","source_id","currency","status","format_code","file_key","file_checksum","total_minor","version","created_by","approved_by","exported_at","created_at","updated_at","bank_account_id","retry_requested_by" FROM hr_payment_batches) hr_payment_batches WHERE company_id=d.company_id AND source_type='payroll' AND source_id=d.id AND status<>'cancelled' ORDER BY created_at DESC,id DESC LIMIT 1),'posted') ELSE d.status END) ->> 'primaryUserId') FROM hr_payroll_runs d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#,
-        "record" => r#"UPDATE flow_events e SET next_step_key=(d.status),next_user_id=(r.steps_json::jsonb -> (d.status) ->> 'primaryUserId') FROM workspace_records d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#,
-        "request" => r#"UPDATE flow_events e SET next_step_key=(CASE WHEN d.state IN ('resolved','fulfilled') THEN 'confirm' WHEN d.state='returned' THEN 'draft' WHEN d.state='awaiting_approval' AND d.approval_json::jsonb #>> '{route,steps,0,snapshot,departmentPolicyVersion}' IS NOT NULL THEN 'purchase_' || COALESCE((d.approval_json::jsonb ->> 'currentStep')::int,0)::text WHEN d.state='awaiting_approval' AND d.approval_json::jsonb #>> '{route,steps,0,snapshot,spendingPolicy}' IS NOT NULL THEN 'purchase_' || (d.approval_json::jsonb #> '{route,steps}' -> COALESCE((d.approval_json::jsonb ->> 'currentStep')::int,0) ->> 'stage') ELSE d.state END),next_user_id=(CASE WHEN d.state='in_progress' THEN d.assignee_user_id ELSE r.steps_json::jsonb -> (CASE WHEN d.state IN ('resolved','fulfilled') THEN 'confirm' WHEN d.state='returned' THEN 'draft' WHEN d.state='awaiting_approval' AND d.approval_json::jsonb #>> '{route,steps,0,snapshot,departmentPolicyVersion}' IS NOT NULL THEN 'purchase_' || COALESCE((d.approval_json::jsonb ->> 'currentStep')::int,0)::text WHEN d.state='awaiting_approval' AND d.approval_json::jsonb #>> '{route,steps,0,snapshot,spendingPolicy}' IS NOT NULL THEN 'purchase_' || (d.approval_json::jsonb #> '{route,steps}' -> COALESCE((d.approval_json::jsonb ->> 'currentStep')::int,0) ->> 'stage') ELSE d.state END) ->> 'primaryUserId' END) FROM employee_requests d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#,
-        "staff_task" => r#"UPDATE flow_events e SET next_step_key=(CASE WHEN d.state IN ('ready','in_progress','rework') THEN 'work' WHEN d.state='start_approval' THEN 'start_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text WHEN d.state='completion_approval' THEN 'completion_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text ELSE d.state END),next_user_id=(r.steps_json::jsonb -> (CASE WHEN d.state IN ('ready','in_progress','rework') THEN 'work' WHEN d.state='start_approval' THEN 'start_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text WHEN d.state='completion_approval' THEN 'completion_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text ELSE d.state END) ->> 'primaryUserId') FROM staff_tasks d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#,
-        "stock_count" => r#"UPDATE flow_events e SET next_step_key=(d.status),next_user_id=(r.steps_json::jsonb -> (d.status) ->> 'primaryUserId') FROM inventory_counts d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#,
-        "transfer" => r#"UPDATE flow_events e SET next_step_key=(d.status),next_user_id=(r.steps_json::jsonb -> (d.status) ->> 'primaryUserId') FROM inventory_transfers d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#,
+        "expense" => {
+            r#"UPDATE flow_events e SET next_step_key=(CASE WHEN d.workflow_stage='department_approval' AND EXISTS(SELECT 1 FROM approval_steps s JOIN approval_instances i ON i.id=s.instance_id WHERE i.record_type='expense' AND i.record_id=d.id AND i.company_id=d.company_id AND s.ordinal=(SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1) AND jsonb_exists(s.route_snapshot_json::jsonb,'departmentPolicyVersion')) THEN 'department_approval_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text WHEN d.workflow_version=2 THEN d.workflow_stage ELSE CASE d.status WHEN 'in_review' THEN 'department_approval' WHEN 'approved' THEN 'gl_posting' WHEN 'posted' THEN 'payment' WHEN 'rejected' THEN 'draft' ELSE d.status END END),next_user_id=(r.steps_json::jsonb -> (CASE WHEN d.workflow_stage='department_approval' AND EXISTS(SELECT 1 FROM approval_steps s JOIN approval_instances i ON i.id=s.instance_id WHERE i.record_type='expense' AND i.record_id=d.id AND i.company_id=d.company_id AND s.ordinal=(SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1) AND jsonb_exists(s.route_snapshot_json::jsonb,'departmentPolicyVersion')) THEN 'department_approval_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text WHEN d.workflow_version=2 THEN d.workflow_stage ELSE CASE d.status WHEN 'in_review' THEN 'department_approval' WHEN 'approved' THEN 'gl_posting' WHEN 'posted' THEN 'payment' WHEN 'rejected' THEN 'draft' ELSE d.status END END) ->> 'primaryUserId') FROM finance_expenses d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#
+        }
+        "invoice" => {
+            r#"UPDATE flow_events e SET next_step_key=(CASE WHEN d.status='partially_paid' THEN 'posted' ELSE d.status END),next_user_id=(r.steps_json::jsonb -> (CASE WHEN d.status='partially_paid' THEN 'posted' ELSE d.status END) ->> 'primaryUserId') FROM finance_invoices d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#
+        }
+        "journal" => {
+            r#"UPDATE flow_events e SET next_step_key=(d.status),next_user_id=(r.steps_json::jsonb -> (d.status) ->> 'primaryUserId') FROM finance_journals d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#
+        }
+        "leave" => {
+            r#"UPDATE flow_events e SET next_step_key=(CASE WHEN d.state='pending_approval' THEN 'approval_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text ELSE d.state END),next_user_id=(r.steps_json::jsonb -> (CASE WHEN d.state='pending_approval' THEN 'approval_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text ELSE d.state END) ->> 'primaryUserId') FROM leave_requests d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#
+        }
+        "order" => {
+            r#"UPDATE flow_events e SET next_step_key=(CASE WHEN d.state='partially_fulfilled' THEN 'confirmed' WHEN d.state='fulfilled' AND EXISTS(SELECT 1 FROM (SELECT "id","order_id","number","fulfillment_date","created_by","created_at","journal_id","invoice_id","version","evidence_note" FROM commerce_fulfillments) f JOIN (SELECT "id","company_id","chart_id","period_id","journal_number","entry_date","currency","fx_rate_micros","source_type","source_id","memo","status","is_opening","version","created_by","posted_by","posted_at","reversed_by","reversed_at","created_at","updated_at" FROM finance_journals) j ON j.id=f.journal_id WHERE f.order_id=d.id AND j.status IN ('draft','in_review')) THEN 'stock_gl' WHEN d.state='fulfilled' AND EXISTS(SELECT 1 FROM (SELECT "id","order_id","number","fulfillment_date","created_by","created_at","journal_id","invoice_id","version","evidence_note" FROM commerce_fulfillments) f WHERE f.order_id=d.id AND f.invoice_id IS NULL) THEN 'invoicing' ELSE d.state END),next_user_id=(r.steps_json::jsonb -> (CASE WHEN d.state='partially_fulfilled' THEN 'confirmed' WHEN d.state='fulfilled' AND EXISTS(SELECT 1 FROM (SELECT "id","order_id","number","fulfillment_date","created_by","created_at","journal_id","invoice_id","version","evidence_note" FROM commerce_fulfillments) f JOIN (SELECT "id","company_id","chart_id","period_id","journal_number","entry_date","currency","fx_rate_micros","source_type","source_id","memo","status","is_opening","version","created_by","posted_by","posted_at","reversed_by","reversed_at","created_at","updated_at" FROM finance_journals) j ON j.id=f.journal_id WHERE f.order_id=d.id AND j.status IN ('draft','in_review')) THEN 'stock_gl' WHEN d.state='fulfilled' AND EXISTS(SELECT 1 FROM (SELECT "id","order_id","number","fulfillment_date","created_by","created_at","journal_id","invoice_id","version","evidence_note" FROM commerce_fulfillments) f WHERE f.order_id=d.id AND f.invoice_id IS NULL) THEN 'invoicing' ELSE d.state END) ->> 'primaryUserId') FROM commerce_orders d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#
+        }
+        "payroll" => {
+            r#"UPDATE flow_events e SET next_step_key=(CASE WHEN d.status='posted' THEN COALESCE((SELECT CASE status WHEN 'draft' THEN 'payment_draft' WHEN 'approved' THEN 'payment_approved' WHEN 'exported' THEN 'payment_exported' WHEN 'partially_settled' THEN 'payment_partially_settled' WHEN 'settled' THEN 'payment_settled' ELSE 'posted' END FROM (SELECT "id","company_id","source_type","source_id","currency","status","format_code","file_key","file_checksum","total_minor","version","created_by","approved_by","exported_at","created_at","updated_at","bank_account_id","retry_requested_by" FROM hr_payment_batches) hr_payment_batches WHERE company_id=d.company_id AND source_type='payroll' AND source_id=d.id AND status<>'cancelled' ORDER BY created_at DESC,id DESC LIMIT 1),'posted') ELSE d.status END),next_user_id=(r.steps_json::jsonb -> (CASE WHEN d.status='posted' THEN COALESCE((SELECT CASE status WHEN 'draft' THEN 'payment_draft' WHEN 'approved' THEN 'payment_approved' WHEN 'exported' THEN 'payment_exported' WHEN 'partially_settled' THEN 'payment_partially_settled' WHEN 'settled' THEN 'payment_settled' ELSE 'posted' END FROM (SELECT "id","company_id","source_type","source_id","currency","status","format_code","file_key","file_checksum","total_minor","version","created_by","approved_by","exported_at","created_at","updated_at","bank_account_id","retry_requested_by" FROM hr_payment_batches) hr_payment_batches WHERE company_id=d.company_id AND source_type='payroll' AND source_id=d.id AND status<>'cancelled' ORDER BY created_at DESC,id DESC LIMIT 1),'posted') ELSE d.status END) ->> 'primaryUserId') FROM hr_payroll_runs d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#
+        }
+        "record" => {
+            r#"UPDATE flow_events e SET next_step_key=(d.status),next_user_id=(r.steps_json::jsonb -> (d.status) ->> 'primaryUserId') FROM workspace_records d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#
+        }
+        "request" => {
+            r#"UPDATE flow_events e SET next_step_key=(CASE WHEN d.state IN ('resolved','fulfilled') THEN 'confirm' WHEN d.state='returned' THEN 'draft' WHEN d.state='awaiting_approval' AND d.approval_json::jsonb #>> '{route,steps,0,snapshot,departmentPolicyVersion}' IS NOT NULL THEN 'purchase_' || COALESCE((d.approval_json::jsonb ->> 'currentStep')::int,0)::text WHEN d.state='awaiting_approval' AND d.approval_json::jsonb #>> '{route,steps,0,snapshot,spendingPolicy}' IS NOT NULL THEN 'purchase_' || (d.approval_json::jsonb #> '{route,steps}' -> COALESCE((d.approval_json::jsonb ->> 'currentStep')::int,0) ->> 'stage') ELSE d.state END),next_user_id=(CASE WHEN d.state='in_progress' THEN d.assignee_user_id ELSE r.steps_json::jsonb -> (CASE WHEN d.state IN ('resolved','fulfilled') THEN 'confirm' WHEN d.state='returned' THEN 'draft' WHEN d.state='awaiting_approval' AND d.approval_json::jsonb #>> '{route,steps,0,snapshot,departmentPolicyVersion}' IS NOT NULL THEN 'purchase_' || COALESCE((d.approval_json::jsonb ->> 'currentStep')::int,0)::text WHEN d.state='awaiting_approval' AND d.approval_json::jsonb #>> '{route,steps,0,snapshot,spendingPolicy}' IS NOT NULL THEN 'purchase_' || (d.approval_json::jsonb #> '{route,steps}' -> COALESCE((d.approval_json::jsonb ->> 'currentStep')::int,0) ->> 'stage') ELSE d.state END) ->> 'primaryUserId' END) FROM employee_requests d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#
+        }
+        "staff_task" => {
+            r#"UPDATE flow_events e SET next_step_key=(CASE WHEN d.state IN ('ready','in_progress','rework') THEN 'work' WHEN d.state='start_approval' THEN 'start_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text WHEN d.state='completion_approval' THEN 'completion_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text ELSE d.state END),next_user_id=(r.steps_json::jsonb -> (CASE WHEN d.state IN ('ready','in_progress','rework') THEN 'work' WHEN d.state='start_approval' THEN 'start_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text WHEN d.state='completion_approval' THEN 'completion_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text ELSE d.state END) ->> 'primaryUserId') FROM staff_tasks d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#
+        }
+        "stock_count" => {
+            r#"UPDATE flow_events e SET next_step_key=(d.status),next_user_id=(r.steps_json::jsonb -> (d.status) ->> 'primaryUserId') FROM inventory_counts d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#
+        }
+        "transfer" => {
+            r#"UPDATE flow_events e SET next_step_key=(d.status),next_user_id=(r.steps_json::jsonb -> (d.status) ->> 'primaryUserId') FROM inventory_transfers d JOIN flow_routes r ON r.company_id=d.company_id AND r.kind=? AND r.record_id=d.id WHERE e.command_id=? AND d.company_id=? AND d.id=?"#
+        }
         _ => return None,
     })
 }
@@ -99,7 +121,9 @@ pub fn flow_recipient_sql(
     let finance_join = if kind == "order" { finance_join } else { "" };
     let state = flow_state_sql(kind, commerce_from, finance_join, payroll_from)?;
     Some(if kind == "request" {
-        format!("CASE WHEN d.state='in_progress' THEN d.assignee_user_id ELSE r.steps_json::jsonb -> ({state}) ->> 'primaryUserId' END")
+        format!(
+            "CASE WHEN d.state='in_progress' THEN d.assignee_user_id ELSE r.steps_json::jsonb -> ({state}) ->> 'primaryUserId' END"
+        )
     } else {
         format!("r.steps_json::jsonb -> ({state}) ->> 'primaryUserId'")
     })
@@ -130,17 +154,94 @@ mod tests {
     #[test]
     fn update_digests_match_contract_bytes() {
         let expected: [(&str, (&str, usize, usize)); 11] = [
-            ("expense", ("8b9ee60aae80b276c3a1cc81a14bc40fbfc91df6ede353f60632011b1b3249cf", 1933, 4)),
-            ("leave", ("13596ebea37fcaf66c897b80c42a9a81538e5ffe4d024e99d94c4819bb82ccc6", 685, 4)),
-            ("staff_task", ("3ef3d3d1f10e16760cf335c4cd9df5c7ba70959e02e4c069f0bbc5ef17ef1a3b", 1190, 4)),
-            ("request", ("ad5e37444b4fd15361cd86cc4fa68feaa5d4e0ba822e325d11142084a20ef059", 1493, 4)),
-            ("stock_count", ("f35e3176a078749375ceefb3bb84ea04feebffe21ecf5decd318b9ccb24ba4b3", 275, 4)),
-            ("transfer", ("a2f03ce4ebfdf3ff1f7096ef6e9916d4b08a0ee8c21c488d9899933a734474d1", 278, 4)),
-            ("order", ("6b672ada61cf1bb577e5b1cec7e22d8c91e180dee496dea2578b91537d7d414f", 2156, 4)),
-            ("invoice", ("545fed7334d7c180003a18b294b35cd82d711bd864a7aad9b675515c4097b345", 393, 4)),
-            ("journal", ("b4b42f08257afdb67cf641ed69018f74b5c3892d2fb36d840816cd498ff1f8cd", 275, 4)),
-            ("payroll", ("edf5271be0a0c475167c710857835196a54f275d5c2dec5619679fe339b0a693", 1758, 4)),
-            ("record", ("27d08879747c8acac7ed30afc4fb07bc53b157b8c05f4c3b4e9df0f854b537a3", 276, 4)),
+            (
+                "expense",
+                (
+                    "8b9ee60aae80b276c3a1cc81a14bc40fbfc91df6ede353f60632011b1b3249cf",
+                    1933,
+                    4,
+                ),
+            ),
+            (
+                "leave",
+                (
+                    "13596ebea37fcaf66c897b80c42a9a81538e5ffe4d024e99d94c4819bb82ccc6",
+                    685,
+                    4,
+                ),
+            ),
+            (
+                "staff_task",
+                (
+                    "3ef3d3d1f10e16760cf335c4cd9df5c7ba70959e02e4c069f0bbc5ef17ef1a3b",
+                    1190,
+                    4,
+                ),
+            ),
+            (
+                "request",
+                (
+                    "ad5e37444b4fd15361cd86cc4fa68feaa5d4e0ba822e325d11142084a20ef059",
+                    1493,
+                    4,
+                ),
+            ),
+            (
+                "stock_count",
+                (
+                    "f35e3176a078749375ceefb3bb84ea04feebffe21ecf5decd318b9ccb24ba4b3",
+                    275,
+                    4,
+                ),
+            ),
+            (
+                "transfer",
+                (
+                    "a2f03ce4ebfdf3ff1f7096ef6e9916d4b08a0ee8c21c488d9899933a734474d1",
+                    278,
+                    4,
+                ),
+            ),
+            (
+                "order",
+                (
+                    "6b672ada61cf1bb577e5b1cec7e22d8c91e180dee496dea2578b91537d7d414f",
+                    2156,
+                    4,
+                ),
+            ),
+            (
+                "invoice",
+                (
+                    "545fed7334d7c180003a18b294b35cd82d711bd864a7aad9b675515c4097b345",
+                    393,
+                    4,
+                ),
+            ),
+            (
+                "journal",
+                (
+                    "b4b42f08257afdb67cf641ed69018f74b5c3892d2fb36d840816cd498ff1f8cd",
+                    275,
+                    4,
+                ),
+            ),
+            (
+                "payroll",
+                (
+                    "edf5271be0a0c475167c710857835196a54f275d5c2dec5619679fe339b0a693",
+                    1758,
+                    4,
+                ),
+            ),
+            (
+                "record",
+                (
+                    "27d08879747c8acac7ed30afc4fb07bc53b157b8c05f4c3b4e9df0f854b537a3",
+                    276,
+                    4,
+                ),
+            ),
         ];
         for (kind, want) in expected {
             assert_eq!(
@@ -157,17 +258,94 @@ mod tests {
     #[test]
     fn recipient_successors_match_synthetic_digests() {
         let expected: [(&str, (&str, usize, usize)); 11] = [
-            ("expense", ("7ec7288830d4a9df50dd3b1bd13dd789a61945934eea428502fdd99ca22ca5a7", 882, 0)),
-            ("leave", ("edca0d938af1c559a5bdc6fd0c9b20b894ca67b92cb34274790cdd629b1917c8", 259, 0)),
-            ("staff_task", ("b00580a7715ce1e0741a90d1aca3a3feebae966d8e911fc2d1899979240b0df8", 513, 0)),
-            ("request", ("944ab314879f927729699e068e56b981bac0189f2c723aa4cb04f8e1ce15330c", 694, 0)),
-            ("stock_count", ("453c34880a2e063a72820f47258b5bb9ea799cb4a9e628593d42950fd1408a7d", 53, 0)),
-            ("transfer", ("453c34880a2e063a72820f47258b5bb9ea799cb4a9e628593d42950fd1408a7d", 53, 0)),
-            ("order", ("9348bca1ac59b4c4623441fa7bb3f9fa3984986d7be6e4f3dba0de2744dc6f50", 453, 0)),
-            ("invoice", ("69b49f3d8bcf2ca477af9e7740fcb12898831a4aaf0edf220beb6a2a228053be", 112, 0)),
-            ("journal", ("453c34880a2e063a72820f47258b5bb9ea799cb4a9e628593d42950fd1408a7d", 53, 0)),
-            ("payroll", ("e66d774982f49a4714bd520a568a4c4fa9c00145abde1a02eabc86c78504060e", 546, 0)),
-            ("record", ("453c34880a2e063a72820f47258b5bb9ea799cb4a9e628593d42950fd1408a7d", 53, 0)),
+            (
+                "expense",
+                (
+                    "7ec7288830d4a9df50dd3b1bd13dd789a61945934eea428502fdd99ca22ca5a7",
+                    882,
+                    0,
+                ),
+            ),
+            (
+                "leave",
+                (
+                    "edca0d938af1c559a5bdc6fd0c9b20b894ca67b92cb34274790cdd629b1917c8",
+                    259,
+                    0,
+                ),
+            ),
+            (
+                "staff_task",
+                (
+                    "b00580a7715ce1e0741a90d1aca3a3feebae966d8e911fc2d1899979240b0df8",
+                    513,
+                    0,
+                ),
+            ),
+            (
+                "request",
+                (
+                    "944ab314879f927729699e068e56b981bac0189f2c723aa4cb04f8e1ce15330c",
+                    694,
+                    0,
+                ),
+            ),
+            (
+                "stock_count",
+                (
+                    "453c34880a2e063a72820f47258b5bb9ea799cb4a9e628593d42950fd1408a7d",
+                    53,
+                    0,
+                ),
+            ),
+            (
+                "transfer",
+                (
+                    "453c34880a2e063a72820f47258b5bb9ea799cb4a9e628593d42950fd1408a7d",
+                    53,
+                    0,
+                ),
+            ),
+            (
+                "order",
+                (
+                    "9348bca1ac59b4c4623441fa7bb3f9fa3984986d7be6e4f3dba0de2744dc6f50",
+                    453,
+                    0,
+                ),
+            ),
+            (
+                "invoice",
+                (
+                    "69b49f3d8bcf2ca477af9e7740fcb12898831a4aaf0edf220beb6a2a228053be",
+                    112,
+                    0,
+                ),
+            ),
+            (
+                "journal",
+                (
+                    "453c34880a2e063a72820f47258b5bb9ea799cb4a9e628593d42950fd1408a7d",
+                    53,
+                    0,
+                ),
+            ),
+            (
+                "payroll",
+                (
+                    "e66d774982f49a4714bd520a568a4c4fa9c00145abde1a02eabc86c78504060e",
+                    546,
+                    0,
+                ),
+            ),
+            (
+                "record",
+                (
+                    "453c34880a2e063a72820f47258b5bb9ea799cb4a9e628593d42950fd1408a7d",
+                    53,
+                    0,
+                ),
+            ),
         ];
         for (kind, want) in expected {
             let got = flow_recipient_sql(
@@ -178,18 +356,23 @@ mod tests {
             )
             .expect(kind);
             assert_eq!(digest(&got), (want.0.to_string(), want.1, want.2), "{kind}");
-            assert!(flow_state_sql(
-                kind,
-                "FROM commerce_fulfillments f",
-                "JOIN finance_journals j",
-                "FROM hr_payment_batches hr_payment_batches",
-            )
-            .is_some());
+            assert!(
+                flow_state_sql(
+                    kind,
+                    "FROM commerce_fulfillments f",
+                    "JOIN finance_journals j",
+                    "FROM hr_payment_batches hr_payment_batches",
+                )
+                .is_some()
+            );
         }
         assert_eq!(
             flow_recipient_sql("unknown", "FROM x f", "JOIN y j", "FROM z z"),
             None
         );
-        assert_eq!(flow_state_sql("unknown", "FROM x f", "JOIN y j", "FROM z z"), None);
+        assert_eq!(
+            flow_state_sql("unknown", "FROM x f", "JOIN y j", "FROM z z"),
+            None
+        );
     }
 }

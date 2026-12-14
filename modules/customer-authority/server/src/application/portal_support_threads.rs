@@ -5,7 +5,7 @@
 //! SQL. The concrete PostgreSQL source lives in `adapters`.
 
 use crate::domain::portal_support_threads::{
-    identity_required, not_found, source_changed, Thread, ThreadsQuery,
+    Thread, ThreadsQuery, identity_required, not_found, source_changed,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use std::future::Future;
@@ -17,15 +17,9 @@ pub type ThreadsFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessEr
 /// the same caller-owned connection so the identity guard and both request-id
 /// reads observe one snapshot.
 pub trait PortalThreadSource {
-    fn identity_exists<'a>(
-        &'a mut self,
-        query: &'a ThreadsQuery,
-    ) -> ThreadsFuture<'a, bool>;
+    fn identity_exists<'a>(&'a mut self, query: &'a ThreadsQuery) -> ThreadsFuture<'a, bool>;
 
-    fn request_id<'a>(
-        &'a mut self,
-        query: &'a ThreadsQuery,
-    ) -> ThreadsFuture<'a, Option<String>>;
+    fn request_id<'a>(&'a mut self, query: &'a ThreadsQuery) -> ThreadsFuture<'a, Option<String>>;
 
     fn threads<'a>(&'a mut self, query: &'a ThreadsQuery) -> ThreadsFuture<'a, Vec<Thread>>;
 }
@@ -39,15 +33,9 @@ pub async fn customer_support_threads<S: PortalThreadSource>(
     if !source.identity_exists(&query).await? {
         return Err(identity_required());
     }
-    let before = source
-        .request_id(&query)
-        .await?
-        .ok_or_else(not_found)?;
+    let before = source.request_id(&query).await?.ok_or_else(not_found)?;
     let threads = source.threads(&query).await?;
-    let after = source
-        .request_id(&query)
-        .await?
-        .ok_or_else(not_found)?;
+    let after = source.request_id(&query).await?.ok_or_else(not_found)?;
     if before != after {
         return Err(source_changed());
     }
@@ -66,17 +54,11 @@ mod tests {
         threads: Vec<Thread>,
     }
     impl PortalThreadSource for Fake {
-        fn identity_exists<'a>(
-            &'a mut self,
-            _: &'a ThreadsQuery,
-        ) -> ThreadsFuture<'a, bool> {
+        fn identity_exists<'a>(&'a mut self, _: &'a ThreadsQuery) -> ThreadsFuture<'a, bool> {
             let value = self.exists;
             Box::pin(async move { Ok(value) })
         }
-        fn request_id<'a>(
-            &'a mut self,
-            _: &'a ThreadsQuery,
-        ) -> ThreadsFuture<'a, Option<String>> {
+        fn request_id<'a>(&'a mut self, _: &'a ThreadsQuery) -> ThreadsFuture<'a, Option<String>> {
             let value = self.ids.pop_front();
             Box::pin(async move { Ok(value) })
         }

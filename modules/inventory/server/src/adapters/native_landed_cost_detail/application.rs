@@ -29,13 +29,13 @@ use crate::adapters::native_command_sql::{
     INVENTORY_RD_LANDED_COST_SCOPE_ALLOWED, INVENTORY_RD_LANDED_SOURCE,
     RD_LANDED_COST_DETAIL_EVENTS, RD_LANDED_COST_DETAIL_LINES, RD_LANDED_COST_DETAIL_LOTS,
 };
-use crate::adapters::native_lane_17::domain::LaneReadKind;
-use crate::adapters::native_lane_17::postgres::statement as lane17_statement;
 use crate::adapters::native_landed_cost_detail::domain::{
     LANDED_COST_CAPABILITIES, access_changed_closed, access_changed_stale, finance_scope_required,
     invalid_request, not_found, package_required, permission_required, receipt_unavailable,
     unavailable, valid_id,
 };
+use crate::adapters::native_lane_17::domain::LaneReadKind;
+use crate::adapters::native_lane_17::postgres::statement as lane17_statement;
 use erpx_platform_runtime_server::public::http_support::serde_json::{self, Value};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
@@ -109,11 +109,7 @@ fn history_granted(accesses: &BTreeMap<String, InventoryPurchasedAccess>) -> boo
         .all(|capability| accesses.get(*capability).is_some_and(|axis| axis.history))
 }
 
-async fn child_rows(
-    connection: &mut PgConnection,
-    kind: &str,
-    id: &str,
-) -> TxResult<Vec<Value>> {
+async fn child_rows(connection: &mut PgConnection, kind: &str, id: &str) -> TxResult<Vec<Value>> {
     let sql = format!(
         "SELECT COALESCE(jsonb_agg(to_jsonb(__landed_cost_detail_child)),'[]'::jsonb)::text \
          FROM ({}) __landed_cost_detail_child",
@@ -145,9 +141,7 @@ pub async fn read_landed_cost_detail_pg(
             .as_deref()
             .is_some_and(|branch| !valid_id(branch))
     {
-        return Err(
-            invalid_request("INVENTORY_LANDED_COST_DETAIL_REQUEST_INVALID").into(),
-        );
+        return Err(invalid_request("INVENTORY_LANDED_COST_DETAIL_REQUEST_INVALID").into());
     }
     readable(actor)?;
     if mode != InventoryEnforcementMode::Disabled {
@@ -179,7 +173,13 @@ pub async fn read_landed_cost_detail_pg(
             return Err(receipt_unavailable().into());
         }
         let accesses = facts
-            .purchased_accesses(connection, &actor.company_id, &LANDED_COST_CAPABILITIES, mode, now)
+            .purchased_accesses(
+                connection,
+                &actor.company_id,
+                &LANDED_COST_CAPABILITIES,
+                mode,
+                now,
+            )
             .await?;
         if !history_granted(&accesses) {
             return Err(package_required().into());

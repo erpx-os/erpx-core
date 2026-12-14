@@ -156,7 +156,11 @@ mod tests {
         assert_eq!(package_required().code, "PACKAGE_REQUIRED");
         assert_eq!(
             LANDED_COST_CAPABILITIES,
-            ["supply.advanced-inventory", "supply.receiving", "supply.stock"]
+            [
+                "supply.advanced-inventory",
+                "supply.receiving",
+                "supply.stock"
+            ]
         );
     }
 }

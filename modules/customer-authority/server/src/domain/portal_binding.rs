@@ -269,10 +269,7 @@ pub struct WithdrawLink {
 
 /// Exact `requireOwner` successor: a mismatched Company, role, email or empty
 /// owner columns are a changed source; a wrong assignment is forbidden.
-pub fn require_owner(
-    actor: &WithdrawActor,
-    row: &WithdrawLink,
-) -> Result<String, BusinessError> {
+pub fn require_owner(actor: &WithdrawActor, row: &WithdrawLink) -> Result<String, BusinessError> {
     if actor.role != "external_customer"
         || actor.email.is_empty()
         || row.company_id != actor.company_id
@@ -373,28 +370,34 @@ mod tests {
             .code,
             "CUSTOMER_PORTAL_BINDING_INVALID"
         );
-        assert!(BindingScopeQuery {
-            email: "not-an-email".into(),
-            ..q
-        }
-        .validate()
-        .is_err());
+        assert!(
+            BindingScopeQuery {
+                email: "not-an-email".into(),
+                ..q
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]
     fn facts_query_validates_both_shapes() {
-        assert!(BindingFactsQuery::Staff {
-            binding_id: "binding-1".into(),
-            company_id: "company-1".into(),
-        }
-        .validate()
-        .is_ok());
-        assert!(BindingFactsQuery::Staff {
-            binding_id: String::new(),
-            company_id: "company-1".into(),
-        }
-        .validate()
-        .is_err());
+        assert!(
+            BindingFactsQuery::Staff {
+                binding_id: "binding-1".into(),
+                company_id: "company-1".into(),
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            BindingFactsQuery::Staff {
+                binding_id: String::new(),
+                company_id: "company-1".into(),
+            }
+            .validate()
+            .is_err()
+        );
         let external = BindingFactsQuery::External {
             user_id: "customer-1".into(),
             email: "Customer@Example.Invalid".into(),
@@ -429,9 +432,7 @@ mod tests {
         let mut other_assignment = actor();
         other_assignment.assignment_id = "customer-portal:binding-2".into();
         assert_eq!(
-            require_owner(&other_assignment, &link())
-                .unwrap_err()
-                .code,
+            require_owner(&other_assignment, &link()).unwrap_err().code,
             "CUSTOMER_PORTAL_ATTACHMENT_FORBIDDEN"
         );
     }

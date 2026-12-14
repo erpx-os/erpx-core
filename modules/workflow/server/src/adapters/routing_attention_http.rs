@@ -188,7 +188,9 @@ fn decode_component(input: &str) -> String {
             }
             b'%' if index + 2 < bytes.len() => {
                 let hex = |offset: usize| {
-                    (bytes[index + offset] as char).to_digit(16).map(|d| d as u8)
+                    (bytes[index + offset] as char)
+                        .to_digit(16)
+                        .map(|d| d as u8)
                 };
                 match (hex(1), hex(2)) {
                     (Some(high), Some(low)) => {
@@ -377,9 +379,8 @@ mod tests {
         )
     }
     fn get(path: &str, headers: &[(&str, &str)]) -> String {
-        let mut raw = format!(
-            "GET {path} HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n"
-        );
+        let mut raw =
+            format!("GET {path} HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n");
         for (name, value) in headers {
             raw.push_str(&format!("{name}: {value}\r\n"));
         }
@@ -431,18 +432,12 @@ mod tests {
         let (status, _, body) = http(addr, &get(&long, &[])).await;
         assert_eq!(status, 422);
         assert_eq!(body["error"]["code"], "ROUTING_QUERY_INVALID");
-        let (status, _, body) = http(
-            addr,
-            &get(PATH, &[("Origin", "https://evil.example.test")]),
-        )
-        .await;
+        let (status, _, body) =
+            http(addr, &get(PATH, &[("Origin", "https://evil.example.test")])).await;
         assert_eq!(status, 403);
         assert_eq!(body["error"]["code"], "ORIGIN_FORBIDDEN");
-        let (status, _, body) = http(
-            addr,
-            &get("/api/v1/holdings/other/routing-attention", &[]),
-        )
-        .await;
+        let (status, _, body) =
+            http(addr, &get("/api/v1/holdings/other/routing-attention", &[])).await;
         assert_eq!(status, 404);
         assert_eq!(body["error"]["code"], "NOT_FOUND");
         assert!(seen.lock().unwrap().is_empty());
@@ -485,10 +480,9 @@ mod tests {
 
     #[test]
     fn query_decoding_matches_url_search_params() {
-        let query = parse_routing_attention_query(Some(
-            "kind=invoice&after=a%20b+c&limit=1&limit=2&&flag",
-        ))
-        .unwrap();
+        let query =
+            parse_routing_attention_query(Some("kind=invoice&after=a%20b+c&limit=1&limit=2&&flag"))
+                .unwrap();
         assert_eq!(query.kind, FlowKind::Invoice);
         assert_eq!(query.after, "a b c");
         assert_eq!(query.limit, 2);

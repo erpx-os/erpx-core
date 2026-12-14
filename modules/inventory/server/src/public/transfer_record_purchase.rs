@@ -6,5 +6,5 @@
 //! mode: the joined `(where, binds)` scope. The commerce mode gate
 //! stays caller-side; composition binds this only in enforced mode.
 pub use crate::adapters::transfer_record_purchase::{
-    transfer_source_read_scope_records_enforced, TransferRecordActor,
+    TransferRecordActor, transfer_source_read_scope_records_enforced,
 };

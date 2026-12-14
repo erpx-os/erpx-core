@@ -65,7 +65,7 @@
 //!   while composition has bound nothing: `503
 //!   INVENTORY_MARKED_COUNT_AUTHORITY_UNAVAILABLE` for every kind.
 use crate::adapters::flow_purchase_guard::{
-    statement_sql, InventoryFlowActor, InventoryPurchaseAccessPort, InventoryPurchasedAccess,
+    InventoryFlowActor, InventoryPurchaseAccessPort, InventoryPurchasedAccess, statement_sql,
 };
 use crate::adapters::native_command_sql::{
     INVENTORY_RD_COUNT_SCOPE_ALLOWED, RD_COUNT_MARKED_EXISTS, RD_INITIAL_COUNT_SOURCE_PROOF,

@@ -104,7 +104,10 @@ pub fn posted_receipt_required() -> BusinessError {
 }
 
 pub fn invalid_request(code: &'static str) -> BusinessError {
-    BusinessError::invalid(code, "Use one bounded native Inventory landed-cost options read.")
+    BusinessError::invalid(
+        code,
+        "Use one bounded native Inventory landed-cost options read.",
+    )
 }
 
 pub fn unavailable() -> BusinessError {
@@ -155,7 +158,10 @@ mod tests {
             package_required().message,
             "The original advanced inventory addon or retained history is required."
         );
-        assert_eq!(posted_receipt_required().code, "POSTED_PURCHASE_RECEIPT_REQUIRED");
+        assert_eq!(
+            posted_receipt_required().code,
+            "POSTED_PURCHASE_RECEIPT_REQUIRED"
+        );
         assert_eq!(
             posted_receipt_required().message,
             "Choose a posted purchase receipt in your Finance scope."
@@ -168,7 +174,11 @@ mod tests {
         );
         assert_eq!(
             LANDED_COST_CAPABILITIES,
-            ["supply.advanced-inventory", "supply.receiving", "supply.stock"]
+            [
+                "supply.advanced-inventory",
+                "supply.receiving",
+                "supply.stock"
+            ]
         );
         assert_eq!(
             OPTIONS_PATH,

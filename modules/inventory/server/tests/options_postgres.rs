@@ -166,7 +166,8 @@ fn landed_backend(
 }
 
 async fn setup(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let migrations = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
@@ -251,7 +252,11 @@ async fn transfer_options_new_reads_seeded_holding_pg() {
             .iter()
             .filter_map(|row| row["id"].as_str())
             .collect();
-        assert_eq!(source_ids, ["warehouse-1"], "branch-1 actor sees own branch");
+        assert_eq!(
+            source_ids,
+            ["warehouse-1"],
+            "branch-1 actor sees own branch"
+        );
         assert_eq!(data.stock.len(), 1);
         assert_eq!(data.stock[0]["sku"], "SKU-1");
         assert_eq!(data.stock[0]["available_milli"], 5000);
@@ -274,7 +279,11 @@ async fn transfer_options_new_actor_and_purchase_deny_fail_closed() {
             headers: &headers,
         };
 
-        let unbound = transfer_backend(pool.clone(), Arc::new(UnavailableTransferOptionsActorPort), true);
+        let unbound = transfer_backend(
+            pool.clone(),
+            Arc::new(UnavailableTransferOptionsActorPort),
+            true,
+        );
         let error = unbound
             .options(&request)
             .await
@@ -372,7 +381,11 @@ async fn landed_options_new_actor_and_purchase_deny_fail_closed() {
             order_id: "order-1",
         };
 
-        let unbound = landed_backend(pool.clone(), Arc::new(UnavailableLandedOptionsActorPort), true);
+        let unbound = landed_backend(
+            pool.clone(),
+            Arc::new(UnavailableLandedOptionsActorPort),
+            true,
+        );
         let error = unbound
             .options(&options_request)
             .await

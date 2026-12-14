@@ -6,9 +6,7 @@
 //! is inlined verbatim, and every row is mapped into the owner domain type. No
 //! TypeScript prepares or executes this statement and no plan-only reply is
 //! returned.
-use crate::application::sales_review_counts::{
-    ReviewCountsFuture, SalesReviewCountsSource,
-};
+use crate::application::sales_review_counts::{ReviewCountsFuture, SalesReviewCountsSource};
 use crate::domain::sales_review_counts::{ReviewCount, SalesReviewCountsQuery, unavailable};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::{Connection, PgConnection, Row};
@@ -100,24 +98,41 @@ mod tests {
     #[test]
     fn sql_is_executable_placeholder_form_not_a_plan() {
         assert!(REVIEW_COUNTS.starts_with("SELECT 'identity' kind,COUNT(*) count"));
-        assert!(!REVIEW_COUNTS.contains('?'), "a bound statement uses $n, not ?: {REVIEW_COUNTS}");
+        assert!(
+            !REVIEW_COUNTS.contains('?'),
+            "a bound statement uses $n, not ?: {REVIEW_COUNTS}"
+        );
         for n in 1..=7 {
             let placeholder = format!("${n}");
-            assert_eq!(REVIEW_COUNTS.matches(placeholder.as_str()).count(), 1, "bind ${n}");
+            assert_eq!(
+                REVIEW_COUNTS.matches(placeholder.as_str()).count(),
+                1,
+                "bind ${n}"
+            );
         }
         assert!(REVIEW_COUNTS.contains("FROM customer_identity_changes"));
         assert!(REVIEW_COUNTS.contains("FROM customer_duplicate_reviews"));
         assert!(REVIEW_COUNTS.contains("FROM customer_access_bindings"));
         assert!(REVIEW_COUNTS.contains("FROM commerce_orders"));
         assert!(REVIEW_COUNTS.contains("AND b.status='pending'"));
-        for banned in ["INSERT", "DELETE", "UPDATE ", "LOCK TABLE", "FOR UPDATE", "pg_advisory"] {
+        for banned in [
+            "INSERT",
+            "DELETE",
+            "UPDATE ",
+            "LOCK TABLE",
+            "FOR UPDATE",
+            "pg_advisory",
+        ] {
             assert!(!REVIEW_COUNTS.contains(banned), "contains {banned}");
         }
     }
 
     #[test]
     fn unavailable_is_a_bounded_owner_error() {
-        assert_eq!(unavailable().code, "CUSTOMER_SALES_REVIEW_COUNTS_UNAVAILABLE");
+        assert_eq!(
+            unavailable().code,
+            "CUSTOMER_SALES_REVIEW_COUNTS_UNAVAILABLE"
+        );
         assert_eq!(unavailable().kind, FailureKind::Unavailable);
     }
 }

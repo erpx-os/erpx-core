@@ -149,9 +149,7 @@ impl LaneReadRequest {
                 "Use one bounded Company context.",
             ));
         }
-        if self.values.len() != self.kind.value_count()
-            || !self.values.iter().all(valid_value)
-        {
+        if self.values.len() != self.kind.value_count() || !self.values.iter().all(valid_value) {
             return Err(invalid(
                 "INVENTORY_LANE17_VALUES_INVALID",
                 "Use the bounded native Inventory read values.",
@@ -188,10 +186,18 @@ mod tests {
         let request = LaneReadRequest {
             company: "company-1".into(),
             kind: LaneReadKind::LandedCostScoped,
-            values: vec![json!("cost-1"), json!("company-1"), json!(null), json!(null)],
+            values: vec![
+                json!("cost-1"),
+                json!("company-1"),
+                json!(null),
+                json!(null),
+            ],
         };
         assert!(request.validate().is_ok());
-        let changed = LaneReadRequest { company: "company-2".into(), ..request };
+        let changed = LaneReadRequest {
+            company: "company-2".into(),
+            ..request
+        };
         assert_eq!(
             changed.validate().unwrap_err().code,
             "INVENTORY_LANE17_SCOPE_INVALID"
@@ -203,20 +209,38 @@ mod tests {
         let base = LaneReadRequest {
             company: "company-1".into(),
             kind: LaneReadKind::LandedCostsForOrder,
-            values: vec![json!("order-1"), json!("company-1"), json!(null), json!(null)],
+            values: vec![
+                json!("order-1"),
+                json!("company-1"),
+                json!(null),
+                json!(null),
+            ],
         };
         assert!(base.validate().is_ok());
         for bad in [
             vec![json!("order-1"), json!("company-1"), json!(null)],
             vec![json!(["x"]), json!("company-1"), json!(null), json!(null)],
-            vec![json!("order-1"), json!("company-1"), json!({"x": 1}), json!(null)],
-            vec![json!("x".repeat(201)), json!("company-1"), json!(null), json!(null)],
+            vec![
+                json!("order-1"),
+                json!("company-1"),
+                json!({"x": 1}),
+                json!(null),
+            ],
+            vec![
+                json!("x".repeat(201)),
+                json!("company-1"),
+                json!(null),
+                json!(null),
+            ],
         ] {
             assert_eq!(
-                LaneReadRequest { values: bad, ..base.clone() }
-                    .validate()
-                    .unwrap_err()
-                    .code,
+                LaneReadRequest {
+                    values: bad,
+                    ..base.clone()
+                }
+                .validate()
+                .unwrap_err()
+                .code,
                 "INVENTORY_LANE17_VALUES_INVALID"
             );
         }
@@ -237,21 +261,30 @@ mod tests {
         };
         assert!(request.validate().is_ok());
         assert_eq!(
-            LaneReadRequest { company: "company-2".into(), ..request }
-                .validate()
-                .unwrap_err()
-                .code,
+            LaneReadRequest {
+                company: "company-2".into(),
+                ..request
+            }
+            .validate()
+            .unwrap_err()
+            .code,
             "INVENTORY_LANE17_SCOPE_INVALID"
         );
     }
 
     #[test]
     fn order_scoped_reads_need_an_owner_company_witness() {
-        for kind in [LaneReadKind::LandedCostMovedStock, LaneReadKind::CountLotLines] {
+        for kind in [
+            LaneReadKind::LandedCostMovedStock,
+            LaneReadKind::CountLotLines,
+        ] {
             assert!(kind.needs_company_witness());
         }
         for kind in LaneReadKind::ALL {
-            if !matches!(kind, LaneReadKind::LandedCostMovedStock | LaneReadKind::CountLotLines) {
+            if !matches!(
+                kind,
+                LaneReadKind::LandedCostMovedStock | LaneReadKind::CountLotLines
+            ) {
                 assert!(!kind.needs_company_witness());
             }
         }

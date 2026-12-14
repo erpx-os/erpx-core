@@ -50,10 +50,7 @@ pub trait PortalBindingSource {
         company_id: &'a str,
     ) -> PortalBindingFuture<'a, bool>;
 
-    fn release_allowed<'a>(
-        &'a mut self,
-        company_id: &'a str,
-    ) -> PortalBindingFuture<'a, bool>;
+    fn release_allowed<'a>(&'a mut self, company_id: &'a str) -> PortalBindingFuture<'a, bool>;
 
     fn binding_version_current<'a>(
         &'a mut self,
@@ -92,7 +89,9 @@ pub async fn customer_portal_purchase_allowed<S: PortalBindingSource>(
     if mode == PortalPurchaseMode::Shadow {
         return Ok(true);
     }
-    source.purchase_allowed_read(purpose.kind(), company_id).await
+    source
+        .purchase_allowed_read(purpose.kind(), company_id)
+        .await
 }
 
 /// Retained `readCustomerPortalBindingScope`: the scoped row only when the
@@ -294,10 +293,7 @@ mod tests {
             let value = self.kinds.pop_front().unwrap_or(self.purchase);
             Box::pin(async move { Ok(value) })
         }
-        fn release_allowed<'a>(
-            &'a mut self,
-            _: &'a str,
-        ) -> PortalBindingFuture<'a, bool> {
+        fn release_allowed<'a>(&'a mut self, _: &'a str) -> PortalBindingFuture<'a, bool> {
             self.calls.push("release");
             let value = self.release;
             Box::pin(async move { Ok(value) })
@@ -322,13 +318,10 @@ mod tests {
             purchase: true,
             ..Fake::default()
         };
-        let row = read_portal_binding_scope(
-            &mut fake,
-            PortalPurchaseMode::Enforced,
-            Fake::scope_query(),
-        )
-        .await
-        .unwrap();
+        let row =
+            read_portal_binding_scope(&mut fake, PortalPurchaseMode::Enforced, Fake::scope_query())
+                .await
+                .unwrap();
         assert_eq!(row.unwrap().company_id, "company-1");
         assert_eq!(fake.calls, ["scope", "release", "purchase"]);
 

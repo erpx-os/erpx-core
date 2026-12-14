@@ -11,6 +11,6 @@
 //! [`UnavailableMarkedCountAuthorityPort`] stays the fail-closed
 //! unbound default.
 pub use crate::adapters::marked_count_authority::{
-    PgMarkedCountAuthorityPort, UnavailableMarkedCountAuthorityPort, require_marked_count_flow_read,
-    MarkedCountAuthorityPort, MarkedCountKind,
+    MarkedCountAuthorityPort, MarkedCountKind, PgMarkedCountAuthorityPort,
+    UnavailableMarkedCountAuthorityPort, require_marked_count_flow_read,
 };

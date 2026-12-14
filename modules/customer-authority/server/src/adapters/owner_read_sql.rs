@@ -76,11 +76,9 @@ const READ_DUPLICATE_REVIEW_HISTORY: NativeReadStatement = NativeReadStatement {
 pub const RD_ACCESS_EVENTS: &str = "customer_authority_rd_access_events";
 pub const RD_ACCESS_READS: &str = "customer_authority_rd_access_reads";
 
-const SQL_RD_ACCESS_EVENTS: &str =
-    "SELECT version,action,actor_id,reason,created_at FROM customer_access_events WHERE binding_id=$1 ORDER BY version";
+const SQL_RD_ACCESS_EVENTS: &str = "SELECT version,action,actor_id,reason,created_at FROM customer_access_events WHERE binding_id=$1 ORDER BY version";
 
-const SQL_RD_ACCESS_READS: &str =
-    "SELECT binding_version,user_id,read_at,projection_version FROM customer_access_reads WHERE binding_id=$1 ORDER BY read_at DESC LIMIT 100";
+const SQL_RD_ACCESS_READS: &str = "SELECT binding_version,user_id,read_at,projection_version FROM customer_access_reads WHERE binding_id=$1 ORDER BY read_at DESC LIMIT 100";
 
 const READ_ACCESS_EVENTS: NativeReadStatement = NativeReadStatement {
     kind: RD_ACCESS_EVENTS,
@@ -115,8 +113,7 @@ const READ_ACCESS_IDENTITIES: NativeReadStatement = NativeReadStatement {
 /// count read, not the duplicate review-history event read.
 pub const RD_DUPLICATE_REVIEWS_PENDING: &str = "customer_authority_rd_duplicate_reviews_pending";
 
-const SQL_RD_DUPLICATE_REVIEWS_PENDING: &str =
-    "SELECT 'Pending reviews' label,count(*)::text value FROM customer_duplicate_reviews WHERE company_id=$1 AND status='pending'";
+const SQL_RD_DUPLICATE_REVIEWS_PENDING: &str = "SELECT 'Pending reviews' label,count(*)::text value FROM customer_duplicate_reviews WHERE company_id=$1 AND status='pending'";
 
 const READ_DUPLICATE_REVIEWS_PENDING: NativeReadStatement = NativeReadStatement {
     kind: RD_DUPLICATE_REVIEWS_PENDING,
@@ -130,8 +127,10 @@ const READ_DUPLICATE_REVIEWS_PENDING: NativeReadStatement = NativeReadStatement 
 /// statement for executive source drill-down. The month/default and action
 /// breakdowns are distinct owner-local fixed statements; no TypeScript mirror
 /// remains for either.
-pub const RD_IDENTITY_CHANGE_EVENTS_MONTH: &str = "customer_authority_rd_identity_change_events_month";
-pub const RD_IDENTITY_CHANGE_EVENTS_ACTION: &str = "customer_authority_rd_identity_change_events_action";
+pub const RD_IDENTITY_CHANGE_EVENTS_MONTH: &str =
+    "customer_authority_rd_identity_change_events_month";
+pub const RD_IDENTITY_CHANGE_EVENTS_ACTION: &str =
+    "customer_authority_rd_identity_change_events_action";
 
 const SQL_RD_IDENTITY_CHANGE_EVENTS_MONTH: &str = concat!(
     "SELECT to_char(to_timestamp(e.created_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM') label,count(*)::text value ",
@@ -201,18 +200,24 @@ macro_rules! commerce_orders {
 /// bind `[targetId, companyId, branchId, branchId, departmentId,
 /// departmentId]`; external reads bind `[userId, email, targetId, companyId,
 /// email]` and keep the approved, unexpired, identity-bound policy.
-pub const RD_PORTAL_PURCHASE_WITNESS_STAFF: &str = "customer_authority_rd_portal_purchase_witness_staff";
-pub const RD_PORTAL_PURCHASE_WITNESS_EXTERNAL: &str = "customer_authority_rd_portal_purchase_witness_external";
+pub const RD_PORTAL_PURCHASE_WITNESS_STAFF: &str =
+    "customer_authority_rd_portal_purchase_witness_staff";
+pub const RD_PORTAL_PURCHASE_WITNESS_EXTERNAL: &str =
+    "customer_authority_rd_portal_purchase_witness_external";
 
 const SQL_RD_PORTAL_PURCHASE_WITNESS_STAFF: &str = concat!(
     "SELECT jsonb_build_array(to_jsonb(b)-'version'-'updated_at',o.id,o.company_id,o.branch_id,o.department_id,o.kind,o.party_id,o.version,o.state)::text witness ",
-    " FROM customer_access_bindings b JOIN (", commerce_orders!(), ") o ON o.id=b.order_id AND o.company_id=b.company_id AND o.party_id=b.customer_id AND o.kind IN ('sales','quote') ",
+    " FROM customer_access_bindings b JOIN (",
+    commerce_orders!(),
+    ") o ON o.id=b.order_id AND o.company_id=b.company_id AND o.party_id=b.customer_id AND o.kind IN ('sales','quote') ",
     " WHERE b.id=$1 AND b.company_id=$2 AND ($3::text IS NULL OR o.branch_id=$4) AND ($5::text IS NULL OR o.department_id=$6)",
 );
 
 const SQL_RD_PORTAL_PURCHASE_WITNESS_EXTERNAL: &str = concat!(
     "SELECT jsonb_build_array(to_jsonb(b)-'version'-'updated_at',o.id,o.company_id,o.branch_id,o.department_id,o.kind,o.party_id,o.version,o.state,i.binding_id,i.user_id,i.email,i.bound_at)::text witness ",
-    " FROM customer_access_bindings b JOIN (", commerce_orders!(), ") o ON o.id=b.order_id AND o.company_id=b.company_id AND o.party_id=b.customer_id AND o.kind IN ('sales','quote') AND o.state IN ('confirmed','converted','partially_fulfilled','fulfilled') ",
+    " FROM customer_access_bindings b JOIN (",
+    commerce_orders!(),
+    ") o ON o.id=b.order_id AND o.company_id=b.company_id AND o.party_id=b.customer_id AND o.kind IN ('sales','quote') AND o.state IN ('confirmed','converted','partially_fulfilled','fulfilled') ",
     " JOIN customer_access_identities i ON i.binding_id=b.id AND i.user_id=$1 AND i.email=$2 ",
     " WHERE b.id=$3 AND b.company_id=$4 AND b.status='approved' AND b.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND b.email=$5",
 );
@@ -237,7 +242,9 @@ pub const RD_PORTAL_ATTACHMENT_WITNESS: &str = "customer_authority_rd_portal_att
 const SQL_RD_PORTAL_ATTACHMENT_WITNESS: &str = concat!(
     "SELECT jsonb_build_object('binding',to_jsonb(b),'order',to_jsonb(o),\n",
     " 'identities',(SELECT jsonb_agg(to_jsonb(i) ORDER BY i.user_id) FROM customer_access_identities i WHERE i.binding_id=b.id))::text image\n",
-    " FROM customer_access_bindings b JOIN (", commerce_orders!(), ") o ON o.id=b.order_id AND o.company_id=b.company_id AND o.party_id=b.customer_id AND o.kind IN ('sales','quote')\n",
+    " FROM customer_access_bindings b JOIN (",
+    commerce_orders!(),
+    ") o ON o.id=b.order_id AND o.company_id=b.company_id AND o.party_id=b.customer_id AND o.kind IN ('sales','quote')\n",
     " WHERE b.id=$1 AND b.company_id=$2",
 );
 
@@ -251,7 +258,8 @@ const READ_PORTAL_ATTACHMENT_WITNESS: NativeReadStatement = NativeReadStatement 
 /// The caller binds `[assignmentId, userId, role, assignmentId, userId, role,
 /// targetId, companyId]` and treats any truthy `allowed` as current staff
 /// authority over the actual binding/order scope.
-pub const RD_PORTAL_ATTACHMENT_STAFF_AUTHORITY: &str = "customer_authority_rd_portal_attachment_staff_authority";
+pub const RD_PORTAL_ATTACHMENT_STAFF_AUTHORITY: &str =
+    "customer_authority_rd_portal_attachment_staff_authority";
 
 const SQL_RD_PORTAL_ATTACHMENT_STAFF_AUTHORITY: &str = concat!(
     "SELECT (SELECT (EXISTS(SELECT 1 FROM assignments g WHERE g.id=$1 AND g.user_id=$2 AND g.role=$3 AND g.company_id=portal_file_staff.company_id\n",
@@ -262,7 +270,9 @@ const SQL_RD_PORTAL_ATTACHMENT_STAFF_AUTHORITY: &str = concat!(
     "    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n",
     "    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n",
     "    AND iam_role_allows(g.role,g.company_id,'support.read')\n",
-    "    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=portal_file_staff.branch_id OR g.scope_kind='department' AND g.scope_node_id=portal_file_staff.department_id))) FROM (SELECT o.company_id,o.branch_id,o.department_id FROM customer_access_bindings b JOIN (", commerce_orders!(), ") o ON o.id=b.order_id AND o.company_id=b.company_id WHERE b.id=$7 AND b.company_id=$8) portal_file_staff) allowed",
+    "    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=portal_file_staff.branch_id OR g.scope_kind='department' AND g.scope_node_id=portal_file_staff.department_id))) FROM (SELECT o.company_id,o.branch_id,o.department_id FROM customer_access_bindings b JOIN (",
+    commerce_orders!(),
+    ") o ON o.id=b.order_id AND o.company_id=b.company_id WHERE b.id=$7 AND b.company_id=$8) portal_file_staff) allowed",
 );
 
 const READ_PORTAL_ATTACHMENT_STAFF_AUTHORITY: NativeReadStatement = NativeReadStatement {
@@ -279,7 +289,9 @@ const SQL_RD_PORTAL_PURCHASE_SOURCE: &str = concat!(
     "SELECT b.id,b.company_id,o.branch_id,o.department_id,b.created_by,b.version,o.state source_state,\n",
     "  jsonb_build_array(b.id,b.company_id,b.order_id,b.customer_id,b.email,o.id,o.company_id,o.branch_id,o.department_id,o.kind,o.party_id,o.state)::text identity,\n",
     "  jsonb_build_array(to_jsonb(b),o.id,o.company_id,o.branch_id,o.department_id,o.kind,o.party_id,o.state)::text image\n",
-    " FROM customer_access_bindings b JOIN (", commerce_orders!(), ") o ON o.id=b.order_id AND o.company_id=b.company_id AND o.party_id=b.customer_id AND o.kind IN ('quote','sales') WHERE b.id=$1 AND b.company_id=$2 AND ($3::text IS NULL OR o.branch_id=$4) AND ($5::text IS NULL OR o.department_id=$6)",
+    " FROM customer_access_bindings b JOIN (",
+    commerce_orders!(),
+    ") o ON o.id=b.order_id AND o.company_id=b.company_id AND o.party_id=b.customer_id AND o.kind IN ('quote','sales') WHERE b.id=$1 AND b.company_id=$2 AND ($3::text IS NULL OR o.branch_id=$4) AND ($5::text IS NULL OR o.department_id=$6)",
 );
 
 const READ_PORTAL_PURCHASE_SOURCE: NativeReadStatement = NativeReadStatement {
@@ -296,7 +308,9 @@ pub const RD_PORTAL_BINDING_SCOPE: &str = "customer_authority_rd_portal_binding_
 const SQL_RD_PORTAL_BINDING_SCOPE: &str = concat!(
     "SELECT b.id,b.company_id,o.branch_id,o.department_id,b.version\n",
     "    FROM customer_access_bindings b\n",
-    "    JOIN (", commerce_orders!(), ") o ON o.id=b.order_id AND o.company_id=b.company_id AND o.party_id=b.customer_id\n",
+    "    JOIN (",
+    commerce_orders!(),
+    ") o ON o.id=b.order_id AND o.company_id=b.company_id AND o.party_id=b.customer_id\n",
     "    JOIN customer_access_identities i ON i.binding_id=b.id AND i.user_id=$1 AND i.email=$2\n",
     "    WHERE b.id=$3 AND b.email=$4 AND b.status='approved' AND b.expires_at>$5\n",
     "      AND o.kind IN ('sales','quote') AND o.state IN ('confirmed','converted','partially_fulfilled','fulfilled')",
@@ -312,12 +326,15 @@ const READ_PORTAL_BINDING_SCOPE: NativeReadStatement = NativeReadStatement {
 /// bind `[bindingId, companyId]`; external bind `[userId, email, bindingId,
 /// companyId, now]`. The purchase entitlement is a separate fixed read.
 pub const RD_PORTAL_BINDING_FACTS_STAFF: &str = "customer_authority_rd_portal_binding_facts_staff";
-pub const RD_PORTAL_BINDING_FACTS_EXTERNAL: &str = "customer_authority_rd_portal_binding_facts_external";
+pub const RD_PORTAL_BINDING_FACTS_EXTERNAL: &str =
+    "customer_authority_rd_portal_binding_facts_external";
 
 const SQL_RD_PORTAL_BINDING_FACTS_STAFF: &str = concat!(
     "SELECT b.company_id,o.branch_id,o.department_id,b.version\n",
     "    FROM customer_access_bindings b\n",
-    "    JOIN (", commerce_orders!(), ") o ON o.id=b.order_id AND o.company_id=b.company_id AND o.party_id=b.customer_id\n",
+    "    JOIN (",
+    commerce_orders!(),
+    ") o ON o.id=b.order_id AND o.company_id=b.company_id AND o.party_id=b.customer_id\n",
     "    WHERE b.id=$1 AND b.company_id=$2\n",
     "      AND o.kind IN ('sales','quote')",
 );
@@ -325,7 +342,9 @@ const SQL_RD_PORTAL_BINDING_FACTS_STAFF: &str = concat!(
 const SQL_RD_PORTAL_BINDING_FACTS_EXTERNAL: &str = concat!(
     "SELECT b.company_id,o.branch_id,o.department_id,b.version\n",
     "    FROM customer_access_bindings b\n",
-    "    JOIN (", commerce_orders!(), ") o ON o.id=b.order_id AND o.company_id=b.company_id AND o.party_id=b.customer_id\n",
+    "    JOIN (",
+    commerce_orders!(),
+    ") o ON o.id=b.order_id AND o.company_id=b.company_id AND o.party_id=b.customer_id\n",
     "    JOIN customer_access_identities i ON i.binding_id=b.id AND i.user_id=$1 AND i.email=$2\n",
     "    WHERE b.id=$3 AND b.company_id=$4 AND b.status='approved' AND b.expires_at>$5\n",
     "      AND o.kind IN ('sales','quote') AND o.state IN ('confirmed','converted','partially_fulfilled','fulfilled')",
@@ -360,7 +379,8 @@ const READ_PORTAL_IDENTITY_CURRENT: NativeReadStatement = NativeReadStatement {
 /// scheduled release gate stays a separate owner read so environment release
 /// policy is never copied into the native SQL.
 pub const RD_PORTAL_PURCHASE_HISTORY: &str = "customer_authority_rd_portal_purchase_history";
-pub const RD_PORTAL_PURCHASE_SETTLE_EXISTING: &str = "customer_authority_rd_portal_purchase_settle_existing";
+pub const RD_PORTAL_PURCHASE_SETTLE_EXISTING: &str =
+    "customer_authority_rd_portal_purchase_settle_existing";
 pub const RD_PORTAL_PURCHASE_NEW_WORK: &str = "customer_authority_rd_portal_purchase_new_work";
 
 macro_rules! portal_purchase_head {
@@ -410,8 +430,7 @@ const READ_PORTAL_PURCHASE_NEW_WORK: NativeReadStatement = NativeReadStatement {
 /// binds `[linkId, companyId, targetType]`.
 pub const RD_PORTAL_WITHDRAW_LINK: &str = "customer_authority_rd_portal_withdraw_link";
 
-const SQL_RD_PORTAL_WITHDRAW_LINK: &str =
-    "SELECT s.id set_id,s.company_id,s.target_id binding_id FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id WHERE l.id=$1 AND s.company_id=$2 AND s.target_type=$3";
+const SQL_RD_PORTAL_WITHDRAW_LINK: &str = "SELECT s.id set_id,s.company_id,s.target_id binding_id FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id WHERE l.id=$1 AND s.company_id=$2 AND s.target_type=$3";
 
 const READ_PORTAL_WITHDRAW_LINK: NativeReadStatement = NativeReadStatement {
     kind: RD_PORTAL_WITHDRAW_LINK,
@@ -557,7 +576,6 @@ const SQL_RD_ACCESS_ROWS: &str = concat!(
     "rtment_id=$6) ORDER BY b.updated_at DESC,b.id\n",
 );
 
-
 /// Native successors of the TypeScript `executive-main-evidence-sources.ts`
 /// duplicate-review and identity-change evidence reads. Search callers bind the
 /// Company, the optional query (twice), the optional cursor triple and the row
@@ -627,7 +645,6 @@ const SQL_RD_EXEC_IDENTITY_READ: &str = concat!(
     "  WHERE c.company_id=$1 AND e.created_at>=$2 AND e.created_at<$3 AND e.id=$4 LIMIT 1\n",
 );
 
-
 /// Retired TypeScript `portal-release-gate.ts` read kind. The caller binds
 /// `[companyId]` on its open unit and receives today's closed `TRUE` value.
 /// This is not the production scheduled-feature decision: that requires the
@@ -636,10 +653,8 @@ const SQL_RD_EXEC_IDENTITY_READ: &str = concat!(
 /// statement only after that owner publishes a caller-unit read.
 pub const RD_PORTAL_RELEASE_ALLOWED: &str = "customer_authority_rd_portal_release_allowed";
 
-const SQL_RD_PORTAL_RELEASE_ALLOWED: &str = concat!(
-    "SELECT TRUE allowed FROM (SELECT $1::text company_id) portal_release_gate\n",
-);
-
+const SQL_RD_PORTAL_RELEASE_ALLOWED: &str =
+    concat!("SELECT TRUE allowed FROM (SELECT $1::text company_id) portal_release_gate\n",);
 
 /// Native successor of the TypeScript `portal-projection-unit.ts` customer
 /// document projection core. The caller binds `[email, userId, supportInstalled]`
@@ -677,7 +692,6 @@ const SQL_RD_PORTAL_PROJECTION_CORE: &str = concat!(
     "serId',r.user_id,'bindingVersion',r.binding_version,'projectionVersion',r.projection_version) ORDER BY r.id) F",
     "ROM customer_access_reads r JOIN bindings b ON b.id=r.binding_id WHERE r.user_id=$2),'[]'::jsonb) reads\n",
 );
-
 
 const READ_ACCESS_BINDING: NativeReadStatement = NativeReadStatement {
     kind: RD_ACCESS_BINDING,
@@ -762,8 +776,10 @@ pub struct NativeGuardStatement {
 /// guards. The caller binds the exact positional payload on its open unit and
 /// passes the owner condition to the unchanged `assertion` path.
 pub const GD_PORTAL_FILE_SOURCE_STAFF: &str = "customer_authority_gd_portal_file_source_staff";
-pub const GD_PORTAL_FILE_SOURCE_EXTERNAL: &str = "customer_authority_gd_portal_file_source_external";
-pub const GD_PORTAL_FILE_STAFF_AUTHORITY: &str = "customer_authority_gd_portal_file_staff_authority";
+pub const GD_PORTAL_FILE_SOURCE_EXTERNAL: &str =
+    "customer_authority_gd_portal_file_source_external";
+pub const GD_PORTAL_FILE_STAFF_AUTHORITY: &str =
+    "customer_authority_gd_portal_file_staff_authority";
 pub const GD_PORTAL_FILE_RELEASE: &str = "customer_authority_gd_portal_file_release";
 pub const GD_PORTAL_BINDING_VERSION: &str = "customer_authority_gd_portal_binding_version";
 
@@ -817,15 +833,13 @@ const SQL_GD_PORTAL_FILE_STAFF_AUTHORITY: &str = concat!(
     "rtal_file_staff)\n",
 );
 
-const SQL_GD_PORTAL_FILE_RELEASE: &str = concat!(
-    "(SELECT TRUE FROM (SELECT $1::text company_id) portal_release_gate)\n",
-);
+const SQL_GD_PORTAL_FILE_RELEASE: &str =
+    concat!("(SELECT TRUE FROM (SELECT $1::text company_id) portal_release_gate)\n",);
 
 const SQL_GD_PORTAL_BINDING_VERSION: &str = concat!(
     "EXISTS(SELECT 1 FROM customer_access_bindings WHERE id=$1 AND company_id=$2 AND version=$3 ",
     "AND status='approved' AND expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)",
 );
-
 
 const GUARD_PORTAL_FILE_SOURCE_STAFF: NativeGuardStatement = NativeGuardStatement {
     kind: GD_PORTAL_FILE_SOURCE_STAFF,
@@ -973,7 +987,10 @@ mod tests {
         assert!(is_read(RD_SALES_REVIEW_COUNTS));
         assert_eq!(read.bind_count, 7);
         assert_eq!(read.sql.matches('$').count(), 7);
-        assert!(read.sql.starts_with("SELECT 'identity' kind,COUNT(*) count"));
+        assert!(
+            read.sql
+                .starts_with("SELECT 'identity' kind,COUNT(*) count")
+        );
         assert!(read.sql.contains("customer_duplicate_reviews"));
         assert!(read.sql.contains("customer_access_bindings"));
         assert!(read.sql.contains("commerce_orders"));
@@ -985,7 +1002,10 @@ mod tests {
     #[test]
     fn history_reads_are_fixed_selects_with_exact_binds() {
         for (kind, table) in [
-            (RD_IDENTITY_CHANGE_HISTORY, "customer_identity_change_events"),
+            (
+                RD_IDENTITY_CHANGE_HISTORY,
+                "customer_identity_change_events",
+            ),
             (RD_DUPLICATE_REVIEW_HISTORY, "customer_duplicate_events"),
         ] {
             let read = read_statement(kind).expect("read kind");
@@ -1026,7 +1046,10 @@ mod tests {
         assert!(is_read(RD_ACCESS_IDENTITIES));
         assert_eq!(read.bind_count, 1);
         assert_eq!(read.sql.matches('$').count(), 1);
-        assert!(read.sql.starts_with("SELECT 1 FROM customer_access_identities"));
+        assert!(
+            read.sql
+                .starts_with("SELECT 1 FROM customer_access_identities")
+        );
         assert!(read.sql.contains("binding_id=$1"));
         assert!(!read.sql.to_uppercase().contains("INSERT INTO"));
         assert!(!read.sql.to_uppercase().contains("DELETE FROM"));
@@ -1054,16 +1077,25 @@ mod tests {
     #[test]
     fn identity_change_events_breakdowns_are_fixed_selects_with_exact_binds() {
         for (kind, label) in [
-            (RD_IDENTITY_CHANGE_EVENTS_MONTH, "to_char(to_timestamp(e.created_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM') label"),
+            (
+                RD_IDENTITY_CHANGE_EVENTS_MONTH,
+                "to_char(to_timestamp(e.created_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM') label",
+            ),
             (RD_IDENTITY_CHANGE_EVENTS_ACTION, "e.action label"),
         ] {
             let read = read_statement(kind).expect("read kind");
             assert!(is_read(kind));
             assert_eq!(read.bind_count, 3);
             assert_eq!(read.sql.matches('$').count(), 3);
-            assert!(read.sql.starts_with(&format!("SELECT {label},count(*)::text value")));
+            assert!(
+                read.sql
+                    .starts_with(&format!("SELECT {label},count(*)::text value"))
+            );
             assert!(read.sql.contains("FROM customer_identity_change_events e JOIN customer_identity_changes c ON c.id=e.change_id"));
-            assert!(read.sql.contains("WHERE c.company_id=$1 AND e.created_at>=$2 AND e.created_at<$3"));
+            assert!(
+                read.sql
+                    .contains("WHERE c.company_id=$1 AND e.created_at>=$2 AND e.created_at<$3")
+            );
             assert!(read.sql.ends_with("GROUP BY 1 ORDER BY 1"));
             assert!(!read.sql.to_uppercase().contains("INSERT INTO"));
             assert!(!read.sql.to_uppercase().contains("DELETE FROM"));
@@ -1077,13 +1109,28 @@ mod tests {
         assert!(is_read(RD_ACCESS_SOURCES));
         assert_eq!(read.bind_count, 5);
         assert_eq!(read.sql.matches('$').count(), 5);
-        assert!(read.sql.starts_with("SELECT o.id,o.number,o.version,p.name FROM ("));
+        assert!(
+            read.sql
+                .starts_with("SELECT o.id,o.number,o.version,p.name FROM (")
+        );
         assert!(read.sql.contains(" FROM commerce_orders) o JOIN ("));
-        assert!(read.sql.contains(" FROM finance_parties) p ON p.id=o.party_id"));
+        assert!(
+            read.sql
+                .contains(" FROM finance_parties) p ON p.id=o.party_id")
+        );
         assert!(read.sql.contains("AND o.kind IN ('sales','quote')"));
-        assert!(read.sql.contains("AND o.state IN ('confirmed','converted','partially_fulfilled','fulfilled')"));
+        assert!(read.sql.contains(
+            "AND o.state IN ('confirmed','converted','partially_fulfilled','fulfilled')"
+        ));
         assert!(read.sql.ends_with("ORDER BY o.updated_at DESC LIMIT 250"));
-        for banned in ["INSERT", "DELETE", "UPDATE ", "LOCK TABLE", "FOR UPDATE", "pg_advisory"] {
+        for banned in [
+            "INSERT",
+            "DELETE",
+            "UPDATE ",
+            "LOCK TABLE",
+            "FOR UPDATE",
+            "pg_advisory",
+        ] {
             assert!(!read.sql.contains(banned), "contains {banned}");
         }
     }
@@ -1100,7 +1147,11 @@ mod tests {
     #[test]
     fn new_reads_are_fixed_selects_with_exact_binds() {
         for (kind, binds, head) in [
-            (RD_ACCESS_BINDING, 7, "SELECT b.*,o.number,o.state order_state"),
+            (
+                RD_ACCESS_BINDING,
+                7,
+                "SELECT b.*,o.number,o.state order_state",
+            ),
             (RD_ACCESS_ROWS, 6, "SELECT b.*,o.number,o.state order_state"),
             (
                 RD_EXEC_DUPLICATE_SEARCH,
@@ -1129,17 +1180,17 @@ mod tests {
             ),
             (RD_PORTAL_PROJECTION_CORE, 3, "WITH bindings AS("),
             (RD_PORTAL_PROJECTION_CURRENT, 4, "SELECT count(*)::int n"),
-            (RD_PACKAGE_OBLIGATION_FACTS, 1, "WITH scope AS(SELECT $1::text company_id)"),
+            (
+                RD_PACKAGE_OBLIGATION_FACTS,
+                1,
+                "WITH scope AS(SELECT $1::text company_id)",
+            ),
             (
                 RD_IDENTITY_CHANGE_ROWS,
                 2,
                 "SELECT c.*,p.name customer_name",
             ),
-            (
-                RD_DUPLICATE_REVIEW_ROWS,
-                2,
-                "SELECT r.*,l.name left_name",
-            ),
+            (RD_DUPLICATE_REVIEW_ROWS, 2, "SELECT r.*,l.name left_name"),
         ] {
             let read = read_statement(kind).expect("read kind");
             assert!(is_read(kind));
@@ -1151,15 +1202,39 @@ mod tests {
             }
         }
         let search = read_statement(RD_EXEC_IDENTITY_SEARCH).expect("identity search");
-        assert!(search.sql.contains("($4::text IS NULL OR position(lower($5::text)"));
-        assert!(search.sql.contains("ORDER BY e.created_at DESC,e.id ASC LIMIT $10"));
+        assert!(
+            search
+                .sql
+                .contains("($4::text IS NULL OR position(lower($5::text)")
+        );
+        assert!(
+            search
+                .sql
+                .contains("ORDER BY e.created_at DESC,e.id ASC LIMIT $10")
+        );
         let projection = read_statement(RD_PORTAL_PROJECTION_CORE).expect("projection");
-        assert!(projection.sql.contains("CASE WHEN $3::boolean THEN jsonb_build_array("));
+        assert!(
+            projection
+                .sql
+                .contains("CASE WHEN $3::boolean THEN jsonb_build_array(")
+        );
         assert!(projection.sql.contains("WHERE r.user_id=$2"));
         let current = read_statement(RD_PORTAL_PROJECTION_CURRENT).expect("projection current");
-        assert!(current.sql.contains("r.id IN (SELECT jsonb_array_elements_text($1::jsonb))"));
-        assert!(current.sql.contains("r.user_id=$2 AND b.email=$3 AND b.status='approved' AND b.expires_at>$4"));
-        assert!(current.sql.ends_with("o.state IN ('confirmed','converted','partially_fulfilled','fulfilled')"));
+        assert!(
+            current
+                .sql
+                .contains("r.id IN (SELECT jsonb_array_elements_text($1::jsonb))")
+        );
+        assert!(
+            current.sql.contains(
+                "r.user_id=$2 AND b.email=$3 AND b.status='approved' AND b.expires_at>$4"
+            )
+        );
+        assert!(
+            current.sql.ends_with(
+                "o.state IN ('confirmed','converted','partially_fulfilled','fulfilled')"
+            )
+        );
         assert!(!current.sql.contains("sales.portal"));
         let facts = read_statement(RD_PACKAGE_OBLIGATION_FACTS).expect("package facts");
         assert!(facts.sql.contains("UNION ALL SELECT 'closure'"));
@@ -1204,7 +1279,10 @@ mod tests {
             assert!(guard.condition.starts_with(head), "{kind}");
             assert!(!guard.condition.contains('?'), "{kind} must use $n");
             for banned in ["INSERT", "DELETE", "UPDATE ", "LOCK TABLE", "pg_advisory"] {
-                assert!(!guard.condition.contains(banned), "{kind} contains {banned}");
+                assert!(
+                    !guard.condition.contains(banned),
+                    "{kind} contains {banned}"
+                );
             }
         }
     }
@@ -1219,7 +1297,11 @@ mod tests {
             );
             assert!(!read.sql.contains('?'), "{} must use $n", read.kind);
             for banned in ["INSERT", "DELETE", "UPDATE ", "LOCK TABLE", "pg_advisory"] {
-                assert!(!read.sql.contains(banned), "{} contains {banned}", read.kind);
+                assert!(
+                    !read.sql.contains(banned),
+                    "{} contains {banned}",
+                    read.kind
+                );
             }
         }
         for guard in GUARDS {

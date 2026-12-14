@@ -13,7 +13,9 @@ use crate::{
     },
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
+};
 use serde::Serialize;
 use sqlx::PgConnection;
 type Error = PgTransactionError<BusinessError>;

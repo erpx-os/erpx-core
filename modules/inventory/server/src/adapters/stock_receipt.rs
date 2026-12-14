@@ -8,7 +8,9 @@ use crate::domain::stock_receipt::{
     StockReceiptPlan, StockReceiptQualityRequest, StockReceiptSource, StockReceiptStock,
     quality_request, validate_stock_receipt_plan,
 };
-use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError, PgWorkFuture};
+use erpx_platform_runtime_server::public::postgres::{
+    PersistenceError, PgTransactionError, PgWorkFuture,
+};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection};
@@ -1184,7 +1186,10 @@ pub async fn require_stock_receipt_applied(
                 .bind(&hold_id)
                 .bind(&lot_id)
                 .bind(&plan.warehouse_id)
-                .bind(format!("{}-{index}-{}", applied.fulfillment_id, allocation.allocation_index))
+                .bind(format!(
+                    "{}-{index}-{}",
+                    applied.fulfillment_id, allocation.allocation_index
+                ))
                 .bind(allocation.quantity_milli)
                 .fetch_one(&mut *c)
                 .await?;

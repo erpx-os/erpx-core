@@ -1,13 +1,15 @@
 //! Owner-local HTTP ingress for the native Commercial owner-write registry.
 //! Transport facts only: exact registered Host/Holding target, browser Origin,
 //! one Idempotency-Key, bounded exact JSON and business-error mapping.
+use crate::adapters::owner_write_postgres::PgOwnerWritePlan;
+use crate::application::owner_write::execute_owner_write;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
 };
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, TimestampMillis};
-use crate::adapters::owner_write_postgres::PgOwnerWritePlan;
-use crate::application::owner_write::execute_owner_write;
+use erpx_platform_shared_server::public::{
+    BusinessError, CommandKey, FailureKind, TimestampMillis,
+};
 use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
 

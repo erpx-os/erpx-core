@@ -4,9 +4,9 @@
 pub use crate::domain::transit::{
     MAX_ALLOCATIONS, MAX_ATTACHMENTS, MAX_EVIDENCE, MAX_RECEIVE_LINES, MAX_TRACKING_REFERENCE,
     TransitCancelInput, TransitCancelPlan, TransitDispatchInput, TransitDispatchLinePlan,
-    TransitDispatchPlan, TransitEvent, TransitLine, TransitLotAllocationInput,
-    TransitLossApproveLot, TransitLossDecision, TransitLossDecisionInput, TransitLossDecisionPlan,
-    TransitLossInput, TransitLossPlan, TransitLot, TransitLotOutcome, TransitProposedLossLot,
+    TransitDispatchPlan, TransitEvent, TransitLine, TransitLossApproveLot, TransitLossDecision,
+    TransitLossDecisionInput, TransitLossDecisionPlan, TransitLossInput, TransitLossPlan,
+    TransitLot, TransitLotAllocationInput, TransitLotOutcome, TransitProposedLossLot,
     TransitReceiveInput, TransitReceiveLineInput, TransitReceiveLinePlan, TransitReceivePlan,
     TransitRecord, TransitSource, line_outcome_value, plan_cancel, plan_dispatch,
     plan_loss_decision, plan_loss_request, plan_receive, require_independent_receiver,

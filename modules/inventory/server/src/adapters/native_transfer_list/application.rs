@@ -31,8 +31,9 @@ mod tests {
     #[test]
     fn envelope_is_the_fixed_rows_only_shape() {
         let response = envelope(vec![json!({"id": "transfer-1"})]);
-        let wire = erpx_platform_runtime_server::public::http_support::serde_json::to_value(&response)
-            .expect("envelope serializes");
+        let wire =
+            erpx_platform_runtime_server::public::http_support::serde_json::to_value(&response)
+                .expect("envelope serializes");
         assert_eq!(wire, json!({"rows": [{"id": "transfer-1"}]}));
         assert!(envelope(Vec::new()).rows.is_empty());
     }

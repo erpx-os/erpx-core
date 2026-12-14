@@ -2,7 +2,7 @@
 //! The router constructor is mounted by composition; this crate never edits it.
 
 pub use crate::adapters::native_r3_initial_stock_detail::{
-    envelope, read_detail, record, DetailQuery, DetailRow, DetailTarget, InitialStockDetailRead,
-    PgInitialStockDetailRead, READ_PATH,
+    DetailQuery, DetailRow, DetailTarget, InitialStockDetailRead, PgInitialStockDetailRead,
+    READ_PATH, envelope, read_detail, record,
 };
 pub use crate::adapters::native_r3_initial_stock_detail::{router, router_for_holdings};

@@ -10,8 +10,7 @@
 use sha2::{Digest, Sha256};
 
 /// Byte-identical successor of `financeRefundNoticeAssignmentSource()`.
-pub const FINANCE_REFUND_NOTICE_ASSIGNMENT_SQL: &str =
-    "JOIN (SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\"parent_id\",\"source\",\"source_id\" FROM assignments) a";
+pub const FINANCE_REFUND_NOTICE_ASSIGNMENT_SQL: &str = "JOIN (SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\"parent_id\",\"source\",\"source_id\" FROM assignments) a";
 
 pub fn plan_sha256(value: &str) -> String {
     let digest = Sha256::digest(value.as_bytes());

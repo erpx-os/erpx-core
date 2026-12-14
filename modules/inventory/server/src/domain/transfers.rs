@@ -6,7 +6,7 @@
 //! never authorizes, writes, journals or binds evidence by itself. Current IAM
 //! authority, Commercial purchase admission, the Workflow ledger and Files
 //! evidence stay at the composition boundary inside the same serializable unit.
-use super::valuation::{MAX_SAFE_UNITS, scaled_inventory_value, safe};
+use super::valuation::{MAX_SAFE_UNITS, safe, scaled_inventory_value};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Deserialize;
 
@@ -379,7 +379,8 @@ pub fn positive_quantity(value: &str) -> Result<i64, BusinessError> {
     let fraction: i64 = if fraction.is_empty() {
         0
     } else {
-        fraction.parse::<i64>().map_err(|_| invalid_quantity())? * 10_i64.pow(3 - fraction.len() as u32)
+        fraction.parse::<i64>().map_err(|_| invalid_quantity())?
+            * 10_i64.pow(3 - fraction.len() as u32)
     };
     let quantity = safe(whole * 1_000 + fraction)?;
     if quantity <= 0 || quantity > MAX_SAFE_UNITS {
@@ -452,7 +453,10 @@ pub fn plan_save(
 ) -> Result<TransferSavePlan, BusinessError> {
     let reason = require_reason(&input.reason, 5, "TRANSFER_REASON_REQUIRED")?;
     if !valid_date(&input.transfer_date) {
-        return Err(invalid("TRANSFER_DATE_INVALID", "Use a valid transfer date."));
+        return Err(invalid(
+            "TRANSFER_DATE_INVALID",
+            "Use a valid transfer date.",
+        ));
     }
     if input.source_warehouse_id == input.target_warehouse_id {
         return Err(invalid(
@@ -467,7 +471,11 @@ pub fn plan_save(
         ));
     }
     let mut products = std::collections::BTreeSet::new();
-    if input.lines.iter().any(|line| !products.insert(line.product_id.as_str())) {
+    if input
+        .lines
+        .iter()
+        .any(|line| !products.insert(line.product_id.as_str()))
+    {
         return Err(invalid("DUPLICATE_PRODUCT", "Use one line per product."));
     }
     if source.source.id != input.source_warehouse_id
@@ -482,7 +490,12 @@ pub fn plan_save(
     let mode = input
         .delivery_mode
         .clone()
-        .or_else(|| source.current.as_ref().map(|record| record.delivery_mode.clone()))
+        .or_else(|| {
+            source
+                .current
+                .as_ref()
+                .map(|record| record.delivery_mode.clone())
+        })
         .unwrap_or_else(|| "direct".to_owned());
     if mode != "direct" && mode != "transit" {
         return Err(invalid(
@@ -565,10 +578,12 @@ pub fn plan_save(
                 "Transfer quantity must be positive and within available source stock.",
             ));
         }
-        let available = facts
-            .stock
-            .quantity_milli
-            .saturating_sub(facts.stock.reserved_milli.max(facts.stock.quarantined_milli));
+        let available = facts.stock.quantity_milli.saturating_sub(
+            facts
+                .stock
+                .reserved_milli
+                .max(facts.stock.quarantined_milli),
+        );
         if quantity > available {
             return Err(invalid(
                 "INSUFFICIENT_STOCK",
@@ -597,7 +612,11 @@ pub fn plan_save(
                 ));
             }
             let mut lots = std::collections::BTreeSet::new();
-            if item.allocations.iter().any(|allocation| !lots.insert(allocation.lot_id.as_str())) {
+            if item
+                .allocations
+                .iter()
+                .any(|allocation| !lots.insert(allocation.lot_id.as_str()))
+            {
                 return Err(invalid(
                     "LOT_ALLOCATION_DUPLICATE",
                     "Use each lot or serial once per transfer line.",
@@ -630,7 +649,11 @@ pub fn plan_save(
                 let allocation_value = if allocation_quantity == lot.quantity_milli {
                     lot.value_minor
                 } else {
-                    scaled_inventory_value(lot.value_minor, allocation_quantity, lot.quantity_milli)?
+                    scaled_inventory_value(
+                        lot.value_minor,
+                        allocation_quantity,
+                        lot.quantity_milli,
+                    )?
                 };
                 value = safe(value + allocation_value)?;
                 allocations.push(TransferAllocationPlan {
@@ -641,9 +664,9 @@ pub fn plan_save(
                     source_balance_version: lot.balance_version,
                 });
             }
-            let allocated = allocations
-                .iter()
-                .try_fold(0_i64, |sum, allocation| safe(sum + allocation.quantity_milli))?;
+            let allocated = allocations.iter().try_fold(0_i64, |sum, allocation| {
+                safe(sum + allocation.quantity_milli)
+            })?;
             if allocated != quantity {
                 return Err(invalid(
                     "LOT_ALLOCATION_REQUIRED",
@@ -798,9 +821,9 @@ pub fn plan_transition(
                 .filter(|allocation| allocation.transfer_line_id == line.id)
                 .collect();
             if line.tracking_mode != "none" {
-                let allocated = allocations
-                    .iter()
-                    .try_fold(0_i64, |sum, allocation| safe(sum + allocation.quantity_milli))?;
+                let allocated = allocations.iter().try_fold(0_i64, |sum, allocation| {
+                    safe(sum + allocation.quantity_milli)
+                })?;
                 if allocated != line.quantity_milli {
                     return Err(conflict(
                         "LOT_ALLOCATION_REQUIRED",
@@ -838,9 +861,8 @@ pub fn plan_transition(
         }
         for (index, line) in source.lines.iter().enumerate() {
             let target = source.target_stock[index].clone();
-            let target_quantity = safe(
-                target.as_ref().map_or(0, |row| row.quantity_milli) + line.quantity_milli,
-            )?;
+            let target_quantity =
+                safe(target.as_ref().map_or(0, |row| row.quantity_milli) + line.quantity_milli)?;
             let target_value =
                 safe(target.as_ref().map_or(0, |row| row.value_minor) + line.value_minor)?;
             let mut lots = Vec::new();
@@ -960,8 +982,8 @@ pub fn plan_transition_for_action(
 #[cfg(test)]
 mod tests {
     use super::{
-        plan_transition, StockSnapshot, TransitPostingConfig, TransferAction, TransferActionInput,
-        TransferLineRecord, TransferRecord, TransferTransitionSource, Warehouse,
+        StockSnapshot, TransferAction, TransferActionInput, TransferLineRecord, TransferRecord,
+        TransferTransitionSource, TransitPostingConfig, Warehouse, plan_transition,
     };
 
     fn transit_source() -> TransferTransitionSource {
@@ -998,8 +1020,16 @@ mod tests {
                 ordinal: 1,
             }],
             allocations: vec![],
-            source_warehouse: Warehouse { id: "wh-source".into(), branch_id: "branch-source".into(), version: 1 },
-            target_warehouse: Warehouse { id: "wh-target".into(), branch_id: "branch-target".into(), version: 1 },
+            source_warehouse: Warehouse {
+                id: "wh-source".into(),
+                branch_id: "branch-source".into(),
+                version: 1,
+            },
+            target_warehouse: Warehouse {
+                id: "wh-target".into(),
+                branch_id: "branch-target".into(),
+                version: 1,
+            },
             source_stock: vec![StockSnapshot {
                 product_id: "product-1".into(),
                 name: "Widget".into(),
@@ -1024,7 +1054,11 @@ mod tests {
     }
 
     fn post_input() -> TransferActionInput {
-        TransferActionInput { expected_version: 2, reason: Some("Reviewed source stock and authorized dispatch".into()), attachment_set_ids: vec![] }
+        TransferActionInput {
+            expected_version: 2,
+            reason: Some("Reviewed source stock and authorized dispatch".into()),
+            attachment_set_ids: vec![],
+        }
     }
 
     /// Retained TS `prepareTransit(..., t.prepared_by, a.userId, ...)`:
@@ -1034,13 +1068,27 @@ mod tests {
     /// themself stays barred by the post review gate.
     #[test]
     fn transit_post_binds_created_by_to_transfer_preparer_not_posting_approver() {
-        let plan = plan_transition(&transit_source(), &post_input(), TransferAction::Post, "approver").unwrap();
-        let transit = plan.transit.expect("transit-mode post creates a transit plan");
+        let plan = plan_transition(
+            &transit_source(),
+            &post_input(),
+            TransferAction::Post,
+            "approver",
+        )
+        .unwrap();
+        let transit = plan
+            .transit
+            .expect("transit-mode post creates a transit plan");
         assert_eq!(transit.created_by, "preparer");
         assert_eq!(transit.id, "transit-transfer-1");
 
         for barred in ["preparer", "creator"] {
-            let error = plan_transition(&transit_source(), &post_input(), TransferAction::Post, barred).unwrap_err();
+            let error = plan_transition(
+                &transit_source(),
+                &post_input(),
+                TransferAction::Post,
+                barred,
+            )
+            .unwrap_err();
             assert_eq!(error.code, "TRANSFER_ACTION_FORBIDDEN", "{barred}");
         }
     }

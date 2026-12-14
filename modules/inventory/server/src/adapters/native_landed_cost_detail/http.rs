@@ -14,8 +14,8 @@ use crate::adapters::native_landed_cost_detail::domain::{
     READ_PATH, invalid_request, valid_id, valid_slug,
 };
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, header, routing::get, serde_json,
+    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    header, routing::get, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::collections::BTreeMap;
@@ -110,10 +110,7 @@ pub fn router(targets: Vec<LandedCostDetailTarget>) -> Result<Router, BusinessEr
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
             || configured
-                .insert(
-                    (target.host.clone(), target.holding_slug.clone()),
-                    target,
-                )
+                .insert((target.host.clone(), target.holding_slug.clone()), target)
                 .is_some()
         {
             return Err(configuration_invalid());
@@ -124,7 +121,9 @@ pub fn router(targets: Vec<LandedCostDetailTarget>) -> Result<Router, BusinessEr
     }
     Ok(Router::new()
         .route(READ_PATH, get(read))
-        .with_state(Arc::new(DetailState { targets: configured })))
+        .with_state(Arc::new(DetailState {
+            targets: configured,
+        })))
 }
 
 async fn read(
@@ -135,7 +134,9 @@ async fn read(
     let headers = request.headers().clone();
     let result = async move {
         if !valid_slug(&slug) || !valid_id(&id) {
-            return Err(invalid_request("INVENTORY_LANDED_COST_DETAIL_REQUEST_INVALID"));
+            return Err(invalid_request(
+                "INVENTORY_LANDED_COST_DETAIL_REQUEST_INVALID",
+            ));
         }
         let host = headers
             .get(header::HOST)
@@ -211,13 +212,21 @@ mod tests {
         }
     }
 
-    fn target(mode: Mode) -> (LandedCostDetailTarget, Arc<StdMutex<Vec<(String, String, String)>>>) {
+    fn target(
+        mode: Mode,
+    ) -> (
+        LandedCostDetailTarget,
+        Arc<StdMutex<Vec<(String, String, String)>>>,
+    ) {
         let seen = Arc::new(StdMutex::new(Vec::new()));
         (
             LandedCostDetailTarget {
                 host: HOST.into(),
                 holding_slug: "acme".into(),
-                backend: Arc::new(FakeBackend { mode, seen: seen.clone() }),
+                backend: Arc::new(FakeBackend {
+                    mode,
+                    seen: seen.clone(),
+                }),
             },
             seen,
         )
@@ -241,9 +250,7 @@ mod tests {
     }
 
     async fn call(addr: SocketAddr, method: &str, path: &str, host: &str) -> Reply {
-        let raw = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-        );
+        let raw = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
         let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
         stream.write_all(raw.as_bytes()).await.expect("write");
         let mut bytes = Vec::new();
@@ -275,7 +282,13 @@ mod tests {
         let (target, seen) = target(Mode::Detail);
         let addr = start(router(vec![target]).expect("router")).await;
 
-        let reply = call(addr, "GET", "/api/v1/holdings/acme/landed-costs/cost-1", HOST).await;
+        let reply = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/landed-costs/cost-1",
+            HOST,
+        )
+        .await;
         assert_eq!(reply.status, 200, "{}", reply.head);
         assert_eq!(
             reply.json,
@@ -313,7 +326,13 @@ mod tests {
             "INVENTORY_LANDED_COST_DETAIL_REQUEST_INVALID"
         );
 
-        let post = call(addr, "POST", "/api/v1/holdings/acme/landed-costs/cost-1", HOST).await;
+        let post = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/landed-costs/cost-1",
+            HOST,
+        )
+        .await;
         assert_eq!(post.status, 405);
     }
 
@@ -321,7 +340,13 @@ mod tests {
     async fn backend_errors_keep_retained_codes_and_status() {
         let (target, _) = target(Mode::NotFound);
         let addr = start(router(vec![target]).expect("router")).await;
-        let reply = call(addr, "GET", "/api/v1/holdings/acme/landed-costs/cost-9", HOST).await;
+        let reply = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/landed-costs/cost-9",
+            HOST,
+        )
+        .await;
         assert_eq!(reply.status, 404);
         assert_eq!(
             reply.json,

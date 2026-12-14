@@ -370,9 +370,7 @@ mod tests {
     }
     async fn body_text(response: Response) -> (StatusCode, String) {
         let status = response.status();
-        let bytes = to_bytes(response.into_body(), 1024 * 1024)
-            .await
-            .unwrap();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         (status, String::from_utf8(bytes.to_vec()).unwrap())
     }
 
@@ -403,7 +401,10 @@ mod tests {
         ] {
             assert_eq!(response.headers().get(name).unwrap(), value);
         }
-        assert_eq!(body_text(response).await, (StatusCode::OK, QUEUE_BODY.to_owned()));
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::OK, QUEUE_BODY.to_owned())
+        );
 
         let response = read_evidence(
             State(shared),
@@ -421,10 +422,7 @@ mod tests {
         );
         assert_eq!(
             *seen.lock().unwrap(),
-            vec![
-                "queue".to_owned(),
-                "evidence:expense:expense-1".to_owned()
-            ]
+            vec!["queue".to_owned(), "evidence:expense:expense-1".to_owned()]
         );
     }
 
@@ -527,8 +525,7 @@ mod tests {
                 body_text(response).await,
                 (
                     status,
-                    r#"{"error":{"code":"SYNTHETIC","message":"Synthetic failure."}}"#
-                        .to_owned()
+                    r#"{"error":{"code":"SYNTHETIC","message":"Synthetic failure."}}"#.to_owned()
                 )
             );
         }
@@ -550,4 +547,3 @@ mod tests {
         );
     }
 }
-

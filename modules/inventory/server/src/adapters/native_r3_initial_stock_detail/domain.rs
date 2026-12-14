@@ -3,8 +3,7 @@
 
 /// Native mount requested for the R3 POS Initial Physical Stock detail read.
 /// The lead owns the composition mount; this crate never edits it.
-pub const READ_PATH: &str =
-    "/api/v1/holdings/{holding_slug}/pos/initial-physical-stock/{count_id}";
+pub const READ_PATH: &str = "/api/v1/holdings/{holding_slug}/pos/initial-physical-stock/{count_id}";
 pub const SOURCE_KIND: &str = "pos-initial-physical-stock-count";
 
 #[derive(Clone, Debug, Eq, PartialEq)]

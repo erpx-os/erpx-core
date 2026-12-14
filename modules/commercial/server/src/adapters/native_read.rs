@@ -95,11 +95,17 @@ mod tests {
     #[test]
     fn ordered_binds_match_the_retained_call_sites() {
         let facts = bind(kinds::RD_PURCHASE_FACTS, &full_scope()).unwrap();
-        assert_eq!(facts.binds, vec!["company".to_owned(), "company".to_owned()]);
+        assert_eq!(
+            facts.binds,
+            vec!["company".to_owned(), "company".to_owned()]
+        );
         let current = bind(kinds::RD_CURRENT_GRANT, &full_scope()).unwrap();
         assert_eq!(current.binds, vec!["company".to_owned(), "base".to_owned()]);
         let header = bind(kinds::RD_SNAPSHOT_HEADER_LOCK, &full_scope()).unwrap();
-        assert_eq!(header.binds, vec!["holding".to_owned(), "2026-11".to_owned()]);
+        assert_eq!(
+            header.binds,
+            vec!["holding".to_owned(), "2026-11".to_owned()]
+        );
         let events = bind(kinds::RD_SEAT_ASSIGNMENT_EVENTS, &full_scope()).unwrap();
         assert_eq!(events.binds, vec!["1760000000000".to_owned()]);
         let sweep = bind(kinds::RD_HOLDING_GRANT_PAIRS, &ReadScope::default()).unwrap();

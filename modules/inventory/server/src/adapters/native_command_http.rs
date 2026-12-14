@@ -61,7 +61,11 @@ pub fn envelope(command: &NativeCommand) -> Result<NativeEnvelope, BusinessError
         .operation
         .as_deref()
         .filter(|value| !value.is_empty() && value.len() <= 180)
-        .filter(|value| value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')))
+        .filter(|value| {
+            value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        })
         .ok_or_else(invalid)?
         .to_owned();
     let record_id = command
@@ -78,16 +82,27 @@ pub fn envelope(command: &NativeCommand) -> Result<NativeEnvelope, BusinessError
         .ok_or_else(invalid)?
         .to_owned();
     let result = command.result.clone().ok_or_else(invalid)?;
-    if serde_json::to_string(&result).map(|text| text.len() > 64 * 1024).unwrap_or(true) {
+    if serde_json::to_string(&result)
+        .map(|text| text.len() > 64 * 1024)
+        .unwrap_or(true)
+    {
         return Err(invalid());
     }
     let authority = command.authority.clone().ok_or_else(invalid)?;
     if !authority.is_object()
-        || serde_json::to_string(&authority).map(|text| text.len() > 16 * 1024).unwrap_or(true)
+        || serde_json::to_string(&authority)
+            .map(|text| text.len() > 16 * 1024)
+            .unwrap_or(true)
     {
         return Err(invalid());
     }
-    Ok(NativeEnvelope { operation, record_id, request_hash, result, authority })
+    Ok(NativeEnvelope {
+        operation,
+        record_id,
+        request_hash,
+        result,
+        authority,
+    })
 }
 
 pub type NativeCommandHttpFuture<'a> =

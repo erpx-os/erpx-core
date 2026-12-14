@@ -62,7 +62,11 @@ impl TransferListRequest {
                 "Use one bounded Company context.",
             ));
         }
-        if self.branch.as_deref().is_some_and(|branch| !valid_id(branch)) {
+        if self
+            .branch
+            .as_deref()
+            .is_some_and(|branch| !valid_id(branch))
+        {
             return Err(invalid(
                 "INVENTORY_TRANSFER_LIST_BRANCH_INVALID",
                 "Use one bounded branch scope.",
@@ -148,8 +152,10 @@ mod tests {
         };
         let values = branch.values();
         assert_eq!(values.len(), VALUE_COUNT);
-        assert!(values[1..]
-            .iter()
-            .all(|value| *value == Value::String("branch-1".into())));
+        assert!(
+            values[1..]
+                .iter()
+                .all(|value| *value == Value::String("branch-1".into()))
+        );
     }
 }

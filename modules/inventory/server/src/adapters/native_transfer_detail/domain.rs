@@ -67,7 +67,11 @@ impl TransferDetailRequest {
                 "Use one bounded transfer identity.",
             ));
         }
-        if self.branch.as_deref().is_some_and(|branch| !valid_id(branch)) {
+        if self
+            .branch
+            .as_deref()
+            .is_some_and(|branch| !valid_id(branch))
+        {
             return Err(invalid(
                 "INVENTORY_TRANSFER_DETAIL_BRANCH_INVALID",
                 "Use one bounded branch scope.",
@@ -119,12 +123,14 @@ mod tests {
             id: "transfer-1".into(),
         };
         assert!(base.validate().is_ok());
-        assert!(TransferDetailRequest {
-            branch: Some("branch-1".into()),
-            ..base.clone()
-        }
-        .validate()
-        .is_ok());
+        assert!(
+            TransferDetailRequest {
+                branch: Some("branch-1".into()),
+                ..base.clone()
+            }
+            .validate()
+            .is_ok()
+        );
         let long = "x".repeat(201);
         for bad in [
             TransferDetailRequest {
@@ -166,8 +172,10 @@ mod tests {
             ..holding
         };
         let values = branch.values();
-        assert!(values[2..]
-            .iter()
-            .all(|value| *value == Value::String("branch-1".into())));
+        assert!(
+            values[2..]
+                .iter()
+                .all(|value| *value == Value::String("branch-1".into()))
+        );
     }
 }

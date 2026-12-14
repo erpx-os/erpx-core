@@ -1700,13 +1700,19 @@ async fn read_direct_quality_count_origin(
         .bind(count_id).bind(company).bind(branch).fetch_all(c).await?;
     let first = rows.first().ok_or_else(changed)?;
     let count: i64 = first.try_get("n")?;
-    if count == 0 { return Ok(None); }
-    if count != 1 { return Err(changed()); }
+    if count == 0 {
+        return Ok(None);
+    }
+    if count != 1 {
+        return Err(changed());
+    }
     let branch = first.try_get("branch_id")?;
     let hold = first.try_get("hold_id")?;
     let creator = first.try_get("created_by")?;
     let command = first.try_get("command_id")?;
     let mut image = Vec::with_capacity(rows.len());
-    for row in rows { image.push(row.try_get::<Vec<u8>, _>("image")?); }
+    for row in rows {
+        image.push(row.try_get::<Vec<u8>, _>("image")?);
+    }
     Ok(Some((branch, hold, creator, command, image)))
 }

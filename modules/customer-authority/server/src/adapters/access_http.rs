@@ -290,11 +290,14 @@ mod read_plan_tests {
         assert_eq!(sql, plan.sql);
         assert_eq!(binds, plan.binds.len());
         assert_eq!(
-            resolve_read_plan("customer_authority_rd_access_events").unwrap().1,
+            resolve_read_plan("customer_authority_rd_access_events")
+                .unwrap()
+                .1,
             1
         );
         let (facts_sql, facts_binds) =
-            resolve_read_plan("customer_authority_rd_package_obligation_facts").expect("facts plan");
+            resolve_read_plan("customer_authority_rd_package_obligation_facts")
+                .expect("facts plan");
         assert_eq!(facts_binds, 1);
         assert!(facts_sql.starts_with("WITH scope AS(SELECT $1::text company_id)"));
         let (current_sql, current_binds) =
@@ -342,8 +345,7 @@ async fn plan_read(
         let bytes = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| malformed())?;
-        let body: OwnerReadPlanBody =
-            serde_json::from_slice(&bytes).map_err(|_| malformed())?;
+        let body: OwnerReadPlanBody = serde_json::from_slice(&bytes).map_err(|_| malformed())?;
         let (sql, bind_count) = resolve_read_plan(&body.kind).ok_or_else(malformed)?;
         if body.values.len() != bind_count {
             return Err(malformed());
@@ -431,11 +433,15 @@ async fn browser_root(
                     "Use the application origin.",
                 ));
             }
-            let idempotency_key = unique_header(&headers, HeaderName::from_static("idempotency-key"))?
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| {
-                    BusinessError::invalid("COMMAND_KEY_REQUIRED", "Idempotency-Key is required.")
-                })?;
+            let idempotency_key =
+                unique_header(&headers, HeaderName::from_static("idempotency-key"))?
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        BusinessError::invalid(
+                            "COMMAND_KEY_REQUIRED",
+                            "Idempotency-Key is required.",
+                        )
+                    })?;
             CommandKey::new(idempotency_key.to_owned())?;
             CustomerAccessHttpCommand::BrowserPost {
                 body: strict_body(request, BROWSER_BODY_LIMIT).await?,

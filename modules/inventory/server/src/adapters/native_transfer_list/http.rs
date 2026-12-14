@@ -8,11 +8,11 @@
 
 use crate::adapters::native_transfer_list::application::InventoryTransferListRead;
 use crate::adapters::native_transfer_list::domain::{
-    valid_id, valid_slug, READ_PATH, TransferListRequest,
+    READ_PATH, TransferListRequest, valid_id, valid_slug,
 };
 use erpx_platform_runtime_server::public::http_support::{
-    body::to_bytes, header, routing::post, HeaderMap, HeaderName, HeaderValue, IntoResponse, Json,
-    Path, Request, Response, Router, State, StatusCode, serde_json,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, body::to_bytes, header, routing::post, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -168,8 +168,8 @@ fn parse_body(bytes: &[u8]) -> Result<(), BusinessError> {
     if bytes.is_empty() {
         return Ok(());
     }
-    let body: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|_| invalid("INVENTORY_TRANSFER_LIST_REQUEST_INVALID"))?;
+    let body: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|_| invalid("INVENTORY_TRANSFER_LIST_REQUEST_INVALID"))?;
     match body.as_object() {
         Some(object) if object.is_empty() => Ok(()),
         _ => Err(invalid("INVENTORY_TRANSFER_LIST_REQUEST_INVALID")),
@@ -244,6 +244,9 @@ mod tests {
             StatusCode::UNPROCESSABLE_ENTITY
         );
         assert_eq!(status(FailureKind::NotFound), StatusCode::NOT_FOUND);
-        assert_eq!(status(FailureKind::Unavailable), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            status(FailureKind::Unavailable),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 }

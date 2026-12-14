@@ -2,14 +2,14 @@
 //! admission, command replay/audit and Files evidence stay at the composition
 //! boundary; these exports never authorize or write by themselves.
 pub use crate::domain::transfers::{
-    LotBalance, LotSnapshot, MAX_ALLOCATIONS, MAX_ATTACHMENTS, MAX_LINES, MAX_REASON, StockSnapshot,
-    TransferAction,
-    TransferActionInput, TransferAllocationPlan, TransferAllocationRecord, TransferLineFacts,
-    TransferLineInput, TransferLinePlan, TransferLineRecord, TransferLotAllocationInput,
-    TransferLotMovePlan, TransferMovePlan, TransferRecord, TransferSaveInput, TransferSavePlan,
-    TransferSaveSource, TransferTransitionPlan, TransferTransitionSource, TransitCreationLine,
-    TransitCreationLot, TransitCreationPlan, TransitPostingConfig, Warehouse, plan_save,
-    plan_transition, plan_transition_for_action, positive_quantity,
+    LotBalance, LotSnapshot, MAX_ALLOCATIONS, MAX_ATTACHMENTS, MAX_LINES, MAX_REASON,
+    StockSnapshot, TransferAction, TransferActionInput, TransferAllocationPlan,
+    TransferAllocationRecord, TransferLineFacts, TransferLineInput, TransferLinePlan,
+    TransferLineRecord, TransferLotAllocationInput, TransferLotMovePlan, TransferMovePlan,
+    TransferRecord, TransferSaveInput, TransferSavePlan, TransferSaveSource,
+    TransferTransitionPlan, TransferTransitionSource, TransitCreationLine, TransitCreationLot,
+    TransitCreationPlan, TransitPostingConfig, Warehouse, plan_save, plan_transition,
+    plan_transition_for_action, positive_quantity,
 };
 
 pub use crate::adapters::transfers::{

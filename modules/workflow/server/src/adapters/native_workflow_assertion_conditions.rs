@@ -62,9 +62,15 @@ mod tests {
             "UPDATE ",
             "LOCK TABLE",
         ] {
-            assert!(!sql.contains(forbidden), "overrideIndependent contains {forbidden}");
+            assert!(
+                !sql.contains(forbidden),
+                "overrideIndependent contains {forbidden}"
+            );
         }
-        assert!(sql.len() <= 32768, "overrideIndependent exceeds the planner bound");
+        assert!(
+            sql.len() <= 32768,
+            "overrideIndependent exceeds the planner bound"
+        );
         assert!(sql.starts_with("NOT iam_same_person(?, ?, ?) AND "));
         assert!(sql.contains("(?::text IS NULL OR NOT iam_same_person(?, ?, ?))"));
         assert!(sql.contains(

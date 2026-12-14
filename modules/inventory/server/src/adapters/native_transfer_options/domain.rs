@@ -90,7 +90,10 @@ pub fn package_required() -> BusinessError {
 }
 
 pub fn invalid_request(code: &'static str) -> BusinessError {
-    BusinessError::invalid(code, "Use one bounded native Inventory transfer-options read.")
+    BusinessError::invalid(
+        code,
+        "Use one bounded native Inventory transfer-options read.",
+    )
 }
 
 pub fn unavailable() -> BusinessError {

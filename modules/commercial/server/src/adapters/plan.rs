@@ -40,7 +40,10 @@ pub fn planned(sql: &str, values: &[Value]) -> PlannedSql {
         out.push(bytes[index] as char);
         index += 1;
     }
-    PlannedSql { sql: out, values: expanded }
+    PlannedSql {
+        sql: out,
+        values: expanded,
+    }
 }
 
 pub fn hash_identity(identity: &str) -> String {

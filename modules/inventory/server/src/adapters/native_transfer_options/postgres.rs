@@ -22,8 +22,7 @@ pub const WAREHOUSES_KIND: &str = "commerce_rd_transfer_active_warehouses";
 pub const STOCK_KIND: &str = "commerce_rd_transfer_stock_available";
 
 /// `commerce_rd_transfer_active_warehouses` — binds `[company_id]`.
-pub const SQL_WAREHOUSES_ACTIVE: &str =
-    "SELECT id,name,branch_id FROM commerce_warehouses WHERE company_id=? AND status='active' ORDER BY name";
+pub const SQL_WAREHOUSES_ACTIVE: &str = "SELECT id,name,branch_id FROM commerce_warehouses WHERE company_id=? AND status='active' ORDER BY name";
 /// `commerce_rd_transfer_stock_available` — binds
 /// `[company_id, branch_id, branch_id]`.
 pub const SQL_STOCK_AVAILABLE: &str = r#"SELECT s.*,GREATEST(0,s.quantity_milli-GREATEST(inventory_quarantined_quantity(s.warehouse_id,s.product_id),COALESCE((SELECT SUM(r.quantity_milli) FROM inventory_active_reservations r WHERE r.warehouse_id=s.warehouse_id AND r.product_id=s.product_id),0))) available_milli,p.sku,p.name,p.unit,p.tracking_mode FROM (SELECT "warehouse_id","product_id","quantity_milli","value_minor","version" FROM commerce_stock) s JOIN commerce_products p ON p.id=s.product_id JOIN commerce_warehouses w ON w.id=s.warehouse_id WHERE w.company_id=? AND w.status='active' AND p.status='active' AND s.quantity_milli>0 AND (?::text IS NULL OR w.branch_id=?) ORDER BY p.sku"#;
@@ -103,12 +102,7 @@ impl TransferOptionsReadPort for PgTransferOptionsReadPort {
     ) -> PgWorkFuture<'a, TransferOptionsCommerceData, BusinessError> {
         Box::pin(async move {
             let warehouses_sql = warehouses_statement();
-            let warehouses = rows(
-                connection,
-                &warehouses_sql,
-                &[Some(company.to_owned())],
-            )
-            .await?;
+            let warehouses = rows(connection, &warehouses_sql, &[Some(company.to_owned())]).await?;
             let branch_binds = [
                 Some(company.to_owned()),
                 branch.map(str::to_owned),
@@ -129,7 +123,11 @@ mod tests {
     fn hash(value: &str) -> String {
         let mut hasher = Sha256::new();
         hasher.update(value.as_bytes());
-        hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     #[test]

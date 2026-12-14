@@ -4,6 +4,7 @@
 //! Commercial-owned rows plus the shared command ledger are written here. Each
 //! closed kind maps to fixed owner SQL with bound positional values (data only),
 //! never to caller-supplied SQL text.
+use super::plan::{PlannedSql, hash_identity, planned};
 use crate::application::owner_write::{
     LedgerEntry, OwnerWriteFuture, OwnerWriteRepository, StoredReceipt,
 };
@@ -12,7 +13,6 @@ use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransac
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, Row};
-use super::plan::{PlannedSql, hash_identity, planned};
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -155,33 +155,40 @@ impl<'c> PgOwnerWrite<'c> {
     async fn insert_ledger(&mut self, entry: &LedgerEntry<'_>) -> Result<(), Error> {
         let authority = serde_json::json!({"companyId": &self.company});
         let changed = sqlx::query(OWNER_RECEIPT_SQL)
-        .bind(format!("owner-write:{}", entry.key))
-        .bind(entry.operation)
-        .bind(entry.actor_id)
-        .bind(entry.request_hash)
-        .bind(entry.record_id)
-        .bind(sqlx::types::Json(entry.result.clone()))
-        .bind(entry.now)
-        .bind(sqlx::types::Json(authority.clone()))
-        .execute(&mut *self.connection).await?.rows_affected();
+            .bind(format!("owner-write:{}", entry.key))
+            .bind(entry.operation)
+            .bind(entry.actor_id)
+            .bind(entry.request_hash)
+            .bind(entry.record_id)
+            .bind(sqlx::types::Json(entry.result.clone()))
+            .bind(entry.now)
+            .bind(sqlx::types::Json(authority.clone()))
+            .execute(&mut *self.connection)
+            .await?
+            .rows_affected();
         if changed != 1 {
             return Err(conflict().into());
         }
         sqlx::query(OWNER_AUDIT_SQL)
-        .bind(entry.key)
-        .bind(entry.actor_id)
-        .bind(entry.operation)
-        .bind(entry.record_type)
-        .bind(entry.record_id)
-        .bind(entry.now)
-        .bind(sqlx::types::Json(authority.clone()))
-        .execute(&mut *self.connection)
-        .await?;
+            .bind(entry.key)
+            .bind(entry.actor_id)
+            .bind(entry.operation)
+            .bind(entry.record_type)
+            .bind(entry.record_id)
+            .bind(entry.now)
+            .bind(sqlx::types::Json(authority.clone()))
+            .execute(&mut *self.connection)
+            .await?;
         let payload = serde_json::json!({"companyId": &self.company, "recordId": entry.record_id, "result": entry.result});
         sqlx::query(OWNER_OUTBOX_SQL)
-        .bind(entry.key).bind(entry.operation).bind(entry.record_type)
-        .bind(entry.record_id).bind(sqlx::types::Json(payload.clone())).bind(entry.now)
-        .execute(&mut *self.connection).await?;
+            .bind(entry.key)
+            .bind(entry.operation)
+            .bind(entry.record_type)
+            .bind(entry.record_id)
+            .bind(sqlx::types::Json(payload.clone()))
+            .bind(entry.now)
+            .execute(&mut *self.connection)
+            .await?;
         Ok(())
     }
 
@@ -247,8 +254,7 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
             // A row that cannot be decoded is a corrupt receipt, not a replay.
             let request_hash: String = row.try_get("request_hash")?;
             let raw_result: String = row.try_get("result_json")?;
-            let result: Value =
-                serde_json::from_str(&raw_result).map_err(|_| invalid())?;
+            let result: Value = serde_json::from_str(&raw_result).map_err(|_| invalid())?;
             Ok(Some(StoredReceipt {
                 request_hash,
                 result: Some(result),
@@ -274,7 +280,6 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
     }
 }
 
-
 /// Plan-only repository: records the fixed owner SQL and ledger for caller execution.
 pub struct PgOwnerWritePlan {
     pub statements: Vec<PlannedSql>,
@@ -283,7 +288,10 @@ pub struct PgOwnerWritePlan {
 
 impl PgOwnerWritePlan {
     pub fn new(company: impl Into<String>) -> Self {
-        Self { statements: Vec::new(), company: company.into() }
+        Self {
+            statements: Vec::new(),
+            company: company.into(),
+        }
     }
 }
 
@@ -298,7 +306,9 @@ impl OwnerWriteRepository for PgOwnerWritePlan {
         Box::pin(async move {
             self.statements.push(planned(
                 "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-                &[serde_json::Value::String(format!("commercial-owner-write:{key}"))],
+                &[serde_json::Value::String(format!(
+                    "commercial-owner-write:{key}"
+                ))],
             ));
             Ok(())
         })
@@ -324,38 +334,47 @@ impl OwnerWriteRepository for PgOwnerWritePlan {
     ) -> OwnerWriteFuture<'a, (), Self::Error> {
         Box::pin(async move {
             let authority = serde_json::json!({"companyId": &self.company});
-            self.statements.push(planned(OWNER_RECEIPT_SQL, &[
-                serde_json::Value::String(format!("owner-write:{}", entry.key)),
-                serde_json::Value::String(entry.operation.to_owned()),
-                serde_json::Value::String(entry.actor_id.to_owned()),
-                serde_json::Value::String(entry.request_hash.to_owned()),
-                serde_json::Value::String(entry.record_id.to_owned()),
-                serde_json::Value::String(entry.result.to_string()),
-                serde_json::json!(entry.now),
-                serde_json::Value::String(authority.to_string()),
-            ]));
-            self.statements.push(planned(OWNER_AUDIT_SQL, &[
-                serde_json::Value::String(entry.key.to_owned()),
-                serde_json::Value::String(entry.actor_id.to_owned()),
-                serde_json::Value::String(entry.operation.to_owned()),
-                serde_json::Value::String(entry.record_type.to_owned()),
-                serde_json::Value::String(entry.record_id.to_owned()),
-                serde_json::json!(entry.now),
-                serde_json::Value::String(authority.to_string()),
-            ]));
+            self.statements.push(planned(
+                OWNER_RECEIPT_SQL,
+                &[
+                    serde_json::Value::String(format!("owner-write:{}", entry.key)),
+                    serde_json::Value::String(entry.operation.to_owned()),
+                    serde_json::Value::String(entry.actor_id.to_owned()),
+                    serde_json::Value::String(entry.request_hash.to_owned()),
+                    serde_json::Value::String(entry.record_id.to_owned()),
+                    serde_json::Value::String(entry.result.to_string()),
+                    serde_json::json!(entry.now),
+                    serde_json::Value::String(authority.to_string()),
+                ],
+            ));
+            self.statements.push(planned(
+                OWNER_AUDIT_SQL,
+                &[
+                    serde_json::Value::String(entry.key.to_owned()),
+                    serde_json::Value::String(entry.actor_id.to_owned()),
+                    serde_json::Value::String(entry.operation.to_owned()),
+                    serde_json::Value::String(entry.record_type.to_owned()),
+                    serde_json::Value::String(entry.record_id.to_owned()),
+                    serde_json::json!(entry.now),
+                    serde_json::Value::String(authority.to_string()),
+                ],
+            ));
             let payload = serde_json::json!({
                 "companyId": &self.company,
                 "recordId": entry.record_id,
                 "result": entry.result,
             });
-            self.statements.push(planned(OWNER_OUTBOX_SQL, &[
-                serde_json::Value::String(entry.key.to_owned()),
-                serde_json::Value::String(entry.operation.to_owned()),
-                serde_json::Value::String(entry.record_type.to_owned()),
-                serde_json::Value::String(entry.record_id.to_owned()),
-                serde_json::Value::String(payload.to_string()),
-                serde_json::json!(entry.now),
-            ]));
+            self.statements.push(planned(
+                OWNER_OUTBOX_SQL,
+                &[
+                    serde_json::Value::String(entry.key.to_owned()),
+                    serde_json::Value::String(entry.operation.to_owned()),
+                    serde_json::Value::String(entry.record_type.to_owned()),
+                    serde_json::Value::String(entry.record_id.to_owned()),
+                    serde_json::Value::String(payload.to_string()),
+                    serde_json::json!(entry.now),
+                ],
+            ));
             Ok(())
         })
     }
@@ -406,7 +425,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(result, json!({"id": "company-1", "kind": "review_evidence"}));
+        assert_eq!(
+            result,
+            json!({"id": "company-1", "kind": "review_evidence"})
+        );
         assert_eq!(repository.statements.len(), 5);
         let receipt = &repository.statements[1];
         assert!(receipt.sql.contains("command_receipts"), "{}", receipt.sql);

@@ -14,11 +14,11 @@
 //! the unit and no hold is written.
 use crate::adapters::stock_receipt::StockReceiptQualityPort;
 use crate::domain::stock_receipt::StockReceiptQualityRequest;
+use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use erpx_quality_server::public::goods_receipt_hold::{
     GoodsReceiptHoldFacts, GoodsReceiptHoldSource, prepare_goods_receipt_hold,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::PgConnection;
 
 type Error = PgTransactionError<BusinessError>;

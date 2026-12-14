@@ -51,14 +51,9 @@ pub struct StaffOverridePersonFact {
 /// Retained level gate: both levels truthy (present and non-zero)
 /// and the reviewer strictly senior
 /// (`reviewer.level_number < assigned.level_number`).
-pub fn superior_by_level(
-    assigned_level: Option<i64>,
-    reviewer_level: Option<i64>,
-) -> bool {
+pub fn superior_by_level(assigned_level: Option<i64>, reviewer_level: Option<i64>) -> bool {
     match (assigned_level, reviewer_level) {
-        (Some(assigned), Some(reviewer)) => {
-            assigned != 0 && reviewer != 0 && reviewer < assigned
-        }
+        (Some(assigned), Some(reviewer)) => assigned != 0 && reviewer != 0 && reviewer < assigned,
         _ => false,
     }
 }
@@ -77,8 +72,7 @@ pub fn independent_of_request(
             .any(|person| person.user_id == user_id && person.person_id == reviewer_person_id)
     };
     !((!requester_user_id.is_empty() && same_person(requester_user_id))
-        || preparer_user_id
-            .is_some_and(|preparer| !preparer.is_empty() && same_person(preparer)))
+        || preparer_user_id.is_some_and(|preparer| !preparer.is_empty() && same_person(preparer)))
 }
 
 #[cfg(test)]

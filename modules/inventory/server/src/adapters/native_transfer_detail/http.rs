@@ -7,15 +7,15 @@
 //! and no caller-supplied predicate exists behind this route.
 
 use crate::adapters::native_transfer_detail::application::{
-    not_found, read_transfer_detail, InventoryTransferDetailRead,
+    InventoryTransferDetailRead, not_found, read_transfer_detail,
 };
 use crate::adapters::native_transfer_detail::domain::{
-    valid_id, valid_slug, TransferDetailRequest,
+    TransferDetailRequest, valid_id, valid_slug,
 };
 use crate::adapters::native_transfer_detail::postgres::PgInventoryTransferDetailRead as PgReader;
 use erpx_platform_runtime_server::public::http_support::{
-    body::to_bytes, header, routing::post, HeaderMap, HeaderName, HeaderValue, IntoResponse, Json,
-    Path, Request, Response, Router, State, StatusCode, serde_json,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, body::to_bytes, header, routing::post, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -125,7 +125,10 @@ pub fn router(
         return Err(configuration_invalid());
     }
     Ok(Router::new()
-        .route(crate::adapters::native_transfer_detail::domain::READ_PATH, post(read))
+        .route(
+            crate::adapters::native_transfer_detail::domain::READ_PATH,
+            post(read),
+        )
         .with_state(Arc::new(DetailState { readers })))
 }
 
@@ -153,15 +156,18 @@ pub fn router_for_holdings(
         return Err(configuration_invalid());
     }
     Ok(Router::new()
-        .route(crate::adapters::native_transfer_detail::domain::READ_PATH, post(read))
+        .route(
+            crate::adapters::native_transfer_detail::domain::READ_PATH,
+            post(read),
+        )
         .with_state(Arc::new(DetailState { readers })))
 }
 
 /// The wire body carries only the bounded transfer id. Every other key, a
 /// non-string id and any non-scalar value is rejected before the reader runs.
 fn parse_body(bytes: &[u8]) -> Result<String, BusinessError> {
-    let body: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|_| invalid("INVENTORY_TRANSFER_DETAIL_REQUEST_INVALID"))?;
+    let body: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|_| invalid("INVENTORY_TRANSFER_DETAIL_REQUEST_INVALID"))?;
     let object = body
         .as_object()
         .ok_or_else(|| invalid("INVENTORY_TRANSFER_DETAIL_REQUEST_INVALID"))?;
@@ -256,6 +262,9 @@ mod tests {
             StatusCode::UNPROCESSABLE_ENTITY
         );
         assert_eq!(status(FailureKind::NotFound), StatusCode::NOT_FOUND);
-        assert_eq!(status(FailureKind::Unavailable), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            status(FailureKind::Unavailable),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 }

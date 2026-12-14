@@ -6,8 +6,8 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use erpx_platform_shared_server::public::BusinessError;
 
 use crate::adapters::native_lane_37::domain::{
-    response, unavailable_meter, valid_month, validate_window, ProjectionFacts,
-    SeatHistoryResponse, SeatHistoryRows, SeatSummaryFacts,
+    ProjectionFacts, SeatHistoryResponse, SeatHistoryRows, SeatSummaryFacts, response,
+    unavailable_meter, valid_month, validate_window,
 };
 
 pub type SeatHistoryFuture<'a, T> =

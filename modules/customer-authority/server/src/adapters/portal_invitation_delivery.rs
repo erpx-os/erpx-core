@@ -13,7 +13,9 @@ use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionRea
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
 };
-use erpx_platform_runtime_server::public::postgres::{DatabasePool, PersistenceError, PgTransactionError};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PersistenceError, PgTransactionError,
+};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
 use sqlx::{Connection, PgConnection, Row};
 

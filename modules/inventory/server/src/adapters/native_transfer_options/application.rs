@@ -28,8 +28,8 @@ use crate::adapters::native_command_sql::{
 };
 use crate::adapters::native_transfer_options::domain::{
     TRANSFER_CAPABILITIES, access_changed_department, access_changed_permission,
-    access_changed_stale, invalid_request, package_required, permission_required,
-    scope_required, unavailable, valid_id,
+    access_changed_stale, invalid_request, package_required, permission_required, scope_required,
+    unavailable, valid_id,
 };
 use erpx_platform_runtime_server::public::http_support::serde_json::{self, Value};
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
@@ -121,8 +121,7 @@ fn readable(actor: &TransferOptionsActor) -> Result<(), BusinessError> {
 }
 
 fn actor_ids_valid(actor: &TransferOptionsActor) -> bool {
-    valid_id(&actor.company_id)
-        && actor.branch_id.as_deref().map(valid_id).unwrap_or(true)
+    valid_id(&actor.company_id) && actor.branch_id.as_deref().map(valid_id).unwrap_or(true)
 }
 
 /// Retained subset: `!branchId || branchId === warehouse.branch_id`
@@ -131,8 +130,7 @@ fn sources_of(warehouses: &[Value], branch_id: Option<&str>) -> Vec<Value> {
     warehouses
         .iter()
         .filter(|warehouse| {
-            branch_id.is_none()
-                || warehouse.get("branch_id").and_then(Value::as_str) == branch_id
+            branch_id.is_none() || warehouse.get("branch_id").and_then(Value::as_str) == branch_id
         })
         .cloned()
         .collect()
@@ -175,14 +173,15 @@ pub async fn read_transfer_options_pg(
         if !allowed {
             return Err(access_changed_stale().into());
         }
-        let accesses = facts.purchased_accesses(
-            connection,
-            &actor.company_id,
-            &TRANSFER_CAPABILITIES,
-            mode,
-            now,
-        )
-        .await?;
+        let accesses = facts
+            .purchased_accesses(
+                connection,
+                &actor.company_id,
+                &TRANSFER_CAPABILITIES,
+                mode,
+                now,
+            )
+            .await?;
         let history = accesses
             .get("supply.transfers")
             .is_some_and(|access| access.history);

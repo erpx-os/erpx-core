@@ -117,8 +117,7 @@ const SQL_PURCHASE_FACTS: &str = concat!(
     "SELECT COALESCE((SELECT jsonb_agg(to_jsonb(g) ORDER BY package_id) FROM company_package_grants g WHERE company_id=?),'[]'::jsonb) grants, ",
     "COALESCE((SELECT jsonb_agg(to_jsonb(h) ORDER BY package_id,package_version) FROM company_package_history_rights h WHERE company_id=?),'[]'::jsonb) history"
 );
-const SQL_HISTORY_RIGHTS: &str =
-    "SELECT * FROM company_package_history_rights WHERE company_id=? ORDER BY package_id,package_version";
+const SQL_HISTORY_RIGHTS: &str = "SELECT * FROM company_package_history_rights WHERE company_id=? ORDER BY package_id,package_version";
 const SQL_CURRENT_GRANT: &str =
     "SELECT * FROM company_package_grants WHERE company_id=? AND package_id=?";
 const SQL_GRANT_RECEIPT: &str =
@@ -133,10 +132,8 @@ const SQL_COMPANY_GRANTS: &str =
 const SQL_COMPANY_GRANTS_SHARED: &str =
     "SELECT * FROM company_package_grants WHERE company_id=? ORDER BY package_id FOR SHARE";
 
-const SQL_PURCHASE_GRANT_IDS: &str =
-    "SELECT package_id FROM company_package_grants WHERE company_id=? ORDER BY package_id FOR SHARE";
-const SQL_HOLDING_GRANT_PAIRS: &str =
-    "SELECT company_id,package_id FROM company_package_grants ORDER BY company_id,package_id FOR SHARE";
+const SQL_PURCHASE_GRANT_IDS: &str = "SELECT package_id FROM company_package_grants WHERE company_id=? ORDER BY package_id FOR SHARE";
+const SQL_HOLDING_GRANT_PAIRS: &str = "SELECT company_id,package_id FROM company_package_grants ORDER BY company_id,package_id FOR SHARE";
 
 const SQL_PRINCIPAL_COVERAGE: &str =
     "SELECT since_at FROM billing_principal_status_coverage WHERE singleton=TRUE";
@@ -154,10 +151,10 @@ const SQL_METER_ROWS: &str = concat!(
     "cost_reconciled_at,active_from,active_until,byte_milliseconds::text byte_milliseconds",
     " FROM billing_usage_meters WHERE month=?"
 );
-const SQL_CURRENT_SNAPSHOTS: &str =
-    "SELECT holding_id,active_seat_count,active_seat_observed_at FROM billing_usage_snapshots WHERE month=?";
+const SQL_CURRENT_SNAPSHOTS: &str = "SELECT holding_id,active_seat_count,active_seat_observed_at FROM billing_usage_snapshots WHERE month=?";
 const SQL_HISTORY_MONTHS: &str = "SELECT month FROM billing_usage_snapshots WHERE holding_id=?";
-const SQL_SEAT_COVERAGE: &str = "SELECT started_at FROM billing_seat_history_coverage WHERE singleton=1";
+const SQL_SEAT_COVERAGE: &str =
+    "SELECT started_at FROM billing_seat_history_coverage WHERE singleton=1";
 const SQL_SEAT_ASSIGNMENT_EVENTS: &str = concat!(
     "SELECT event_id,assignment_id,captured_at,present,state::text state_json",
     " FROM billing_seat_assignment_events WHERE captured_at<?",
@@ -173,7 +170,6 @@ const SQL_SEAT_ROLE_EVENTS: &str = concat!(
     " FROM billing_seat_role_events WHERE captured_at<?",
     " ORDER BY company_id,role_id,captured_at,event_id"
 );
-
 
 const COMPANY: ScopeRequirement = ScopeRequirement {
     company: true,
@@ -217,10 +213,8 @@ impl ScopeRequirement {
     };
 }
 
-const PACKAGE_LOCKS: &str =
-    "company_package_grants (ROW EXCLUSIVE / advisory Company fence), company_package_revisions (FOR UPDATE on revision anchor)";
-const BOUNDARY_LOCKS: &str =
-    "company_package_grants,company_package_history_rights (ROW EXCLUSIVE / advisory before aggregate and IAM locks)";
+const PACKAGE_LOCKS: &str = "company_package_grants (ROW EXCLUSIVE / advisory Company fence), company_package_revisions (FOR UPDATE on revision anchor)";
+const BOUNDARY_LOCKS: &str = "company_package_grants,company_package_history_rights (ROW EXCLUSIVE / advisory before aggregate and IAM locks)";
 const PROJECTION_LOCKS: &str =
     "billing_usage_snapshots (FOR UPDATE on header), caller-owned control transaction";
 
@@ -426,8 +420,7 @@ pub const PLANS: &[ReadPlan] = &[
 // The four `EXISTS(SELECT 1 ...)` predicate arms (purchase/parent for history
 // and for the active/draining purposes) are owned by that native predicate
 // builder; the shared history-source literal is registered here as a fragment.
-const FRAG_PURCHASE_SCOPE_CLOCK: &str =
-    "WITH purchase_scope AS MATERIALIZED (SELECT ?::text company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now) ";
+const FRAG_PURCHASE_SCOPE_CLOCK: &str = "WITH purchase_scope AS MATERIALIZED (SELECT ?::text company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now) ";
 const FRAG_ASSERTION_SELECT: &str =
     "SELECT CASE WHEN ${predicate} THEN 1 ELSE 0 END ok FROM purchase_scope";
 const FRAG_OBSERVATION_SELECT: &str = concat!(
@@ -597,13 +590,22 @@ mod tests {
         ];
         for entry in PLANS {
             let sql = entry.sql;
-            assert!(sql.starts_with("SELECT ") || sql.starts_with("WITH "), "{}", entry.kind);
+            assert!(
+                sql.starts_with("SELECT ") || sql.starts_with("WITH "),
+                "{}",
+                entry.kind
+            );
             assert!(!sql.contains(';'), "{}", entry.kind);
             for banned in ["INSERT", "DELETE", "LOCK TABLE", "pg_advisory"] {
                 assert!(!sql.contains(banned), "{} contains {banned}", entry.kind);
             }
             let locked = sql.contains("FOR UPDATE") || sql.contains("FOR SHARE");
-            assert_eq!(locked, LOCKED.contains(&entry.kind), "{} lock set", entry.kind);
+            assert_eq!(
+                locked,
+                LOCKED.contains(&entry.kind),
+                "{} lock set",
+                entry.kind
+            );
             assert_eq!(
                 sql.matches('?').count(),
                 entry.binds.len(),
@@ -631,7 +633,11 @@ mod tests {
         assert_eq!(ADVISORY_LOCKS.len(), 3);
         for lock in ADVISORY_LOCKS {
             assert!(lock.sql.contains("pg_advisory"), "{}", lock.name);
-            assert!(plan(lock.name).is_none(), "{} is not a data read", lock.name);
+            assert!(
+                plan(lock.name).is_none(),
+                "{} is not a data read",
+                lock.name
+            );
         }
         // The required purchase-boundary pair is independently registered.
         assert_eq!(ADVISORY_LOCKS[0].name, "purchase-boundary.company-fence");

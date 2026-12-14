@@ -107,7 +107,10 @@ mod tests {
 
     #[test]
     fn parses_bounded_command() {
-        let c = NativeCommand::parse(&json!({"kind":"inventory_stmt_1","values":["a",2,null],"now":42})).unwrap();
+        let c = NativeCommand::parse(
+            &json!({"kind":"inventory_stmt_1","values":["a",2,null],"now":42}),
+        )
+        .unwrap();
         assert_eq!(c.values.len(), 3);
         assert_eq!(c.now, 42);
     }

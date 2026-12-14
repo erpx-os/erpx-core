@@ -3,7 +3,7 @@
 //! fallback is exposed and this crate never edits composition.
 
 pub use crate::adapters::native_reorder_reads::{
-    forbidden, read_reorder_policies_pg, router, scope_required, unavailable, valid_id, valid_slug,
-    InventoryReorderReadHttpBackend, ReorderReadActor, ReorderReadHttpFuture,
-    ReorderReadHttpRequest, ReorderReadTarget, LIST_PATH,
+    InventoryReorderReadHttpBackend, LIST_PATH, ReorderReadActor, ReorderReadHttpFuture,
+    ReorderReadHttpRequest, ReorderReadTarget, forbidden, read_reorder_policies_pg, router,
+    scope_required, unavailable, valid_id, valid_slug,
 };

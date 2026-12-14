@@ -13,15 +13,15 @@ pub mod http;
 pub mod postgres;
 
 pub use application::{
-    read_service_spares_pg, ServiceSparesActor, ServiceSparesData, ServiceSparesStockPort,
-    UnavailableServiceSparesStockPort,
+    ServiceSparesActor, ServiceSparesData, ServiceSparesStockPort,
+    UnavailableServiceSparesStockPort, read_service_spares_pg,
 };
-pub use domain::{invalid_request, unavailable, valid_id, valid_slug, LIST_PATH};
+pub use domain::{LIST_PATH, invalid_request, unavailable, valid_id, valid_slug};
 pub use http::{
-    router, InventoryServiceSparesHttpBackend, ServiceSparesHttpFuture, ServiceSparesHttpRequest,
-    ServiceSparesTarget,
+    InventoryServiceSparesHttpBackend, ServiceSparesHttpFuture, ServiceSparesHttpRequest,
+    ServiceSparesTarget, router,
 };
 #[allow(unused_imports)]
 pub use postgres::{
-    stock_statement, PgServiceSparesStockPort, SQL_STOCK_AVAILABLE_ROWS, STOCK_KIND,
+    PgServiceSparesStockPort, SQL_STOCK_AVAILABLE_ROWS, STOCK_KIND, stock_statement,
 };

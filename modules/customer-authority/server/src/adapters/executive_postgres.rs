@@ -7,9 +7,8 @@
 use crate::adapters::owner_read_sql::read_statement;
 use crate::application::executive::{ExecutiveFuture, ExecutiveSource};
 use crate::domain::executive::{
-    DUPLICATE_READ_KIND, DuplicateReviewEvidenceRow, DuplicateSearchQuery, IDENTITY_READ_KIND,
-    ExecutiveMetricQuery, IdentityChangeEvidenceRow, IdentitySearchQuery, RawMetricRow,
-    unavailable,
+    DUPLICATE_READ_KIND, DuplicateReviewEvidenceRow, DuplicateSearchQuery, ExecutiveMetricQuery,
+    IDENTITY_READ_KIND, IdentityChangeEvidenceRow, IdentitySearchQuery, RawMetricRow, unavailable,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::{Connection, PgConnection, Row};
@@ -152,9 +151,7 @@ impl<'c> PgExecutive<'c> {
     }
 }
 
-fn duplicate_row(
-    row: &sqlx::postgres::PgRow,
-) -> Result<DuplicateReviewEvidenceRow, BusinessError> {
+fn duplicate_row(row: &sqlx::postgres::PgRow) -> Result<DuplicateReviewEvidenceRow, BusinessError> {
     Ok(DuplicateReviewEvidenceRow {
         id: row.try_get("id").map_err(|_| unavailable())?,
         left_name: row.try_get("left_name").map_err(|_| unavailable())?,
@@ -168,9 +165,7 @@ fn duplicate_row(
     })
 }
 
-fn identity_row(
-    row: &sqlx::postgres::PgRow,
-) -> Result<IdentityChangeEvidenceRow, BusinessError> {
+fn identity_row(row: &sqlx::postgres::PgRow) -> Result<IdentityChangeEvidenceRow, BusinessError> {
     Ok(IdentityChangeEvidenceRow {
         id: row.try_get("id").map_err(|_| unavailable())?,
         change_id: row.try_get("change_id").map_err(|_| unavailable())?,
@@ -180,12 +175,8 @@ fn identity_row(
         version: row.try_get("version").map_err(|_| unavailable())?,
         change_status: row.try_get("change_status").map_err(|_| unavailable())?,
         change_version: row.try_get("change_version").map_err(|_| unavailable())?,
-        customer_name: row
-            .try_get("customer_name")
-            .map_err(|_| unavailable())?,
-        customer_code: row
-            .try_get("customer_code")
-            .map_err(|_| unavailable())?,
+        customer_name: row.try_get("customer_name").map_err(|_| unavailable())?,
+        customer_code: row.try_get("customer_code").map_err(|_| unavailable())?,
     })
 }
 
@@ -251,7 +242,10 @@ mod tests {
             assert!(read.sql.starts_with("SELECT"), "{kind}: {}", read.sql);
             assert!(!read.sql.contains('?'), "{kind} uses $n placeholders");
             for banned in ["INSERT", "DELETE FROM", "UPDATE ", "LOCK TABLE"] {
-                assert!(!read.sql.to_uppercase().contains(banned), "{kind}: {banned}");
+                assert!(
+                    !read.sql.to_uppercase().contains(banned),
+                    "{kind}: {banned}"
+                );
             }
         }
         assert_eq!(RD_EXEC_DUPLICATE_SEARCH, DuplicateSearchQuery::KIND);

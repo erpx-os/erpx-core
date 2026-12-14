@@ -5,9 +5,9 @@
 //! and lot facts, revalidate the published allocation and apply only Inventory
 //! cost/stock/lot effects inside the caller's serializable unit.
 use crate::domain::landed_costs::{
-    CostLineRecord, CostLotRecord, LandedCostCreatePlan, LandedCostCreateSource,
-    LandedCostRecord, LandedCostTransitionPlan, LandedCostTransitionSource, ReceiptLine,
-    ReceiptLotBalance, ReceiptRecord, ReceivingStock,
+    CostLineRecord, CostLotRecord, LandedCostCreatePlan, LandedCostCreateSource, LandedCostRecord,
+    LandedCostTransitionPlan, LandedCostTransitionSource, ReceiptLine, ReceiptLotBalance,
+    ReceiptRecord, ReceivingStock,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};

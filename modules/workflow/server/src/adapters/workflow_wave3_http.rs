@@ -126,9 +126,7 @@ fn decode(bytes: &[u8]) -> Result<WorkflowWave3CommandBody, BusinessError> {
         body.kind.as_str(),
         WF_NATIVE_LOCK_WORK_SETTLEMENT_SOURCES | WF_NATIVE_LOCK_WORK_TASK_SOURCES
     );
-    if !supported(&body.kind)
-        || body.values.len() > MAX_VALUES
-        || (body.values.is_empty() && !held)
+    if !supported(&body.kind) || body.values.len() > MAX_VALUES || (body.values.is_empty() && !held)
     {
         return Err(invalid());
     }
@@ -456,11 +454,13 @@ mod tests {
         bad.origin = "http://acme.example.test".into();
         assert!(workflow_wave3_browser_router(vec![bad]).is_err());
         assert!(workflow_wave3_browser_router(vec![target.clone(), target]).is_err());
-        assert!(workflow_wave3_company_router(vec![(
-            "company-1".into(),
-            Arc::new(FakeBackend) as Arc<dyn WorkflowWave3Backend>,
-        )])
-        .is_ok());
+        assert!(
+            workflow_wave3_company_router(vec![(
+                "company-1".into(),
+                Arc::new(FakeBackend) as Arc<dyn WorkflowWave3Backend>,
+            )])
+            .is_ok()
+        );
     }
 
     #[test]
@@ -559,7 +559,10 @@ mod tests {
             response.headers().get(header::CACHE_CONTROL).unwrap(),
             "private, no-store"
         );
-        assert_eq!(body_text(response).await, (StatusCode::OK, SUCCESS_BODY.to_owned()));
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::OK, SUCCESS_BODY.to_owned())
+        );
     }
 
     #[tokio::test]
@@ -628,7 +631,10 @@ mod tests {
             request(None, Some("workflow-key-0001"), COMMAND),
         )
         .await;
-        assert_eq!(body_text(response).await, (StatusCode::OK, SUCCESS_BODY.to_owned()));
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::OK, SUCCESS_BODY.to_owned())
+        );
         let response = company_write(
             State(state.clone()),
             Path("unknown-company".into()),
@@ -642,7 +648,11 @@ mod tests {
         let response = company_write(
             State(state),
             Path("company-1".into()),
-            request(None, Some("workflow-key-0001"), r#"{"kind":"not_a_kind","values":[]}"#),
+            request(
+                None,
+                Some("workflow-key-0001"),
+                r#"{"kind":"not_a_kind","values":[]}"#,
+            ),
         )
         .await;
         assert_eq!(

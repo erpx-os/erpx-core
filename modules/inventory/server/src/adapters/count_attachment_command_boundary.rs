@@ -48,9 +48,10 @@ use crate::adapters::count_attachment_purchase::CountAttachmentPurchaseScope;
 use crate::adapters::flow_purchase_guard::{InventoryEnforcementMode, InventoryFlowActor};
 use crate::adapters::marked_count_authority::MarkedCountKind;
 use crate::adapters::native_command_sql::{
-    GUARD_COUNT_AUTHORITY, GUARD_COUNT_FILE_INITIAL_SOURCE_DEV, GUARD_COUNT_FILE_INITIAL_SOURCE_PROD,
-    GUARD_COUNT_FILE_MANUFACTURING_SOURCE_DEV, GUARD_COUNT_FILE_MANUFACTURING_SOURCE_PROD,
-    GUARD_COUNT_FILE_OWNER, GUARD_COUNT_FILE_POS_SOURCE_DEV, GUARD_COUNT_FILE_POS_SOURCE_PROD,
+    GUARD_COUNT_AUTHORITY, GUARD_COUNT_FILE_INITIAL_SOURCE_DEV,
+    GUARD_COUNT_FILE_INITIAL_SOURCE_PROD, GUARD_COUNT_FILE_MANUFACTURING_SOURCE_DEV,
+    GUARD_COUNT_FILE_MANUFACTURING_SOURCE_PROD, GUARD_COUNT_FILE_OWNER,
+    GUARD_COUNT_FILE_POS_SOURCE_DEV, GUARD_COUNT_FILE_POS_SOURCE_PROD,
     GUARD_COUNT_FILE_QUALITY_SOURCE, GUARD_COUNT_FILE_SERVICE_SOURCE_DEV,
     GUARD_COUNT_FILE_SERVICE_SOURCE_PROD, LOCK_ASSIGNMENT_ROW, LOCK_COMPANY_PACKAGE_GRANTS,
     LOCK_COUNT_ATTACHMENT_COUNT, LOCK_COUNT_SOURCE_INVENTORY, LOCK_COUNT_SOURCE_INVENTORY_LEDGER,
@@ -280,7 +281,9 @@ pub fn count_attachment_failure(
 
 fn map_assert_error(error: Error) -> Error {
     match &error {
-        PgTransactionError::Persistence(persistence) if persistence.sql_state() == Some("23514") => {
+        PgTransactionError::Persistence(persistence)
+            if persistence.sql_state() == Some("23514") =>
+        {
             count_attachment_failure(Some("23514"), Some("count-file-")).map_or(error, Into::into)
         }
         _ => error,
@@ -340,9 +343,7 @@ async fn clear_command_assertions(c: &mut PgConnection, key: &str) -> TxResult<(
     Ok(())
 }
 
-fn dedupe_unique(
-    scopes: &[CountAttachmentBoundaryScope],
-) -> Vec<CountAttachmentBoundaryScope> {
+fn dedupe_unique(scopes: &[CountAttachmentBoundaryScope]) -> Vec<CountAttachmentBoundaryScope> {
     // Retained `${companyId}:${targetId}:${purpose}` Map dedupe:
     // first occurrence wins, insertion order preserved.
     let mut unique: Vec<CountAttachmentBoundaryScope> = Vec::new();
@@ -396,7 +397,9 @@ pub async fn count_attachment_source_read_locks_pg<P: CountAttachmentCommandBoun
         MarkedCountKind::Pos,
         MarkedCountKind::Manufacturing,
     ] {
-        let present = scopes.iter().any(|scope| scope_marked_kind(scope) == Some(kind));
+        let present = scopes
+            .iter()
+            .any(|scope| scope_marked_kind(scope) == Some(kind));
         if !present {
             continue;
         }
@@ -453,7 +456,10 @@ impl CountAttachmentCommandBoundary {
     }
 
     pub fn boundary_keys(&self) -> Vec<&str> {
-        self.boundary_keys.iter().map(|entry| entry.key.as_str()).collect()
+        self.boundary_keys
+            .iter()
+            .map(|entry| entry.key.as_str())
+            .collect()
     }
 }
 
@@ -692,10 +698,12 @@ mod tests {
     use crate::adapters::count_attachment_purchase::{
         CountAttachmentPurpose, count_attachment_purchase_scope_pg,
     };
-    use erpx_platform_shared_server::public::TimestampMillis;
-    use crate::adapters::flow_purchase_guard::{InventoryPurchaseAccessPort, InventoryPurchasedAccess};
+    use crate::adapters::flow_purchase_guard::{
+        InventoryPurchaseAccessPort, InventoryPurchasedAccess,
+    };
     use crate::adapters::marked_count_authority::MarkedCountAuthorityPort;
     use crate::adapters::native_command_sql::{guard_statement, lock_statement};
+    use erpx_platform_shared_server::public::TimestampMillis;
     use sqlx::Connection;
     use std::collections::BTreeMap;
     use std::sync::Mutex;
@@ -726,7 +734,10 @@ mod tests {
             capability: &'a str,
         ) -> PgWorkFuture<'a, (), BusinessError> {
             Box::pin(async move {
-                self.note(format!("begin:{scope_company}:{capability}:{mode:?}:{key}", scope_company = scope.company_id));
+                self.note(format!(
+                    "begin:{scope_company}:{capability}:{mode:?}:{key}",
+                    scope_company = scope.company_id
+                ));
                 Ok(())
             })
         }
@@ -740,7 +751,10 @@ mod tests {
             capability: &'a str,
         ) -> PgWorkFuture<'a, (), BusinessError> {
             Box::pin(async move {
-                self.note(format!("finish:{}:{capability}:{mode:?}:{key}", scope.company_id));
+                self.note(format!(
+                    "finish:{}:{capability}:{mode:?}:{key}",
+                    scope.company_id
+                ));
                 Ok(())
             })
         }
@@ -975,12 +989,33 @@ mod tests {
             assert_eq!(count_file_source_guard_kind(kind, true), prod);
             assert_eq!(guard_statement(dev).unwrap().bind_count, 3);
         }
-        assert_eq!(guard_statement(GUARD_COUNT_FILE_OWNER).unwrap().bind_count, 3);
-        assert_eq!(guard_statement(GUARD_COUNT_FILE_QUALITY_SOURCE).unwrap().bind_count, 3);
-        assert_eq!(guard_statement(GUARD_COUNT_AUTHORITY).unwrap().bind_count, 11);
-        assert_eq!(lock_statement(LOCK_COUNT_ATTACHMENT_COUNT).unwrap().bind_count, 2);
+        assert_eq!(
+            guard_statement(GUARD_COUNT_FILE_OWNER).unwrap().bind_count,
+            3
+        );
+        assert_eq!(
+            guard_statement(GUARD_COUNT_FILE_QUALITY_SOURCE)
+                .unwrap()
+                .bind_count,
+            3
+        );
+        assert_eq!(
+            guard_statement(GUARD_COUNT_AUTHORITY).unwrap().bind_count,
+            11
+        );
+        assert_eq!(
+            lock_statement(LOCK_COUNT_ATTACHMENT_COUNT)
+                .unwrap()
+                .bind_count,
+            2
+        );
         assert_eq!(lock_statement(LOCK_ASSIGNMENT_ROW).unwrap().bind_count, 2);
-        assert_eq!(lock_statement(LOCK_COMPANY_PACKAGE_GRANTS).unwrap().bind_count, 0);
+        assert_eq!(
+            lock_statement(LOCK_COMPANY_PACKAGE_GRANTS)
+                .unwrap()
+                .bind_count,
+            0
+        );
 
         let mapped = count_attachment_failure(
             Some("23514"),
@@ -1035,9 +1070,7 @@ mod tests {
         .unwrap();
     }
 
-    async fn boundary_scope(
-        c: &mut PgConnection,
-    ) -> CountAttachmentBoundaryScope {
+    async fn boundary_scope(c: &mut PgConnection) -> CountAttachmentBoundaryScope {
         let scope = count_attachment_purchase_scope_pg(
             c,
             &actor(),

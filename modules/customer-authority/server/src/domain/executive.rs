@@ -130,12 +130,19 @@ impl ExecutiveMetricQuery {
     /// `[company]`; identity-event reads bind `[company, from, toExclusive]`.
     pub fn binds(&self) -> Vec<Value> {
         if self.metric == METRIC_IDENTITY_CHANGE_EVENTS {
-            json!([self.company_id, self.window.from_ms, self.window.to_exclusive_ms])
+            json!([
+                self.company_id,
+                self.window.from_ms,
+                self.window.to_exclusive_ms
+            ])
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+        } else {
+            json!([self.company_id])
                 .as_array()
                 .cloned()
                 .unwrap_or_default()
-        } else {
-            json!([self.company_id]).as_array().cloned().unwrap_or_default()
         }
     }
 }
@@ -200,10 +207,7 @@ impl DuplicateSearchQuery {
         if !bounded(&self.company_id) || self.query.as_deref().is_some_and(|q| !bounded(q)) {
             return Err(invalid());
         }
-        validate_cursor(
-            self.cursor_updated_at,
-            self.cursor_id.as_deref(),
-        )?;
+        validate_cursor(self.cursor_updated_at, self.cursor_id.as_deref())?;
         validate_limit(self.limit)
     }
 
@@ -326,7 +330,10 @@ mod tests {
             metric_kind(METRIC_IDENTITY_CHANGE_EVENTS, "total").unwrap(),
             RD_IDENTITY_CHANGE_EVENTS_ACTION
         );
-        assert_eq!(metric_kind("unknown", "month").unwrap_err().code, invalid().code);
+        assert_eq!(
+            metric_kind("unknown", "month").unwrap_err().code,
+            invalid().code
+        );
     }
 
     #[test]
@@ -351,9 +358,18 @@ mod tests {
         }];
         assert!(validate_metric_rows(ok).is_ok());
         for bad in [
-            RawMetricRow { label: String::new(), value: "1".into() },
-            RawMetricRow { label: "x".into(), value: "-1".into() },
-            RawMetricRow { label: "x".into(), value: "many".into() },
+            RawMetricRow {
+                label: String::new(),
+                value: "1".into(),
+            },
+            RawMetricRow {
+                label: "x".into(),
+                value: "-1".into(),
+            },
+            RawMetricRow {
+                label: "x".into(),
+                value: "many".into(),
+            },
         ] {
             assert_eq!(
                 validate_metric_rows(vec![bad]).unwrap_err().code,

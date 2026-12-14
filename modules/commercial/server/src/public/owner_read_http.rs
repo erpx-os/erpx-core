@@ -143,7 +143,9 @@ fn bounded(body: serde_json::Value) -> Response {
     response
 }
 
-pub fn commercial_owner_read_router(targets: Vec<OwnerReadTarget>) -> Result<Router, BusinessError> {
+pub fn commercial_owner_read_router(
+    targets: Vec<OwnerReadTarget>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -242,10 +244,7 @@ mod tests {
     fn registry_and_configuration_guards() {
         struct Noop;
         impl OwnerReadBackend for Noop {
-            fn read<'a>(
-                &'a self,
-                kind: &'a str,
-            ) -> OwnerReadFuture<'a, OwnerReadResponse> {
+            fn read<'a>(&'a self, kind: &'a str) -> OwnerReadFuture<'a, OwnerReadResponse> {
                 let sql = statement(kind).unwrap_or_default().to_owned();
                 Box::pin(async move {
                     Ok(OwnerReadResponse {

@@ -601,13 +601,12 @@ pub async fn apply_transit_receive(
             "Use a current transport receipt command.",
         ));
     }
-    let transit = sqlx::query(
-        "SELECT target_warehouse_id,status,version FROM inventory_transit WHERE id=$1",
-    )
-    .bind(transit_id)
-    .fetch_optional(&mut *c)
-    .await?
-    .ok_or_else(changed)?;
+    let transit =
+        sqlx::query("SELECT target_warehouse_id,status,version FROM inventory_transit WHERE id=$1")
+            .bind(transit_id)
+            .fetch_optional(&mut *c)
+            .await?
+            .ok_or_else(changed)?;
     let target: String = transit.try_get("target_warehouse_id")?;
     let status: String = transit.try_get("status")?;
     let version: i64 = transit.try_get("version")?;
@@ -805,12 +804,11 @@ pub async fn apply_transit_loss_request(
             "Use a current transport loss command.",
         ));
     }
-    let transit =
-        sqlx::query("SELECT status,version FROM inventory_transit WHERE id=$1")
-            .bind(transit_id)
-            .fetch_optional(&mut *c)
-            .await?
-            .ok_or_else(changed)?;
+    let transit = sqlx::query("SELECT status,version FROM inventory_transit WHERE id=$1")
+        .bind(transit_id)
+        .fetch_optional(&mut *c)
+        .await?
+        .ok_or_else(changed)?;
     let status: String = transit.try_get("status")?;
     let version: i64 = transit.try_get("version")?;
     if status != "in_transit" || version + 1 != plan.version {
@@ -866,12 +864,11 @@ pub async fn apply_transit_loss_decision(
             "Use a current transport loss decision.",
         ));
     }
-    let transit =
-        sqlx::query("SELECT status,version FROM inventory_transit WHERE id=$1")
-            .bind(transit_id)
-            .fetch_optional(&mut *c)
-            .await?
-            .ok_or_else(changed)?;
+    let transit = sqlx::query("SELECT status,version FROM inventory_transit WHERE id=$1")
+        .bind(transit_id)
+        .fetch_optional(&mut *c)
+        .await?
+        .ok_or_else(changed)?;
     let status: String = transit.try_get("status")?;
     let version: i64 = transit.try_get("version")?;
     if status != "in_transit" || version + 1 != plan.version {
@@ -955,8 +952,8 @@ mod tests {
     use super::fixture;
     use super::{purchase_witness_failure, read_transit_source, transit_purchase_failure};
     use crate::domain::transit::{
-        plan_loss_request, plan_receive, TransitLossInput, TransitReceiveInput,
-        TransitReceiveLineInput,
+        TransitLossInput, TransitReceiveInput, TransitReceiveLineInput, plan_loss_request,
+        plan_receive,
     };
     use erpx_platform_shared_server::public::FailureKind;
     use sqlx::Connection;

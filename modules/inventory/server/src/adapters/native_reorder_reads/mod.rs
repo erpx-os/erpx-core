@@ -10,11 +10,9 @@ pub mod application;
 pub mod domain;
 pub mod http;
 
-pub use application::{read_reorder_policies_pg, ReorderReadActor};
-pub use domain::{
-    forbidden, scope_required, unavailable, valid_id, valid_slug, LIST_PATH,
-};
+pub use application::{ReorderReadActor, read_reorder_policies_pg};
+pub use domain::{LIST_PATH, forbidden, scope_required, unavailable, valid_id, valid_slug};
 pub use http::{
-    router, InventoryReorderReadHttpBackend, ReorderReadHttpFuture, ReorderReadHttpRequest,
-    ReorderReadTarget,
+    InventoryReorderReadHttpBackend, ReorderReadHttpFuture, ReorderReadHttpRequest,
+    ReorderReadTarget, router,
 };

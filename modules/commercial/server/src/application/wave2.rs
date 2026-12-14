@@ -7,7 +7,9 @@
 //! owner's rows.
 pub use crate::domain::wave2::GrantSaveInput;
 use crate::domain::wave2::{GRANT_RECORD_TYPE, GRANT_SAVE_OPERATION, invalid};
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, TimestampMillis};
+use erpx_platform_shared_server::public::{
+    BusinessError, CommandKey, FailureKind, TimestampMillis,
+};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgConnection;

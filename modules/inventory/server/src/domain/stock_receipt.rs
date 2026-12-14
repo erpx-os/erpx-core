@@ -295,7 +295,11 @@ fn optional(value: &Option<String>, max: usize) -> Result<Option<String>, Busine
     match value.as_ref() {
         None => Ok(None),
         Some(text) if text.is_empty() => Ok(None),
-        Some(text) if text.len() <= max && super::service_initial_physical_count::valid_date(text) => Ok(Some(text.clone())),
+        Some(text)
+            if text.len() <= max && super::service_initial_physical_count::valid_date(text) =>
+        {
+            Ok(Some(text.clone()))
+        }
         _ => Err(invalid(
             "STOCK_RECEIPT_DATE_INVALID",
             "Use a bounded manufactured, expiry or review date.",
@@ -443,7 +447,16 @@ pub fn validate_stock_receipt_plan(plan: &StockReceiptPlan) -> Result<(), Busine
                         ));
                     }
                 }
-                if allocation.quarantine_reason.as_deref().is_some_and(|value| cp_len(js_trim(value))>2_000) { return Err(invalid("QUARANTINE_EVIDENCE_REQUIRED","Use bounded quarantine evidence.")); }
+                if allocation
+                    .quarantine_reason
+                    .as_deref()
+                    .is_some_and(|value| cp_len(js_trim(value)) > 2_000)
+                {
+                    return Err(invalid(
+                        "QUARANTINE_EVIDENCE_REQUIRED",
+                        "Use bounded quarantine evidence.",
+                    ));
+                }
                 optional(&allocation.quarantine_due_date, 40)?;
                 optional(&allocation.manufactured_date, 40)?;
                 optional(&allocation.expiry_date, 40)?;
@@ -729,7 +742,16 @@ pub fn prepare_stock_receipt(
                     "This lot is quarantined. Receive it as quarantine or complete Quality release first.",
                 ));
             }
-            if allocation.quarantine_reason.as_deref().is_some_and(|value|cp_len(js_trim(value))>2_000) { return Err(invalid("QUARANTINE_EVIDENCE_REQUIRED","Use bounded quarantine evidence.")); }
+            if allocation
+                .quarantine_reason
+                .as_deref()
+                .is_some_and(|value| cp_len(js_trim(value)) > 2_000)
+            {
+                return Err(invalid(
+                    "QUARANTINE_EVIDENCE_REQUIRED",
+                    "Use bounded quarantine evidence.",
+                ));
+            }
             let quarantine_reason = if allocation.disposition == ReceiptDisposition::Quarantine {
                 let reason = allocation
                     .quarantine_reason
@@ -742,7 +764,12 @@ pub fn prepare_stock_receipt(
                             "Quarantined receipt allocations require a reason and review due date.",
                         )
                     })?;
-                optional(&allocation.quarantine_due_date, 40)?.ok_or_else(|| invalid("QUARANTINE_EVIDENCE_REQUIRED","Quarantined receipt allocations require a reason and review due date."))?;
+                optional(&allocation.quarantine_due_date, 40)?.ok_or_else(|| {
+                    invalid(
+                        "QUARANTINE_EVIDENCE_REQUIRED",
+                        "Quarantined receipt allocations require a reason and review due date.",
+                    )
+                })?;
                 Some(reason.to_owned())
             } else {
                 None
@@ -817,7 +844,10 @@ pub fn quality_request(
         command_key: command_key.to_owned(),
         fulfillment_id: fulfillment_id.to_owned(),
         allocation_id,
-        source_id: format!("{fulfillment_id}-{line_index}-{}", allocation.allocation_index),
+        source_id: format!(
+            "{fulfillment_id}-{line_index}-{}",
+            allocation.allocation_index
+        ),
         actor_id: actor_id.to_owned(),
         now,
         company_id: plan.company_id.clone(),
@@ -1214,11 +1244,8 @@ mod tests {
         // schema sets no minimum past the non-empty guard, so 2 is accepted.
         let mut short = allocation(Some("L-A"), None, 1_000, ReceiptDisposition::Quarantine);
         short.quarantine_reason = Some("\u{feff}ab".into());
-        let plan = prepare_stock_receipt(
-            &source("lot", vec![]),
-            &input(1_000, 1_000, vec![short]),
-        )
-        .unwrap();
+        let plan = prepare_stock_receipt(&source("lot", vec![]), &input(1_000, 1_000, vec![short]))
+            .unwrap();
         assert_eq!(
             plan.lines[0].allocations[0].quarantine_reason.as_deref(),
             Some("ab")

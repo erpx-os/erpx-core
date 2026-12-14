@@ -15,8 +15,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 /// Public native selection-workspace route (bounded query only).
-pub const WORKSPACE_PATH: &str =
-    "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical";
+pub const WORKSPACE_PATH: &str = "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical";
 
 /// Public native record-workspace route (no query accepted).
 pub const RECORD_PATH: &str =
@@ -27,7 +26,11 @@ pub const FLOW_PATH: &str =
     "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical/{count_id}/flow";
 
 /// Retained `initialPhysicalStockCapabilities` (enforced in TS).
-pub const CAPABILITIES: [&str; 3] = ["sales.orders", "inventory.stock-core", "finance.sales-posting"];
+pub const CAPABILITIES: [&str; 3] = [
+    "sales.orders",
+    "inventory.stock-core",
+    "finance.sales-posting",
+];
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
@@ -161,7 +164,9 @@ pub struct InitialSelection {
 /// Parse the selection-workspace query pairs exactly like the TS
 /// route: keys are a subset of `warehouseId|productId|countDate`,
 /// each at most once, non-empty ids and an ISO calendar date.
-pub fn parse_selection_query(pairs: &[(String, String)]) -> Result<InitialSelection, BusinessError> {
+pub fn parse_selection_query(
+    pairs: &[(String, String)],
+) -> Result<InitialSelection, BusinessError> {
     let mut selection = InitialSelection::default();
     for (key, value) in pairs {
         let slot = match key.as_str() {
@@ -247,11 +252,28 @@ impl InitialPhysicalActor {
 /// Retained selection `contextKey`:
 /// `sha256(JSON.stringify([authorityImage, warehouseId, productId,
 /// date, image]))` as lowercase hex.
-pub fn context_key(actor: &InitialPhysicalActor, warehouse_id: &str, product_id: &str, date: &str, image: &str) -> String {
-    let raw = serde_json::json!([actor.authority_image(), warehouse_id, product_id, date, image]).to_string();
+pub fn context_key(
+    actor: &InitialPhysicalActor,
+    warehouse_id: &str,
+    product_id: &str,
+    date: &str,
+    image: &str,
+) -> String {
+    let raw = serde_json::json!([
+        actor.authority_image(),
+        warehouse_id,
+        product_id,
+        date,
+        image
+    ])
+    .to_string();
     let mut hasher = Sha256::new();
     hasher.update(raw.as_bytes());
-    hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Retained selection-source image:
@@ -379,7 +401,9 @@ fn keys_subset(object: &serde_json::Map<String, Value>, allowed: &[&str]) -> boo
 }
 
 fn decimal_text(value: &Value, digits: usize) -> bool {
-    let Some(text) = value.as_str() else { return false };
+    let Some(text) = value.as_str() else {
+        return false;
+    };
     let (whole, fraction) = match text.split_once('.') {
         Some((whole, fraction)) => (whole, Some(fraction)),
         None => (text, None),
@@ -416,7 +440,9 @@ pub fn parse_seed_input(value: &Value) -> Result<SeedInput, BusinessError> {
         .and_then(Value::as_str)
         .filter(|text| {
             text.len() == 64
-                && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         })
         .ok_or_else(seed_invalid)?;
     let input = object.get("input").ok_or_else(seed_invalid)?;
@@ -443,12 +469,16 @@ pub fn parse_seed_input(value: &Value) -> Result<SeedInput, BusinessError> {
         .filter(|lines| lines.len() == 1)
         .ok_or_else(seed_invalid)?;
     let line = lines[0].as_object().ok_or_else(seed_invalid)?;
-    if !keys_subset(line, &["productId", "countedQuantity", "unitCost", "allocations"])
+    if !keys_subset(
+        line,
+        &["productId", "countedQuantity", "unitCost", "allocations"],
+    ) || !line
+        .get("productId")
+        .and_then(Value::as_str)
+        .is_some_and(|text| !text.is_empty())
         || !line
-            .get("productId")
-            .and_then(Value::as_str)
-            .is_some_and(|text| !text.is_empty())
-        || !line.get("countedQuantity").is_some_and(|v| decimal_text(v, 3))
+            .get("countedQuantity")
+            .is_some_and(|v| decimal_text(v, 3))
         || line
             .get("unitCost")
             .is_some_and(|v| !v.is_null() && !decimal_text(v, 2))
@@ -471,7 +501,9 @@ pub fn parse_seed_input(value: &Value) -> Result<SeedInput, BusinessError> {
 }
 
 fn valid_allocation(value: &Value) -> bool {
-    let Some(object) = value.as_object() else { return false };
+    let Some(object) = value.as_object() else {
+        return false;
+    };
     if !keys_subset(
         object,
         &[
@@ -483,12 +515,16 @@ fn valid_allocation(value: &Value) -> bool {
             "countedQuantity",
             "unitCost",
         ],
-    ) || !object.get("countedQuantity").is_some_and(|v| decimal_text(v, 3))
+    ) || !object
+        .get("countedQuantity")
+        .is_some_and(|v| decimal_text(v, 3))
     {
         return false;
     }
     let text_ok = |key: &str, min: usize, max: usize| {
-        object.get(key).is_none_or(|v| v.is_null() || trimmed_len(v, min, max))
+        object
+            .get(key)
+            .is_none_or(|v| v.is_null() || trimmed_len(v, min, max))
     };
     let date_ok = |key: &str| {
         object.get(key).is_none_or(|v| {
@@ -570,7 +606,10 @@ mod tests {
     }
 
     fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
-        items.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        items
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
@@ -595,7 +634,10 @@ mod tests {
         ] {
             let error = parse_selection_query(&bad).expect_err("denied");
             assert_eq!(error.code, "VALIDATION_FAILED");
-            assert_eq!(error.message, "Use the selected initial physical count context.");
+            assert_eq!(
+                error.message,
+                "Use the selected initial physical count context."
+            );
         }
     }
 
@@ -613,7 +655,13 @@ mod tests {
         rich.role_revision = Some(serde_json::json!(11));
         rich.hr_appointment_version = Some(serde_json::json!(13));
         assert_eq!(
-            context_key(&rich, "warehouse-1", "product-1", "2026-09-06", "[{\"currency\":\"THB\"}]"),
+            context_key(
+                &rich,
+                "warehouse-1",
+                "product-1",
+                "2026-09-06",
+                "[{\"currency\":\"THB\"}]"
+            ),
             "a23d0318a00bee2b2b3c6bf53f45cd3d4356b289bc7c2c272c17a3ac9994e6a6"
         );
     }
@@ -641,13 +689,28 @@ mod tests {
     #[test]
     fn record_flags_follow_retained_conjunctions() {
         // (submit, approve, post, reject, cancel)
-        assert_eq!(record_flags("draft", true, false, true, true, true), (true, false, false, false, true));
-        assert_eq!(record_flags("submitted", false, true, true, true, true), (false, true, false, true, false));
-        assert_eq!(record_flags("approved", false, true, true, false, true), (false, false, false, false, false));
-        assert_eq!(record_flags("submitted", true, true, false, true, false), (false, true, false, true, true));
+        assert_eq!(
+            record_flags("draft", true, false, true, true, true),
+            (true, false, false, false, true)
+        );
+        assert_eq!(
+            record_flags("submitted", false, true, true, true, true),
+            (false, true, false, true, false)
+        );
+        assert_eq!(
+            record_flags("approved", false, true, true, false, true),
+            (false, false, false, false, false)
+        );
+        assert_eq!(
+            record_flags("submitted", true, true, false, true, false),
+            (false, true, false, true, true)
+        );
         // Posted: edit is already false in the retained chain
         // (`canEditCount` requires draft|rejected), so submit/cancel stay off.
-        assert_eq!(record_flags("posted", false, true, true, true, true), (false, false, false, false, false));
+        assert_eq!(
+            record_flags("posted", false, true, true, true, true),
+            (false, false, false, false, false)
+        );
     }
 
     #[test]
@@ -661,10 +724,26 @@ mod tests {
 
     #[test]
     fn empty_view_and_paths_keep_retained_shape() {
-        assert_eq!(WORKSPACE_PATH, "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical");
-        assert_eq!(RECORD_PATH, "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical/{count_id}");
-        assert_eq!(FLOW_PATH, "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical/{count_id}/flow");
-        assert_eq!(CAPABILITIES, ["sales.orders", "inventory.stock-core", "finance.sales-posting"]);
+        assert_eq!(
+            WORKSPACE_PATH,
+            "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical"
+        );
+        assert_eq!(
+            RECORD_PATH,
+            "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical/{count_id}"
+        );
+        assert_eq!(
+            FLOW_PATH,
+            "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical/{count_id}/flow"
+        );
+        assert_eq!(
+            CAPABILITIES,
+            [
+                "sales.orders",
+                "inventory.stock-core",
+                "finance.sales-posting"
+            ]
+        );
         let value = InitialView::empty("company-1", "stock-authority-required").into_value();
         assert_eq!(value["companyId"], "company-1");
         assert_eq!(value["available"], false);
@@ -713,7 +792,14 @@ mod tests {
         bad_quantity["input"]["lines"][0]["countedQuantity"] = serde_json::json!("-1");
         let mut short_reason = seed_value();
         short_reason["input"]["reason"] = serde_json::json!("no");
-        for bad in [wrong_version, bad_key, two_lines, extra_input_key, bad_quantity, short_reason] {
+        for bad in [
+            wrong_version,
+            bad_key,
+            two_lines,
+            extra_input_key,
+            bad_quantity,
+            short_reason,
+        ] {
             let error = parse_seed_input(&bad).expect_err("denied");
             assert_eq!(error.code, "VALIDATION_FAILED");
         }
@@ -722,16 +808,56 @@ mod tests {
     #[test]
     fn retained_error_codes_and_messages_are_exact() {
         let cases = [
-            (setup_required(), "INITIAL_PHYSICAL_STOCK_SETUP_REQUIRED", "Configure the real Sales Goods posting mapping first."),
-            (selection_unavailable(), "INITIAL_PHYSICAL_STOCK_SELECTION_UNAVAILABLE", "Choose an active stock item and warehouse in the selected Stock scope."),
-            (prior_history(), "INITIAL_PHYSICAL_STOCK_HISTORY", "Existing stock or prior stock history cannot be initialized again."),
-            (variance_required(), "VARIANCE_ACCOUNT_REQUIRED", "The original Count requires its real active functional-currency expense account 5400."),
-            (period_unavailable(), "PERIOD_UNAVAILABLE", "The original Count requires exactly one open period covering its count date."),
-            (context_changed(), "INITIAL_PHYSICAL_STOCK_CONTEXT_CHANGED", "The original selected item, warehouse, posting references or Stock assignment changed."),
-            (source_unavailable(), "COUNT_NOT_FOUND", "The original Initial Physical Stock Count is unavailable."),
-            (record_unavailable(), "COUNT_NOT_FOUND", "The original Initial Physical Stock Count source is unavailable."),
-            (flow_query_invalid(), "VALIDATION_FAILED", "The record Flow does not accept a selection query."),
-            (route_not_found(), "NOT_FOUND", "Initial physical stock count route not found."),
+            (
+                setup_required(),
+                "INITIAL_PHYSICAL_STOCK_SETUP_REQUIRED",
+                "Configure the real Sales Goods posting mapping first.",
+            ),
+            (
+                selection_unavailable(),
+                "INITIAL_PHYSICAL_STOCK_SELECTION_UNAVAILABLE",
+                "Choose an active stock item and warehouse in the selected Stock scope.",
+            ),
+            (
+                prior_history(),
+                "INITIAL_PHYSICAL_STOCK_HISTORY",
+                "Existing stock or prior stock history cannot be initialized again.",
+            ),
+            (
+                variance_required(),
+                "VARIANCE_ACCOUNT_REQUIRED",
+                "The original Count requires its real active functional-currency expense account 5400.",
+            ),
+            (
+                period_unavailable(),
+                "PERIOD_UNAVAILABLE",
+                "The original Count requires exactly one open period covering its count date.",
+            ),
+            (
+                context_changed(),
+                "INITIAL_PHYSICAL_STOCK_CONTEXT_CHANGED",
+                "The original selected item, warehouse, posting references or Stock assignment changed.",
+            ),
+            (
+                source_unavailable(),
+                "COUNT_NOT_FOUND",
+                "The original Initial Physical Stock Count is unavailable.",
+            ),
+            (
+                record_unavailable(),
+                "COUNT_NOT_FOUND",
+                "The original Initial Physical Stock Count source is unavailable.",
+            ),
+            (
+                flow_query_invalid(),
+                "VALIDATION_FAILED",
+                "The record Flow does not accept a selection query.",
+            ),
+            (
+                route_not_found(),
+                "NOT_FOUND",
+                "Initial physical stock count route not found.",
+            ),
         ];
         for (error, code, message) in cases {
             assert_eq!(error.code, code);

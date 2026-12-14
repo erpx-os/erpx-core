@@ -6,7 +6,7 @@ pub mod domain;
 pub mod http;
 pub mod postgres;
 
-pub use application::{envelope, read_detail, record, InitialStockDetailRead};
+pub use application::{InitialStockDetailRead, envelope, read_detail, record};
 pub use domain::{DetailQuery, DetailRow, READ_PATH};
-pub use http::{router, router_for_holdings, DetailTarget};
+pub use http::{DetailTarget, router, router_for_holdings};
 pub use postgres::PgInitialStockDetailRead;

@@ -4,12 +4,12 @@
 //! header, one optional branch header and one actor header. Every SQL predicate
 //! is owned by the Postgres adapter; this transport adds none.
 
-use super::application::{read_detail, InitialStockDetailRead};
-use super::domain::{valid_id, valid_slug, DetailQuery, READ_PATH};
+use super::application::{InitialStockDetailRead, read_detail};
+use super::domain::{DetailQuery, READ_PATH, valid_id, valid_slug};
 use super::postgres::PgInitialStockDetailRead;
 use erpx_platform_runtime_server::public::http_support::{
-    header, routing::get, HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request,
-    Response, Router, State, StatusCode, serde_json,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, header, routing::get, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -44,7 +44,10 @@ fn configuration_invalid() -> BusinessError {
     )
 }
 
-fn unique_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header<'a>(
+    headers: &'a HeaderMap,
+    name: HeaderName,
+) -> Result<Option<&'a str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -92,7 +95,10 @@ fn bounded(value: serde_json::Value) -> Response {
     response
 }
 
-fn state(targets: Vec<DetailTarget>, reader: Arc<dyn InitialStockDetailRead>) -> Result<DetailState, BusinessError> {
+fn state(
+    targets: Vec<DetailTarget>,
+    reader: Arc<dyn InitialStockDetailRead>,
+) -> Result<DetailState, BusinessError> {
     let mut readers = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -132,7 +138,8 @@ pub fn router_for_holdings(
             || readers
                 .insert(
                     (target.host.clone(), target.holding_slug.clone()),
-                    Arc::new(PgInitialStockDetailRead::new(pool)) as Arc<dyn InitialStockDetailRead>,
+                    Arc::new(PgInitialStockDetailRead::new(pool))
+                        as Arc<dyn InitialStockDetailRead>,
                 )
                 .is_some()
         {
@@ -208,9 +215,6 @@ mod tests {
         headers.append(CONTEXT_COMPANY, HeaderValue::from_static("company-1"));
         headers.append(CONTEXT_COMPANY, HeaderValue::from_static("company-2"));
         assert!(unique_header(&headers, CONTEXT_COMPANY).is_err());
-        assert_eq!(
-            unique_header(&headers, CONTEXT_BRANCH).unwrap(),
-            None
-        );
+        assert_eq!(unique_header(&headers, CONTEXT_BRANCH).unwrap(), None);
     }
 }
