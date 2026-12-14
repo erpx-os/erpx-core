@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 import { pmsPropertyJoinFromSql } from '../../../modules/pms/server/src/adapters/pms-read-tail-r59-sql';
+import { pmsPaymentIdentityUnionSql } from '../../../modules/pms/server/src/adapters/finance-record-sources';
 import { pmsPackageSettlementSources } from '../../../modules/pms/server/src/adapters/package-obligations';
 import { pmsAddonPackageSettlementSources } from '../../../modules/pms/server/src/adapters/addon-package-obligations';
 
@@ -61,21 +62,31 @@ describe('pms read-tail r59 postings/sources property-join dedupe (family-3)', (
     }
   });
 
-  it('routes all four surviving sites through the helper and retires inline copies', async () => {
+  it('serves package and addon renders from the native contract (fam14)', async () => {
     const pkg = await src('adapters/package-obligations.ts');
     expect(count(pkg, SEG_P), 'pkg inline postings segment retired').toBe(0);
     expect(count(pkg, SEG_S), 'pkg inline sources segment retired').toBe(0);
-    expect(pkg).toContain('import { pmsPropertyJoinFromSql } from "./pms-read-tail-r59-sql";');
-    expect(count(pkg, "pmsPropertyJoinFromSql('postings')")).toBe(1);
-    expect(count(pkg, "pmsPropertyJoinFromSql('sources')")).toBe(1);
+    expect(pkg).toContain('import contract from "./package-obligation-fragments.json" with { type: "json" };');
+    expect(pkg.split('SELECT ').length - 1, 'core adapter carries no statement token').toBe(0);
+    expect(count(pkg, 'pmsPropertyJoinFromSql'), 'core adapter drops the r59 helper').toBe(0);
     const addon = await src('adapters/addon-package-obligations.ts');
     expect(count(addon, SEG_P), 'addon inline postings segment retired').toBe(0);
     expect(count(addon, SEG_S), 'addon inline sources segment retired').toBe(0);
-    expect(addon).toContain('import { pmsPropertyJoinFromSql } from "./pms-read-tail-r59-sql";');
-    expect(count(addon, "pmsPropertyJoinFromSql('sources')")).toBe(1);
-    expect(count(addon, "pmsPropertyJoinFromSql('postings')")).toBe(1);
+    expect(addon).toContain('import contract from "./package-obligation-fragments.json" with { type: "json" };');
+    expect(addon.split('SELECT ').length - 1, 'addon adapter carries no statement token').toBe(0);
+    expect(count(addon, 'pmsPropertyJoinFromSql'), 'addon adapter drops the r59 helper').toBe(0);
     const helper = await src('adapters/pms-read-tail-r59-sql.ts');
     expect(count(helper, SEG_P), 'postings segment lives once in helper').toBe(1);
     expect(count(helper, SEG_S), 'sources segment lives once in helper').toBe(1);
+    // The contract carries the six core renders byte-identically; the frozen
+    // payments render must equal the r44 identity variant until fam18.
+    const parsed = JSON.parse(await src('adapters/package-obligation-fragments.json')) as Record<string, string>;
+    expect(Object.keys(parsed), 'sixteen contract keys').toHaveLength(16);
+    const coreKeys = { properties: 'pmsPackageProperties', postings: 'pmsPackagePostings', payments: 'pmsPackagePayments', stockMoves: 'pmsPackageStockMoves', roomCharges: 'pmsPackageRoomCharges', clearing: 'pmsPackageClearing' } as const;
+    for (const k of Object.keys(coreKeys) as (keyof typeof coreKeys)[]) {
+      expect(parsed[coreKeys[k]], `core ${k} contract`).toBe(pmsPackageSettlementSources[k]);
+    }
+    expect(parsed.pmsPackagePayments, 'contract payments equals helper render').toBe(pmsPaymentIdentityUnionSql(false));
+    expect(pmsPackageSettlementSources.payments, 'exported payments equals helper render').toBe(pmsPaymentIdentityUnionSql(false));
   });
 });

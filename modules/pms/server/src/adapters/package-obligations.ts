@@ -3,8 +3,7 @@ import { createHash } from "node:crypto";
 import type { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { packageSettlementSource, type PackageSettlementSourceLock } from "@erpx/commercial-server/public/package-settlement-sources";
-import { pmsPaymentIdentityUnionSql } from "./finance-record-sources";
-import { pmsPropertyJoinFromSql } from "./pms-read-tail-r59-sql";
+import contract from "./package-obligation-fragments.json" with { type: "json" };
 import {nativePmsLockRun,nativePmsReadAll} from "./native-pms-read";
 
 type Input = { companyId: string; packageId: string; packageVersion: number; moduleId: string; now: number };
@@ -19,14 +18,16 @@ export function assertPmsPackageObligationSources(owner: PostgresDatabase, datab
   if (sources.get(database) !== companyId) throw new Error("PMS_PACKAGE_OBLIGATION_SOURCE_REQUIRED");
 }
 /** Closed, owner-declared projections for included owners. They must acquire
- * this same source lease, rather than inventing their own Hotel joins. */
+ * this same source lease, rather than inventing their own Hotel joins. Exact
+ * rendered bytes live in the Rust-owned `package-obligation-fragments.json`
+ * contract (`package_obligation_fragments`); no statement token remains here. */
 export const pmsPackageSettlementSources = {
-  properties: "SELECT id,company_id,branch_id,config_json FROM pms_properties",
-  postings: `SELECT p.company_id,pp.property_id,pp.source_key,pp.journal_id ${pmsPropertyJoinFromSql('postings')} UNION ALL SELECT company_id,property_id,id,opening_journal_id FROM pms_import_batches WHERE state='applied' AND opening_journal_id IS NOT NULL`,
-  payments: pmsPaymentIdentityUnionSql(false),
-  stockMoves: "SELECT p.company_id,m.* FROM pms_stock_moves m JOIN pms_properties p ON p.id=m.property_id",
-  roomCharges: `SELECT p.company_id,s.property_id,s.source_key ${pmsPropertyJoinFromSql('sources')} WHERE s.source_key LIKE 'pos:%'`,
-  clearing: "SELECT p.company_id,c.account_id FROM pms_properties p CROSS JOIN LATERAL (VALUES (p.config_json::jsonb#>>'{accounts,edc}'),(p.config_json::jsonb#>>'{accounts,receivable}'),(p.config_json::jsonb#>>'{accounts,advance}'),(p.config_json::jsonb#>>'{accounts,deposit}'),(p.config_json::jsonb#>>'{onlineAccounting,refundPayable}'),(p.config_json::jsonb#>>'{onlineAccounting,unallocated}')) c(account_id) WHERE c.account_id IS NOT NULL AND c.account_id<>'' UNION SELECT company_id,clearing_account FROM pms_booking_payments WHERE clearing_account IS NOT NULL UNION SELECT company_id,clearing_account FROM pms_stripe_payments WHERE clearing_account IS NOT NULL",
+  properties: contract.pmsPackageProperties,
+  postings: contract.pmsPackagePostings,
+  payments: contract.pmsPackagePayments,
+  stockMoves: contract.pmsPackageStockMoves,
+  roomCharges: contract.pmsPackageRoomCharges,
+  clearing: contract.pmsPackageClearing,
 } as const;
 export async function pmsPackageObligations(owner: PostgresDatabase, database: SqlDatabase, input: Input) {
   assertPmsPackageObligationSources(owner, database, input.companyId);

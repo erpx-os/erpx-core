@@ -17,6 +17,7 @@ pub mod native_documents;
 pub mod native_lane_19;
 pub mod native_lane_20;
 pub mod night_audit;
+pub mod package_obligation_fragments;
 pub mod payment_status;
 pub mod pms_command;
 pub mod pms_http;

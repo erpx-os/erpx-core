@@ -94,21 +94,28 @@ describe('pms read-tail r50 settled projection head dedupe', () => {
     }
   });
 
-  it('routes both heads through the helper and retires the inline heads', async () => {
+  it('serves the fully rendered addon sources from the native contract (fam14)', async () => {
     const site = await src(SITE);
-    expect(calls(site, 'pmsSettledProjectionHeadSql')).toBe(2);
-    for (const k of KINDS) expect(site).toContain(`pmsSettledProjectionHeadSql('${k}')`);
+    // The r50 helper keeps serving its own renders above; fam14 froze the
+    // composed bytes into the Rust-owned contract, so the adapter carries no
+    // helper call and no statement token. Helper retirement is fam16 scope.
+    expect(calls(site, 'pmsSettledProjectionHeadSql')).toBe(0);
+    for (const k of KINDS) expect(site).not.toContain(`pmsSettledProjectionHeadSql('${k}')`);
     expect(site.split(HEAD).length - 1, 'no raw inline head remains').toBe(0);
-    // Both full projections and their tails stay in place.
-    expect(site).toContain("expected AS MATERIALIZED (${pmsSettledProjectionHeadSql('expected')}r.id entry_id,r.version,r.data,");
-    expect(site).toContain("${pmsSettledProjectionHeadSql('receipts')}e.entry_id,e.version,e.expected_kind,");
-    expect(site).toContain('FROM financial_entries e JOIN records r ON r.id=e.id AND r.property_id=e.property_id JOIN pms_properties p');
-    expect(site).toContain('FROM expected e LEFT JOIN pms_documents d');
-    // The outer bind order is unchanged, now carried by the native read kinds.
+    expect(site).toContain('import contract from "./package-obligation-fragments.json" with { type: "json" };');
+    expect(site.split('SELECT ').length - 1, 'adapter carries no statement token').toBe(0);
+    // The outer bind order is unchanged, carried by the native read kinds.
     expect(site).toContain("nativePmsReadAll(input.packageId==='pos-hotel-charge'?'pms_rd_addon_package_facts_pos':'pms_rd_addon_package_facts_linen',[input.companyId,input.packageId],database)");
-    // Sibling projections keep their SQL.
-    expect(site).toContain('SELECT a.package_id,a.company_id,a.property_id,a.id,a.track_due,r.version,r.data');
-    expect(site).toContain('SELECT m.package_id,m.company_id,m.property_id,m.id,m.version,m.warehouse_id');
+    const parsed = JSON.parse(await src('adapters/package-obligation-fragments.json')) as Record<string, string>;
+    expect(Object.keys(parsed).filter((key) => key.startsWith('pmsAddon')), 'ten addon contract keys').toHaveLength(10);
+    for (const pid of PACKAGES) {
+      const prefix = pid === 'pos-hotel-charge' ? 'pmsAddonPos' : 'pmsAddonLinen';
+      const all = pmsAddonPackageSettlementSources(pid);
+      for (const k of ['accounts', 'postings', 'requiredPostings', 'payments', 'stockMoves'] as const) {
+        const suffix = k === 'requiredPostings' ? 'RequiredPostings' : k === 'stockMoves' ? 'StockMoves' : k[0].toUpperCase() + k.slice(1);
+        expect(parsed[`${prefix}${suffix}`], `${pid} ${k} contract`).toBe(all[k]);
+      }
+    }
   });
 
   it('leaves native registry, r47/r48 pins and prior helpers untouched; lock kinds migrated to the native registry', async () => {
@@ -146,8 +153,8 @@ describe('pms read-tail r50 settled projection head dedupe', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(52);
-    expect(bare).toBe(53);
+    expect(spaced).toBe(26);
+    expect(bare).toBe(27);
     expect(spaced).toBeLessThan(255);
     expect(bare).toBeLessThan(257);
   });

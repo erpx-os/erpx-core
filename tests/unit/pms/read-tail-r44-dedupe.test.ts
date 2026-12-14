@@ -109,8 +109,11 @@ describe('pms read-tail r44 chosen-kind, payment-union and lineage-anchor dedupe
     expect(fin).not.toContain('PMS_LOCK_FINANCE_RECORD_SOURCES');
     expect(fin).not.toContain('LOCK TABLE');
     const pkg = await src('adapters/package-obligations.ts');
-    expect(pkg).toContain('import { pmsPaymentIdentityUnionSql } from "./finance-record-sources";');
-    expect(pkg).toContain('payments: pmsPaymentIdentityUnionSql(false)');
+    // Fam14 froze the identity-false render into the native contract; the
+    // equality guard against this helper lives in the r59 suite.
+    expect(pkg).toContain('import contract from "./package-obligation-fragments.json" with { type: "json" };');
+    expect(pkg).toContain('payments: contract.pmsPackagePayments,');
+    expect(pkg.split('pmsPaymentIdentityUnionSql').length - 1, 'core adapter drops the helper call').toBe(0);
 
     const emp = await src('adapters/executive-metric-projections.ts');
     expect(emp.split("pmsNightLineageAnchorSql('entry_lineage')").length - 1).toBe(0);
@@ -150,8 +153,8 @@ describe('pms read-tail r44 chosen-kind, payment-union and lineage-anchor dedupe
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(52);
-    expect(bare).toBe(53);
+    expect(spaced).toBe(26);
+    expect(bare).toBe(27);
     expect(spaced).toBeLessThan(299);
     expect(bare).toBeLessThan(301);
   });

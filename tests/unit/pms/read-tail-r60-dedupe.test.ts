@@ -82,8 +82,11 @@ describe('pms read-tail r60 records property-join dedupe (family-5)', () => {
     expect(count(r45, "pmsRecordPropertyJoinFromSql('records')")).toBe(1);
     const addon = await src('adapters/addon-package-obligations.ts');
     expect(count(addon, SEG), 'addon inline segment retired').toBe(0);
-    expect(addon).toContain('import { pmsRecordPropertyJoinFromSql } from "./pms-read-tail-r60-sql";');
-    expect(count(addon, "pmsRecordPropertyJoinFromSql('records')")).toBe(1);
+    // Fam14 froze the composed addon bytes into the native contract; the r60
+    // helper keeps serving the r45 site above and loses this caller.
+    expect(addon).toContain('import contract from "./package-obligation-fragments.json" with { type: "json" };');
+    expect(addon.split('SELECT ').length - 1, 'addon adapter carries no statement token').toBe(0);
+    expect(count(addon, 'pmsRecordPropertyJoinFromSql'), 'addon adapter drops the r60 helper').toBe(0);
     const helper = await src('adapters/pms-read-tail-r60-sql.ts');
     expect(count(helper, SEG), 'segment lives once in helper').toBe(1);
   });

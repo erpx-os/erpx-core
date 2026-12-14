@@ -124,8 +124,8 @@ describe('pms read-tail r54 owner-local booking-payment head dedupe', () => {
       spaced += count(text, 'SELECT ');
       bare += count(text, 'SELECT');
     }
-    expect(spaced).toBe(52);
-    expect(bare).toBe(53);
+    expect(spaced).toBe(26);
+    expect(bare).toBe(27);
     expect(spaced).toBeLessThan(245);
     expect(bare).toBeLessThan(247);
   });

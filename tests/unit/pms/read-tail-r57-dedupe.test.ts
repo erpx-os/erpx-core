@@ -118,8 +118,8 @@ describe('pms read-tail r57 reservation-id arm head dedupe', () => {
       spaced += count(text, 'SELECT ');
       bare += count(text, 'SELECT');
     }
-    expect(spaced).toBe(52);
-    expect(bare).toBe(53);
+    expect(spaced).toBe(26);
+    expect(bare).toBe(27);
     expect(spaced).toBeLessThan(242);
     expect(bare).toBeLessThan(244);
   });

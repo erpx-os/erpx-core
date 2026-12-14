@@ -46,7 +46,7 @@ describe('pms read-tail r19 byte-identical projection-fragment dedupe', () => {
     // r20 deduped the 3x pms_properties and 3x pms_records projections below r19 after=481.
     // r21 deduped the 4x parameterized recipient cross-join fragment below r20 after=477.
     // r30 deduped the 3-SELECT parameterized payment-identity union below r29 after=361.
-    expect(count).toBe(52);
+    expect(count).toBe(26);
     expect(count).toBeLessThan(487);
   });
 });
@@ -66,8 +66,11 @@ describe('pms read-tail r30 parameterized payment-identity union dedupe', () => 
     expect(fin).toContain('export function pmsPaymentIdentityUnionSql(aliasDocumentId: boolean): string');
     expect(fin).toContain("return pmsPaymentUnionSql('identity', aliasDocumentId);");
     expect(fin).toContain('payment: pmsPaymentIdentityUnionSql(true)');
-    expect(pkg).toContain('import { pmsPaymentIdentityUnionSql } from "./finance-record-sources";');
-    expect(pkg).toContain('payments: pmsPaymentIdentityUnionSql(false)');
+    // Fam14 froze the identity-false render into the native contract; the
+    // equality guard against this helper lives in the r59 suite.
+    expect(pkg).toContain('import contract from "./package-obligation-fragments.json" with { type: "json" };');
+    expect(pkg).toContain('payments: contract.pmsPackagePayments,');
+    expect(pkg.split('pmsPaymentIdentityUnionSql').length - 1, 'core adapter drops the helper call').toBe(0);
   });
 
   it('keeps the union read-only with the only variant being the document id alias', async () => {

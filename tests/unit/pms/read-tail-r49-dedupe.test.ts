@@ -98,16 +98,23 @@ describe('pms read-tail r49 settlement source head dedupe', () => {
     }
   });
 
-  it('routes all four heads through the helper and retires the inline heads', async () => {
+  it('serves the fully rendered addon sources from the native contract (fam14)', async () => {
     const site = await src(SITE);
-    expect(calls(site, 'pmsSettlementSourceKeySql')).toBe(4);
-    for (const k of KINDS) {
-      expect(site).toContain(`pmsSettlementSourceKeySql('${k}')`);
-      expect(site.split(HEAD[k]).length - 1, k).toBe(0);
+    // The r49 helper keeps serving its own renders above; fam14 froze the
+    // composed bytes into the Rust-owned contract, so the adapter carries no
+    // helper call and no statement token. Helper retirement is fam16 scope.
+    expect(calls(site, 'pmsSettlementSourceKeySql')).toBe(0);
+    expect(site).toContain('import contract from "./package-obligation-fragments.json" with { type: "json" };');
+    expect(site.split('SELECT ').length - 1, 'adapter carries no statement token').toBe(0);
+    for (const k of KINDS) expect(site.split(HEAD[k]).length - 1, k).toBe(0);
+    const parsed = JSON.parse(await src('adapters/package-obligation-fragments.json')) as Record<string, string>;
+    const posKeys = { accounts: 'pmsAddonPosAccounts', postings: 'pmsAddonPosPostings', requiredPostings: 'pmsAddonPosRequiredPostings', payments: 'pmsAddonPosPayments', stockMoves: 'pmsAddonPosStockMoves' } as const;
+    const linenKeys = { accounts: 'pmsAddonLinenAccounts', postings: 'pmsAddonLinenPostings', requiredPostings: 'pmsAddonLinenRequiredPostings', payments: 'pmsAddonLinenPayments', stockMoves: 'pmsAddonLinenStockMoves' } as const;
+    for (const k of ['accounts', 'postings', 'requiredPostings', 'payments', 'stockMoves'] as const) {
+      expect(parsed[posKeys[k]], `pos ${k} contract`).toBe(pmsAddonPackageSettlementSources('pos-hotel-charge')[k]);
+      expect(parsed[linenKeys[k]], `linen ${k} contract`).toBe(pmsAddonPackageSettlementSources('pms-minibar-linen')[k]);
     }
-    // The sibling projections and the lock-free refund witness keep their SQL.
-    expect(site).toContain("SELECT a.package_id,a.company_id,a.property_id,a.id,a.track_due,r.version,r.data");
-    expect(site).toContain('SELECT m.package_id,m.company_id,m.property_id,m.id,m.version,m.warehouse_id');
+    expect(() => pmsAddonPackageSettlementSources('bogus'), 'unknown package fails closed').toThrow('PMS_ADDON_PACKAGE_OBLIGATION_SCOPE_REQUIRED');
   });
 
   it('leaves native registry, r47/r48 pins and prior helpers untouched; lock kinds migrated to the native registry', async () => {
@@ -145,8 +152,8 @@ describe('pms read-tail r49 settlement source head dedupe', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(52);
-    expect(bare).toBe(53);
+    expect(spaced).toBe(26);
+    expect(bare).toBe(27);
     expect(spaced).toBeLessThan(258);
     expect(bare).toBeLessThan(260);
   });
