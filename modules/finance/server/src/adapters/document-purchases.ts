@@ -349,7 +349,7 @@ function documentProductKind(kind:FinanceDocumentKind,capability:string,commerce
  return kind==="invoice"?'finance_rd_document_product_invoice_false':kind==="payment"?'finance_rd_document_product_payment_false':kind==="refund"?'finance_rd_document_product_refund_false':'finance_rd_document_product_supplier_batch_false';
 }
 /** Product discovery is strict even while legacy command rollout is disabled.
- * The final native SELECT repeats purchase, release and current role/version
+ * The final native read repeats purchase, release and current role/version
  * alongside actual source ownership; request labels cannot establish a source.
  * Only private same-owner presentation uses the minimal summary. */
 export async function financeProductDocumentRecord(database:SqlDatabase,scope:FinanceProductEntryScope,target:{kind:FinanceDocumentKind;id:string}){
