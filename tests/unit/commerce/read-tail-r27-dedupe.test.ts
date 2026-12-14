@@ -127,7 +127,7 @@ describe('Commerce r27 settings-image family native cutover', () => {
   });
 
   test('retirement:ts-statements pins the owner TypeScript SELECT KPI at 275 (before 337)', () => {
-    expect(count(src, /SELECT /g)).toBe(53);
+    expect(count(src, /SELECT /g)).toBe(46);
     expect((read('expense-posting-setup.ts').match(/SELECT /g) ?? []).length).toBe(0);
     expect((read('manufacturing-existing-posting-setup.ts').match(/SELECT /g) ?? []).length).toBe(0);
   });
@@ -203,7 +203,7 @@ describe('Commerce r30 receipt-image family native cutover', () => {
   });
 
   test('retirement:ts-statements pins the owner TypeScript SELECT KPI at 275 (before 337)', () => {
-    expect(count(src, /SELECT /g)).toBe(53);
+    expect(count(src, /SELECT /g)).toBe(46);
     expect(count(src, /to_jsonb\(r\)::text image FROM command_receipts r WHERE r\.command_id=\? AND r\.operation=\?/g)).toBe(0);
     expect(count(src, /to_jsonb\(r\)::text image FROM command_receipts r WHERE r\.operation=\? AND r\.record_id=\?/g)).toBe(0);
   });
@@ -248,7 +248,7 @@ describe('Commerce r31 command-id receipt image guard native cutover', () => {
   });
 
   test('retirement:ts-statements pins the owner TypeScript SELECT KPI at 275 (before 337)', () => {
-    expect(count(src, /SELECT /g)).toBe(53);
+    expect(count(src, /SELECT /g)).toBe(46);
     expect(count(src, /to_jsonb\(r\)::text image FROM command_receipts r WHERE r\.command_id=\?/g)).toBe(0);
     expect((read('expense-posting-setup.ts').match(/SELECT /g) ?? []).length).toBe(0);
   });

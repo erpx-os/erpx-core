@@ -55,6 +55,6 @@ describe('Commerce r30 sales-fulfillment tail dedupe (family-12)', () => {
   test('exports and SELECT census are preserved', () => {
     expect(read('finance-sales-sources.ts')).toContain('export const commerceFinanceSalesSources');
     expect(read('sales-goods-posting-sources.ts')).toContain('export const salesGoodsPostingFulfillmentSources');
-    expect(count(src, /SELECT /g)).toBe(53);
+    expect(count(src, /SELECT /g)).toBe(46);
   });
 });

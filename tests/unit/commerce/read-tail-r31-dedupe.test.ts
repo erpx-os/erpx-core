@@ -9,6 +9,7 @@ import {
   COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL,
   COMMERCE_ORDER_LINES_SQL,
   COMMERCE_ORDERS_SQL,
+  COMMERCE_PRODUCTS_SQL,
   COMMERCE_RETURNS_SQL,
   COMMERCE_SETTINGS_SQL,
   COMMERCE_WAREHOUSES_SQL,
@@ -49,6 +50,7 @@ const textCopies = (needle: string): number => {
  * byte-identical to its retired literal (oracles captured pre-fold). */
 const INNER_SHA = {
   orders: 'c5252f07fdcef67b1422d4353b3e028b7056f5994e268446ce595fc249ba64fa',
+  products: '8f508829cb9dd4d2016ab9a0cd88735945b16209bbb954d40c63a1f43f90c819',
   returns: '872274038cdf09046c16f73660b6c5e6f6ef1d9b20e2bf2e766fe874460ef7e4',
   lines: '879557cb95bce08bc41147c0c97abe4c8c238ecf9311ef3468aff3e6d7538695',
   settings: 'e57c0e7e49dbe7f8eeb491e2fed08427394e3305053a9abeb022628072925e69',
@@ -60,6 +62,7 @@ const INNER_SHA = {
 describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
   test('canonical inner projections are the closed pre-fold texts', () => {
     expect(sha(COMMERCE_ORDERS_SQL)).toBe(INNER_SHA.orders);
+    expect(sha(COMMERCE_PRODUCTS_SQL)).toBe(INNER_SHA.products);
     expect(sha(COMMERCE_RETURNS_SQL)).toBe(INNER_SHA.returns);
     expect(sha(COMMERCE_FULFILLMENT_LINES_SQL)).toBe(INNER_SHA.lines);
     expect(sha(COMMERCE_SETTINGS_SQL)).toBe(INNER_SHA.settings);
@@ -93,18 +96,28 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
     expect(workflow).not.toContain('SELECT ');
     for (const inner of [
       COMMERCE_ORDERS_SQL,
+      COMMERCE_PRODUCTS_SQL,
       COMMERCE_RETURNS_SQL,
       COMMERCE_FULFILLMENT_LINES_SQL,
       COMMERCE_SETTINGS_SQL,
       COMMERCE_WAREHOUSES_SQL,
-    ]) expect(textCopies(inner)).toBe(1);
-    // The two fulfillments inners compose from one shared head literal.
+    ]) expect(textCopies(inner)).toBe(0);
+    // Hub completion (family-6): every closed inner now composes through the
+    // single closedProjectionHead literal; the fulfillmentsHead builder is gone.
     const dedupe = read('projection-source-dedupe-sql.ts');
     for (const inner of [COMMERCE_FULFILLMENTS_SQL, COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL])
       expect(textCopies(inner)).toBe(0);
-    expect(dedupe).toContain('const fulfillmentsHead = (extra = \'\') => `SELECT ');
-    expect(dedupe).toContain('export const COMMERCE_FULFILLMENTS_SQL = fulfillmentsHead();');
-    expect(dedupe).toContain("export const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL = fulfillmentsHead(',\"completion_kind\",\"completion_note\"');");
+    expect(dedupe).not.toContain('fulfillmentsHead');
+    expect(dedupe).toContain('export const COMMERCE_FULFILLMENTS_SQL = closedProjectionHead(');
+    expect(dedupe).toContain('export const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL = closedProjectionHead(');
+    for (const name of [
+      'COMMERCE_ORDERS_SQL',
+      'COMMERCE_PRODUCTS_SQL',
+      'COMMERCE_RETURNS_SQL',
+      'COMMERCE_SETTINGS_SQL',
+      'COMMERCE_WAREHOUSES_SQL',
+      'COMMERCE_FULFILLMENT_LINES_SQL',
+    ]) expect(dedupe).toContain(`export const ${name} = closedProjectionHead(`);
   });
 
   test('finance record reversal-union and supplier-batch heads live once', () => {
@@ -151,6 +164,6 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
     expect(read('finance-owned-snapshot-sources.ts')).toContain('export function financeOwnedSnapshotSources');
     expect(read('workflow-final-owner-projections.ts')).toContain('export function workflowFinalOwnerProjections');
     expect(read('projection-source-dedupe-sql.ts')).toContain('export const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL');
-    expect(count(src, /SELECT /g)).toBe(53);
+    expect(count(src, /SELECT /g)).toBe(46);
   });
 });

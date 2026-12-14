@@ -119,7 +119,7 @@ describe('Commerce read-tail r25 settlement line-head native fragment cutover', 
     expect(read('supply-package-sources.ts')).toContain('COMMERCE_LOCK_SUPPLY_SETTLEMENT_SOURCES');
   });
 
-  test('retirement:ts-statements pins the owner TypeScript SELECT KPI at 53 (before 72)', () => {
+  test('retirement:ts-statements pins the owner TypeScript SELECT KPI at 46 (before 72)', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -129,7 +129,7 @@ describe('Commerce read-tail r25 settlement line-head native fragment cutover', 
       }
     };
     walk(src);
-    expect(total).toBe(53);
+    expect(total).toBe(46);
     expect((read('sales-package-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
     expect((read('supply-package-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
     expect(existsSync(resolve(adapters, 'read-tail-r25-dedupe-sql.ts'))).toBe(false);
