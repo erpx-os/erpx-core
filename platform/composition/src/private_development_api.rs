@@ -16721,6 +16721,17 @@ async fn assemble_checked(
                     .map(|h| (h.host.clone(), h.registration.slug.clone()))
             })
             .collect(),
+        stock_count_targets: config
+            .inventory_availability_reads
+            .keys()
+            .filter_map(|holding_id| {
+                config
+                    .holdings
+                    .iter()
+                    .find(|h| &h.registration.holding_id == holding_id)
+                    .map(|h| (h.host.clone(), h.registration.slug.clone()))
+            })
+            .collect(),
         #[cfg(feature = "existing-business")]
         organization_targets: config
             .operations_companies
@@ -16909,6 +16920,7 @@ struct Boundary {
     support_ticket_portal_targets: BTreeSet<(String, String)>,
     inventory_availability_targets: BTreeSet<(String, String)>,
     inventory_stock_targets: BTreeSet<(String, String)>,
+    stock_count_targets: BTreeSet<(String, String)>,
     organization_targets: BTreeSet<(String, String)>,
     authority_flow_preview_targets: BTreeSet<(String, String)>,
     account_bootstrap: bool,
@@ -19148,6 +19160,65 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             .contains(&(host.to_owned(), (*slug).to_owned())),
         _ => false,
     };
+    let stock_counts = match (
+        request.method(),
+        request
+            .uri()
+            .path()
+            .split('/')
+            .collect::<Vec<_>>()
+            .as_slice(),
+    ) {
+        (
+            &axum::http::Method::GET | &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", slug, "stock-counts"],
+        ) => state
+            .stock_count_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        (
+            &axum::http::Method::GET | &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", slug, "stock-counts", id],
+        ) if !id.is_empty() && *id != "page" => state
+            .stock_count_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        (
+            &axum::http::Method::GET,
+            ["", "api", "v1", "holdings", slug, "stock-counts", "page"],
+        ) => state
+            .stock_count_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        (
+            &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", slug, "stock-counts", id, action],
+        ) if !id.is_empty() && !action.is_empty() => state
+            .stock_count_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        (
+            &axum::http::Method::GET | &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", slug, "stock-counts", "initial-physical"],
+        ) => state
+            .stock_count_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        (
+            &axum::http::Method::GET,
+            ["", "api", "v1", "holdings", slug, "stock-counts", "initial-physical", id],
+        ) if !id.is_empty() => state
+            .stock_count_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        (
+            &axum::http::Method::GET | &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", slug, "stock-counts", "initial-physical", id, "flow"],
+        ) if !id.is_empty() => state
+            .stock_count_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        (
+            &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", slug, "stock-counts", "initial-physical", id, action],
+        ) if !id.is_empty() && !action.is_empty() && *action != "flow" => state
+            .stock_count_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        _ => false,
+    };
     let learning = match (
         request.method(),
         request
@@ -20855,6 +20926,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || support_attachment
         || inventory_availability
         || inventory_stock
+        || stock_counts
         || organization_nodes
         || organization_setup
         || workflow_approvals
