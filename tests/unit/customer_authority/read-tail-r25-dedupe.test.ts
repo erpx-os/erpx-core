@@ -3,13 +3,9 @@ import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { resolve } from 'node:path';
 const srcRoot = resolve(__dirname, '../../../modules/customer-authority/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
-const contract = JSON.parse(src('read-head-sources.json')) as {
-  selectHead: string;
-  customerAccessBindings: string;
-  customerAccessIdentities: string;
-};
+const selectHead = 'SELECT {projection}{tail}';
 const selectProjection = (projection: string, tail = '') =>
-  contract.selectHead.replace('{projection}', () => projection).replace('{tail}', () => tail);
+  selectHead.replace('{projection}', () => projection).replace('{tail}', () => tail);
 const ownerColumnProjection = (columns: string, table: string) => `${selectProjection(columns)} FROM ${table}`;
 
 // Exact pre-dedupe literals copied verbatim from HEAD (r24 baseline, BEFORE=61).
@@ -27,8 +23,6 @@ describe('Customer Authority read-tail r25 column/table projection family', () =
   test('renders byte-identically to both pre-dedupe literals', () => {
     expect(ownerColumnProjection(BINDINGS_COLS, 'customer_access_bindings')).toBe(BINDINGS);
     expect(ownerColumnProjection(IDENTITIES_COLS, 'customer_access_identities')).toBe(IDENTITIES);
-    expect(contract.customerAccessBindings).toBe(BINDINGS);
-    expect(contract.customerAccessIdentities).toBe(IDENTITIES);
     readOnly(BINDINGS);
     readOnly(IDENTITIES);
   });
@@ -36,18 +30,10 @@ describe('Customer Authority read-tail r25 column/table projection family', () =
   test('one shared literal, no inline copies, and pinned caller arguments', () => {
     expect(existsSync(resolve(srcRoot, 'adapters', 'customer-authority-read-tail-r25-sources.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters', 'customer-authority-read-tail-r40-sources.ts'))).toBe(false);
-    expect(src('read_head.rs')).toContain('pub fn render_select');
-
-    const caller = src('last-audit-owner-projection-sources.ts');
-    expect(caller).toContain("from './read-head-sources.json' with { type: 'json' }");
-    expect(caller).not.toContain(BINDINGS);
-    expect(caller).not.toContain(IDENTITIES);
-    expect(caller.match(/ownerColumnProjection\(/g) ?? []).toHaveLength(0);
-    expect(caller).not.toContain('.replace(');
-    expect(caller).toContain('customer_access_bindings: heads.customerAccessBindings');
-    expect(caller).toContain('customer_access_identities: heads.customerAccessIdentities');
-    expect(caller.match(/\bSELECT\b/g) ?? []).toHaveLength(0);
-    expect(caller).not.toMatch(/FOR\s+UPDATE|LOCK\s+TABLE|pg_advisory/i);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read_head.rs'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'last-audit-owner-projection-sources.ts'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read-head-sources.json'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'public', 'last-audit-owner-projection-sources.ts'))).toBe(false);
   });
 
   test('retired r21/r22 builders stay absent; source locks and native kinds stay untouched', () => {
@@ -64,10 +50,8 @@ describe('Customer Authority read-tail r25 column/table projection family', () =
     expect(owner).toContain('SQL_RD_PACKAGE_OBLIGATION_FACTS');
     expect(owner).toContain('o.number,o.state order_state');
 
-    // Both closed projection keys are preserved; no fact kind or lock changed.
-    const caller = src('last-audit-owner-projection-sources.ts');
-    expect(caller).toContain('customer_access_bindings: heads.customerAccessBindings');
-    expect(caller).toContain('customer_access_identities: heads.customerAccessIdentities');
+    // The frozen fragment exports are retired; no fact kind or lock changed.
+    expect(existsSync(resolve(srcRoot, 'adapters', 'last-audit-owner-projection-sources.ts'))).toBe(false);
   });
 
   test('retirement:ts-statements stays strictly below the recorded BEFORE=61', () => {

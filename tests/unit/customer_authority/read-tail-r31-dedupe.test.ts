@@ -22,7 +22,7 @@ describe('Customer Authority read-tail r31 retired support-conclusion identity',
     expect(owner).toContain('SQL_RD_PACKAGE_OBLIGATION_FACTS');
     expect(existsSync(resolve(srcRoot, 'adapters', 'customer-authority-read-tail-r25-sources.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters', 'customer-authority-read-tail-r40-sources.ts'))).toBe(false);
-    expect(src('last-audit-owner-projection-sources.ts')).toContain('customer_access_bindings: heads.customerAccessBindings');
+    expect(existsSync(resolve(srcRoot, 'adapters', 'last-audit-owner-projection-sources.ts'))).toBe(false);
   });
 
   test('retirement:ts-statements stays strictly below the recorded BEFORE=53', () => {

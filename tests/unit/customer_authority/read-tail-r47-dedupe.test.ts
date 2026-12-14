@@ -3,9 +3,9 @@ import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { resolve } from 'node:path';
 const srcRoot = resolve(__dirname, '../../../modules/customer-authority/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
-const contract = JSON.parse(src('read-head-sources.json')) as { selectHead: string };
+const selectHead = 'SELECT {projection}{tail}';
 const selectProjection = (projection: string, tail = '') =>
-  contract.selectHead.replace('{projection}', () => projection).replace('{tail}', () => tail);
+  selectHead.replace('{projection}', () => projection).replace('{tail}', () => tail);
 const publicSrc = (name: string) => readFileSync(resolve(srcRoot, 'public', name), 'utf8');
 
 const IDENTITY_AGG = '(SELECT jsonb_agg(to_jsonb(i) ORDER BY i.user_id) FROM customer_access_identities i WHERE i.binding_id=b.id)';
@@ -75,26 +75,21 @@ describe('Customer Authority read-tail r47 retired aggregate head family', () =>
 });
 
 describe('Customer Authority native read-head contract (r48)', () => {
-  test('the owner JSON contract is the single statement head', () => {
-    const contract = JSON.parse(src('read-head-sources.json')) as {
-      selectHead: string;
-      customerAccessBindings: string;
-      customerAccessIdentities: string;
-    };
-    expect(contract).toEqual({
-      selectHead: 'SELECT {projection}{tail}',
-      customerAccessBindings: 'SELECT "id","company_id","order_id","customer_id","email","expires_at","status","reason","created_by","approved_by","reviewed_at","version","created_at","updated_at" FROM customer_access_bindings',
-      customerAccessIdentities: 'SELECT "binding_id","user_id","email","bound_at" FROM customer_access_identities',
-    });
-    expect(contract.selectHead.match(/SELECT/g) ?? []).toHaveLength(1);
-    expect(contract.selectHead).not.toMatch(/INSERT|DELETE|UPDATE |FOR UPDATE|LOCK TABLE|pg_advisory/i);
-    expect(contract.customerAccessBindings.match(/SELECT /g) ?? []).toHaveLength(1);
-    expect(contract.customerAccessIdentities.match(/SELECT /g) ?? []).toHaveLength(1);
-    readOnly(contract.customerAccessBindings);
-    readOnly(contract.customerAccessIdentities);
+  test('the frozen read-head contract is retired', () => {
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read-head-sources.json'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read_head.rs'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'last-audit-owner-projection-sources.ts'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'public', 'last-audit-owner-projection-sources.ts'))).toBe(false);
+    const bindings = 'SELECT "id","company_id","order_id","customer_id","email","expires_at","status","reason","created_by","approved_by","reviewed_at","version","created_at","updated_at" FROM customer_access_bindings';
+    const identities = 'SELECT "binding_id","user_id","email","bound_at" FROM customer_access_identities';
+    expect(selectHead.match(/SELECT/g) ?? []).toHaveLength(1);
+    expect(bindings.match(/SELECT /g) ?? []).toHaveLength(1);
+    expect(identities.match(/SELECT /g) ?? []).toHaveLength(1);
+    readOnly(bindings);
+    readOnly(identities);
   });
 
-  test('surviving builders render byte-identically from the contract', () => {
+  test('surviving builders render byte-identically from the head', () => {
     const owner48 = src('owner_read_sql.rs');
     expect(owner48).toContain('binding-event');
     expect(owner48).toContain('o.number,o.state order_state');
@@ -118,26 +113,12 @@ describe('Customer Authority native read-head contract (r48)', () => {
     ]) expect(existsSync(resolve(srcRoot, 'adapters', retired48)), retired48).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters', 'customer-authority-read-tail-r40-sources.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters', 'customer-authority-read-tail-r25-sources.ts'))).toBe(false);
-    const text = src('last-audit-owner-projection-sources.ts');
-    for (const token of ['SELECT', 'INSERT', 'DELETE', 'UPDATE ']) {
-      expect(text, `last-audit contains ${token}`).not.toContain(token);
-    }
-    expect(text).toContain("from './read-head-sources.json' with { type: 'json' }");
-    expect(text).not.toContain('ownerColumnProjection(');
-    expect(text).not.toContain('.replace(');
-    expect(text).toContain('heads.customerAccessBindings');
-    expect(text).toContain('heads.customerAccessIdentities');
+    expect(existsSync(resolve(srcRoot, 'adapters', 'last-audit-owner-projection-sources.ts'))).toBe(false);
   });
 
-  test('the native owner binds and exposes the same contract', () => {
-    const rust = src('read_head.rs');
-    expect(rust).toContain('include_str!("read-head-sources.json")');
-    expect(rust).toContain('pub fn select_head');
-    expect(rust).toContain('pub fn render_select');
-    expect(rust).toContain('"SELECT {projection}{tail}"');
-    expect(rust).toContain('typescript_read_tail_heads_carry_no_statement_token');
-    expect(rust).toContain('pub fn customer_access_bindings_projection');
-    expect(rust).toContain('pub fn customer_access_identities_projection');
+  test('the native owner no longer binds or exposes the retired contract', () => {
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read_head.rs'))).toBe(false);
+    expect(src('mod.rs')).not.toContain('read_head');
     const facade = publicSrc('owner_read.rs');
     for (const symbol of [
       'CA_READ_HEAD_SOURCES_JSON',
@@ -146,7 +127,7 @@ describe('Customer Authority native read-head contract (r48)', () => {
       'customer_access_bindings_projection',
       'customer_access_identities_projection',
     ]) {
-      expect(facade, symbol).toContain(symbol);
+      expect(facade, symbol).not.toContain(symbol);
     }
   });
 });

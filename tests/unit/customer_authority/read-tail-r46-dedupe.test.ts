@@ -5,9 +5,9 @@ import { resolve } from 'node:path';
 import { finalRootOwnerProjectionSources as commerce } from '../../support/final-root-projection-oracle';
 const srcRoot = resolve(__dirname, '../../../modules/customer-authority/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
-const contract = JSON.parse(src('read-head-sources.json')) as { selectHead: string };
+const selectHead = 'SELECT {projection}{tail}';
 const selectProjection = (projection: string, tail = '') =>
-  contract.selectHead.replace('{projection}', () => projection).replace('{tail}', () => tail);
+  selectHead.replace('{projection}', () => projection).replace('{tail}', () => tail);
 const publicSrc = (name: string) => readFileSync(resolve(srcRoot, 'public', name), 'utf8');
 const sha = (sql: string) => createHash('sha256').update(sql).digest('hex');
 
@@ -54,9 +54,9 @@ describe('Customer Authority read-tail r46 projection head family', () => {
   test('one owner-local head and the retired binding core', () => {
     expect(existsSync(resolve(srcRoot, 'adapters', 'customer-authority-read-tail-r40-sources.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters', 'customer-authority-read-tail-r25-sources.ts'))).toBe(false);
-    expect(src('read-head-sources.json')).toContain('"SELECT {projection}{tail}"');
-    expect(src('read_head.rs')).toContain('pub fn render_select');
-    expect(src('last-audit-owner-projection-sources.ts')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read-head-sources.json'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read_head.rs'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'last-audit-owner-projection-sources.ts'))).toBe(false);
 
     // The r44 binding core retired into the native owner plans; no
     // TypeScript core file or delegating renderer remains.

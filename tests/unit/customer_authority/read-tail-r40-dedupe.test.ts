@@ -5,9 +5,9 @@ import { finalRootOwnerProjectionSources as commerce } from '../../support/final
 
 const srcRoot = resolve(__dirname, '../../../modules/customer-authority/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
-const contract = JSON.parse(src('read-head-sources.json')) as { selectHead: string };
+const selectHead = 'SELECT {projection}{tail}';
 const selectProjection = (projection: string, tail = '') =>
-  contract.selectHead.replace('{projection}', () => projection).replace('{tail}', () => tail);
+  selectHead.replace('{projection}', () => projection).replace('{tail}', () => tail);
 const ownerColumnProjection = (columns: string, table: string) => `${selectProjection(columns)} FROM ${table}`;
 
 // Closed samples copied verbatim from the pre-r40 (BEFORE=34) helper outputs.
@@ -47,8 +47,9 @@ describe('Customer Authority read-tail r40 universal projection head family', ()
     expect(existsSync(resolve(srcRoot, 'adapters', 'customer-authority-read-tail-r40-sources.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters', 'customer-authority-read-tail-r25-sources.ts'))).toBe(false);
     expect(selectProjection('id')).toBe('SELECT id');
-    expect(src('read_head.rs')).toContain('pub fn render_select');
-    expect(src('last-audit-owner-projection-sources.ts')).toContain("from './read-head-sources.json' with { type: 'json' }");
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read_head.rs'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'last-audit-owner-projection-sources.ts'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read-head-sources.json'))).toBe(false);
 
     for (const retired of [
       'customer-authority-read-tail-r28-sources.ts',

@@ -3,9 +3,9 @@ import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { resolve } from 'node:path';
 const srcRoot = resolve(__dirname, '../../../modules/customer-authority/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
-const contract = JSON.parse(src('read-head-sources.json')) as { selectHead: string };
+const selectHead = 'SELECT {projection}{tail}';
 const selectProjection = (projection: string, tail = '') =>
-  contract.selectHead.replace('{projection}', () => projection).replace('{tail}', () => tail);
+  selectHead.replace('{projection}', () => projection).replace('{tail}', () => tail);
 const ownerColumnProjection = (columns: string, table: string) => `${selectProjection(columns)} FROM ${table}`;
 
 // Exact r25/r34 projection/source heads are byte-identical parameterizations of
@@ -36,8 +36,9 @@ describe('Customer Authority read-tail r38 canonical projection/source head fami
   test('one canonical head, r34 delegates, and r21-r37 builders stay intact', () => {
     expect(existsSync(resolve(srcRoot, 'adapters', 'customer-authority-read-tail-r25-sources.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters', 'customer-authority-read-tail-r40-sources.ts'))).toBe(false);
-    expect(src('read_head.rs')).toContain('pub fn render_select');
-    expect(src('last-audit-owner-projection-sources.ts')).toContain("from './read-head-sources.json' with { type: 'json' }");
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read_head.rs'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'last-audit-owner-projection-sources.ts'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read-head-sources.json'))).toBe(false);
 
     expect(existsSync(resolve(srcRoot, 'adapters', 'customer-authority-read-tail-r34-sources.ts'))).toBe(false);
     const owner34 = src('owner_read_sql.rs');
@@ -80,10 +81,7 @@ describe('Customer Authority read-tail r38 canonical projection/source head fami
     expect(owner).not.toContain('ownerColumnProjection');
     expect(owner).not.toContain('unionFactRow');
 
-    const lastAudit = src('last-audit-owner-projection-sources.ts');
-    expect(lastAudit.match(/ownerColumnProjection\(/g) ?? []).toHaveLength(0);
-    expect(lastAudit).toContain('customer_access_bindings: heads.customerAccessBindings');
-    expect(lastAudit).toContain('customer_access_identities: heads.customerAccessIdentities');
+    expect(existsSync(resolve(srcRoot, 'adapters', 'last-audit-owner-projection-sources.ts'))).toBe(false);
     const facts = src('package-obligations.ts');
     expect(facts.match(/unionFactRow\(/g) ?? []).toHaveLength(0);
     expect(facts).toContain("'customer_authority_rd_package_obligation_facts'");

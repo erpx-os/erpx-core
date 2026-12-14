@@ -4,9 +4,9 @@ import { resolve } from 'node:path';
 import { finalRootOwnerProjectionSources as financeProjectionSources } from '@erpx/finance-server/public/final-root-owner-projection-sources';
 const srcRoot = resolve(__dirname, '../../../modules/customer-authority/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
-const contract = JSON.parse(src('read-head-sources.json')) as { selectHead: string };
+const selectHead = 'SELECT {projection}{tail}';
 const selectProjection = (projection: string, tail = '') =>
-  contract.selectHead.replace('{projection}', () => projection).replace('{tail}', () => tail);
+  selectHead.replace('{projection}', () => projection).replace('{tail}', () => tail);
 
 // Exact pre-dedupe literals copied verbatim from the r33/r37/r41/r42 baselines
 // (BEFORE=26). Only owner-local columns, closed tails and bound lists vary.
@@ -77,8 +77,8 @@ describe('Customer Authority read-tail r43 universal-head delegation family', ()
   test('one universal head, four delegating named helpers', () => {
     expect(existsSync(resolve(srcRoot, 'adapters', 'customer-authority-read-tail-r40-sources.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters', 'customer-authority-read-tail-r25-sources.ts'))).toBe(false);
-    expect(src('read-head-sources.json')).toContain('"SELECT {projection}{tail}"');
-    expect(src('read_head.rs')).toContain('pub fn render_select');
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read-head-sources.json'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read_head.rs'))).toBe(false);
 
     for (const retired of [
       'customer-authority-read-tail-r33-sources.ts',
