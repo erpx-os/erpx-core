@@ -27,3 +27,4 @@ pub mod report_projection;
 pub(crate) mod reservation;
 pub(crate) mod room_command;
 pub(crate) mod stay_room;
+pub(crate) mod hospitality_setup;

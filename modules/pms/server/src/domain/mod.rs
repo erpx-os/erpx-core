@@ -31,3 +31,4 @@ pub mod social_sources;
 pub(crate) mod stay_room;
 pub mod stripe_payment;
 pub mod stripe_refund;
+pub(crate) mod hospitality_setup;
