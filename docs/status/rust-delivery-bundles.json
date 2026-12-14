@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43018,
+    "revision": 43028,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:08:25.085Z",
-      "expiresAt": "2026-12-14T09:38:25.085Z",
+      "heartbeatAt": "2026-12-14T09:09:20.385Z",
+      "expiresAt": "2026-12-14T09:39:20.385Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -62022,8 +62022,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:04:06.368Z",
-          "heartbeatAt": "2026-12-14T09:08:25.085Z",
-          "expiresAt": "2026-12-14T09:38:25.085Z",
+          "heartbeatAt": "2026-12-14T09:09:20.385Z",
+          "expiresAt": "2026-12-14T09:39:20.385Z",
           "generation": 357
         },
         "baseSha": null,
@@ -335872,15 +335872,8 @@
         "resources": [
           "owner:records"
         ],
-        "status": "integrating",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:06:31.497Z",
-          "heartbeatAt": "2026-12-14T09:08:25.085Z",
-          "expiresAt": "2026-12-14T09:38:25.085Z",
-          "generation": 357
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "e1d3ae9daeb574a26c4ca4e34a5b8df29ad26c59",
         "lastPushedSha": "e1d3ae9daeb574a26c4ca4e34a5b8df29ad26c59",
@@ -335907,6 +335900,20 @@
             "sourceKind": "committed",
             "tests": 79,
             "note": "Lead re-run: 79/79 targeted consumer tests pass."
+          },
+          {
+            "command": "retirement:ts-statements modules/records/server/src",
+            "result": "passed",
+            "sourceSha": "567f276bd86fa269cb61624bc4e1378154050101",
+            "before": 75,
+            "after": 75,
+            "residual": [],
+            "note": "TS-file ruler = 75 flat-bound retire.records.* sibling. Scope slice (override-read rewiring Org+Workflow) landed e1d3ae9da; facade deletion remains blocked on Slice C/D (retire.procurement.employee-request-links) per record. W226 zero-edit."
+          },
+          {
+            "command": "vitest organization-services 71 + approval-point-reads-native 17 + approvals-native-parity 4 passed (W226)",
+            "result": "passed",
+            "sourceSha": "567f276bd86fa269cb61624bc4e1378154050101"
           }
         ],
         "retainedLegacy": [],
@@ -335919,7 +335926,7 @@
           "reason": "released with work preserved",
           "nextAction": "Slice B landed (755ca327e): 14 read-side consumers now go through the session-gated native variant, 25 call sites threaded, schema retarget at 81addeb7e. Facade deletion is NOT ready: Slice C (write/handoff) remains blocked on Procurement-owned facts (native handoff route, quotation source, version guard, native work-item projection source); Slice D (SQL-oracle/source-assertion repoint + facade importers in tests/) stays blocked on the facade deletion itself (integration tests exercise the retained TS application). Do NOT delete application/employee-requests.ts or public/employee-requests.ts until Slice C and D land."
         },
-        "nextAction": "lead integration",
+        "nextAction": "done lead r9: slice landed e1d3ae9da (W226 zero-edit); facade deletion blocked on Slice C/D retire.procurement.employee-request-links",
         "scopeRefinementRequired": false,
         "scope": "Partial first step of the records employee-request removal: rewire the override-read consumers (Organization department-decisions and Workflow flow-routing) to the native override read client mounted at 4f952da7d. Do NOT delete application/employee-requests.ts (handoff route + full consumer rewiring remain). The native handoff route and the TS application deletion stay blocked pending Procurement-owned facts."
       },
@@ -350370,8 +350377,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:55:01.816Z",
-          "heartbeatAt": "2026-12-14T09:08:25.085Z",
-          "expiresAt": "2026-12-14T09:38:25.085Z",
+          "heartbeatAt": "2026-12-14T09:09:20.385Z",
+          "expiresAt": "2026-12-14T09:39:20.385Z",
           "generation": 357
         },
         "baseSha": null,
@@ -363221,7 +363228,7 @@
         "owner": "identity_access",
         "kind": "migration",
         "title": "Run the private-session preferences command in Rust and retire the TypeScript lock and nativePrepare path",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -363244,17 +363251,10 @@
         "resources": [
           "lane:cutover-identity-access-private-session-preferences"
         ],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T08:55:02.570Z",
-          "heartbeatAt": "2026-12-14T09:08:25.085Z",
-          "expiresAt": "2026-12-14T09:38:25.085Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "e1164548deabd821c42e7315989c11c80da063eb",
-        "lastPushedSha": "e1164548deabd821c42e7315989c11c80da063eb",
+        "implementedCommit": "567f276bd86fa269cb61624bc4e1378154050101",
+        "lastPushedSha": "567f276bd86fa269cb61624bc4e1378154050101",
         "checks": [
           {
             "command": "cargo test -p erpx-identity-access-server --lib",
@@ -363373,6 +363373,25 @@
             "before": 370,
             "after": 370,
             "note": "NOT a retirement: nothing was deleted, so the identity_access strict count and the repo-wide 4367 are unchanged. The retained public/private-session-preferences.ts seam is still imported by modules/work-projection front-quick-access-request.ts, quick-access-preferences.ts and modules/customer-360 portal-quick-access-request.ts, none of which are in this packet's paths. Recorded as retained legacy."
+          },
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src",
+            "result": "passed",
+            "sourceSha": "567f276bd86fa269cb61624bc4e1378154050101",
+            "before": 393,
+            "after": 393,
+            "residual": [],
+            "note": "TS-file ruler = 393 flat-bound. Preferences command native-owned (private_session_preferences_http.rs), TS lock+files deleted upstream. Retained pair account-preference-session/private-session-read noted for support cutover lane. W220."
+          },
+          {
+            "command": "cargo test -p erpx-identity-access-server --lib (503 passed 7 ignored, W220)",
+            "result": "passed",
+            "sourceSha": "567f276bd86fa269cb61624bc4e1378154050101"
+          },
+          {
+            "command": "vitest account-quick-access 3 + native-session-server 35 + read-tail-r36 18 + r14 6 passed (W220)",
+            "result": "passed",
+            "sourceSha": "567f276bd86fa269cb61624bc4e1378154050101"
           }
         ],
         "retainedLegacy": [],
@@ -363386,7 +363405,8 @@
           "nextAction": "Native private-session preferences command verified and pushed at e1164548d: 4 more integration tests fixed (31 to 27 failures) and the account-quick-access oracle regression repaired in the integration commit. Blocked from the migrated transition because nothing was retired (the retained TS seam still serves three cross-owner callers) and identity_access.product-sso.integration still reports 27 failures. Next: cutover.work_projection.front-quick-access switches the three cross-owner callers and deletes the seam, which also closes the remaining 13 front and front-company failures."
         },
         "scopeRefinementRequired": false,
-        "nextAction": "Native private-session preferences command verified and pushed at e1164548d: 4 more integration tests fixed (31 to 27 failures) and the account-quick-access oracle regression repaired in the integration commit. Blocked from the migrated transition because nothing was retired (the retained TS seam still serves three cross-owner callers) and identity_access.product-sso.integration still reports 27 failures. Next: cutover.work_projection.front-quick-access switches the three cross-owner callers and deletes the seam, which also closes the remaining 13 front and front-company failures."
+        "nextAction": "migrated lead r9",
+        "retireTaskId": "retire.identity_access.sso-device-adoption"
       },
       {
         "id": "cutover.work_projection.front-quick-access",
@@ -437661,8 +437681,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:01:24.064Z",
-          "heartbeatAt": "2026-12-14T09:08:25.085Z",
-          "expiresAt": "2026-12-14T09:38:25.085Z",
+          "heartbeatAt": "2026-12-14T09:09:20.385Z",
+          "expiresAt": "2026-12-14T09:39:20.385Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440527,23 +440547,23 @@
         "resources": [
           "lane:zverify-migrate-collaboration-inbox-owner-targets"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:05:16.481Z",
-          "heartbeatAt": "2026-12-14T09:08:25.085Z",
-          "expiresAt": "2026-12-14T09:38:25.085Z",
-          "generation": 357
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Zero-edit verification verdict for migrate.collaboration.inbox-owner-targets: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: BLOCKED: container gateway proof impossible in macOS checkout (evidence 2026-11-22) — dev-container-start.ts:12 gates linux+root+/.dockerenv; docker daemon down (no /var/run/docker.sock); native listener ",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "ZV blocked: Rust inbox port landed, TS deletion pending container gateway proof (Linux root+/.dockerenv conditions in dev-container-start.ts:12; impossible on this Darwin host). Lead runs container proof then deletes retained TS inbox handlers (inboxPage/notificationWorkspace exports). Parked.",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:09:30.189Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "ZV blocked: Rust inbox port landed, TS deletion pending container gateway proof (Linux root+/.dockerenv conditions in dev-container-start.ts:12; impossible on this Darwin host). Lead runs container proof then deletes retained TS inbox handlers (inboxPage/notificationWorkspace exports). Parked."
+        },
         "procedureRef": "executionPlan.sliceProcedure",
         "registeredPackage": "erpx-server-collaboration",
         "plannedPackage": "erpx-server-collaboration",
@@ -441070,8 +441090,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:06:21.125Z",
-          "heartbeatAt": "2026-12-14T09:08:25.085Z",
-          "expiresAt": "2026-12-14T09:38:25.085Z",
+          "heartbeatAt": "2026-12-14T09:09:20.385Z",
+          "expiresAt": "2026-12-14T09:39:20.385Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441104,23 +441124,23 @@
         "resources": [
           "lane:zverify-ports-people-account-link"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:04:33.681Z",
-          "heartbeatAt": "2026-12-14T09:08:25.085Z",
-          "expiresAt": "2026-12-14T09:38:25.085Z",
-          "generation": 357
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Zero-edit verification verdict for ports.people-account-link: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: BLOCKED on cross-database authority. The retained TS guard reads the user account from CONTROL_DB (packages/server-identity_access/src/adapters/people-directory-facts.ts: readSaveDirectoryPersonAccount us",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "Duplicate: original ports.people-account-link migrated by lead r9 on this verdict.",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:09:30.855Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "Duplicate: original ports.people-account-link migrated by lead r9 on this verdict."
+        },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false,
         "deliverables": "Zero-edit verification verdict for ports.people-account-link: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: BLOCKED on cross-database authority. The retained TS guard reads the user account from CONTROL_DB (packages/server-identity_access/src/adapters/people-directory-facts.ts: readSaveDirectoryPersonAccount us"
@@ -441527,8 +441547,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:08:04.260Z",
-          "heartbeatAt": "2026-12-14T09:08:25.085Z",
-          "expiresAt": "2026-12-14T09:38:25.085Z",
+          "heartbeatAt": "2026-12-14T09:09:20.385Z",
+          "expiresAt": "2026-12-14T09:39:20.385Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442468,22 +442488,30 @@
       {
         "goalId": "G4",
         "owner": "sales",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:05:15.149Z",
-          "heartbeatAt": "2026-12-14T09:08:25.085Z",
-          "expiresAt": "2026-12-14T09:38:25.085Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "567f276bd86fa269cb61624bc4e1378154050101",
+        "lastPushedSha": "567f276bd86fa269cb61624bc4e1378154050101",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/sales/server/src",
+            "result": "passed",
+            "sourceSha": "567f276bd86fa269cb61624bc4e1378154050101",
+            "before": 51,
+            "after": 51,
+            "residual": [],
+            "note": "TS-file ruler modules/sales/server/src = 51 flat-bound retire.sales.* sibling. nativeSalesReadFirst deleted (0 prod callers), census pin added (51 files/1565 lines SELECT 0, guard-split-1, lock-split-0). W225."
+          },
+          {
+            "command": "vitest sales native-sales-read+lirals+execute+navigation (31 passed, W225)",
+            "result": "passed",
+            "sourceSha": "567f276bd86fa269cb61624bc4e1378154050101"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -442507,9 +442535,10 @@
           "lane:zverify-retire-sales-next-read-family-13",
           "lane:fam13-slice"
         ],
-        "nextAction": "ZV blocked outside stamp (followups test only); re-stamping to fam13 three files for W225 slice.",
+        "nextAction": "migrated lead r9",
         "scope": "Zero-edit verification verdict for retire.sales.next-read-family-13: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Stamped branch for fam13 (R8W999 census at HEAD 7aee31b2eda321aa113fb337424a46cfdcae4a4d, HEAD-blob ledger revision 41399, 4035 tasks): zero-SELECT closure with sync contracts retained as classified permanent transport in this family. Pin the 51-file TS census (split/word/true = 0/0/0 over 1567 line",
-        "deliverables": "Zero-edit verification verdict for retire.sales.next-read-family-13: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Stamped branch for fam13 (R8W999 census at HEAD 7aee31b2eda321aa113fb337424a46cfdcae4a4d, HEAD-blob ledger revision 41399, 4035 tasks): zero-SELECT closure with sync contracts retained as classified permanent transport in this family. Pin the 51-file TS census (split/word/true = 0/0/0 over 1567 line"
+        "deliverables": "Zero-edit verification verdict for retire.sales.next-read-family-13: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Stamped branch for fam13 (R8W999 census at HEAD 7aee31b2eda321aa113fb337424a46cfdcae4a4d, HEAD-blob ledger revision 41399, 4035 tasks): zero-SELECT closure with sync contracts retained as classified permanent transport in this family. Pin the 51-file TS census (split/word/true = 0/0/0 over 1567 line",
+        "retireTaskId": "retire.sales.notification-execution"
       },
       {
         "goalId": "G4",
@@ -442819,8 +442848,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:08:51.339Z",
-          "heartbeatAt": "2026-12-14T09:08:51.339Z",
-          "expiresAt": "2026-12-14T09:38:51.339Z",
+          "heartbeatAt": "2026-12-14T09:09:20.385Z",
+          "expiresAt": "2026-12-14T09:39:20.385Z",
           "generation": 357
         },
         "baseSha": null,
@@ -443120,20 +443149,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3495,
+      "migratedPackets": 3497,
       "statusCounts": {
         "pending": 41,
-        "in_progress": 10,
+        "in_progress": 6,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3495,
-        "blocked": 111,
+        "migrated": 3497,
+        "blocked": 113,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:08:51.394Z",
+    "updatedAt": "2026-12-14T09:09:30.863Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
