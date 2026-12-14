@@ -580,8 +580,9 @@ mod tests {
         // row per distinct ordered product (order lines are
         // schema-capped at 20; the TS caller fails closed above 500
         // distinct ids) — safely under the transport cap with no
-        // pagination. The unfiltered items kind stays plan-only until
-        // its retirement packet.
+        // pagination. The unfiltered items kind retired from READS in
+        // family 12 (see the `only_owner_read_kinds_are_registered`
+        // oracle in `native_sales_read_sql`).
         for (kind, binds) in [
             ("sales_rd_pricing_list_active", 6),
             ("sales_rd_pricing_list_active_by_id", 6),
@@ -607,6 +608,45 @@ mod tests {
         assert!(statement_for(kind, 2).is_ok(), "{kind}");
         assert!(statement_for(kind, 3).is_err(), "{kind}");
         assert!(!is_read_execute_kind("sales_rd_pricing_items_by_list"));
+        assert!(read_statement("sales_rd_pricing_items_by_list").is_none(), "{kind}");
+    }
+
+    #[test]
+    fn followup_source_scope_fragments_and_guard_stay_plan_only_by_exemption() {
+        // Family-12 classification (retire.sales.next-read-family-12):
+        // the six followup source-scope clauses are fragments, not
+        // statements — bind_count 0 with 7 caller-bound placeholders
+        // spliced into the records/staff/inbox surfaces — so they can
+        // never execute standalone here. The guard is a
+        // composition-internal existence check whose sole production
+        // caller is `followup_point_gate` in platform/composition.
+        // All seven stay registered plan-only on command-plan; adding
+        // any of them to READ_EXECUTE_KINDS would offer a fragment or
+        // a caller-unit guard to pool execution.
+        for kind in [
+            "sales_rd_followup_source_scope_records_read",
+            "sales_rd_followup_source_scope_records_deny",
+            "sales_rd_followup_source_scope_staff_read",
+            "sales_rd_followup_source_scope_staff_deny",
+            "sales_rd_followup_source_scope_inbox_read",
+            "sales_rd_followup_source_scope_inbox_deny",
+        ] {
+            let statement = read_statement(kind).expect("fragment kind is registered");
+            assert_eq!(statement.bind_count, 0, "{kind}");
+            assert_eq!(statement.sql.matches('?').count(), 7, "{kind}");
+            assert!(!is_read_execute_kind(kind), "{kind}");
+            assert!(statement_for(kind, 0).is_err(), "{kind}");
+            assert!(statement_for(kind, 1).is_err(), "{kind}");
+            assert!(statement_for(kind, 7).is_err(), "{kind}");
+        }
+        let guard = read_statement("sales_rd_followup_guard").expect("guard kind is registered");
+        assert_eq!(guard.bind_count, 1);
+        assert_eq!(guard.sql.matches('?').count(), 1);
+        assert_eq!(guard.sql.len(), 43);
+        assert!(!is_read_execute_kind("sales_rd_followup_guard"));
+        assert!(statement_for("sales_rd_followup_guard", 0).is_err());
+        assert!(statement_for("sales_rd_followup_guard", 1).is_err());
+        assert!(statement_for("sales_rd_followup_guard", 2).is_err());
     }
 
     #[test]

@@ -29,7 +29,6 @@ const itemsProducts = "SELECT * FROM sales_price_list_items WHERE price_list_id=
 const families = [
   ['byIdActive', 'sales_rd_pricing_list_active_by_id', byIdActive, 6, 501, '50eca101a7984e90d2ed965b144e04a5a8750a67c1258925672d8265755ebdba'],
   ['active', 'sales_rd_pricing_list_active', active, 6, 577, '56372974db963b1381b116eb44c6e341906f1fc5fe6eb66df4d43f92ba635efd'],
-  ['items', 'sales_rd_pricing_items_by_list', items, 1, 58, '9b0969157e73761ab0092356994690afa36acf6e787ed9aa000c8217c8ccdf4a'],
   ['itemsProducts', 'sales_rd_pricing_items_by_list_products', itemsProducts, 2, 127, '06187d2b36c9743f75cb2812102fcbf2e0fd6b5eaf7a07724b6aea47c1390d5b'],
 ] as const;
 
@@ -43,6 +42,20 @@ describe('native Sales pricing resolution reads', () => {
     expect(registry).toContain(`"${escaped}"`);
     expect(registry).toContain(`bind_count: ${binds},`);
     for (const word of ['INSERT', 'UPDATE ', 'DELETE', 'LOCK TABLE']) expect(sql.toUpperCase()).not.toContain(word);
+  });
+
+  // Family-12 (retire.sales.next-read-family-12): the unfiltered items
+  // kind retired from READS (zero production callers; successor is
+  // itemsProducts above); its constants stay #[cfg(test)] byte oracles.
+  test('retired items kind is a cfg(test) oracle absent from READS', () => {
+    expect(registry).toContain('#[cfg(test)]\npub const RD_PRICING_ITEMS_BY_LIST:');
+    expect(registry).toContain('#[cfg(test)]\nconst SQL_PRICING_ITEMS_BY_LIST:');
+    expect(registry).toContain(`"${items}"`);
+    const readsAt = registry.indexOf('const READS');
+    const readsSection = registry.slice(readsAt, registry.indexOf('];', readsAt));
+    expect(readsSection).not.toContain('READ_PRICING_ITEMS_BY_LIST,');
+    expect(readsSection).toContain('READ_PRICING_ITEMS_BY_LIST_PRODUCTS,');
+    expect(registry.split(`"${items}";`).length - 1).toBe(1);
   });
 
   test('TS transport sends only bounded identities and keeps no SQL head', () => {

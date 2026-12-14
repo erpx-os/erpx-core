@@ -81,7 +81,7 @@ describe('native Sales read family-10 retired fragment wire kinds', () => {
   const readsAt = registry.indexOf('const READS');
   const readsSection = registry.slice(readsAt, registry.indexOf('];', readsAt));
 
-  test('READS drops from 71 to 55 with no retired kind registered', () => {
+  test('READS drops from 56 to 55 with no retired kind registered', () => {
     expect(readsAt).toBeGreaterThanOrEqual(0);
     expect((readsSection.match(/READ_[A-Z0-9_]+,/g) ?? []).length).toBe(55);
     for (const [rd, kind] of retiredKinds) {
@@ -100,6 +100,33 @@ describe('native Sales read family-10 retired fragment wire kinds', () => {
     expect(raw.length).toBeGreaterThan(0);
     const occurrences = registry.split(raw).length - 1;
     expect(occurrences).toBeGreaterThanOrEqual(2);
+  });
+
+  // Family-12 (retire.sales.next-read-family-12): the caller-less
+  // unfiltered pricing items kind leaves READS under the fam10 oracle
+  // pattern. Its SQL is unique (not inlined twice), so it stays out of
+  // the retiredKinds table above; occurrences are counted on the
+  // terminated literal, which the products successor does not share.
+  test('family-12 retired pricing items kind is a cfg(test) oracle absent from READS', () => {
+    expect(readsSection).not.toContain('READ_PRICING_ITEMS_BY_LIST,');
+    expect(readsSection).toContain('READ_PRICING_ITEMS_BY_LIST_PRODUCTS,');
+    expect(registry).toContain('#[cfg(test)]\npub const RD_PRICING_ITEMS_BY_LIST:');
+    expect(registry).toContain('#[cfg(test)]\nconst SQL_PRICING_ITEMS_BY_LIST:');
+    expect(registry).toContain('"sales_rd_pricing_items_by_list"');
+    const sql = 'SELECT * FROM sales_price_list_items WHERE price_list_id=?';
+    expect(registry.split(`"${sql}";`).length - 1).toBe(1);
+  });
+
+  test('family-12 retained fragments and guard stay registered plan-only', () => {
+    for (const read of [
+      'READ_FOLLOWUP_SOURCE_SCOPE_RECORDS_READ',
+      'READ_FOLLOWUP_SOURCE_SCOPE_RECORDS_DENY',
+      'READ_FOLLOWUP_SOURCE_SCOPE_STAFF_READ',
+      'READ_FOLLOWUP_SOURCE_SCOPE_STAFF_DENY',
+      'READ_FOLLOWUP_SOURCE_SCOPE_INBOX_READ',
+      'READ_FOLLOWUP_SOURCE_SCOPE_INBOX_DENY',
+      'READ_FOLLOWUP_GUARD',
+    ]) expect(readsSection).toContain(read);
   });
 
   test('live scope clauses and executive variants stay registered', () => {

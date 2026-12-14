@@ -120,9 +120,14 @@ describe('Sales read-tail r30 price-list head family retired to native', () => {
       'sales_rd_pricing_list_by_id',
       'sales_rd_pricing_list_active_by_id',
       'sales_rd_pricing_list_active',
-      'sales_rd_pricing_items_by_list',
       'sales_rd_pricing_items_by_list_products',
     ]) expect(rust).toContain(kind);
+    // Family-12: the unfiltered items kind retired from READS; its
+    // #[cfg(test)] oracle constants stay, the successor stays live.
+    const readsAt = rust.indexOf('const READS');
+    const readsSection = rust.slice(readsAt, rust.indexOf('];', readsAt));
+    expect(readsSection).not.toContain('READ_PRICING_ITEMS_BY_LIST,');
+    expect(readsSection).toContain('READ_PRICING_ITEMS_BY_LIST_PRODUCTS,');
     expect(rust).toContain('SELECT * FROM sales_price_lists WHERE id=? AND company_id=?');
     expect(rust).toContain('SELECT * FROM sales_price_list_items WHERE price_list_id=?');
     expect(rust).toContain("product_id=ANY(string_to_array(?::text,',')) ORDER BY ordinal,id");

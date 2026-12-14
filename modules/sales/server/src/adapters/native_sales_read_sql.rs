@@ -18,6 +18,12 @@
 //! `#[cfg(test)]` byte oracles proving the inlined text; the six followup
 //! source-scope clause kinds stay registered because collaboration/records
 //! callers outside this owner still interpolate their planned clause.
+//!
+//! Family-12: those six fragments plus `sales_rd_followup_guard` stay
+//! classified plan-only (fragments cannot execute standalone; the guard's
+//! sole caller is the composition `followup_point_gate`), and the
+//! caller-less `sales_rd_pricing_items_by_list` leaves `READS` under the
+//! same `#[cfg(test)]` oracle pattern.
 
 /// A planned owner read. `kind` is the allow-listed discriminator, `sql` the
 /// exact statement the retired owner literal bound, `bind_count` the positional
@@ -140,15 +146,14 @@ const READ_PRICING_LIST_ACTIVE: NativeSalesReadStatement = NativeSalesReadStatem
 };
 
 /// Native successor of the TypeScript pricing price-list items read: [price_list_id]. The
-/// statement is byte-identical to the retired owner literal.
+/// statement is byte-identical to the retired owner literal. Family-12
+/// retirement: zero production callers in TS and Rust (the live successor is
+/// `sales_rd_pricing_items_by_list_products`), so the kind leaves `READS`
+/// and these constants remain `#[cfg(test)]` byte oracles.
+#[cfg(test)]
 pub const RD_PRICING_ITEMS_BY_LIST: &str = "sales_rd_pricing_items_by_list";
+#[cfg(test)]
 const SQL_PRICING_ITEMS_BY_LIST: &str = "SELECT * FROM sales_price_list_items WHERE price_list_id=?";
-const READ_PRICING_ITEMS_BY_LIST: NativeSalesReadStatement = NativeSalesReadStatement {
-    kind: RD_PRICING_ITEMS_BY_LIST,
-    sql: SQL_PRICING_ITEMS_BY_LIST,
-    bind_count: 1,
-    scope: "holding",
-};
 
 /// Pricing price-list items read filtered to the ordered products:
 /// [price_list_id, product_ids_csv]. The CSV bind matches no rows beyond
@@ -880,7 +885,6 @@ const READS: &[NativeSalesReadStatement] = &[
     READ_FOLLOWUP_RECIPIENTS,
     READ_PRICING_LIST_ACTIVE_BY_ID,
     READ_PRICING_LIST_ACTIVE,
-    READ_PRICING_ITEMS_BY_LIST,
     READ_PRICING_ITEMS_BY_LIST_PRODUCTS,
     READ_FOLLOWUP_SOURCE_FOLLOWUP,
     READ_FOLLOWUP_SOURCE_ORDER,
@@ -1101,15 +1105,13 @@ mod tests {
     }
 
     #[test]
-    fn items_read_is_allow_listed_and_byte_stable() {
-        let read = read_statement(RD_PRICING_ITEMS_BY_LIST).expect("read kind");
-        assert_eq!(read.kind, "sales_rd_pricing_items_by_list");
-        assert_eq!(read.bind_count, 1);
-        assert_eq!(read.sql.matches('?').count(), 1);
-        assert_eq!(read.sql.len(), 58);
-        assert!(read.sql.starts_with("SELECT"));
-        assert_eq!(read.scope, "holding");
-        assert!(is_read(RD_PRICING_ITEMS_BY_LIST));
+    fn items_read_is_a_retired_cfg_test_oracle() {
+        assert_eq!(RD_PRICING_ITEMS_BY_LIST, "sales_rd_pricing_items_by_list");
+        assert_eq!(SQL_PRICING_ITEMS_BY_LIST.matches('?').count(), 1);
+        assert_eq!(SQL_PRICING_ITEMS_BY_LIST.len(), 58);
+        assert!(SQL_PRICING_ITEMS_BY_LIST.starts_with("SELECT"));
+        assert!(read_statement(RD_PRICING_ITEMS_BY_LIST).is_none());
+        assert!(!is_read(RD_PRICING_ITEMS_BY_LIST));
     }
 
     #[test]
@@ -1582,7 +1584,7 @@ mod tests {
 
     #[test]
     fn only_owner_read_kinds_are_registered() {
-        assert_eq!(READS.len(), 56);
+        assert_eq!(READS.len(), 55);
         assert!(READS.iter().all(|read| is_read(read.kind)));
         assert!(read_statement(RD_PRICING_LIST_BY_ID).is_none());
         assert!(read_statement(RD_CALENDAR_JSONB_MEMBER).is_none());
@@ -1598,6 +1600,7 @@ mod tests {
         assert!(read_statement(RD_CLOCK_NOW_MS).is_none());
         assert!(read_statement(RD_FOLLOWUP_EVIDENCE_PREFIX).is_none());
         assert!(read_statement(RD_FOLLOWUP_METRIC_PREFIX).is_none());
+        assert!(read_statement(RD_PRICING_ITEMS_BY_LIST).is_none());
         assert!(!is_read("sales_price_lists"));
         assert!(!is_read("SELECT 1"));
     }
