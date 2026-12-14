@@ -9,7 +9,6 @@ const read = (name: string) => readFileSync(resolve(adapters, name), 'utf8');
 const org = read('organization.ts');
 const companies = read('commercial-companies.ts');
 const approvals = read('workflow-approvals-facts.ts');
-const profile = read('profile-media-command.ts');
 
 // Byte oracles recorded verbatim from the pre-r51 (BEFORE=230) source. Only
 // owner-supplied tails and closed projections vary; each head is rendered
@@ -30,9 +29,6 @@ const DEPT_SITES: [file: string, projection: string, source: string][] = [
   ['organization.ts', '1', org],
 ];
 
-const PROFILE_HEAD = 'EXISTS(SELECT 1 FROM member_profiles WHERE user_id=? AND version=?';
-const profileOracle = (tail: string) => `${PROFILE_HEAD}${tail})`;
-const PROFILE_TAILS = ['', ' AND ${input.kind}_key=?'];
 
 describe('Organization read-tail r51 dedupe', () => {
   test('retired: deleted TS helpers are absent and the native Rust owner keeps the kinds', () => {

@@ -12,11 +12,10 @@ const commit = src('../../../modules/organization/server/src/adapters/native-org
 const route = src('../../../modules/organization/server/src/adapters/organization_owner_write_http.rs');
 const ledger = src('../../../modules/organization/server/src/adapters/organization_owner_write.rs');
 
-/** The six reachable owner adapters that previously invoked executeCommand. */
+/** The five reachable owner adapters that previously invoked executeCommand. */
 const sites = [
   'organization',
   'department-authority',
-  'profile-media-command',
   'staff-defaults',
   'organization-drafts',
   'company-business-acceptance',

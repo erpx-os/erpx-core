@@ -140,6 +140,14 @@
       "path": "profiles/{userId}/media/{kind}"
     },
     {
+      "method": "POST",
+      "path": "profiles/me/media/{kind}"
+    },
+    {
+      "method": "DELETE",
+      "path": "profiles/me/media/{kind}"
+    },
+    {
       "method": "GET",
       "path": "billing/target"
     },

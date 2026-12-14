@@ -507,7 +507,6 @@
     "./routes/api/v1/holdings/[holdingSlug]/people/hire-handoffs/[id]/pay-groups/route": "./src/routes/api/v1/holdings/[holdingSlug]/people/hire-handoffs/[id]/pay-groups/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/finance/sales/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/finance/sales/[[...path]]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route": "./src/routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/profiles/me/media/[kind]/route": "./src/routes/api/v1/holdings/[holdingSlug]/profiles/me/media/[kind]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route": "./src/routes/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/hospitality-tax-documents/route": "./src/routes/api/v1/holdings/[holdingSlug]/hospitality-tax-documents/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/routing-attention/route": "./src/routes/api/v1/holdings/[holdingSlug]/routing-attention/route.ts",
