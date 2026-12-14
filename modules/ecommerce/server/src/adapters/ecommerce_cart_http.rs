@@ -500,7 +500,7 @@ fn record(object: &serde_json::Map<String, Value>, name: &str) -> Result<RecordI
     RecordId::new(text(object, name)?).map_err(|_| request_invalid())
 }
 
-fn parse_cart(body: &[u8], key: CommandKey) -> Result<CreateCart, BusinessError> {
+pub(crate) fn parse_cart(body: &[u8], key: CommandKey) -> Result<CreateCart, BusinessError> {
     let object = exact_object(body)?;
     if object.len() != 4
         || !object.contains_key("channelId")
@@ -519,7 +519,7 @@ fn parse_cart(body: &[u8], key: CommandKey) -> Result<CreateCart, BusinessError>
     })
 }
 
-fn parse_line(
+pub(crate) fn parse_line(
     body: &[u8],
     key: CommandKey,
     cart_id: RecordId,
@@ -543,7 +543,7 @@ fn parse_line(
     })
 }
 
-fn parse_abandon(
+pub(crate) fn parse_abandon(
     body: &[u8],
     key: CommandKey,
     cart_id: RecordId,
