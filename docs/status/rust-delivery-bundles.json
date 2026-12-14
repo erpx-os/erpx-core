@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43175,
+    "revision": 43184,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:27:27.546Z",
-      "expiresAt": "2026-12-14T09:57:27.546Z",
+      "heartbeatAt": "2026-12-14T09:28:22.973Z",
+      "expiresAt": "2026-12-14T09:58:22.973Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -442615,15 +442615,43 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+        "lastPushedSha": "11cfe38e47d81cdf8b9dbbedcd2a88791f9a4918",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src",
+            "result": "passed",
+            "sourceSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: executeCommand 0 across 721 files (328 Rust, 393 TS); FINANCE_REFUND_NOTICE_ASSIGNMENT_SQL native in native_read_plan.rs with pin hash verified; financeRefundNoticeAssignmentSource only Rust doc comment. Tests: access-problem 28/28, cargo finance_refund pin 1/1 passed; 2 pre-existing lane failures (deleted iam-api.ts lineage) outside slice. Lead composition mount of read port tracked separately."
+          },
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src",
+            "result": "passed",
+            "sourceSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: executeCommand 0 across 721 files (328 Rust, 393 TS); FINANCE_REFUND_NOTICE_ASSIGNMENT_SQL native in native_read_plan.rs with pin hash verified; financeRefundNoticeAssignmentSource only Rust doc comment. Tests: access-problem 28/28, cargo finance_refund pin 1/1 passed; 2 pre-existing lane failures (deleted iam-api.ts lineage) outside slice. Lead composition mount of read port tracked separately."
+          },
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src",
+            "result": "passed",
+            "sourceSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: executeCommand 0 across 721 files (328 Rust, 393 TS); FINANCE_REFUND_NOTICE_ASSIGNMENT_SQL native in native_read_plan.rs with pin hash verified; financeRefundNoticeAssignmentSource only Rust doc comment. Tests: access-problem 28/28, cargo finance_refund pin 1/1 passed; 2 pre-existing lane failures (deleted iam-api.ts lineage) outside slice. Lead composition mount of read port tracked separately."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -442637,7 +442665,7 @@
         "resources": [
           "lane:zverify-retire-identity-access-next-read-family"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.identity_access.next-read-family: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Refund notice assignment plan 390->389; next needs composition-mounted port",
+        "nextAction": "migrated twin close",
         "deliverables": "Zero-edit verification verdict for retire.identity_access.next-read-family: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Refund notice assignment plan 390->389; next needs composition-mounted port",
         "scope": "Zero-edit verification verdict for retire.identity_access.next-read-family: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Refund notice assignment plan 390->389; next needs composition-mounted port"
       },
@@ -443389,19 +443417,48 @@
         "resources": [
           "lane:zverify-fix-platform-administration-transport-drift"
         ],
-        "status": "pending",
+        "status": "migrated",
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "c973cfc3dcc0f78028c208833fc84c3ac88480fc",
+        "lastPushedSha": "11cfe38e47d81cdf8b9dbbedcd2a88791f9a4918",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src template ruler",
+            "result": "passed",
+            "sourceSha": "c973cfc3dcc0f78028c208833fc84c3ac88480fc",
+            "before": 3,
+            "after": 3,
+            "residual": [],
+            "note": "Twin close LANDED verdict: original fix.platform-administration.transport-drift migrated at c973cfc3; deliverable test MD5 identical at impl commit, HEAD, worktree; collab ruler 320 files SELECT 0 executeCommand 0; gateway pin platformEntries 128 matches native-api-paths.json. Tests: native-platform-administration-transport 19/19, apps-messaging-route-gone 5/5 passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src template ruler",
+            "result": "passed",
+            "sourceSha": "c973cfc3dcc0f78028c208833fc84c3ac88480fc",
+            "before": 3,
+            "after": 3,
+            "residual": [],
+            "note": "Twin close LANDED verdict: original fix.platform-administration.transport-drift migrated at c973cfc3; deliverable test MD5 identical at impl commit, HEAD, worktree; collab ruler 320 files SELECT 0 executeCommand 0; gateway pin platformEntries 128 matches native-api-paths.json. Tests: native-platform-administration-transport 19/19, apps-messaging-route-gone 5/5 passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src template ruler",
+            "result": "passed",
+            "sourceSha": "c973cfc3dcc0f78028c208833fc84c3ac88480fc",
+            "before": 3,
+            "after": 3,
+            "residual": [],
+            "note": "Twin close LANDED verdict: original fix.platform-administration.transport-drift migrated at c973cfc3; deliverable test MD5 identical at impl commit, HEAD, worktree; collab ruler 320 files SELECT 0 executeCommand 0; gateway pin platformEntries 128 matches native-api-paths.json. Tests: native-platform-administration-transport 19/19, apps-messaging-route-gone 5/5 passed."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "nextAction": "Zero-edit verification verdict for fix.platform-administration.transport-drift: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Update stale expectations: billing/target route.ts positive control (handler deleted upstream, Rust route live) and hardcoded gateway-entry list to current pins. Run suite green.",
+        "nextAction": "migrated twin close",
         "scopeRefinementRequired": false,
         "deliverables": "Zero-edit verification verdict for fix.platform-administration.transport-drift: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Update stale expectations: billing/target route.ts positive control (handler deleted upstream, Rust route live) and hardcoded gateway-entry list to current pins. Run suite green.",
-        "scope": "Zero-edit verification verdict for fix.platform-administration.transport-drift: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Update stale expectations: billing/target route.ts positive control (handler deleted upstream, Rust route live) and hardcoded gateway-entry list to current pins. Run suite green."
+        "scope": "Zero-edit verification verdict for fix.platform-administration.transport-drift: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Update stale expectations: billing/target route.ts positive control (handler deleted upstream, Rust route live) and hardcoded gateway-entry list to current pins. Run suite green.",
+        "retireTaskId": "retire.collaboration.maintenance-oracle-generator"
       },
       {
         "id": "zverify.integrate-pms-refunds",
@@ -443727,20 +443784,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3519,
+      "migratedPackets": 3520,
       "statusCounts": {
-        "pending": 27,
+        "pending": 26,
         "in_progress": 0,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3519,
+        "migrated": 3520,
         "blocked": 111,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:27:30.838Z",
+    "updatedAt": "2026-12-14T09:28:29.543Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
