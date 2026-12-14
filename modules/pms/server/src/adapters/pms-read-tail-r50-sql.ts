@@ -5,10 +5,11 @@
  * is a closed union owned by this module, never caller SQL. Locking reads,
  * the native registry and the r17-r49 fragments stay untouched. */
 
+import contract from "./read-tail-fragments.json" with { type: "json" };
+
 type Head = 'expected' | 'receipts';
 const KINDS: Record<Head, true> = { expected: true, receipts: true };
-const HEAD_SQL = 'SELECT e.package_id,e.company_id,e.property_id,';
 export const pmsSettledProjectionHeadSql = (kind: Head): string => {
   if (!KINDS[kind]) throw new Error('PMS_RD_R50_HEAD_REQUIRED');
-  return HEAD_SQL;
+  return contract.pmsSettledProjectionHead;
 };

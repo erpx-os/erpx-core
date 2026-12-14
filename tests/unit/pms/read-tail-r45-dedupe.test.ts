@@ -2,6 +2,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { pmsRecordPropertyJoinSql } from '../../../modules/pms/server/src/adapters/pms-read-tail-r45-sql';
+import contract from '../../../modules/pms/server/src/adapters/read-tail-fragments.json';
 
 const dir = new URL('../../../modules/pms/server/src/', import.meta.url);
 const src = (name: string) => readFile(new URL(name, dir), 'utf8');
@@ -98,7 +99,10 @@ describe('pms read-tail r45 relation-arm, point-head and join-anchor dedupe', ()
     expect(names(shared, 'pmsRecordPropertyAnchorSql')).toBe(0);
     expect(shared).toContain("type JoinHead =");
     expect(shared).toContain('const OWNER_JOIN_HEAD');
-    expect(shared).toContain('const CRM_GUEST_HEAD');
+    expect(shared).not.toContain('CRM_GUEST_HEAD');
+    expect(shared).toContain('read-tail-fragments.json');
+    expect(contract.crmGuestJoinSource).toBe(HEAD.joinCrmGuestSource);
+    expect(`${contract.pmsRecordPropertyJoinHead}FROM pms_records r JOIN pms_properties p ON p.id=r.property_id`).toBe(HEAD.joinSourceIdentity);
     // No caller SQL string is accepted by any closed union.
     expect(shared).not.toMatch(/\(\s*\w+\s*:\s*string\s*\)\s*=>/);
   });
@@ -177,7 +181,7 @@ describe('pms read-tail r45 relation-arm, point-head and join-anchor dedupe', ()
 
   it('pins the per-family call-site totals after r48', async () => {
     const shared = await src(SHARED);
-    expect(shared.split('SELECT ').length - 1).toBe(2); // remaining join heads only; retired heads live in the native registry
+    expect(shared.split('SELECT ').length - 1).toBe(0); // join heads live in the native contract
     let a = 0, p = 0, j = 0;
     for (const file of await tsFiles(dir)) {
       if (file.endsWith(SHARED)) continue;
@@ -216,8 +220,8 @@ describe('pms read-tail r45 relation-arm, point-head and join-anchor dedupe', ()
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(17);
-    expect(bare).toBe(18);
+    expect(spaced).toBe(9);
+    expect(bare).toBe(10);
     expect(spaced).toBeLessThan(292);
     expect(bare).toBeLessThan(294);
   });

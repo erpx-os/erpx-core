@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 import { pmsAddonPackageSettlementSources } from '../../../modules/pms/server/src/adapters/addon-package-obligations';
 import { pmsSettledProjectionHeadSql } from '../../../modules/pms/server/src/adapters/pms-read-tail-r50-sql';
+import contract from '../../../modules/pms/server/src/adapters/read-tail-fragments.json';
 
 const dir = new URL('../../../modules/pms/server/src/', import.meta.url);
 const src = (name: string) => readFile(new URL(name, dir), 'utf8');
@@ -69,7 +70,9 @@ describe('pms read-tail r50 settled projection head dedupe', () => {
     expect(shared).toContain("type Head = 'expected' | 'receipts'");
     expect(shared).toContain('const KINDS:');
     expect(shared).not.toMatch(/\(\s*\w+\s*:\s*string\s*\)\s*=>/);
-    expect(shared.split('SELECT ').length - 1, 'renderer adds one SELECT token').toBe(1);
+    expect(shared).toContain('read-tail-fragments.json');
+    expect(contract.pmsSettledProjectionHead).toBe(HEAD);
+    expect(shared.split('SELECT ').length - 1, 'renderer adds no SELECT token').toBe(0);
     expect(shared).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
   });
 
@@ -153,8 +156,8 @@ describe('pms read-tail r50 settled projection head dedupe', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(17);
-    expect(bare).toBe(18);
+    expect(spaced).toBe(9);
+    expect(bare).toBe(10);
     expect(spaced).toBeLessThan(255);
     expect(bare).toBeLessThan(257);
   });

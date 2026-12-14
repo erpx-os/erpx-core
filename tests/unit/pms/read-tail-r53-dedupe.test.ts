@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 import { PMS_POSTINGS_PROJECTION_SQL } from '../../../modules/pms/server/src/adapters/pms-read-tail-r29-sql';
 import { pmsOwnerProjectionHeadSql } from '../../../modules/pms/server/src/adapters/pms-read-tail-r53-sql';
+import contract from '../../../modules/pms/server/src/adapters/read-tail-fragments.json';
 
 const dir = new URL('../../../modules/pms/server/src/', import.meta.url);
 const src = (name: string) => readFile(new URL(name, dir), 'utf8');
@@ -52,8 +53,10 @@ describe('pms read-tail r53 owner projection head dedupe', () => {
     expect(count(shared, 'pmsOwnerProjectionHeadSql')).toBe(1);
     expect(shared).toContain("type Head = 'postings'");
     expect(shared).toContain('const HEAD: Record<Head, string>');
-    expect(shared).toContain(HEAD);
-    expect(count(shared, 'SELECT '), 'renderer adds one SELECT token').toBe(1);
+    expect(shared).toContain('contract.pmsPostingsProjection');
+    expect(shared).toContain('read-tail-fragments.json');
+    expect(contract.pmsPostingsProjection).toBe(HEAD);
+    expect(count(shared, 'SELECT '), 'renderer adds no SELECT token').toBe(0);
     expect(shared).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
   });
 
@@ -131,8 +134,8 @@ describe('pms read-tail r53 owner projection head dedupe', () => {
       spaced += count(text, 'SELECT ');
       bare += count(text, 'SELECT');
     }
-    expect(spaced).toBe(17);
-    expect(bare).toBe(18);
+    expect(spaced).toBe(9);
+    expect(bare).toBe(10);
     expect(spaced).toBeLessThan(246);
     expect(bare).toBeLessThan(248);
   });

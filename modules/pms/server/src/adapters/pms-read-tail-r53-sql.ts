@@ -5,9 +5,11 @@
  * owned by this module, never caller SQL. Locking reads, the native registry
  * and the r17-r52 fragments stay untouched. */
 
+import contract from "./read-tail-fragments.json" with { type: "json" };
+
 /** Closed bare pms_postings head with explicit owned columns. */
 type Head = 'postings';
 const HEAD: Record<Head, string> = {
-  postings: 'SELECT "id","property_id","source_key","record_id","journal_id","business_date" FROM pms_postings',
+  postings: contract.pmsPostingsProjection,
 };
 export const pmsOwnerProjectionHeadSql = (kind: Head): string => HEAD[kind];

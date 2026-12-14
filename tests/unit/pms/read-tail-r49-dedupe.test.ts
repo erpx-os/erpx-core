@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 import { pmsAddonPackageSettlementSources } from '../../../modules/pms/server/src/adapters/addon-package-obligations';
 import { pmsSettlementSourceKeySql } from '../../../modules/pms/server/src/adapters/pms-read-tail-r49-sql';
+import contract from '../../../modules/pms/server/src/adapters/read-tail-fragments.json';
 
 const dir = new URL('../../../modules/pms/server/src/', import.meta.url);
 const src = (name: string) => readFile(new URL(name, dir), 'utf8');
@@ -74,7 +75,9 @@ describe('pms read-tail r49 settlement source head dedupe', () => {
     expect(shared).toContain('type SourceKey =');
     expect(shared).toContain('const SOURCE_KEY:');
     expect(shared).not.toMatch(/\(\s*\w+\s*:\s*string\s*\)\s*=>/);
-    expect(shared.split('SELECT ').length - 1, 'renderer adds one SELECT token').toBe(1);
+    expect(shared).toContain('read-tail-fragments.json');
+    expect(contract.pmsSettlementSourceKeyHead).toBe('SELECT e.package_id,e.company_id,e.property_id,r.id||');
+    expect(shared.split('SELECT ').length - 1, 'renderer adds no SELECT token').toBe(0);
     expect(shared).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
   });
 
@@ -152,8 +155,8 @@ describe('pms read-tail r49 settlement source head dedupe', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(17);
-    expect(bare).toBe(18);
+    expect(spaced).toBe(9);
+    expect(bare).toBe(10);
     expect(spaced).toBeLessThan(258);
     expect(bare).toBeLessThan(260);
   });

@@ -5,6 +5,8 @@
  * never caller SQL. Locking reads, the native registry and the r17-r48
  * fragments stay untouched. */
 
+import contract from "./read-tail-fragments.json" with { type: "json" };
+
 type SourceKey = 'charge' | 'reverse' | 'settlementReceipt' | 'refund';
 const SOURCE_KEY: Record<SourceKey, string> = {
   charge: "':charge' source_key",
@@ -13,4 +15,4 @@ const SOURCE_KEY: Record<SourceKey, string> = {
   refund: "':refund'",
 };
 export const pmsSettlementSourceKeySql = (kind: SourceKey): string =>
-  `SELECT e.package_id,e.company_id,e.property_id,r.id||${SOURCE_KEY[kind]}`;
+  `${contract.pmsSettlementSourceKeyHead}${SOURCE_KEY[kind]}`;

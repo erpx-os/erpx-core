@@ -1,4 +1,5 @@
-//! Native-owned PMS read-tail fragment heads (r20, r22, r27, r31, r39).
+//! Native-owned PMS read-tail fragment heads (r20, r22, r27, r31, r39,
+//! r44, r45, r49, r50, r53).
 //!
 //! The two r20 projections, the r22 recipient head, the r27 purchase-clock
 //! head, the two r31 reservation renders and the two r39 journal heads were
@@ -6,10 +7,15 @@
 //! owner's JSON contract, bound into Rust with `include_str!` and read by
 //! the TypeScript adapters through the same contract file. The r22 and r27
 //! heads freeze only the literal segment before the interpolated owner
-//! text, so both interpolations stay live. Each consumer still prepares
+//! text, so both interpolations stay live. Fam16 appends the r44 payment
+//! union heads and tails, split at the live r58 document identity, the r45
+//! join head, split at the live r60 records join, and its CRM guest render,
+//! the r49 settlement head, the r50 settled head and the r53 postings
+//! projection; the r44 and r45 interpolations stay live for the same
+//! reason. Each consumer still prepares
 //! its own composed statement with its own guards and binds.
 
-/// Native-owned SQL contract for the eight PMS read-tail fragments.
+/// Native-owned SQL contract for the eighteen PMS read-tail fragments.
 pub const READ_TAIL_FRAGMENTS_JSON: &str = include_str!("read-tail-fragments.json");
 
 #[derive(serde::Deserialize)]
@@ -30,6 +36,26 @@ struct ReadTailFragments {
     pms_journal_identity_head: String,
     #[serde(rename = "pmsImportJournalIdentityHead")]
     pms_import_journal_identity_head: String,
+    #[serde(rename = "pmsPaymentUnionHeadIdentityAlias")]
+    pms_payment_union_head_identity_alias: String,
+    #[serde(rename = "pmsPaymentUnionHeadIdentity")]
+    pms_payment_union_head_identity: String,
+    #[serde(rename = "pmsPaymentUnionHeadSourceImage")]
+    pms_payment_union_head_source_image: String,
+    #[serde(rename = "pmsPaymentUnionTailIdentity")]
+    pms_payment_union_tail_identity: String,
+    #[serde(rename = "pmsPaymentUnionTailSourceImage")]
+    pms_payment_union_tail_source_image: String,
+    #[serde(rename = "pmsRecordPropertyJoinHead")]
+    pms_record_property_join_head: String,
+    #[serde(rename = "crmGuestJoinSource")]
+    crm_guest_join_source: String,
+    #[serde(rename = "pmsSettlementSourceKeyHead")]
+    pms_settlement_source_key_head: String,
+    #[serde(rename = "pmsSettledProjectionHead")]
+    pms_settled_projection_head: String,
+    #[serde(rename = "pmsPostingsProjection")]
+    pms_postings_projection: String,
 }
 
 static FRAGMENTS: std::sync::OnceLock<ReadTailFragments> = std::sync::OnceLock::new();
@@ -79,6 +105,56 @@ pub fn pms_journal_identity_head() -> &'static str {
 /// Frozen r39 import journal identity head.
 pub fn pms_import_journal_identity_head() -> &'static str {
     &fragments().pms_import_journal_identity_head
+}
+
+/// Frozen r44 payment union head, identity variant with document id alias.
+pub fn pms_payment_union_head_identity_alias() -> &'static str {
+    &fragments().pms_payment_union_head_identity_alias
+}
+
+/// Frozen r44 payment union head, identity variant without the alias.
+pub fn pms_payment_union_head_identity() -> &'static str {
+    &fragments().pms_payment_union_head_identity
+}
+
+/// Frozen r44 payment union head, source-image variant.
+pub fn pms_payment_union_head_source_image() -> &'static str {
+    &fragments().pms_payment_union_head_source_image
+}
+
+/// Frozen r44 payment union tail, identity variant after the document arm.
+pub fn pms_payment_union_tail_identity() -> &'static str {
+    &fragments().pms_payment_union_tail_identity
+}
+
+/// Frozen r44 payment union tail, source-image variant after the document arm.
+pub fn pms_payment_union_tail_source_image() -> &'static str {
+    &fragments().pms_payment_union_tail_source_image
+}
+
+/// Frozen r45 record property join head, before the interpolated records join.
+pub fn pms_record_property_join_head() -> &'static str {
+    &fragments().pms_record_property_join_head
+}
+
+/// Frozen r45 CRM guest join source render.
+pub fn crm_guest_join_source() -> &'static str {
+    &fragments().crm_guest_join_source
+}
+
+/// Frozen r49 settlement source-key head, before the interpolated key text.
+pub fn pms_settlement_source_key_head() -> &'static str {
+    &fragments().pms_settlement_source_key_head
+}
+
+/// Frozen r50 settled projection head.
+pub fn pms_settled_projection_head() -> &'static str {
+    &fragments().pms_settled_projection_head
+}
+
+/// Frozen r53 postings projection.
+pub fn pms_postings_projection() -> &'static str {
+    &fragments().pms_postings_projection
 }
 
 #[cfg(test)]
@@ -150,11 +226,89 @@ mod tests {
     }
 
     #[test]
-    fn contract_carries_exactly_the_eight_keys() {
+    fn contract_fam16_is_byte_exact_to_the_retired_typescript_literals() {
+        for (sql, hash, len, selects) in [
+            (
+                pms_payment_union_head_identity_alias(),
+                "e30a64933c70115aefa4e0fb5c31c9342297b20185585b590f5e6e146186b70e",
+                36,
+                1,
+            ),
+            (
+                pms_payment_union_head_identity(),
+                "cd58e5e19eda689421aa008480e5156d4604ca8c89450ace23e5009c3fca9f2b",
+                33,
+                1,
+            ),
+            (
+                pms_payment_union_head_source_image(),
+                "62136c3f2842a0270b2864fc536c2f366c7705a5162f8e77a56c772ed434a768",
+                115,
+                1,
+            ),
+            (
+                pms_payment_union_tail_identity(),
+                "62cc7bf9c32298ff2bb9c357e3982e6071cb4a62144d5585e730195b5191440e",
+                264,
+                2,
+            ),
+            (
+                pms_payment_union_tail_source_image(),
+                "af8f3073a599820095bc6178ea90117b3b2ecab4d16edac49aeae97635f83f3b",
+                351,
+                2,
+            ),
+            (
+                pms_record_property_join_head(),
+                "1b155e692e80c37a647928b0a8ba7a951caf00c37495c469744baa37b3e417b1",
+                149,
+                1,
+            ),
+            (
+                crm_guest_join_source(),
+                "a84830470603d60e1e5bcbfe63c40b9bd2db095661d7bb510f3efe57abf13048",
+                163,
+                1,
+            ),
+            (
+                pms_settlement_source_key_head(),
+                "313cf8690dfd69d374dcb339dc9bfe0ae211dd363d0bfb83e735b98d52fd5942",
+                53,
+                1,
+            ),
+            (
+                pms_settled_projection_head(),
+                "5db767503182f32bec5ea6f4cd01b9243d4f9f252caf66b1bd6518d6e8359cca",
+                47,
+                1,
+            ),
+            (
+                pms_postings_projection(),
+                "1423db312b6135c3f1e8baee11d357947f428b9fc6e23eb904592af7f3145674",
+                97,
+                1,
+            ),
+        ] {
+            assert_eq!(sha(sql), hash);
+            assert_eq!(sql.len(), len);
+            assert_eq!(sql.matches("SELECT ").count(), selects);
+            assert!(!sql.contains("INSERT INTO"));
+            assert!(!sql.contains("DELETE FROM"));
+            assert!(!sql.contains("FOR UPDATE"));
+            assert!(!sql.contains("FOR SHARE"));
+            assert!(!sql.contains("LOCK TABLE"));
+            assert!(!sql.contains(';'));
+        }
+        assert!(pms_payment_union_tail_identity().contains("UNION SELECT"));
+        assert!(pms_payment_union_tail_source_image().contains("UNION ALL SELECT"));
+    }
+
+    #[test]
+    fn contract_carries_exactly_the_eighteen_keys() {
         let value: serde_json::Value =
             serde_json::from_str(READ_TAIL_FRAGMENTS_JSON).expect("valid JSON");
         let object = value.as_object().expect("contract is an object");
-        assert_eq!(object.len(), 8);
+        assert_eq!(object.len(), 18);
         for key in [
             "pmsPropertiesProjection",
             "pmsRecordsProjection",
@@ -164,6 +318,16 @@ mod tests {
             "crmHotelReservationWithoutState",
             "pmsJournalIdentityHead",
             "pmsImportJournalIdentityHead",
+            "pmsPaymentUnionHeadIdentityAlias",
+            "pmsPaymentUnionHeadIdentity",
+            "pmsPaymentUnionHeadSourceImage",
+            "pmsPaymentUnionTailIdentity",
+            "pmsPaymentUnionTailSourceImage",
+            "pmsRecordPropertyJoinHead",
+            "crmGuestJoinSource",
+            "pmsSettlementSourceKeyHead",
+            "pmsSettledProjectionHead",
+            "pmsPostingsProjection",
         ] {
             assert!(object.contains_key(key), "contract must carry {key}");
         }
@@ -188,6 +352,22 @@ mod tests {
                 "{file} must read the contract"
             );
         }
+        for (file, content) in [
+            ("pms-read-tail-r44-sql.ts", include_str!("pms-read-tail-r44-sql.ts")),
+            ("pms-read-tail-r45-sql.ts", include_str!("pms-read-tail-r45-sql.ts")),
+            ("pms-read-tail-r49-sql.ts", include_str!("pms-read-tail-r49-sql.ts")),
+            ("pms-read-tail-r50-sql.ts", include_str!("pms-read-tail-r50-sql.ts")),
+            ("pms-read-tail-r53-sql.ts", include_str!("pms-read-tail-r53-sql.ts")),
+        ] {
+            assert!(
+                !content.contains("SELECT"),
+                "{file} must carry no statement token"
+            );
+            assert!(
+                content.contains("read-tail-fragments.json"),
+                "{file} must read the contract"
+            );
+        }
     }
 
     #[test]
@@ -199,6 +379,16 @@ mod tests {
             "pms_purchase_clock_head",
             "crm_hotel_reservation_with_state",
             "pms_journal_identity_head",
+            "pms_payment_union_head_identity_alias",
+            "pms_payment_union_head_identity",
+            "pms_payment_union_head_source_image",
+            "pms_payment_union_tail_identity",
+            "pms_payment_union_tail_source_image",
+            "pms_record_property_join_head",
+            "crm_guest_join_source",
+            "pms_settlement_source_key_head",
+            "pms_settled_projection_head",
+            "pms_postings_projection",
         ] {
             assert!(port.contains(name), "port must re-export {name}");
         }

@@ -2,6 +2,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { pmsPaymentUnionSql } from '../../../modules/pms/server/src/adapters/pms-read-tail-r44-sql';
+import contract from '../../../modules/pms/server/src/adapters/read-tail-fragments.json';
 
 const dir = new URL('../../../modules/pms/server/src/', import.meta.url);
 const src = (name: string) => readFile(new URL(name, dir), 'utf8');
@@ -60,8 +61,15 @@ describe('pms read-tail r44 chosen-kind, payment-union and lineage-anchor dedupe
     expect(shared.split('pmsPaymentUnionSql').length - 1).toBe(1);
     expect(shared.split('pmsNightLineageAnchorSql').length - 1).toBe(0);
     expect(shared).toContain("type PaymentUnionKind = 'identity' | 'sourceImage'");
-    expect(shared).toContain('const PAYMENT_UNION');
-    expect(shared).toContain('const PAYMENT_TRANSFER_ALIAS');
+    expect(shared).toContain('read-tail-fragments.json');
+    expect(shared).not.toContain('const PAYMENT_UNION');
+    expect(shared).not.toContain('PAYMENT_TRANSFER_ALIAS');
+    expect(contract.pmsPaymentUnionHeadIdentityAlias).toBe('SELECT p.company_id,d.finance_id id ');
+    expect(contract.pmsPaymentUnionHeadIdentity).toBe('SELECT p.company_id,d.finance_id ');
+    expect(contract.pmsPaymentUnionHeadSourceImage).toBe("SELECT p.company_id,d.finance_id id,jsonb_build_object('property',to_jsonb(p),'document',to_jsonb(d)) source_image ");
+    expect(contract.pmsPaymentUnionTailIdentity).toBe(' UNION SELECT company_id,finance_payment_id FROM pms_transfer_requests WHERE finance_payment_id IS NOT NULL UNION SELECT p.company_id,b.finance_payment_id FROM pms_import_balances b JOIN pms_properties p ON p.id=b.property_id WHERE b.finance_payment_id IS NOT NULL');
+    expect(contract.pmsPaymentUnionTailSourceImage).toBe(" UNION ALL SELECT company_id,finance_payment_id,to_jsonb(d) FROM pms_transfer_requests d WHERE finance_payment_id IS NOT NULL UNION ALL SELECT p.company_id,b.finance_payment_id,jsonb_build_object('property',to_jsonb(p),'balance',to_jsonb(b)) FROM pms_import_balances b JOIN pms_properties p ON p.id=b.property_id WHERE b.finance_payment_id IS NOT NULL");
+    expect(shared.split('SELECT ').length - 1).toBe(0);
     // No caller SQL is accepted by any closed union.
     expect(shared).not.toMatch(/\(\s*\w+\s*:\s*string\s*\)\s*=>/);
   });
@@ -153,8 +161,8 @@ describe('pms read-tail r44 chosen-kind, payment-union and lineage-anchor dedupe
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(17);
-    expect(bare).toBe(18);
+    expect(spaced).toBe(9);
+    expect(bare).toBe(10);
     expect(spaced).toBeLessThan(299);
     expect(bare).toBeLessThan(301);
   });

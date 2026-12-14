@@ -6,19 +6,12 @@
  * read registry (`native_read_sql.rs` / `native_read_dynamic_sql.rs` behind
  * the PMS command-plan route). Locking reads stay at call sites. */
 import { pmsRecordPropertyJoinFromSql } from './pms-read-tail-r60-sql';
+import contract from "./read-tail-fragments.json" with { type: "json" };
 type JoinHead = 'sourceIdentity' | 'crmGuestSource';
 const OWNER_JOIN_HEAD: Record<Exclude<JoinHead, 'crmGuestSource'>, string> = {
-  sourceIdentity: `SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  ${pmsRecordPropertyJoinFromSql('records')}`,
+  sourceIdentity: `${contract.pmsRecordPropertyJoinHead}${pmsRecordPropertyJoinFromSql('records')}`,
 };
-const CRM_GUEST_HEAD = {
-  projection: 'guest.id,property.company_id,property.branch_id,property.id property_id',
-  record: 'guest',
-  property: 'property',
-} as const;
 export const pmsRecordPropertyJoinSql = (kind: JoinHead): string => {
-  if (kind === 'crmGuestSource') {
-    const { projection, record, property } = CRM_GUEST_HEAD;
-    return `SELECT ${projection} FROM pms_records ${record} JOIN pms_properties ${property} ON ${property}.id=${record}.property_id`;
-  }
+  if (kind === 'crmGuestSource') return contract.crmGuestJoinSource;
   return OWNER_JOIN_HEAD[kind];
 };

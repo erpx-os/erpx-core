@@ -2,6 +2,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { PMS_POSTINGS_PROJECTION_SQL } from '../../../modules/pms/server/src/adapters/pms-read-tail-r29-sql';
 import { pmsOwnerProjectionHeadSql } from '../../../modules/pms/server/src/adapters/pms-read-tail-r53-sql';
+import contract from '../../../modules/pms/server/src/adapters/read-tail-fragments.json';
 
 const dir = new URL('../../../modules/pms/server/src/', import.meta.url);
 const src = (name: string) => readFile(new URL(name, dir), 'utf8');
@@ -46,7 +47,7 @@ describe('pms read-tail r19 byte-identical projection-fragment dedupe', () => {
     // r20 deduped the 3x pms_properties and 3x pms_records projections below r19 after=481.
     // r21 deduped the 4x parameterized recipient cross-join fragment below r20 after=477.
     // r30 deduped the 3-SELECT parameterized payment-identity union below r29 after=361.
-    expect(count).toBe(17);
+    expect(count).toBe(9);
     expect(count).toBeLessThan(487);
   });
 });
@@ -62,7 +63,10 @@ describe('pms read-tail r30 parameterized payment-identity union dedupe', () => 
     expect(fin.split(UNION).length - 1).toBe(0);
     expect(pkg.split(UNION).length - 1).toBe(0);
     expect(shared).toContain("type PaymentUnionKind = 'identity' | 'sourceImage'");
-    expect(shared).toContain('const PAYMENT_UNION');
+    expect(shared).toContain('read-tail-fragments.json');
+    expect(shared).not.toContain('const PAYMENT_UNION');
+    expect(contract.pmsPaymentUnionHeadIdentityAlias).toBe('SELECT p.company_id,d.finance_id id ');
+    expect(contract.pmsPaymentUnionHeadIdentity).toBe('SELECT p.company_id,d.finance_id ');
     expect(fin).toContain('export function pmsPaymentIdentityUnionSql(aliasDocumentId: boolean): string');
     expect(fin).toContain("return pmsPaymentUnionSql('identity', aliasDocumentId);");
     expect(fin).toContain('payment: pmsPaymentIdentityUnionSql(true)');
@@ -76,6 +80,7 @@ describe('pms read-tail r30 parameterized payment-identity union dedupe', () => 
   it('keeps the union read-only with the only variant being the document id alias', async () => {
     const shared = await src('adapters/pms-read-tail-r44-sql.ts');
     expect(UNION).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
-    expect(shared).toContain("d.finance_id${aliasDocumentId ? ' id' : ''}");
+    expect(shared).toContain('aliasDocumentId ? contract.pmsPaymentUnionHeadIdentityAlias');
+    expect(shared).toContain("pmsDocumentIdentityFromSql('receiptRefund')");
   });
 });
