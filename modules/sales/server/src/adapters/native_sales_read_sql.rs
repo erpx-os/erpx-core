@@ -94,15 +94,18 @@ const READ_NOTIFICATION_RECONCILIATION_INSTALLED: NativeSalesReadStatement =
 
 /// Native successor of the TypeScript followups `recipients` read. The
 /// caller binds [company, company, order, company, branch, branch, department,
-/// department]; every projection and the recipient eligibility predicate is
-/// fixed owner SQL, byte-identical to the retired TypeScript statement.
+/// department, cursorName, cursorOwnerId, limit] with `ORDER BY
+/// p.legal_name,c.owner_id` (legal_name TEXT NOT NULL, owner_id the unique
+/// tiebreak) behind the `(legal_name,owner_id)` cursor predicate for
+/// adapter paging at 500 (first page binds '' sentinels); every projection
+/// and the recipient eligibility predicate is fixed owner SQL.
 pub const RD_FOLLOWUP_RECIPIENTS: &str = "sales_rd_followup_recipients";
 const SQL_FOLLOWUP_RECIPIENTS: &str =
-    "SELECT DISTINCT c.owner_id id,p.legal_name name FROM (SELECT DISTINCT user_id owner_id FROM (SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\"parent_id\",\"source\",\"source_id\" FROM assignments) assignments WHERE company_id=?) c JOIN (SELECT \"id\",\"user_id\",\"company_id\",\"legal_name\",\"preferred_name\",\"email\",\"phone\",\"country_code\",\"status\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"merged_into_id\",\"work_email\",\"work_phone\" FROM hr_people) p ON p.user_id=c.owner_id AND p.company_id=? JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"kind\",\"number\",\"party_id\",\"warehouse_id\",\"currency\",\"order_date\",\"due_date\",\"note\",\"state\",\"subtotal_minor\",\"tax_minor\",\"source_id\",\"version\",\"created_by\",\"approved_by\",\"created_at\",\"updated_at\",\"price_list_id\",\"price_list_version\",\"discount_reason\",\"discount_approval_required\",\"discount_approved_by\",\"discount_approved_at\" FROM commerce_orders) o ON o.id=? WHERE o.company_id=? AND (?::text IS NULL OR o.branch_id=?) AND (?::text IS NULL OR o.department_id=?) AND EXISTS(SELECT 1 FROM (SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\"parent_id\",\"source\",\"source_id\" FROM assignments) a JOIN (SELECT \"id\",\"user_id\",\"company_id\",\"legal_name\",\"preferred_name\",\"email\",\"phone\",\"country_code\",\"status\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"merged_into_id\",\"work_email\",\"work_phone\" FROM hr_people) p ON p.user_id=a.user_id AND p.company_id=a.company_id JOIN (SELECT \"id\",\"person_id\",\"company_id\",\"branch_id\",\"department_id\",\"worker_type\",\"employment_type\",\"status\",\"start_date\",\"end_date\",\"manager_person_id\",\"job_title\",\"currency\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"pay_group_id\",\"level_id\",\"position_id\",\"self_service_top_level\" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id WHERE a.company_id=o.company_id AND a.user_id=c.owner_id AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(a.user_id,a.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(a.role,a.company_id,'commerce.sales') AND iam_role_allows(a.role,a.company_id,'commerce.read') AND (a.scope_kind='holding' OR (a.scope_kind='branch' AND a.scope_node_id=o.branch_id) OR (a.scope_kind='department' AND a.scope_node_id=o.department_id)) AND p.status='active' AND p.merged_into_id IS NULL AND e.status='active' AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))) ORDER BY p.legal_name";
+    "SELECT DISTINCT c.owner_id id,p.legal_name name FROM (SELECT DISTINCT user_id owner_id FROM (SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\"parent_id\",\"source\",\"source_id\" FROM assignments) assignments WHERE company_id=?) c JOIN (SELECT \"id\",\"user_id\",\"company_id\",\"legal_name\",\"preferred_name\",\"email\",\"phone\",\"country_code\",\"status\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"merged_into_id\",\"work_email\",\"work_phone\" FROM hr_people) p ON p.user_id=c.owner_id AND p.company_id=? JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"kind\",\"number\",\"party_id\",\"warehouse_id\",\"currency\",\"order_date\",\"due_date\",\"note\",\"state\",\"subtotal_minor\",\"tax_minor\",\"source_id\",\"version\",\"created_by\",\"approved_by\",\"created_at\",\"updated_at\",\"price_list_id\",\"price_list_version\",\"discount_reason\",\"discount_approval_required\",\"discount_approved_by\",\"discount_approved_at\" FROM commerce_orders) o ON o.id=? WHERE o.company_id=? AND (?::text IS NULL OR o.branch_id=?) AND (?::text IS NULL OR o.department_id=?) AND EXISTS(SELECT 1 FROM (SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\"parent_id\",\"source\",\"source_id\" FROM assignments) a JOIN (SELECT \"id\",\"user_id\",\"company_id\",\"legal_name\",\"preferred_name\",\"email\",\"phone\",\"country_code\",\"status\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"merged_into_id\",\"work_email\",\"work_phone\" FROM hr_people) p ON p.user_id=a.user_id AND p.company_id=a.company_id JOIN (SELECT \"id\",\"person_id\",\"company_id\",\"branch_id\",\"department_id\",\"worker_type\",\"employment_type\",\"status\",\"start_date\",\"end_date\",\"manager_person_id\",\"job_title\",\"currency\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"pay_group_id\",\"level_id\",\"position_id\",\"self_service_top_level\" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id WHERE a.company_id=o.company_id AND a.user_id=c.owner_id AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(a.user_id,a.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(a.role,a.company_id,'commerce.sales') AND iam_role_allows(a.role,a.company_id,'commerce.read') AND (a.scope_kind='holding' OR (a.scope_kind='branch' AND a.scope_node_id=o.branch_id) OR (a.scope_kind='department' AND a.scope_node_id=o.department_id)) AND p.status='active' AND p.merged_into_id IS NULL AND e.status='active' AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))) AND (p.legal_name,c.owner_id)>(?,?) ORDER BY p.legal_name,c.owner_id LIMIT ?";
 const READ_FOLLOWUP_RECIPIENTS: NativeSalesReadStatement = NativeSalesReadStatement {
     kind: RD_FOLLOWUP_RECIPIENTS,
     sql: SQL_FOLLOWUP_RECIPIENTS,
-    bind_count: 8,
+    bind_count: 11,
     scope: "holding",
 };
 
@@ -466,14 +469,17 @@ const READ_NOTIFICATION_BY_FULFILLMENT: NativeSalesReadStatement = NativeSalesRe
 };
 
 /// Native successor of the TypeScript follow-up event history read. The caller
-/// binds `[followup_id]`.
+/// binds `[followup_id, guard, cursorVersion, limit]`; `UNIQUE(followup_id,
+/// version)` makes `ORDER BY version DESC` total, so the null-guard version
+/// cursor pages the complete history at 500 (price-list items precedent:
+/// separate guard bind keeps the numeric cursor never-null).
 pub const RD_FOLLOWUP_EVENTS: &str = "sales_rd_followup_events";
 const SQL_FOLLOWUP_EVENTS: &str =
-    "SELECT * FROM customer_followup_events WHERE followup_id=? ORDER BY version DESC";
+    "SELECT * FROM customer_followup_events WHERE followup_id=? AND (?::text IS NULL OR version<?) ORDER BY version DESC LIMIT ?";
 const READ_FOLLOWUP_EVENTS: NativeSalesReadStatement = NativeSalesReadStatement {
     kind: RD_FOLLOWUP_EVENTS,
     sql: SQL_FOLLOWUP_EVENTS,
-    bind_count: 1,
+    bind_count: 4,
     scope: "holding",
 };
 
@@ -949,11 +955,13 @@ mod tests {
     fn followup_recipients_read_is_allow_listed_and_byte_stable() {
         let read = read_statement(RD_FOLLOWUP_RECIPIENTS).expect("read kind");
         assert_eq!(read.kind, "sales_rd_followup_recipients");
-        assert_eq!(read.bind_count, 8);
-        assert_eq!(read.sql.matches('?').count(), 8);
-        assert_eq!(read.sql.len(), 2774);
+        assert_eq!(read.bind_count, 11);
+        assert_eq!(read.sql.matches('?').count(), 11);
+        assert_eq!(read.sql.len(), 2829);
         assert!(read.sql.starts_with("SELECT DISTINCT c.owner_id id,p.legal_name name"));
-        assert!(read.sql.ends_with("ORDER BY p.legal_name"));
+        assert!(read
+            .sql
+            .ends_with("AND (p.legal_name,c.owner_id)>(?,?) ORDER BY p.legal_name,c.owner_id LIMIT ?"));
         assert_eq!(read.scope, "holding");
         assert!(is_read(RD_FOLLOWUP_RECIPIENTS));
     }
@@ -1348,7 +1356,7 @@ mod tests {
         for (kind, binds) in [
             (RD_NOTIFICATION_SETTINGS, 1usize),
             (RD_NOTIFICATION_BY_FULFILLMENT, 1),
-            (RD_FOLLOWUP_EVENTS, 1),
+            (RD_FOLLOWUP_EVENTS, 4),
             (RD_FOLLOWUP_GUARD, 1),
             (RD_PRICING_SCOPE_READ, 4),
             (RD_PRICING_SCOPE_SALES, 4),

@@ -4,7 +4,9 @@
 //! customer followup heads `DISTINCT ON (party_id)` over a directory
 //! page), the executive followup-search family (`LIMIT ?`,
 //! schema-capped), the followup-list family (cursor `LIMIT ?`
-//! paged adapter-side at the 500-row transport cap) and the
+//! paged adapter-side at the 500-row transport cap), the
+//! followup-history family (recipients/events cursors with
+//! `LIMIT ?`, paged adapter-side at the 500-row transport cap) and the
 //! followup-filter family (joined-id `ANY` bind chunked
 //! adapter-side at 500 ids per execute), the pricing-resolver
 //! family (active-list `LIMIT 1` reads; items filtered to the ordered
@@ -19,8 +21,8 @@
 //! or a non-scalar bind fails closed. Callers of these families open their own
 //! autocommit handle today and run no write on that unit before the read, so
 //! pool execution observes the same committed state; caller-unit reads
-//! (composed fragments, guards, settlement facts, and the
-//! unbounded presenter reads) stay on `command-plan` elsewhere.
+//! (composed fragments, guards and settlement facts) stay on
+//! `command-plan` elsewhere.
 
 use crate::adapters::native_sales_read_sql::{NativeSalesReadStatement, read_statement};
 use erpx_platform_runtime_server::public::postgres::{
@@ -59,7 +61,16 @@ pub trait SalesReadExecute: Send + Sync {
 /// `c.id = ANY(string_to_array(?::text,','))`, so one execute returns
 /// at most one row per distinct id; the TS caller chunks ids into
 /// batches of at most 500, so each execute stays under the transport
-/// cap while the complete filtered set is preserved) and
+/// cap while the complete filtered set is preserved), followup-history
+/// family (recipients ends `ORDER BY p.legal_name,c.owner_id LIMIT ?`
+/// behind the `(p.legal_name,c.owner_id)>(?,?)` cursor predicate —
+/// legal_name TEXT NOT NULL and owner_id the unique tiebreak, first
+/// page '' sentinels; events ends `ORDER BY version DESC LIMIT ?`
+/// behind the null-guard `version<?` cursor over
+/// `UNIQUE(followup_id,version)` — the TS adapters bind page size 500
+/// and loop until a short page, so each execute stays under the
+/// transport cap while the complete recipient/history sets are
+/// preserved) and
 /// pricing-resolver family (both active-list statements end `LIMIT 1`;
 /// the items statement filters by the ordered products' joined-id
 /// `ANY` bind over `UNIQUE(price_list_id,product_id)`, so it returns at
@@ -72,7 +83,7 @@ pub trait SalesReadExecute: Send + Sync {
 /// 500 on the autocommit arm and on the transaction arm alike)
 /// migrated from caller-unit plan transport to Rust row transport.
 /// Every other registered kind stays plan-only here.
-pub const READ_EXECUTE_KINDS: [&str; 41] = [
+pub const READ_EXECUTE_KINDS: [&str; 43] = [
     "sales_rd_notification_settings",
     "sales_rd_notification_by_fulfillment",
     "sales_rd_notification_source_dev",
@@ -114,6 +125,8 @@ pub const READ_EXECUTE_KINDS: [&str; 41] = [
     "sales_rd_executive_search_source_cursor",
     "sales_rd_executive_search_source_query",
     "sales_rd_executive_search_source_query_cursor",
+    "sales_rd_followup_recipients",
+    "sales_rd_followup_events",
 ];
 
 pub fn is_read_execute_kind(kind: &str) -> bool {
@@ -359,13 +372,11 @@ mod tests {
         // executive search projection moved to read-execute in the
         // executive-search family test below (schema-capped LIMIT), the
         // followup heads moved in the heads family test below
-        // (directory-page bound), and the followup list moved in the
-        // list family test below (adapter-paged cursor LIMIT).
-        for kind in [
-            "sales_rd_followup_recipients",
-            "sales_rd_followup_events",
-            "sales_rd_calendar_followups_true",
-        ] {
+        // (directory-page bound), the followup list moved in the list
+        // family test below (adapter-paged cursor LIMIT), and the
+        // recipients/events history reads moved in the history family
+        // test below (adapter-paged cursor LIMIT).
+        for kind in ["sales_rd_calendar_followups_true"] {
             assert!(!is_read_execute_kind(kind), "{kind}");
         }
     }
@@ -400,16 +411,9 @@ mod tests {
             assert!(statement_for(kind, binds).is_ok(), "{kind}");
             assert!(statement_for(kind, binds + 1).is_err(), "{kind}");
         }
-        // Siblings with no statement LIMIT and no page-size bound stay
-        // plan-only: recipients and events can each return more than
-        // the 500-row cap. The followup list moved in the list family
-        // test below (adapter-paged cursor LIMIT).
-        for kind in [
-            "sales_rd_followup_recipients",
-            "sales_rd_followup_events",
-        ] {
-            assert!(!is_read_execute_kind(kind), "{kind}");
-        }
+        // Recipients and events moved in the history family test
+        // below (adapter-paged cursor LIMIT): neither has a schema
+        // row bound, so both stay safe only behind the cursor page.
     }
 
     #[test]
@@ -636,11 +640,55 @@ mod tests {
     }
 
     #[test]
+    fn followup_history_family_kinds_are_bounded_by_limit_bind() {
+        // Neither statement has a schema row bound (events per
+        // followup grow unboundedly through reassign; recipients span
+        // every eligible user in the company), so both moved only
+        // behind adapter-paged cursor LIMIT binds: the TS adapters
+        // bind page size 500 and loop until a short page, so each
+        // execute returns at most 500 rows — safely under the
+        // transport cap — while the complete recipient/history sets
+        // are preserved. Recipients: legal_name TEXT NOT NULL with
+        // owner_id as the unique tiebreak, so the row-value cursor
+        // is total and first page binds '' sentinels. Events:
+        // UNIQUE(followup_id,version) makes version DESC total; the
+        // separate null-guard bind keeps the numeric cursor
+        // never-null on the first page.
+        let recipients = read_statement("sales_rd_followup_recipients").expect("recipients kind is registered");
+        assert_eq!(recipients.bind_count, 11);
+        assert!(
+            recipients
+                .sql
+                .ends_with("AND (p.legal_name,c.owner_id)>(?,?) ORDER BY p.legal_name,c.owner_id LIMIT ?")
+        );
+        assert!(is_read_execute_kind("sales_rd_followup_recipients"));
+        assert!(statement_for("sales_rd_followup_recipients", 11).is_ok());
+        assert!(statement_for("sales_rd_followup_recipients", 12).is_err());
+        assert!(statement_for("sales_rd_followup_recipients", 8).is_err());
+        let events = read_statement("sales_rd_followup_events").expect("events kind is registered");
+        assert_eq!(events.bind_count, 4);
+        assert!(
+            events
+                .sql
+                .ends_with("ORDER BY version DESC LIMIT ?")
+        );
+        assert!(
+            events
+                .sql
+                .contains("AND (?::text IS NULL OR version<?) ORDER BY")
+        );
+        assert!(is_read_execute_kind("sales_rd_followup_events"));
+        assert!(statement_for("sales_rd_followup_events", 4).is_ok());
+        assert!(statement_for("sales_rd_followup_events", 5).is_err());
+        assert!(statement_for("sales_rd_followup_events", 1).is_err());
+    }
+
+    #[test]
     fn unlisted_registered_kind_is_rejected() {
         // Registered for caller-unit plan transport, but outside these
         // families: row execution must refuse it.
-        assert!(read_statement("sales_rd_followup_recipients").is_some());
-        assert!(statement_for("sales_rd_followup_recipients", 8).is_err());
+        assert!(read_statement("sales_rd_package_settlement_sales").is_some());
+        assert!(statement_for("sales_rd_package_settlement_sales", 1).is_err());
         assert!(statement_for("sales_rd_notification_settings_extra", 1).is_err());
     }
 
