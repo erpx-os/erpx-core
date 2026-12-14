@@ -1096,7 +1096,6 @@
         "src/app/api/v1/holdings/[holdingSlug]/attachment-links/[linkId]/content/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/attachment-links/[linkId]/withdraw/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/stock-counts/[[...path]]/route.ts",
-        "src/app/api/v1/holdings/[holdingSlug]/reports/crm-marketing/route.ts",
         "src/app/api/v1/me/page-layouts/[pageKey]/route.ts",
         "src/app/api/v1/account/preferences/route.ts",
         "src/app/api/v1/account/work-context/route.ts",

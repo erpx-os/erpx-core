@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "ef6c16be4bf920c1d344d8262e4d8a4c08ac6780",
+  "sourceSha": "6a64d5155cf6f31ea43af9dfc64226b5db52f9ba",
   "generatedAt": "2026-12-14T22:10:07Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 161,
-    "remaining": 87,
+    "retired": 162,
+    "remaining": 86,
     "deleteReady": 0,
     "catchAlls": 33,
     "R3-ts-read": 122,
@@ -70,11 +70,11 @@
     },
     {
       "lane": "L07",
-      "handlers": 5,
+      "handlers": 4,
       "readyToDelete": 0,
       "classes": {
         "R2-native-exec": 1,
-        "R3-ts-read": 4
+        "R3-ts-read": 3
       }
     },
     {
@@ -6056,6 +6056,14 @@
       "deleteReady": false,
       "rust": [
         {
+          "path": "/api/v1/holdings/{holding_slug}/reports/crm-marketing",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
           "path": "/api/v1/holdings/{holding_slug}/reports/sales-crm",
           "methods": [
             "GET"
@@ -6065,12 +6073,7 @@
         }
       ],
       "consumers": [],
-      "blockers": [
-        "Native /reports/sales-crm is only used under oasisDemoStagingEnabled; default branch still executes TS analytics SQL.",
-        "No Rust route for the public /reports/crm-marketing path or its marketingAnalytics branch.",
-        "Gateway has Oasis-demo /reports/sales-crm only; no public Holding-host gateway entry for /reports/crm-marketing.",
-        "No route-gone test with equivalent native payload."
-      ],
+      "blockers": [],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/reports/crm-marketing",
         "oasisdreamhouse-demo.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/reports/sales-crm"
@@ -6081,7 +6084,7 @@
         "Register a route-gone test, then delete the shared handler and both app re-exports."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L08",
@@ -12856,9 +12859,9 @@
     }
   ],
   "routeFiles": {
-    "current": 410,
+    "current": 409,
     "app": 323,
-    "handlers": 87,
+    "handlers": 86,
     "baseline": {
       "app": 1044,
       "handlers": 181,
