@@ -356,3 +356,18 @@ pub mod beta_reads {
 pub mod daily_plan_http;
 
 pub mod executive_report_http;
+/// (`wave2_posts_collab::social_ai`): draft identity, prior-draft replay
+/// decisions, provider-result validation and the reserve/provider failure
+/// shapes composition binds behind [`beta_http`]'s `ai_draft` port.
+pub mod social_ai {
+    pub use crate::wave2_posts_collab::social_ai::{
+        AiResult, CONCURRENT_LIMIT, DRAFT_TTL_MS, PER_MINUTE_LIMIT, PRIOR_DRAFT_SQL, PriorAction,
+        PriorCheck, PriorDraft, RATE_WINDOW_MS, RESERVE_LEASE_MS, RESULT_JSON_SCHEMA, ROSTER_LIMIT,
+        actor_json, check_refs, check_summary, comments_json, draft_id, draft_reply, kind_str,
+        month_key, parse_result, parse_stored_result, prior_decision, provider_failure,
+        read_prior_draft, reserve_failure, system_prompt, unconfigured_failure,
+        valid_iso_datetime_offset,
+    };
+}
+
+pub mod operations_http;

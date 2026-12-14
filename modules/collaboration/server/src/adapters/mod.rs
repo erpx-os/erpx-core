@@ -1,4 +1,5 @@
 pub(crate) mod legal_hold_notifications;
+pub(crate) mod operations_http;
 pub(crate) mod maintenance_notifications;
 pub(crate) mod notification_statement;
 pub(crate) mod native_command_postgres;
