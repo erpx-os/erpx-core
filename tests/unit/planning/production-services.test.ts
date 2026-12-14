@@ -336,13 +336,16 @@ test('actual cancellation form submits the captured original order version and e
  const {element,send}=await actualUnissuedCancelForm(),html=renderToStaticMarkup(element);expect(element.props.sourceVersion).toBe(2);expect(html).toContain('name="reason"');expect(html).toContain('required');expect(html).toContain('minLength="3"');expect(html).toContain('maxLength="3000"');expect(html).toContain('Cancel unissued order');
  const preventDefault=vi.fn(),form={} as HTMLFormElement;vi.stubGlobal('FormData',class {constructor(readonly form:HTMLFormElement){}get(name:string){expect(this.form).toBe(form);expect(name).toBe('reason');return 'Original customer requirement withdrawn before material issue';}});element.props.onSubmit({preventDefault,currentTarget:form} as unknown as import('react').FormEvent<HTMLFormElement>);expect(preventDefault).toHaveBeenCalledOnce();expect(send).toHaveBeenCalledExactlyOnceWith({entity:'order',id:'original-order',action:'cancel',expectedVersion:2,reason:'Original customer requirement withdrawn before material issue'});
 });
-test('unissued cancellation and scrap are native-only: the retained TS application fails closed and never writes capacity',async()=>{
- for(const action of ['cancel','scrap'] as const)for(const status of ['planned','reserved','qc_failed']){
+test('scrap is native-only in retained TS and unissued cancellation is absent from its schema',async()=>{
+ for(const status of ['planned','reserved','qc_failed']){
   const f=production({async scopedOrder(){return {id:'order',status,version:2,planned_quantity_milli:1000,batch_quantity_milli:1000,specification_id:'specification',warehouse_id:'warehouse'};}});
-  await expect(f.app.changeManufacturingOrder(actor,'order',{action,expectedVersion:2,reason:'Native owner owns cancellation and capacity release'},`native-${action}`)).rejects.toMatchObject({code:'NATIVE_MANUFACTURING_REQUIRED',status:503});
+  await expect(f.app.changeManufacturingOrder(actor,'order',{action:'scrap',expectedVersion:2,reason:'Native owner owns scrap and capacity release'},'native-scrap')).rejects.toMatchObject({code:'NATIVE_MANUFACTURING_REQUIRED',status:503});
   expect(f.calls.some(call=>call.includes('prepareCapacityRelease'))).toBe(false);
   expect(f.calls).not.toContain('finance');
  }
+ const f=production({async scopedOrder(){return {id:'order',status:'reserved',version:2,planned_quantity_milli:1000,batch_quantity_milli:1000,specification_id:'specification',warehouse_id:'warehouse'};}});
+ await expect(f.app.changeManufacturingOrder(actor,'order',{action:'cancel',expectedVersion:2,reason:'Native owner owns cancellation and capacity release'},'native-cancel')).rejects.toThrow();
+ expect(f.calls.some(call=>call.startsWith('manufacturing.order.')||call.includes('prepare'))).toBe(false);
 });
 const unissuedCancelBody={entity:'order',id:'order',action:'cancel',expectedVersion:2,reason:'Original reviewed cancellation before material issue'};
 test.each([{id:'other-order',status:'cancelled',version:3},{id:'order',status:'completed',version:3},{id:'order',status:'cancelled',version:4}])('actual cancellation caller rejects a mismatched original receipt %j and retries its exact first body key and completion',async wrong=>{

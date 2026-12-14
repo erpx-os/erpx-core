@@ -45,7 +45,7 @@ describe('Projects read-tail r32 purchase-source head dedupe', () => {
     expect(task).toContain("nativeProjectFragment('projects_rd_fragment_task_purchase_head')");
     expect(task).toContain("${head}project_task.id=t.project_id");
     expect(task).not.toContain('projectsClockCte');
-    expect(task).toContain("purchasedCapabilityPredicate('project_task.company_id','projects.tasks','history','project_task_clock.now_ms')");
+    expect(task).toContain("nativeCommercialCapabilityPredicate('project_task.company_id','projects.tasks','history','project_task_clock.now_ms')");
 
     // scheduled-tasks.ts retired with the native alert locks (lane 238).
     expect(() => src('scheduled-tasks.ts')).toThrow();

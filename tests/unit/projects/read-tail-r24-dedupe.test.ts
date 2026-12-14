@@ -26,7 +26,7 @@ describe('Projects read-tail r24 scheduled/task clock CTE family dedupe', () => 
     expect(task).not.toContain('WITH project_task_clock AS MATERIALIZED (SELECT');
     // The remainder of each source statement is unchanged.
     expect(task).toContain("${head}project_task.id=t.project_id");
-    expect(task).toContain("purchasedCapabilityPredicate('project_task.company_id','projects.tasks','history','project_task_clock.now_ms')");
+    expect(task).toContain("nativeCommercialCapabilityPredicate('project_task.company_id','projects.tasks','history','project_task_clock.now_ms')");
     // Lock order, transaction boundary and deferred effects are not edited.
     expect(locksUntouched()).toBe(true);
   });

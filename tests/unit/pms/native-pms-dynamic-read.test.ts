@@ -17,6 +17,18 @@ vi.mock('../../../modules/pms/server/src/adapters/native-pms-read', async (impor
     return { results: [] };
   },
 }));
+// FU-C3 pms cutover: live social predicate now plans through the async
+// native client; answer it with the frozen sync builder so this suite
+// keeps asserting byte-identical composition (r25 precedent).
+vi.mock('@erpx/commercial-server/adapters/native-owner-read', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@erpx/commercial-server/adapters/native-owner-read')>();
+  const builder = await import('@erpx/commercial-server/adapters/purchased-capability-sql');
+  return {
+    ...original,
+    nativeCommercialCapabilityPredicate: async (company: string, capability: string, purpose: Parameters<typeof builder.purchasedCapabilityPredicate>[2], now: string) =>
+      builder.purchasedCapabilityPredicate(company, capability, purpose, now),
+  };
+});
 vi.mock('../../../modules/pms/server/src/adapters/metric-purchases', () => ({
   requirePmsMetricPurchase: vi.fn(async () => {}),
   pmsMetricHistoryAccess: vi.fn(),
@@ -105,7 +117,7 @@ describe('native PMS dynamic read retirement', () => {
     }
   });
 
-  it('matches the rollout and social release owner SQL byte-for-byte', () => {
+  it('matches the rollout and social release owner SQL byte-for-byte', async () => {
     const active = activeViaScheduled();
     expect(active).toBe(constant('ROLLOUT_ACTIVE_UNBUILT'));
     expect(`SELECT module_id FROM company_feature_rollouts f WHERE company_id=? AND ${active}`)
@@ -115,7 +127,7 @@ describe('native PMS dynamic read retirement', () => {
     expect(`${'SELECT 1 FROM company_feature_rollouts f WHERE company_id=? AND module_id=? AND'} ${active}`)
       .toBe(`SELECT 1 FROM company_feature_rollouts f WHERE company_id=? AND module_id=? AND ${constant('ROLLOUT_ACTIVE_UNBUILT')}`);
     for (const [suffix, purpose] of [['NEW', 'new-work'], ['SETTLE', 'settle-existing'], ['HISTORY', 'history']] as const) {
-      const sql = `WITH social_purchase_actor AS(SELECT ?::text role,${packageClockSql} now_ms) SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM (${pmsSourcesSql}) social_pms_source CROSS JOIN social_purchase_actor WHERE social_pms_source.company_id=? AND social_pms_source.id IN${'(SELECT jsonb_array_elements_text(?::jsonb))'} AND NOT (${pmsSocialSourcePurchasePredicate(purpose)}))`;
+      const sql = `WITH social_purchase_actor AS(SELECT ?::text role,${packageClockSql} now_ms) SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM (${pmsSourcesSql}) social_pms_source CROSS JOIN social_purchase_actor WHERE social_pms_source.company_id=? AND social_pms_source.id IN${'(SELECT jsonb_array_elements_text(?::jsonb))'} AND NOT (${await pmsSocialSourcePurchasePredicate(purpose)}))`;
       expect(sql).toBe(constant(`SOCIAL_RELEASE_${suffix}`));
     }
   });
