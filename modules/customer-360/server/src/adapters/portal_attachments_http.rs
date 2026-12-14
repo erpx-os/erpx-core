@@ -10,8 +10,8 @@
 //! behind [`CustomerPortalAttachmentsBackend`]. This router never
 //! resolves a cookie, mints a session or falls back to TypeScript.
 use crate::domain::portal_attachments::{
-    COMPONENT_KIND, JSON_BODY_LIMIT, MAX_SAFE_INTEGER, PURPOSE_KEY, TARGET_TYPE, UPLOAD_MAX_BYTES,
-    PortalCreateSetBody, PortalReserveFileBody, PortalWithdrawBody, encode_uri_component,
+    COMPONENT_KIND, JSON_BODY_LIMIT, MAX_SAFE_INTEGER, PURPOSE_KEY, PortalCreateSetBody,
+    PortalReserveFileBody, PortalWithdrawBody, TARGET_TYPE, UPLOAD_MAX_BYTES, encode_uri_component,
     valid_command_key, valid_create_set, valid_portal_attachment_id, valid_reserve_file,
     valid_withdraw_reason,
 };
@@ -222,10 +222,7 @@ fn json_response(status: StatusCode, value: serde_json::Value) -> Response {
     }
     response
 }
-fn respond(
-    status: StatusCode,
-    result: Result<serde_json::Value, BusinessError>,
-) -> Response {
+fn respond(status: StatusCode, result: Result<serde_json::Value, BusinessError>) -> Response {
     match result {
         Ok(data) => json_response(status, serde_json::json!({"data": data})),
         Err(error) => error_response(error),
@@ -260,10 +257,7 @@ fn content_response(result: Result<PortalAttachmentContent, BusinessError>) -> R
         }
     }
 }
-fn unique_header(
-    headers: &HeaderMap,
-    name: HeaderName,
-) -> Result<Option<&str>, BusinessError> {
+fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -448,9 +442,9 @@ async fn sets_metadata(
         let expected = match query_param(query, "expectedTargetVersion") {
             None => None,
             Some(raw) => {
-                let version: i64 = raw.parse().map_err(|_| {
-                    validation_failed("Invalid customer file set.")
-                })?;
+                let version: i64 = raw
+                    .parse()
+                    .map_err(|_| validation_failed("Invalid customer file set."))?;
                 if !(1..=MAX_SAFE_INTEGER).contains(&version) {
                     return Err(validation_failed("Invalid customer file set."));
                 }
@@ -520,13 +514,7 @@ async fn create_set(
         }
         target
             .backend
-            .create_set(
-                &target.host,
-                &target.holding_slug,
-                &headers,
-                &body,
-                &key,
-            )
+            .create_set(&target.host, &target.holding_slug, &headers, &body, &key)
             .await
     }
     .await;
@@ -547,7 +535,11 @@ async fn reserve_file(
             Ok(found) => found,
             Err(error) => return error_response(error),
         };
-        (found.host.clone(), found.holding_slug.clone(), found.backend.clone())
+        (
+            found.host.clone(),
+            found.holding_slug.clone(),
+            found.backend.clone(),
+        )
     };
     let key = match command_key(&headers) {
         Ok(key) => key,
@@ -605,7 +597,11 @@ async fn withdraw(
             Ok(found) => found,
             Err(error) => return error_response(error),
         };
-        (found.host.clone(), found.holding_slug.clone(), found.backend.clone())
+        (
+            found.host.clone(),
+            found.holding_slug.clone(),
+            found.backend.clone(),
+        )
     };
     let key = match command_key(&headers) {
         Ok(key) => key,
@@ -646,7 +642,11 @@ async fn upload(
             Ok(found) => found,
             Err(error) => return error_response(error),
         };
-        (found.host.clone(), found.holding_slug.clone(), found.backend.clone())
+        (
+            found.host.clone(),
+            found.holding_slug.clone(),
+            found.backend.clone(),
+        )
     };
     if let Err(error) = checked_id(&upload_id) {
         return error_response(error);
@@ -1030,16 +1030,20 @@ mod tests {
         assert!(make(vec![target(backend.clone())]).is_ok());
         assert!(make(vec![target(backend.clone()), target(backend.clone())]).is_err());
         assert!(make(vec![]).is_err());
-        assert!(make(vec![CustomerPortalAttachmentsTarget {
-            origin: "http://acme.example.test".into(),
-            ..target(backend.clone())
-        }])
-        .is_err());
-        assert!(make(vec![CustomerPortalAttachmentsTarget {
-            holding_slug: "Bad".into(),
-            ..target(backend)
-        }])
-        .is_err());
+        assert!(
+            make(vec![CustomerPortalAttachmentsTarget {
+                origin: "http://acme.example.test".into(),
+                ..target(backend.clone())
+            }])
+            .is_err()
+        );
+        assert!(
+            make(vec![CustomerPortalAttachmentsTarget {
+                holding_slug: "Bad".into(),
+                ..target(backend)
+            }])
+            .is_err()
+        );
     }
 
     async fn raw(addr: std::net::SocketAddr, request: String) -> String {
@@ -1067,8 +1071,8 @@ mod tests {
         let router =
             customer_portal_attachments_http_router(vec![target(backend.clone())]).expect("router");
         let _server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router)
-                .await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let base = format!("/api/customer-portal/{SLUG}/attachments");
 
@@ -1080,7 +1084,10 @@ mod tests {
         assert!(shared.starts_with("HTTP/1.1 200"), "{shared}");
         assert!(shared.contains("content-type: text/plain"), "{shared}");
         assert!(shared.contains("content-disposition: inline"), "{shared}");
-        assert!(shared.contains("content-security-policy: sandbox; default-src 'none'"), "{shared}");
+        assert!(
+            shared.contains("content-security-policy: sandbox; default-src 'none'"),
+            "{shared}"
+        );
         assert!(shared.contains("accept-ranges: none"), "{shared}");
         assert!(shared.contains("preview-bytes"), "{shared}");
 
@@ -1095,7 +1102,10 @@ mod tests {
         )
         .await;
         assert!(bad_variant.starts_with("HTTP/1.1 403"), "{bad_variant}");
-        assert!(bad_variant.contains("CUSTOMER_PORTAL_PREVIEW_ONLY"), "{bad_variant}");
+        assert!(
+            bad_variant.contains("CUSTOMER_PORTAL_PREVIEW_ONLY"),
+            "{bad_variant}"
+        );
 
         let bad_purpose = raw(
             addr,
@@ -1108,7 +1118,10 @@ mod tests {
         )
         .await;
         assert!(bad_purpose.starts_with("HTTP/1.1 422"), "{bad_purpose}");
-        assert!(bad_purpose.contains("CUSTOMER_PORTAL_ATTACHMENT_PURPOSE"), "{bad_purpose}");
+        assert!(
+            bad_purpose.contains("CUSTOMER_PORTAL_ATTACHMENT_PURPOSE"),
+            "{bad_purpose}"
+        );
 
         let sets = raw(
             addr,
@@ -1125,7 +1138,12 @@ mod tests {
 
         let status = raw(
             addr,
-            request("GET", &format!("{base}/attachment-links/link-9/status"), "", ""),
+            request(
+                "GET",
+                &format!("{base}/attachment-links/link-9/status"),
+                "",
+                "",
+            ),
         )
         .await;
         assert!(status.starts_with("HTTP/1.1 200"), "{status}");
@@ -1177,7 +1195,10 @@ mod tests {
         )
         .await;
         assert!(unknown_field.starts_with("HTTP/1.1 422"), "{unknown_field}");
-        assert!(unknown_field.contains("VALIDATION_FAILED"), "{unknown_field}");
+        assert!(
+            unknown_field.contains("VALIDATION_FAILED"),
+            "{unknown_field}"
+        );
 
         let created = raw(
             addr,

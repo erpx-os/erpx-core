@@ -472,17 +472,22 @@ mod tests {
             BINDING_ID_SQL,
             "SELECT holding_id FROM holding_bindings WHERE holding_id=$1 AND slug=$2 AND status='active'"
         );
-        let resolved = resolve_target(
-            HOST.into(),
-            ORIGIN.into(),
-            SLUG.into(),
-            "binding-1".into(),
-        )
-        .expect("valid target");
+        let resolved = resolve_target(HOST.into(), ORIGIN.into(), SLUG.into(), "binding-1".into())
+            .expect("valid target");
         assert_eq!(resolved, target());
         for (host, origin, slug, context_key) in [
-            (String::new(), ORIGIN.into(), SLUG.into(), "binding-1".into()),
-            (HOST.into(), "http://acme.example.test".into(), SLUG.into(), "binding-1".into()),
+            (
+                String::new(),
+                ORIGIN.into(),
+                SLUG.into(),
+                "binding-1".into(),
+            ),
+            (
+                HOST.into(),
+                "http://acme.example.test".into(),
+                SLUG.into(),
+                "binding-1".into(),
+            ),
             (HOST.into(), ORIGIN.into(), "Bad".into(), "binding-1".into()),
             (HOST.into(), ORIGIN.into(), SLUG.into(), String::new()),
         ] {

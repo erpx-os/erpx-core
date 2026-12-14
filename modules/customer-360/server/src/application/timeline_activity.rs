@@ -5,13 +5,10 @@
 //! Support history purchase before the read, validates the bounded query and
 //! every returned row, and verifies the full database ordering. A source row
 //! that violates any bound fails closed.
-use crate::application::timeline::{
-    CustomerTimelineFuture, CustomerTimelineSupportEntitlement,
-};
+use crate::application::timeline::{CustomerTimelineFuture, CustomerTimelineSupportEntitlement};
 use crate::domain::timeline::{CustomerTimelineActor, CustomerTimelineView};
 use crate::domain::timeline_activity::{
-    CustomerTimelineActivityQuery, CustomerTimelineActivityRow, MAX_ACTIVITY_ROWS,
-    activity_invalid,
+    CustomerTimelineActivityQuery, CustomerTimelineActivityRow, MAX_ACTIVITY_ROWS, activity_invalid,
 };
 use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
 

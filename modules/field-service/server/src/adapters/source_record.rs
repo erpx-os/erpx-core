@@ -4,7 +4,17 @@ use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind}
 use serde::Deserialize;
 use sqlx::{Connection, PgConnection, Row};
 type Error = PgTransactionError<BusinessError>;
-type Unit = (String, i32, String, String, String, String, String, i64, i64);
+type Unit = (
+    String,
+    i32,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+);
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct FieldRecordAgreement {
     pub branch_id: String,
@@ -53,16 +63,20 @@ async fn unit(c: &mut PgConnection) -> Result<Unit, Error> {
         return Err(PersistenceError::new("FIELD_SERVICE_SERIALIZABLE_REQUIRED").into());
     }
     let (held, visible): (bool, bool) = sqlx::query_as("SELECT (SELECT count(*)=2 AND bool_and(c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p') AND c.relpersistence='p' AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=pg_backend_pid() AND l.locktype='relation' AND l.relation=c.oid AND l.granted AND l.mode IN ('ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock'))) FROM pg_class c WHERE c.oid IN ('public.field_service_orders'::regclass,'public.field_service_agreements'::regclass)), NOT (row_security_active('public.field_service_orders'::regclass) OR row_security_active('public.field_service_agreements'::regclass))").fetch_one(&mut *c).await?;
-    if !held || !visible { return Err(PersistenceError::new("FIELD_SERVICE_SOURCE_RECORD_FENCE_REQUIRED").into()); }
+    if !held || !visible {
+        return Err(PersistenceError::new("FIELD_SERVICE_SOURCE_RECORD_FENCE_REQUIRED").into());
+    }
     Ok(sqlx::query_as("SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text,current_user::text,session_user::text,current_setting('search_path'),'public.field_service_orders'::regclass::oid::bigint,'public.field_service_agreements'::regclass::oid::bigint").fetch_one(c).await?)
 }
 pub async fn lock_source_record(c: &mut PgConnection) -> Result<(), Error> {
     if !c.is_in_transaction() {
         return Err(PersistenceError::new("FIELD_SERVICE_TRANSACTION_REQUIRED").into());
     }
-    sqlx::query("LOCK TABLE public.field_service_orders,public.field_service_agreements IN SHARE MODE")
-        .execute(c)
-        .await?;
+    sqlx::query(
+        "LOCK TABLE public.field_service_orders,public.field_service_agreements IN SHARE MODE",
+    )
+    .execute(c)
+    .await?;
     Ok(())
 }
 async fn image(

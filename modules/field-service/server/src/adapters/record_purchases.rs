@@ -18,9 +18,7 @@
 //! `FieldReportAccessPort` (see the application module).
 
 use crate::adapters::record_probe::field_record_probe;
-use crate::application::record_purchases::{
-    FieldRecordPurchasesFuture, FieldRecordPurchasesRead,
-};
+use crate::application::record_purchases::{FieldRecordPurchasesFuture, FieldRecordPurchasesRead};
 use crate::domain::record_purchases::record_probe_unavailable;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::BusinessError;
@@ -139,7 +137,10 @@ mod tests {
         );
         assert_eq!(record.matches('?').count(), 1);
         let executed = positional(record);
-        assert!(executed.ends_with("native_field_record WHERE id=$1"), "{executed}");
+        assert!(
+            executed.ends_with("native_field_record WHERE id=$1"),
+            "{executed}"
+        );
         assert!(!executed.contains('?'), "{executed}");
         for sql in [scope, executed.as_str()] {
             assert!(!sql.contains(';'), "{sql}");

@@ -4,7 +4,9 @@ use erpx_identity_access_server::public::{
     effective_authority::AuthorizedWorkContext, work_context::WorkScopeKind,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, CompanyId, FailureKind, RecordId};
+use erpx_platform_shared_server::public::{
+    BusinessError, CommandKey, CompanyId, FailureKind, RecordId,
+};
 use sqlx::{Connection, PgConnection, Row};
 type Error = PgTransactionError<BusinessError>;
 type Unit = (String, i32, String, String);

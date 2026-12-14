@@ -1,6 +1,6 @@
 //! Pre-effect visit plan and immutable order/event after-image, bound to one unit.
-use super::source::*;
 use super::intent::conflict;
+use super::source::*;
 use crate::adapters::parts_wire::NormalizedFieldServiceVisit;
 use crate::domain::visit::VisitAction;
 use erpx_platform_shared_server::public::{CommandKey, TimestampMillis};

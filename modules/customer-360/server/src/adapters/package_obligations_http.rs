@@ -91,7 +91,9 @@ fn valid_origin(origin: &str) -> bool {
             None => (rest, None),
         };
         !host.is_empty()
-            && !host.bytes().any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
+            && !host
+                .bytes()
+                .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
                 (1..=5).contains(&port.len())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
@@ -106,7 +108,9 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
     if values.next().is_some() {
         return Err(invalid());
     }
-    first.map(|value| value.to_str().map_err(|_| invalid())).transpose()
+    first
+        .map(|value| value.to_str().map_err(|_| invalid()))
+        .transpose()
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -135,7 +139,9 @@ fn bounded(body: serde_json::Value) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
     response
 }
@@ -210,7 +216,9 @@ pub fn router_for_holdings(
             || !valid_slug(&target.holding_slug)
             || !valid_origin(&target.origin)
             || target.company_id.is_empty()
-            || map.insert((target.host.clone(), target.holding_slug.clone()), target).is_some()
+            || map
+                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .is_some()
         {
             return Err(configuration_invalid());
         }
@@ -278,7 +286,10 @@ mod tests {
         let mut map = HeaderMap::new();
         map.insert(header::HOST, HeaderValue::from_str(host).expect("host"));
         if let Some(origin) = origin {
-            map.insert(header::ORIGIN, HeaderValue::from_str(origin).expect("origin"));
+            map.insert(
+                header::ORIGIN,
+                HeaderValue::from_str(origin).expect("origin"),
+            );
         }
         if let Some(company) = company {
             map.insert(
@@ -305,25 +316,85 @@ mod tests {
         assert_eq!(reply["data"]["facts"][0]["fact"]["id"], "action-1");
         assert_eq!(reply["data"]["facts"][1]["pending"], false);
         // Empty body is the same closed request.
-        assert!(facts_request(&state, &headers(HOST, None, Some(COMPANY)), SLUG, None, b"")
-            .await
-            .is_ok());
+        assert!(
+            facts_request(&state, &headers(HOST, None, Some(COMPANY)), SLUG, None, b"")
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test]
     async fn exact_target_facts_and_closed_body_are_enforced() {
         let state = state();
         let ok = headers(HOST, Some(ORIGIN), Some(COMPANY));
-        assert!(facts_request(&state, &headers("other.example.test", Some(ORIGIN), Some(COMPANY)), SLUG, None, b"{}").await.is_err());
-        assert!(facts_request(&state, &ok, "other", None, b"{}").await.is_err());
-        assert!(facts_request(&state, &headers(HOST, Some("https://evil.example.test"), Some(COMPANY)), SLUG, None, b"{}").await.is_err());
-        assert!(facts_request(&state, &headers(HOST, Some(ORIGIN), Some("other")), SLUG, None, b"{}").await.is_err());
-        assert!(facts_request(&state, &headers(HOST, None, None), SLUG, None, b"{}").await.is_err());
-        assert!(facts_request(&state, &ok, SLUG, Some("x=1"), b"{}").await.is_err());
-        assert!(facts_request(&state, &ok, SLUG, None, b"{\"companyId\":\"other\"}").await.is_err());
-        assert!(facts_request(&state, &ok, SLUG, None, b"{\"now\":-1}").await.is_err());
-        assert!(facts_request(&state, &ok, SLUG, None, b"{\"now\":\"soon\"}").await.is_err());
-        assert!(facts_request(&state, &ok, SLUG, None, b"not json").await.is_err());
+        assert!(
+            facts_request(
+                &state,
+                &headers("other.example.test", Some(ORIGIN), Some(COMPANY)),
+                SLUG,
+                None,
+                b"{}"
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            facts_request(&state, &ok, "other", None, b"{}")
+                .await
+                .is_err()
+        );
+        assert!(
+            facts_request(
+                &state,
+                &headers(HOST, Some("https://evil.example.test"), Some(COMPANY)),
+                SLUG,
+                None,
+                b"{}"
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            facts_request(
+                &state,
+                &headers(HOST, Some(ORIGIN), Some("other")),
+                SLUG,
+                None,
+                b"{}"
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            facts_request(&state, &headers(HOST, None, None), SLUG, None, b"{}")
+                .await
+                .is_err()
+        );
+        assert!(
+            facts_request(&state, &ok, SLUG, Some("x=1"), b"{}")
+                .await
+                .is_err()
+        );
+        assert!(
+            facts_request(&state, &ok, SLUG, None, b"{\"companyId\":\"other\"}")
+                .await
+                .is_err()
+        );
+        assert!(
+            facts_request(&state, &ok, SLUG, None, b"{\"now\":-1}")
+                .await
+                .is_err()
+        );
+        assert!(
+            facts_request(&state, &ok, SLUG, None, b"{\"now\":\"soon\"}")
+                .await
+                .is_err()
+        );
+        assert!(
+            facts_request(&state, &ok, SLUG, None, b"not json")
+                .await
+                .is_err()
+        );
         assert!(facts_request(&state, &ok, SLUG, None, b"[]").await.is_err());
     }
 
@@ -331,9 +402,33 @@ mod tests {
     fn router_configuration_fails_closed_on_duplicates_and_bad_targets() {
         assert!(router_for_holdings(vec![target()]).is_ok());
         assert!(router_for_holdings(vec![target(), target()]).is_err());
-        assert!(router_for_holdings(vec![PortalPackageObligationsTarget { host: String::new(), ..target() }]).is_err());
-        assert!(router_for_holdings(vec![PortalPackageObligationsTarget { holding_slug: "Bad".into(), ..target() }]).is_err());
-        assert!(router_for_holdings(vec![PortalPackageObligationsTarget { origin: "http://acme.example.test".into(), ..target() }]).is_err());
-        assert!(router_for_holdings(vec![PortalPackageObligationsTarget { company_id: String::new(), ..target() }]).is_err());
+        assert!(
+            router_for_holdings(vec![PortalPackageObligationsTarget {
+                host: String::new(),
+                ..target()
+            }])
+            .is_err()
+        );
+        assert!(
+            router_for_holdings(vec![PortalPackageObligationsTarget {
+                holding_slug: "Bad".into(),
+                ..target()
+            }])
+            .is_err()
+        );
+        assert!(
+            router_for_holdings(vec![PortalPackageObligationsTarget {
+                origin: "http://acme.example.test".into(),
+                ..target()
+            }])
+            .is_err()
+        );
+        assert!(
+            router_for_holdings(vec![PortalPackageObligationsTarget {
+                company_id: String::new(),
+                ..target()
+            }])
+            .is_err()
+        );
     }
 }

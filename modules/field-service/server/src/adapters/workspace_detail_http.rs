@@ -17,8 +17,8 @@
 //! the retained `{context,data}` envelope; detail additionally pins
 //! `data.order.id` to the path id (the retired TS reader made the same check).
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode, body::to_bytes, header, routing::get, serde_json,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, body::to_bytes, header, routing::get, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -205,7 +205,9 @@ impl FieldWorkspaceDetailState {
                 return Err(configuration_invalid());
             }
         }
-        Ok(Self { targets: configured })
+        Ok(Self {
+            targets: configured,
+        })
     }
 
     fn target<'a>(
@@ -411,7 +413,11 @@ mod tests {
             _: FieldWorkspaceRequest<'a>,
         ) -> FieldWorkspaceDetailFuture<'a, Value> {
             Box::pin(async {
-                Err(BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."))
+                Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "NOT_FOUND",
+                    "Not found.",
+                ))
             })
         }
         fn detail<'a>(
@@ -419,7 +425,11 @@ mod tests {
             _: FieldDetailRequest<'a>,
         ) -> FieldWorkspaceDetailFuture<'a, Value> {
             Box::pin(async {
-                Err(BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."))
+                Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "NOT_FOUND",
+                    "Not found.",
+                ))
             })
         }
     }
@@ -451,7 +461,10 @@ mod tests {
         };
         let error = field_workspace_detail_router(vec![target]).unwrap_err();
         assert_eq!(error.code, "FIELD_SERVICE_WORKSPACE_DETAIL_CONFIG_INVALID");
-        assert_eq!(error.message, "Use exact distinct registered Holding targets.");
+        assert_eq!(
+            error.message,
+            "Use exact distinct registered Holding targets."
+        );
         assert_eq!(error.kind, FailureKind::InvalidInput);
     }
 
@@ -525,10 +538,7 @@ mod tests {
     }
     fn wrong_origin_headers() -> HeaderMap {
         let mut headers = good_headers();
-        headers.insert(
-            header::ORIGIN,
-            "https://other.example.com".parse().unwrap(),
-        );
+        headers.insert(header::ORIGIN, "https://other.example.com".parse().unwrap());
         headers
     }
     async fn status_and_body(response: Response) -> (StatusCode, String) {
@@ -536,8 +546,7 @@ mod tests {
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         (status, String::from_utf8(bytes.to_vec()).unwrap())
     }
-    const NOT_FOUND_BODY: &str =
-        "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}";
+    const NOT_FOUND_BODY: &str = "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}";
     const MALFORMED_BODY: &str = "{\"error\":{\"code\":\"FIELD_SERVICE_WORKSPACE_DETAIL_INVALID\",\"message\":\"Use one bounded Field workspace or detail read.\"}}";
     const ORIGIN_BODY: &str =
         "{\"error\":{\"code\":\"ORIGIN_FORBIDDEN\",\"message\":\"Use the application origin.\"}}";
@@ -545,7 +554,8 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_success_exact_bytes_and_cache_headers() {
-        let payload = serde_json::json!({"context":{"userId":"u1"},"data":{"orders":[],"workspaceKey":"k"}});
+        let payload =
+            serde_json::json!({"context":{"userId":"u1"},"data":{"orders":[],"workspaceKey":"k"}});
         let state = state_with(Arc::new(Fake {
             workspace: payload.clone(),
             detail: payload.clone(),
@@ -561,7 +571,10 @@ mod tests {
             "no-referrer"
         );
         assert_eq!(
-            response.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            response
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .unwrap(),
             "nosniff"
         );
         assert_eq!(
@@ -574,8 +587,7 @@ mod tests {
 
     #[tokio::test]
     async fn detail_success_exact_bytes_and_cache_headers() {
-        let payload =
-            serde_json::json!({"context":{"userId":"u1"},"data":{"order":{"id":"o1"}}});
+        let payload = serde_json::json!({"context":{"userId":"u1"},"data":{"order":{"id":"o1"}}});
         let state = state_with(Arc::new(Fake {
             workspace: payload.clone(),
             detail: payload.clone(),
@@ -638,8 +650,7 @@ mod tests {
 
     #[tokio::test]
     async fn detail_error_branches_exact_bytes() {
-        let payload =
-            serde_json::json!({"context":{},"data":{"order":{"id":"o1"}}});
+        let payload = serde_json::json!({"context":{},"data":{"order":{"id":"o1"}}});
         let state = state_with(Arc::new(Fake {
             workspace: payload.clone(),
             detail: payload,
@@ -651,10 +662,7 @@ mod tests {
         );
         // Wrong Origin wins over a bad id (composition predecessor order).
         assert_eq!(
-            status_and_body(
-                state.detail(&wrong_origin_headers(), "acme", "a/b").await
-            )
-            .await,
+            status_and_body(state.detail(&wrong_origin_headers(), "acme", "a/b").await).await,
             (StatusCode::FORBIDDEN, ORIGIN_BODY.to_owned())
         );
         // Backend order id differing from the path id is unavailable, not leaked.
@@ -682,7 +690,9 @@ mod tests {
                 request.host, request.holding_slug, request.holding_id
             ));
             Box::pin(async {
-                Ok(serde_json::json!({"context":{"userId":"u1"},"data":{"orders":[],"workspaceKey":"k"}}))
+                Ok(
+                    serde_json::json!({"context":{"userId":"u1"},"data":{"orders":[],"workspaceKey":"k"}}),
+                )
             })
         }
         fn detail<'a>(
@@ -714,8 +724,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router)
-                .await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         (addr, server)
     }
@@ -783,10 +793,7 @@ mod tests {
     async fn live_router_pins_error_bytes_and_branch_order() {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (addr, server) = start(Arc::new(Probe { seen: seen.clone() })).await;
-        async fn call(
-            addr: std::net::SocketAddr,
-            raw: &str,
-        ) -> (u16, String) {
+        async fn call(addr: std::net::SocketAddr, raw: &str) -> (u16, String) {
             let (status, _, body) = http(addr, raw).await;
             (status, body)
         }
@@ -803,17 +810,17 @@ mod tests {
             (404, NOT_FOUND_BODY.to_owned())
         );
         assert_eq!(
-            call(addr, &get(WORKSPACE_PATH, "unknown.example.com", Some(GOOD_ORIGIN))).await,
+            call(
+                addr,
+                &get(WORKSPACE_PATH, "unknown.example.com", Some(GOOD_ORIGIN))
+            )
+            .await,
             (404, NOT_FOUND_BODY.to_owned())
         );
         assert_eq!(
             call(
                 addr,
-                &get(
-                    WORKSPACE_PATH,
-                    GOOD_HOST,
-                    Some("https://other.example.com")
-                )
+                &get(WORKSPACE_PATH, GOOD_HOST, Some("https://other.example.com"))
             )
             .await,
             (403, ORIGIN_BODY.to_owned())
@@ -898,7 +905,11 @@ mod tests {
         );
         assert_eq!(call(addr, &post).await, (405, String::new()));
         assert_eq!(
-            call(addr, &get(&format!("{WORKSPACE_PATH}/"), GOOD_HOST, Some(GOOD_ORIGIN))).await,
+            call(
+                addr,
+                &get(&format!("{WORKSPACE_PATH}/"), GOOD_HOST, Some(GOOD_ORIGIN))
+            )
+            .await,
             (404, String::new())
         );
         assert!(seen.lock().unwrap().is_empty());

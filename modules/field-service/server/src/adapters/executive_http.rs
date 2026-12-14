@@ -18,8 +18,8 @@
 use crate::application::executive_http::{parse_query, project};
 use crate::domain::executive::FieldExecutiveQuery;
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode, body::to_bytes, header, routing::get, serde_json,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, body::to_bytes, header, routing::get, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -156,7 +156,9 @@ impl FieldExecutiveState {
                 return Err(configuration_invalid());
             }
         }
-        Ok(Self { targets: configured })
+        Ok(Self {
+            targets: configured,
+        })
     }
 
     fn target<'a>(
@@ -241,9 +243,7 @@ async fn read_executive(
     if to_bytes(request.into_body(), 0).await.is_err() {
         return error_response(malformed());
     }
-    state
-        .executive(&headers, &slug, raw_query.as_deref())
-        .await
+    state.executive(&headers, &slug, raw_query.as_deref()).await
 }
 
 #[cfg(test)]
@@ -266,7 +266,11 @@ mod tests {
             _: FieldExecutiveRequest<'a>,
         ) -> FieldExecutiveFuture<'a, Value> {
             Box::pin(async {
-                Err(BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."))
+                Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "NOT_FOUND",
+                    "Not found.",
+                ))
             })
         }
     }
@@ -298,7 +302,10 @@ mod tests {
         };
         let error = field_executive_router(vec![target]).unwrap_err();
         assert_eq!(error.code, "FIELD_SERVICE_EXECUTIVE_CONFIG_INVALID");
-        assert_eq!(error.message, "Use exact distinct registered Holding targets.");
+        assert_eq!(
+            error.message,
+            "Use exact distinct registered Holding targets."
+        );
         assert_eq!(error.kind, FailureKind::InvalidInput);
     }
 
@@ -352,10 +359,7 @@ mod tests {
     }
     fn wrong_origin_headers() -> HeaderMap {
         let mut headers = good_headers();
-        headers.insert(
-            header::ORIGIN,
-            "https://other.example.com".parse().unwrap(),
-        );
+        headers.insert(header::ORIGIN, "https://other.example.com".parse().unwrap());
         headers
     }
     async fn status_and_body(response: Response) -> (StatusCode, String) {
@@ -364,8 +368,7 @@ mod tests {
         (status, String::from_utf8(bytes.to_vec()).unwrap())
     }
     const AGGREGATE: &str = "metric=open-service-orders&fromAt=0&toAt=86400000";
-    const NOT_FOUND_BODY: &str =
-        "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}";
+    const NOT_FOUND_BODY: &str = "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}";
     const MALFORMED_BODY: &str = "{\"error\":{\"code\":\"FIELD_SERVICE_EXECUTIVE_INVALID\",\"message\":\"Use one bounded Field executive read.\"}}";
     const ORIGIN_BODY: &str =
         "{\"error\":{\"code\":\"ORIGIN_FORBIDDEN\",\"message\":\"Use the application origin.\"}}";
@@ -375,12 +378,13 @@ mod tests {
     #[tokio::test]
     async fn success_exact_bytes_and_cache_headers() {
         // Aggregate read: `{context,data}` with `data.raw`/`data.sources`.
-        let aggregate =
-            serde_json::json!({"context":{"userId":"u1"},"data":{"raw":[{"label":"Open","value":"1"}],"sources":[]}});
+        let aggregate = serde_json::json!({"context":{"userId":"u1"},"data":{"raw":[{"label":"Open","value":"1"}],"sources":[]}});
         let state = state_with(Arc::new(Fake {
             value: aggregate.clone(),
         }));
-        let response = state.executive(&good_headers(), "acme", Some(AGGREGATE)).await;
+        let response = state
+            .executive(&good_headers(), "acme", Some(AGGREGATE))
+            .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.headers().get(header::CACHE_CONTROL).unwrap(),
@@ -391,7 +395,10 @@ mod tests {
             "no-referrer"
         );
         assert_eq!(
-            response.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            response
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .unwrap(),
             "nosniff"
         );
         assert_eq!(
@@ -438,23 +445,32 @@ mod tests {
 
     #[tokio::test]
     async fn error_branches_exact_bytes() {
-        let aggregate =
-            serde_json::json!({"context":{},"data":{"raw":[],"sources":[]}});
-        let state = state_with(Arc::new(Fake {
-            value: aggregate,
-        }));
+        let aggregate = serde_json::json!({"context":{},"data":{"raw":[],"sources":[]}});
+        let state = state_with(Arc::new(Fake { value: aggregate }));
         // Unknown Holding target and missing Host are both NOT_FOUND.
         assert_eq!(
-            status_and_body(state.executive(&good_headers(), "other", Some(AGGREGATE)).await).await,
-            (StatusCode::NOT_FOUND, NOT_FOUND_BODY.to_owned())
-        );
-        assert_eq!(
-            status_and_body(state.executive(&HeaderMap::new(), "acme", Some(AGGREGATE)).await).await,
+            status_and_body(
+                state
+                    .executive(&good_headers(), "other", Some(AGGREGATE))
+                    .await
+            )
+            .await,
             (StatusCode::NOT_FOUND, NOT_FOUND_BODY.to_owned())
         );
         assert_eq!(
             status_and_body(
-                state.executive(&wrong_origin_headers(), "acme", Some(AGGREGATE)).await
+                state
+                    .executive(&HeaderMap::new(), "acme", Some(AGGREGATE))
+                    .await
+            )
+            .await,
+            (StatusCode::NOT_FOUND, NOT_FOUND_BODY.to_owned())
+        );
+        assert_eq!(
+            status_and_body(
+                state
+                    .executive(&wrong_origin_headers(), "acme", Some(AGGREGATE))
+                    .await
             )
             .await,
             (StatusCode::FORBIDDEN, ORIGIN_BODY.to_owned())
@@ -487,7 +503,12 @@ mod tests {
         // Backend BusinessError passes through verbatim (status/code/message).
         let failing = state_with(Arc::new(FailFake));
         assert_eq!(
-            status_and_body(failing.executive(&good_headers(), "acme", Some(AGGREGATE)).await).await,
+            status_and_body(
+                failing
+                    .executive(&good_headers(), "acme", Some(AGGREGATE))
+                    .await
+            )
+            .await,
             (
                 StatusCode::FORBIDDEN,
                 "{\"error\":{\"code\":\"BACKEND_DENIED\",\"message\":\"Backend denied.\"}}"
@@ -499,7 +520,12 @@ mod tests {
             value: serde_json::json!({"context":{},"data":{"available":true}}),
         }));
         assert_eq!(
-            status_and_body(mismatched.executive(&good_headers(), "acme", Some(AGGREGATE)).await).await,
+            status_and_body(
+                mismatched
+                    .executive(&good_headers(), "acme", Some(AGGREGATE))
+                    .await
+            )
+            .await,
             (StatusCode::SERVICE_UNAVAILABLE, SOURCE_BODY.to_owned())
         );
     }
@@ -511,13 +537,20 @@ mod tests {
         }));
         // Predecessor order: unknown target wins over a bad query (404, not 422).
         assert_eq!(
-            status_and_body(state.executive(&good_headers(), "other", Some("sql=select")).await).await,
+            status_and_body(
+                state
+                    .executive(&good_headers(), "other", Some("sql=select"))
+                    .await
+            )
+            .await,
             (StatusCode::NOT_FOUND, NOT_FOUND_BODY.to_owned())
         );
         // Predecessor order: wrong Origin wins over a bad query (403, not 422).
         assert_eq!(
             status_and_body(
-                state.executive(&wrong_origin_headers(), "acme", Some("sql=select")).await
+                state
+                    .executive(&wrong_origin_headers(), "acme", Some("sql=select"))
+                    .await
             )
             .await,
             (StatusCode::FORBIDDEN, ORIGIN_BODY.to_owned())

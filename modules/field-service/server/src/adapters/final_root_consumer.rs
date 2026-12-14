@@ -36,14 +36,16 @@ impl FinalRootConsumerScope {
     ) -> Option<Self> {
         let bounded = |value: &Option<String>| match value {
             None => true,
-            Some(s) => !s.is_empty()
-                && s.len() <= 200
-                && !s.chars().any(|c| c.is_control()),
+            Some(s) => !s.is_empty() && s.len() <= 200 && !s.chars().any(|c| c.is_control()),
         };
         if !bounded(&branch_id) || !bounded(&department_id) {
             return None;
         }
-        Some(Self { company_id, branch_id, department_id })
+        Some(Self {
+            company_id,
+            branch_id,
+            department_id,
+        })
     }
 
     /// The exact Field-owned `scoped_service` composition the shared customer

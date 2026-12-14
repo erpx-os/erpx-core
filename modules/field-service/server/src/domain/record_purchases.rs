@@ -171,11 +171,25 @@ mod tests {
 
     #[test]
     fn fail_closed_decision_covers_module_match_probe_match_and_admission() {
-        for (module_id, matched) in [("field_service", false), ("field_service", true), ("projects", true)] {
+        for (module_id, matched) in [
+            ("field_service", false),
+            ("field_service", true),
+            ("projects", true),
+        ] {
             let error = require_fail_closed(module_id, matched).unwrap_err();
-            assert_eq!(error.kind, FailureKind::Unavailable, "{module_id}/{matched}");
-            assert_eq!(error.code, FIELD_RECORD_NATIVE_UNIT_CODE, "{module_id}/{matched}");
-            assert_eq!(error.message, FIELD_RECORD_NATIVE_UNIT_MESSAGE, "{module_id}/{matched}");
+            assert_eq!(
+                error.kind,
+                FailureKind::Unavailable,
+                "{module_id}/{matched}"
+            );
+            assert_eq!(
+                error.code, FIELD_RECORD_NATIVE_UNIT_CODE,
+                "{module_id}/{matched}"
+            );
+            assert_eq!(
+                error.message, FIELD_RECORD_NATIVE_UNIT_MESSAGE,
+                "{module_id}/{matched}"
+            );
         }
         assert!(require_fail_closed("projects", false).is_ok());
         assert!(require_fail_closed("", false).is_ok());

@@ -2,7 +2,9 @@
 //! receipt effects. All carriers are owned, source-bound and non-deserializable.
 use super::source::*;
 use crate::application::parts::{FieldServicePartsCommand, FieldServicePartsInput};
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, TimestampMillis, UserId};
+use erpx_platform_shared_server::public::{
+    BusinessError, CommandKey, FailureKind, TimestampMillis, UserId,
+};
 use sqlx::PgConnection;
 
 pub struct FieldServiceOrderIntent {

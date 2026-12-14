@@ -93,7 +93,10 @@ fn bounded(value: Value) -> Response {
     }
     response
 }
-fn unique_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header<'a>(
+    headers: &'a HeaderMap,
+    name: HeaderName,
+) -> Result<Option<&'a str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -275,7 +278,13 @@ mod tests {
             &'a self,
             _: FieldReservationReadbackRequest<'a>,
         ) -> FieldReservationReadbackFuture<'a, Value> {
-            Box::pin(async { Err(BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")) })
+            Box::pin(async {
+                Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "NOT_FOUND",
+                    "Not found.",
+                ))
+            })
         }
     }
 
@@ -340,9 +349,7 @@ mod tests {
             "stock": {"warehouseId": "warehouse", "productId": "product", "quantityMilli": 1000, "version": 1}
         })
     }
-    fn fake_state(
-        backend: Arc<dyn FieldReservationReadbackBackend>,
-    ) -> ReservationReadbackState {
+    fn fake_state(backend: Arc<dyn FieldReservationReadbackBackend>) -> ReservationReadbackState {
         ReservationReadbackState {
             targets: BTreeMap::from([(
                 ("acme.jesadakorn.com".to_owned(), "acme".to_owned()),
@@ -367,10 +374,7 @@ mod tests {
     }
     fn wrong_origin_headers() -> HeaderMap {
         let mut headers = good_headers();
-        headers.insert(
-            header::ORIGIN,
-            "https://other.example.com".parse().unwrap(),
-        );
+        headers.insert(header::ORIGIN, "https://other.example.com".parse().unwrap());
         headers
     }
     async fn status_and_body(response: Response) -> (StatusCode, String) {
@@ -378,8 +382,7 @@ mod tests {
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         (status, String::from_utf8(bytes.to_vec()).unwrap())
     }
-    const NOT_FOUND_BODY: &str =
-        "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}";
+    const NOT_FOUND_BODY: &str = "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}";
     const BAD_ID_BODY: &str =
         "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Service order not found.\"}}";
     const MALFORMED_BODY: &str = "{\"error\":{\"code\":\"FIELD_SERVICE_RESERVATION_READ_INVALID\",\"message\":\"Use one bounded Field reservation read.\"}}";
@@ -408,7 +411,10 @@ mod tests {
             "no-referrer"
         );
         assert_eq!(
-            response.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            response
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .unwrap(),
             "nosniff"
         );
         assert_eq!(
@@ -447,41 +453,111 @@ mod tests {
             .await
         }
         assert_eq!(
-            call(&state, &good_headers(), "other", "order", "reservation", false, true).await,
+            call(
+                &state,
+                &good_headers(),
+                "other",
+                "order",
+                "reservation",
+                false,
+                true
+            )
+            .await,
             (StatusCode::NOT_FOUND, NOT_FOUND_BODY.to_owned())
         );
         assert_eq!(
-            call(&state, &HeaderMap::new(), "acme", "order", "reservation", false, true).await,
+            call(
+                &state,
+                &HeaderMap::new(),
+                "acme",
+                "order",
+                "reservation",
+                false,
+                true
+            )
+            .await,
             (StatusCode::NOT_FOUND, NOT_FOUND_BODY.to_owned())
         );
         assert_eq!(
-            call(&state, &wrong_origin_headers(), "acme", "order", "reservation", false, true)
-                .await,
+            call(
+                &state,
+                &wrong_origin_headers(),
+                "acme",
+                "order",
+                "reservation",
+                false,
+                true
+            )
+            .await,
             (StatusCode::FORBIDDEN, ORIGIN_BODY.to_owned())
         );
         let mut duplicate = good_headers();
         duplicate.append(header::HOST, "acme.jesadakorn.com".parse().unwrap());
         assert_eq!(
-            call(&state, &duplicate, "acme", "order", "reservation", false, true).await,
+            call(
+                &state,
+                &duplicate,
+                "acme",
+                "order",
+                "reservation",
+                false,
+                true
+            )
+            .await,
             (StatusCode::UNPROCESSABLE_ENTITY, MALFORMED_BODY.to_owned())
         );
         assert_eq!(
-            call(&state, &good_headers(), "acme", "order", "reservation", true, true).await,
+            call(
+                &state,
+                &good_headers(),
+                "acme",
+                "order",
+                "reservation",
+                true,
+                true
+            )
+            .await,
             (StatusCode::UNPROCESSABLE_ENTITY, MALFORMED_BODY.to_owned())
         );
         assert_eq!(
-            call(&state, &good_headers(), "acme", "order", "reservation", false, false).await,
+            call(
+                &state,
+                &good_headers(),
+                "acme",
+                "order",
+                "reservation",
+                false,
+                false
+            )
+            .await,
             (StatusCode::UNPROCESSABLE_ENTITY, MALFORMED_BODY.to_owned())
         );
         // Closed identifier admission (application validate): 404, not 422.
         assert_eq!(
-            call(&state, &good_headers(), "acme", "a\nb", "reservation", false, true).await,
+            call(
+                &state,
+                &good_headers(),
+                "acme",
+                "a\nb",
+                "reservation",
+                false,
+                true
+            )
+            .await,
             (StatusCode::NOT_FOUND, BAD_ID_BODY.to_owned())
         );
         // Wrong Origin wins over a bad id (composition predecessor order).
         assert_eq!(
-            call(&state, &wrong_origin_headers(), "acme", "a\nb", "reservation", false, true)
-                .await,
+            call(
+                &state,
+                &wrong_origin_headers(),
+                "acme",
+                "a\nb",
+                "reservation",
+                false,
+                true
+            )
+            .await,
             (StatusCode::FORBIDDEN, ORIGIN_BODY.to_owned())
         );
         assert!(seen.lock().unwrap().is_empty());
@@ -532,7 +608,10 @@ mod tests {
         };
         let error = field_reservation_readback_router(vec![target]).unwrap_err();
         assert_eq!(error.code, "FIELD_SERVICE_RESERVATION_READ_CONFIG_INVALID");
-        assert_eq!(error.message, "Use exact distinct registered Holding targets.");
+        assert_eq!(
+            error.message,
+            "Use exact distinct registered Holding targets."
+        );
         assert_eq!(error.kind, FailureKind::InvalidInput);
     }
 }

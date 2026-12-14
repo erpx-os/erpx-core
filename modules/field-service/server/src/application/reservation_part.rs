@@ -22,10 +22,7 @@ pub struct FieldPartReservationQuery {
 }
 
 fn bounded(value: &str, max: usize) -> bool {
-    !value.is_empty()
-        && value.len() <= max
-        && !value.contains('/')
-        && !value.contains('\\')
+    !value.is_empty() && value.len() <= max && !value.contains('/') && !value.contains('\\')
 }
 
 fn invalid() -> BusinessError {
@@ -72,10 +69,7 @@ pub fn project(
     row: &FieldPartReservation,
     query: &FieldPartReservationQuery,
 ) -> Result<Value, BusinessError> {
-    if !row.is_valid()
-        || row.id != query.reservation_id
-        || row.order_id != query.order_id
-    {
+    if !row.is_valid() || row.id != query.reservation_id || row.order_id != query.order_id {
         return Err(missing());
     }
     let value = json!({
@@ -161,9 +155,7 @@ mod tests {
 
     #[tokio::test]
     async fn port_yields_a_projectable_row() {
-        let store = Fake {
-            row: Some(row()),
-        };
+        let store = Fake { row: Some(row()) };
         let q = query();
         let row = store.read(&q).await.expect("read").expect("row");
         assert!(project(&row, &q).is_ok());

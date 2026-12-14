@@ -35,7 +35,14 @@ pub const RESERVATION_KEYS: [&str; 8] = [
     "expiresAt",
 ];
 pub const STOCK_KEYS: [&str; 4] = ["warehouseId", "productId", "quantityMilli", "version"];
-pub const READBACK_KEYS: [&str; 6] = ["context", "order", "receipt", "event", "reservation", "stock"];
+pub const READBACK_KEYS: [&str; 6] = [
+    "context",
+    "order",
+    "receipt",
+    "event",
+    "reservation",
+    "stock",
+];
 
 const MAX_I64: i64 = 9_007_199_254_740_991;
 
@@ -52,7 +59,9 @@ fn nullable_text(value: &Value) -> bool {
     value.is_null() || text(value)
 }
 fn safe(value: &Value, min: i64) -> bool {
-    value.as_i64().is_some_and(|value| (min..=MAX_I64).contains(&value))
+    value
+        .as_i64()
+        .is_some_and(|value| (min..=MAX_I64).contains(&value))
 }
 fn text_list(value: &Value) -> bool {
     value.as_array().is_some_and(|rows| rows.iter().all(text))
@@ -138,7 +147,9 @@ impl FieldReservationReadbackWitness<'_> {
         let quantity = reservation["quantityMilli"].as_i64().unwrap_or_default();
         let consumed = reservation["consumedMilli"].as_i64().unwrap_or_default();
         let released = reservation["releasedMilli"].as_i64().unwrap_or_default();
-        consumed.checked_add(released).is_some_and(|used| used <= quantity)
+        consumed
+            .checked_add(released)
+            .is_some_and(|used| used <= quantity)
             && stock["warehouseId"] == reservation["warehouseId"]
             && stock["productId"] == reservation["productId"]
             && safe(&stock["quantityMilli"], 0)

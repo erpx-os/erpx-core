@@ -124,9 +124,14 @@ pub(crate) fn valid_id(id: &str) -> bool {
 
 /// Fail closed on a malformed actor instead of reaching SQL. Branch and
 /// department are validated for shape only (see module docs).
-pub fn validate_field_financial_actor(actor: &FieldFinancialWorkActor) -> Result<(), BusinessError> {
+pub fn validate_field_financial_actor(
+    actor: &FieldFinancialWorkActor,
+) -> Result<(), BusinessError> {
     if !valid_id(&actor.company_id)
-        || actor.branch_id.as_deref().is_some_and(|branch| !valid_id(branch))
+        || actor
+            .branch_id
+            .as_deref()
+            .is_some_and(|branch| !valid_id(branch))
         || actor
             .department_id
             .as_deref()
@@ -215,8 +220,18 @@ pub fn field_financial_href(kind: FieldFinancialKind, id: &str) -> String {
     let encoded: String = id
         .bytes()
         .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'!' | b'\''
-            | b'(' | b')' | b'*' => (byte as char).to_string(),
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'~'
+            | b'!'
+            | b'\''
+            | b'('
+            | b')'
+            | b'*' => (byte as char).to_string(),
             _ => format!("%{byte:02X}"),
         })
         .collect();
@@ -463,14 +478,10 @@ mod tests {
                 "history": [{"action":"prepare","actorName":"actor-a","at":1,"reason":"","step":"one"}],
             }),
         );
-        let item = field_financial_work_item(
-            &row(FieldFinancialKind::Journal),
-            &actor(),
-            &record,
-            &flow,
-        )
-        .unwrap()
-        .unwrap();
+        let item =
+            field_financial_work_item(&row(FieldFinancialKind::Journal), &actor(), &record, &flow)
+                .unwrap()
+                .unwrap();
         assert_eq!(item.title, "JV-1");
         assert_eq!(item.updated_at, 7);
         assert_eq!(item.href, "/finance/journals/journal-1");

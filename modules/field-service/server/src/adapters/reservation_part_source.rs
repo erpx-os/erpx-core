@@ -20,12 +20,18 @@ pub struct PgFieldPartReservationStore {
 
 impl PgFieldPartReservationStore {
     pub fn new(pool: PgPool) -> Self {
-        Self { pools: BTreeMap::new(), fallback: Some(pool) }
+        Self {
+            pools: BTreeMap::new(),
+            fallback: Some(pool),
+        }
     }
 
     /// One pool per registered Holding identifier; the request target chooses it.
     pub fn for_holdings(pools: impl IntoIterator<Item = (String, PgPool)>) -> Self {
-        Self { pools: pools.into_iter().collect(), fallback: None }
+        Self {
+            pools: pools.into_iter().collect(),
+            fallback: None,
+        }
     }
 
     fn pool(&self, holding_id: &str) -> Option<&PgPool> {

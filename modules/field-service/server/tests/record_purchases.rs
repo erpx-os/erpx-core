@@ -8,11 +8,10 @@
 //! Records plan route to this handler is the lead's step.
 use erpx_field_service_server::public::record_purchases::{
     FIELD_RECORD_NATIVE_UNIT_CODE, FIELD_SERVICE_SOURCE_SCOPE_BIND_COUNT,
-    FIELD_WORKSPACE_RECORD_PROBE_BIND_COUNT, FRAG_FIELD_SERVICE_SOURCE_RECORDS,
-    FieldMetricHistory, FieldRecordPurchasesFuture, FieldRecordPurchasesPlan,
-    FieldRecordPurchasesRead, FieldRecordScopeSurface, FieldReportAccessPort,
-    METRIC_HISTORY_KEYS, PROBE_SOURCE_READ_SCOPE, PROBE_WORKSPACE_RECORD,
-    RD_FIELD_WORKSPACE_RECORD_PROBE, plan_field_record_purchases,
+    FIELD_WORKSPACE_RECORD_PROBE_BIND_COUNT, FRAG_FIELD_SERVICE_SOURCE_RECORDS, FieldMetricHistory,
+    FieldRecordPurchasesFuture, FieldRecordPurchasesPlan, FieldRecordPurchasesRead,
+    FieldRecordScopeSurface, FieldReportAccessPort, METRIC_HISTORY_KEYS, PROBE_SOURCE_READ_SCOPE,
+    PROBE_WORKSPACE_RECORD, RD_FIELD_WORKSPACE_RECORD_PROBE, plan_field_record_purchases,
     require_service_workspace_record_read, service_metric_history_access,
     service_source_read_scope,
 };
@@ -94,13 +93,19 @@ async fn cross_module_probe_match_fails_closed_and_unmatched_admits() {
         .await
         .unwrap_err();
     assert_eq!(error.code, FIELD_RECORD_NATIVE_UNIT_CODE);
-    assert_eq!(*fake.probe_calls.lock().unwrap(), vec!["native-1".to_owned()]);
+    assert_eq!(
+        *fake.probe_calls.lock().unwrap(),
+        vec!["native-1".to_owned()]
+    );
 
     let mut fake = Fake::new(false, true);
     require_service_workspace_record_read(&mut fake, "projects", "generic-1")
         .await
         .unwrap();
-    assert_eq!(*fake.probe_calls.lock().unwrap(), vec!["generic-1".to_owned()]);
+    assert_eq!(
+        *fake.probe_calls.lock().unwrap(),
+        vec!["generic-1".to_owned()]
+    );
 }
 
 #[tokio::test]
@@ -174,13 +179,20 @@ fn plan_handler_resolves_registered_kinds_and_rejects_bad_binds() {
     for (kind, binds) in [
         (FRAG_FIELD_SERVICE_SOURCE_RECORDS, vec!["x".to_owned()]),
         (RD_FIELD_WORKSPACE_RECORD_PROBE, vec![]),
-        (RD_FIELD_WORKSPACE_RECORD_PROBE, vec!["a".to_owned(), "b".to_owned()]),
+        (
+            RD_FIELD_WORKSPACE_RECORD_PROBE,
+            vec!["a".to_owned(), "b".to_owned()],
+        ),
         (RD_FIELD_WORKSPACE_RECORD_PROBE, vec![String::new()]),
         ("records_frag_unknown", vec![]),
         ("records_rd_unknown", vec!["x".to_owned()]),
         ("sourceReadScopeProbe", vec![]),
     ] {
-        assert_eq!(plan_field_record_purchases(&fake, kind, &binds), None, "{kind}");
+        assert_eq!(
+            plan_field_record_purchases(&fake, kind, &binds),
+            None,
+            "{kind}"
+        );
     }
     assert!(fake.probe_calls.lock().unwrap().is_empty());
     let _ = BusinessError::new(

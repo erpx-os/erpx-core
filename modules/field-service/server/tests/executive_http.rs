@@ -114,7 +114,11 @@ async fn executive_handler_rejects_unregistered_keys_and_bad_bounds() {
 
     // Missing required key.
     let missing_key = state
-        .executive(&headers(), "acme", Some("metric=open-service-orders&fromAt=0"))
+        .executive(
+            &headers(),
+            "acme",
+            Some("metric=open-service-orders&fromAt=0"),
+        )
         .await;
     assert_eq!(missing_key.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(seen.lock().unwrap().is_empty());

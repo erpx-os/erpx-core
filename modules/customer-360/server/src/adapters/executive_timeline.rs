@@ -164,11 +164,11 @@ impl<'a> PgCustomerActivityMetric<'a> {
     }
 
     /// Use the fixed Field event statements from a current final-root witness.
-    pub fn with_sources(
-        connection: &'a mut PgConnection,
-        sources: FinalRootEventSources,
-    ) -> Self {
-        Self { connection, sources }
+    pub fn with_sources(connection: &'a mut PgConnection, sources: FinalRootEventSources) -> Self {
+        Self {
+            connection,
+            sources,
+        }
     }
 
     pub async fn metric(

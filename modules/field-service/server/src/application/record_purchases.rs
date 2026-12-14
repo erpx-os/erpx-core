@@ -39,8 +39,8 @@
 use crate::domain::record_purchases::{
     FIELD_SERVICE_SOURCE_SCOPE_BIND_COUNT, FIELD_WORKSPACE_RECORD_PROBE_BIND_COUNT,
     FRAG_FIELD_SERVICE_SOURCE_RECORDS, FieldMetricHistory, FieldRecordScopeSurface,
-    FieldSourceReadScope, RD_FIELD_WORKSPACE_RECORD_PROBE, is_native_module,
-    native_unit_required, partition_where, require_fail_closed, service_metric_history,
+    FieldSourceReadScope, RD_FIELD_WORKSPACE_RECORD_PROBE, is_native_module, native_unit_required,
+    partition_where, require_fail_closed, service_metric_history,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use std::future::Future;
@@ -142,10 +142,9 @@ pub fn plan_field_record_purchases<R: FieldRecordPurchasesRead>(
         if binds.len() != FIELD_SERVICE_SOURCE_SCOPE_BIND_COUNT {
             return None;
         }
-        return Some(FieldRecordPurchasesPlan::Fragment(service_source_read_scope(
-            repository,
-            FieldRecordScopeSurface::Records,
-        )));
+        return Some(FieldRecordPurchasesPlan::Fragment(
+            service_source_read_scope(repository, FieldRecordScopeSurface::Records),
+        ));
     }
     if kind == RD_FIELD_WORKSPACE_RECORD_PROBE {
         if binds.len() != FIELD_WORKSPACE_RECORD_PROBE_BIND_COUNT || binds[0].is_empty() {
@@ -219,11 +218,7 @@ mod tests {
         ) -> FieldRecordPurchasesFuture<'a, bool> {
             self.probe_calls.lock().unwrap().push(id.to_owned());
             let result = match &self.probe_error {
-                Some(error) => Err(BusinessError::new(
-                    error.kind,
-                    error.code,
-                    error.message,
-                )),
+                Some(error) => Err(BusinessError::new(error.kind, error.code, error.message)),
                 None => Ok(self.matched),
             };
             Box::pin(async move { result })
@@ -234,11 +229,7 @@ mod tests {
         fn report_accessible<'a>(&'a mut self) -> FieldRecordPurchasesFuture<'a, bool> {
             *self.report_calls.lock().unwrap() += 1;
             let result = match &self.report_error {
-                Some(error) => Err(BusinessError::new(
-                    error.kind,
-                    error.code,
-                    error.message,
-                )),
+                Some(error) => Err(BusinessError::new(error.kind, error.code, error.message)),
                 None => Ok(self.report),
             };
             Box::pin(async move { result })
@@ -260,10 +251,9 @@ mod tests {
     #[tokio::test]
     async fn native_module_fails_closed_without_executing_the_probe() {
         let mut fake = Fake::new(false, true);
-        let error =
-            require_service_workspace_record_read(&mut fake, "field_service", "order-1")
-                .await
-                .unwrap_err();
+        let error = require_service_workspace_record_read(&mut fake, "field_service", "order-1")
+            .await
+            .unwrap_err();
         assert_eq!(error.kind, FailureKind::Unavailable);
         assert_eq!(error.code, FIELD_RECORD_NATIVE_UNIT_CODE);
         assert!(fake.probe_calls.lock().unwrap().is_empty());
@@ -277,13 +267,19 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.kind, FailureKind::Unavailable);
         assert_eq!(error.code, FIELD_RECORD_NATIVE_UNIT_CODE);
-        assert_eq!(*fake.probe_calls.lock().unwrap(), vec!["native-1".to_owned()]);
+        assert_eq!(
+            *fake.probe_calls.lock().unwrap(),
+            vec!["native-1".to_owned()]
+        );
 
         let mut fake = Fake::new(false, true);
         require_service_workspace_record_read(&mut fake, "projects", "generic-1")
             .await
             .unwrap();
-        assert_eq!(*fake.probe_calls.lock().unwrap(), vec!["generic-1".to_owned()]);
+        assert_eq!(
+            *fake.probe_calls.lock().unwrap(),
+            vec!["generic-1".to_owned()]
+        );
     }
 
     #[tokio::test]
@@ -298,7 +294,10 @@ mod tests {
             require_service_workspace_record_read(&mut fake, "projects", "order-1").await,
             Err(failure)
         );
-        assert_eq!(*fake.probe_calls.lock().unwrap(), vec!["order-1".to_owned()]);
+        assert_eq!(
+            *fake.probe_calls.lock().unwrap(),
+            vec!["order-1".to_owned()]
+        );
     }
 
     #[tokio::test]
@@ -357,12 +356,19 @@ mod tests {
         for (kind, binds) in [
             (FRAG_FIELD_SERVICE_SOURCE_RECORDS, vec!["x".to_owned()]),
             (RD_FIELD_WORKSPACE_RECORD_PROBE, vec![]),
-            (RD_FIELD_WORKSPACE_RECORD_PROBE, vec!["a".to_owned(), "b".to_owned()]),
+            (
+                RD_FIELD_WORKSPACE_RECORD_PROBE,
+                vec!["a".to_owned(), "b".to_owned()],
+            ),
             (RD_FIELD_WORKSPACE_RECORD_PROBE, vec![String::new()]),
             ("records_frag_unknown", vec![]),
             ("records_rd_unknown", vec!["x".to_owned()]),
         ] {
-            assert_eq!(plan_field_record_purchases(&fake, kind, &binds), None, "{kind}");
+            assert_eq!(
+                plan_field_record_purchases(&fake, kind, &binds),
+                None,
+                "{kind}"
+            );
         }
         assert!(fake.probe_calls.lock().unwrap().is_empty());
     }

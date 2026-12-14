@@ -6,10 +6,10 @@
 //! session proof, the Commercial purchase scope, the Files shared-file read and
 //! the owned transaction remain composition responsibilities behind
 //! [`CustomerPortalHttpBackend`].
+use crate::application::portal::PortalCommandError;
 use crate::domain::portal::{
     CustomerPortalProjection, PortalCommandInput, PortalCommandOutcome, js_trim, valid_key,
 };
-use crate::application::portal::PortalCommandError;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::get, serde_json,
@@ -263,7 +263,10 @@ async fn command(
             .await
     }
     .await;
-    match result { Ok(data) => bounded(serde_json::json!({"data":data})), Err(error) => command_error_response(error) }
+    match result {
+        Ok(data) => bounded(serde_json::json!({"data":data})),
+        Err(error) => command_error_response(error),
+    }
 }
 
 pub fn customer_portal_http_router(

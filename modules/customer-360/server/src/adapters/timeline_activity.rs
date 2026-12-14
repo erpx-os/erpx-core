@@ -23,7 +23,9 @@ use erpx_platform_shared_server::public::BusinessError;
 
 async fn serializable(connection: &mut PgConnection) -> Result<(), Error> {
     if !connection.is_in_transaction() {
-        return Err(PersistenceError::new("CUSTOMER_TIMELINE_ACTIVITY_TRANSACTION_REQUIRED").into());
+        return Err(
+            PersistenceError::new("CUSTOMER_TIMELINE_ACTIVITY_TRANSACTION_REQUIRED").into(),
+        );
     }
     if sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
         .fetch_one(&mut *connection)
@@ -50,7 +52,10 @@ impl<'a> PgCustomerTimelineActivityRead<'a> {
 
     /// Use the fixed Field event statements from a current final-root witness.
     pub fn with_sources(connection: &'a mut PgConnection, sources: FinalRootEventSources) -> Self {
-        Self { connection, sources }
+        Self {
+            connection,
+            sources,
+        }
     }
 
     pub async fn activity(

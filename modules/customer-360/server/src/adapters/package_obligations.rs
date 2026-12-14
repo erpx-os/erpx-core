@@ -8,7 +8,7 @@
 //! settlement caller still executes the plan on its own locked transaction
 //! until composition rewires it (STOP-listed); this handler is the direct
 //! execution the mounted route and Rust composition callers use.
-use crate::adapters::native_360_read_sql::{plan_for, RD_PORTAL_PACKAGE_OBLIGATIONS};
+use crate::adapters::native_360_read_sql::{RD_PORTAL_PACKAGE_OBLIGATIONS, plan_for};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Serialize;
@@ -81,14 +81,22 @@ mod tests {
         let sql = obligations_query("company").expect("query");
         assert!(sql.contains("$1::text company_id"), "{sql:.80}");
         assert_eq!(sql.matches('?').count(), 0);
-        assert_eq!(plan_for(RD_PORTAL_PACKAGE_OBLIGATIONS, 1).expect("plan").bind_count, 1);
+        assert_eq!(
+            plan_for(RD_PORTAL_PACKAGE_OBLIGATIONS, 1)
+                .expect("plan")
+                .bind_count,
+            1
+        );
         assert!(plan_for(RD_PORTAL_PACKAGE_OBLIGATIONS, 0).is_err());
         assert!(plan_for(RD_PORTAL_PACKAGE_OBLIGATIONS, 2).is_err());
     }
 
     #[test]
     fn query_fails_closed_on_empty_or_oversized_company() {
-        assert_eq!(obligations_query("").unwrap_err().code, "CUSTOMER_360_PACKAGE_OBLIGATIONS_INVALID");
+        assert_eq!(
+            obligations_query("").unwrap_err().code,
+            "CUSTOMER_360_PACKAGE_OBLIGATIONS_INVALID"
+        );
         assert!(obligations_query(&"x".repeat(201)).is_err());
         assert!(obligations_query("company").is_ok());
     }

@@ -61,11 +61,11 @@ impl<'a> PgCustomerTimelineRead<'a> {
     }
 
     /// Use the fixed Field event statements from a current final-root witness.
-    pub fn with_sources(
-        connection: &'a mut PgConnection,
-        sources: FinalRootEventSources,
-    ) -> Self {
-        Self { connection, sources }
+    pub fn with_sources(connection: &'a mut PgConnection, sources: FinalRootEventSources) -> Self {
+        Self {
+            connection,
+            sources,
+        }
     }
 
     pub async fn customer(
@@ -736,25 +736,25 @@ impl PgCustomerTimelineRead<'_> {
             sources.order_events,
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(actor.company_id.as_str())
-        .bind(actor.branch_id.as_ref().map(|value| value.as_str()))
-        .bind(actor.department_id.as_ref().map(|value| value.as_str()))
-        .bind(query.from)
-        .bind(query.to)
-        .bind(query.query.as_deref())
-        .bind(cursor.map(|value| value.at))
-        .bind(cursor.map(|value| value.id.as_str()))
-        .bind((limit + 1) as i64)
-        .bind(view.support)
-        .bind(view.field_service)
-        .bind(view.finance)
-        .bind(view.legal)
-        .bind(actor.user_id.as_str())
-        .bind(actor.role.as_str())
-        .bind(actor.assignment_id.as_str())
-        .bind(query.record_id.as_deref())
-        .fetch_all(&mut *self.connection)
-        .await?;
+            .bind(actor.company_id.as_str())
+            .bind(actor.branch_id.as_ref().map(|value| value.as_str()))
+            .bind(actor.department_id.as_ref().map(|value| value.as_str()))
+            .bind(query.from)
+            .bind(query.to)
+            .bind(query.query.as_deref())
+            .bind(cursor.map(|value| value.at))
+            .bind(cursor.map(|value| value.id.as_str()))
+            .bind((limit + 1) as i64)
+            .bind(view.support)
+            .bind(view.field_service)
+            .bind(view.finance)
+            .bind(view.legal)
+            .bind(actor.user_id.as_str())
+            .bind(actor.role.as_str())
+            .bind(actor.assignment_id.as_str())
+            .bind(query.record_id.as_deref())
+            .fetch_all(&mut *self.connection)
+            .await?;
         rows.iter()
             .map(|row| {
                 let item = ExecutiveCustomerActivityRow {

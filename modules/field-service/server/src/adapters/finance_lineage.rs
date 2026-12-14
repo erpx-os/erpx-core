@@ -208,29 +208,55 @@ pub struct FieldInvoiceHistoryCandidate {
     pub amount_minor: i64,
     pub pricing_date: String,
 }
-type HistoryCandidateUnit = ((String,i32,String,String,String),String,Vec<i64>);
+type HistoryCandidateUnit = ((String, i32, String, String, String), String, Vec<i64>);
 
 /// Field-only source fences for generic Finance History. Acquire before any
 /// snapshot together with the separate Finance, Workflow, Money, Commercial,
 /// IAM and other source fences in a reviewed coordinator order. A conflict
 /// must retry the whole unit; these locks are not a source or access grant.
-pub async fn lock_field_invoice_history_candidate_sources(c:&mut PgConnection)->Result<(),Error> {
-    if !c.is_in_transaction(){return Err(PersistenceError::new("FIELD_INVOICE_HISTORY_TRANSACTION_REQUIRED").into());}
-    for sql in ["LOCK TABLE public.field_service_agreements IN SHARE MODE NOWAIT","LOCK TABLE public.field_service_orders IN SHARE MODE NOWAIT","LOCK TABLE public.field_service_order_events IN SHARE MODE NOWAIT","LOCK TABLE public.field_service_billing_releases IN SHARE MODE NOWAIT"] {
-        sqlx::query(sql).execute(&mut *c).await.map_err(PersistenceError::pre_snapshot_lock_conflict)?;
+pub async fn lock_field_invoice_history_candidate_sources(
+    c: &mut PgConnection,
+) -> Result<(), Error> {
+    if !c.is_in_transaction() {
+        return Err(PersistenceError::new("FIELD_INVOICE_HISTORY_TRANSACTION_REQUIRED").into());
+    }
+    for sql in [
+        "LOCK TABLE public.field_service_agreements IN SHARE MODE NOWAIT",
+        "LOCK TABLE public.field_service_orders IN SHARE MODE NOWAIT",
+        "LOCK TABLE public.field_service_order_events IN SHARE MODE NOWAIT",
+        "LOCK TABLE public.field_service_billing_releases IN SHARE MODE NOWAIT",
+    ] {
+        sqlx::query(sql)
+            .execute(&mut *c)
+            .await
+            .map_err(PersistenceError::pre_snapshot_lock_conflict)?;
     }
     Ok(())
 }
-async fn history_candidate_unit(c:&mut PgConnection)->Result<HistoryCandidateUnit,Error> {
-    if !c.is_in_transaction() || sqlx::query_scalar::<_,String>("SHOW transaction_isolation").fetch_one(&mut *c).await?!="serializable" {return Err(PersistenceError::new("FIELD_INVOICE_HISTORY_SERIALIZABLE_REQUIRED").into());}
+async fn history_candidate_unit(c: &mut PgConnection) -> Result<HistoryCandidateUnit, Error> {
+    if !c.is_in_transaction()
+        || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
+            .fetch_one(&mut *c)
+            .await?
+            != "serializable"
+    {
+        return Err(PersistenceError::new("FIELD_INVOICE_HISTORY_SERIALIZABLE_REQUIRED").into());
+    }
     let (held,visible,path):(bool,bool,String)=sqlx::query_as("SELECT (SELECT count(*)=4 AND bool_and(c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p') AND c.relpersistence='p' AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=pg_backend_pid() AND l.locktype='relation' AND l.relation=c.oid AND l.granted AND l.mode IN ('ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock'))) FROM pg_class c WHERE c.oid IN ('public.field_service_agreements'::regclass,'public.field_service_orders'::regclass,'public.field_service_order_events'::regclass,'public.field_service_billing_releases'::regclass)), NOT (row_security_active('public.field_service_agreements'::regclass) OR row_security_active('public.field_service_orders'::regclass) OR row_security_active('public.field_service_order_events'::regclass) OR row_security_active('public.field_service_billing_releases'::regclass)),current_setting('search_path')").fetch_one(&mut *c).await?;
-    if !held{return Err(PersistenceError::new("FIELD_INVOICE_HISTORY_LOCKS_REQUIRED").into());}
-    if !visible{return Err(PersistenceError::new("FIELD_INVOICE_HISTORY_RLS_UNSUPPORTED").into());}
+    if !held {
+        return Err(PersistenceError::new("FIELD_INVOICE_HISTORY_LOCKS_REQUIRED").into());
+    }
+    if !visible {
+        return Err(PersistenceError::new("FIELD_INVOICE_HISTORY_RLS_UNSUPPORTED").into());
+    }
     let oids:Vec<i64>=sqlx::query_scalar("SELECT unnest(ARRAY['public.field_service_agreements'::regclass::oid::bigint,'public.field_service_orders'::regclass::oid::bigint,'public.field_service_order_events'::regclass::oid::bigint,'public.field_service_billing_releases'::regclass::oid::bigint])").fetch_all(&mut *c).await?;
     let transaction=sqlx::query_as("SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text,current_user::text").fetch_one(c).await?;
-    Ok((transaction,path,oids))
+    Ok((transaction, path, oids))
 }
-async fn field_invoice_history_candidate_exists(c:&mut PgConnection,r:&FieldInvoiceHistoryCandidate)->Result<bool,Error> {
+async fn field_invoice_history_candidate_exists(
+    c: &mut PgConnection,
+    r: &FieldInvoiceHistoryCandidate,
+) -> Result<bool, Error> {
     // Exact Field-owned subpredicate of finance-record-sources.ts invoice.
     // Do not add event.reason, receipt result, module, status or scope rules:
     // those belong to other readers or independent owner proofs.
@@ -240,18 +266,49 @@ async fn field_invoice_history_candidate_exists(c:&mut PgConnection,r:&FieldInvo
 /// Retains whether one actual cross-owner candidate satisfies the Field part of
 /// the generic History predicate. An absent candidate is not a global negative:
 /// the coordinator must enumerate every actual Finance/Workflow candidate.
-pub struct CurrentFieldInvoiceHistoryCandidate { request:FieldInvoiceHistoryCandidate, unit:HistoryCandidateUnit, exists:bool }
+pub struct CurrentFieldInvoiceHistoryCandidate {
+    request: FieldInvoiceHistoryCandidate,
+    unit: HistoryCandidateUnit,
+    exists: bool,
+}
 impl CurrentFieldInvoiceHistoryCandidate {
-    pub fn matches(&self)->bool {self.exists}
-    pub async fn require_current(&self,c:&mut PgConnection)->Result<(),Error>{
-        if history_candidate_unit(&mut *c).await?!=self.unit || field_invoice_history_candidate_exists(&mut *c,&self.request).await?!=self.exists || history_candidate_unit(c).await?!=self.unit {return Err(BusinessError::new(FailureKind::Conflict,"FIELD_INVOICE_HISTORY_SOURCE_CHANGED","The Field billing History source changed.").into());}Ok(())
+    pub fn matches(&self) -> bool {
+        self.exists
+    }
+    pub async fn require_current(&self, c: &mut PgConnection) -> Result<(), Error> {
+        if history_candidate_unit(&mut *c).await? != self.unit
+            || field_invoice_history_candidate_exists(&mut *c, &self.request).await? != self.exists
+            || history_candidate_unit(c).await? != self.unit
+        {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "FIELD_INVOICE_HISTORY_SOURCE_CHANGED",
+                "The Field billing History source changed.",
+            )
+            .into());
+        }
+        Ok(())
     }
 }
-pub async fn observe_field_invoice_history_candidate(c:&mut PgConnection,request:FieldInvoiceHistoryCandidate)->Result<CurrentFieldInvoiceHistoryCandidate,Error>{
-    let unit=history_candidate_unit(&mut *c).await?;
-    let exists=field_invoice_history_candidate_exists(&mut *c,&request).await?;
-    if history_candidate_unit(c).await?!=unit{return Err(BusinessError::new(FailureKind::Conflict,"FIELD_INVOICE_HISTORY_SOURCE_CHANGED","The Field billing History source changed.").into());}
-    Ok(CurrentFieldInvoiceHistoryCandidate{request,unit,exists})
+pub async fn observe_field_invoice_history_candidate(
+    c: &mut PgConnection,
+    request: FieldInvoiceHistoryCandidate,
+) -> Result<CurrentFieldInvoiceHistoryCandidate, Error> {
+    let unit = history_candidate_unit(&mut *c).await?;
+    let exists = field_invoice_history_candidate_exists(&mut *c, &request).await?;
+    if history_candidate_unit(c).await? != unit {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "FIELD_INVOICE_HISTORY_SOURCE_CHANGED",
+            "The Field billing History source changed.",
+        )
+        .into());
+    }
+    Ok(CurrentFieldInvoiceHistoryCandidate {
+        request,
+        unit,
+        exists,
+    })
 }
 
 /// Candidate supplied by a trusted coordinator from actual Inventory and
@@ -259,38 +316,65 @@ pub async fn observe_field_invoice_history_candidate(c:&mut PgConnection,request
 /// or personal authority, and never accepts a client-asserted source label.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FieldPartsJournalHistoryCandidate {
-    pub company_id:CompanyId,
-    pub branch_id:String,
-    pub department_id:Option<String>,
-    pub order_id:String,
-    pub source_version:i64,
-    pub command_id:String,
-    pub actor_id:String,
-    pub consumption_id:String,
-    pub journal_id:String,
-    pub warehouse_id:String,
-    pub product_id:String,
-    pub quantity_milli:i64,
-    pub value_minor:i64,
+    pub company_id: CompanyId,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+    pub order_id: String,
+    pub source_version: i64,
+    pub command_id: String,
+    pub actor_id: String,
+    pub consumption_id: String,
+    pub journal_id: String,
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub quantity_milli: i64,
+    pub value_minor: i64,
 }
-type PartsCandidateUnit=((String,i32,String,String,String),String,Vec<i64>);
+type PartsCandidateUnit = ((String, i32, String, String, String), String, Vec<i64>);
 /// Field-owned relations only. Caller acquires all remaining owner locks before
 /// the first snapshot in a reviewed order and retries the whole unit on 55P03.
-pub async fn lock_field_parts_journal_history_candidate_sources(c:&mut PgConnection)->Result<(),Error>{
-    if !c.is_in_transaction(){return Err(PersistenceError::new("FIELD_PARTS_HISTORY_TRANSACTION_REQUIRED").into());}
-    for sql in ["LOCK TABLE public.field_service_orders IN SHARE MODE NOWAIT","LOCK TABLE public.field_service_order_events IN SHARE MODE NOWAIT","LOCK TABLE public.field_service_part_reservations IN SHARE MODE NOWAIT"] {
-        sqlx::query(sql).execute(&mut *c).await.map_err(PersistenceError::pre_snapshot_lock_conflict)?;
-    } Ok(())
+pub async fn lock_field_parts_journal_history_candidate_sources(
+    c: &mut PgConnection,
+) -> Result<(), Error> {
+    if !c.is_in_transaction() {
+        return Err(PersistenceError::new("FIELD_PARTS_HISTORY_TRANSACTION_REQUIRED").into());
+    }
+    for sql in [
+        "LOCK TABLE public.field_service_orders IN SHARE MODE NOWAIT",
+        "LOCK TABLE public.field_service_order_events IN SHARE MODE NOWAIT",
+        "LOCK TABLE public.field_service_part_reservations IN SHARE MODE NOWAIT",
+    ] {
+        sqlx::query(sql)
+            .execute(&mut *c)
+            .await
+            .map_err(PersistenceError::pre_snapshot_lock_conflict)?;
+    }
+    Ok(())
 }
-async fn parts_candidate_unit(c:&mut PgConnection)->Result<PartsCandidateUnit,Error>{
-    if !c.is_in_transaction() || sqlx::query_scalar::<_,String>("SHOW transaction_isolation").fetch_one(&mut *c).await?!="serializable"{return Err(PersistenceError::new("FIELD_PARTS_HISTORY_SERIALIZABLE_REQUIRED").into());}
+async fn parts_candidate_unit(c: &mut PgConnection) -> Result<PartsCandidateUnit, Error> {
+    if !c.is_in_transaction()
+        || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
+            .fetch_one(&mut *c)
+            .await?
+            != "serializable"
+    {
+        return Err(PersistenceError::new("FIELD_PARTS_HISTORY_SERIALIZABLE_REQUIRED").into());
+    }
     let (held,visible,path):(bool,bool,String)=sqlx::query_as("SELECT (SELECT count(*)=3 AND bool_and(c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p') AND c.relpersistence='p' AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=pg_backend_pid() AND l.locktype='relation' AND l.relation=c.oid AND l.granted AND l.mode IN ('ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock'))) FROM pg_class c WHERE c.oid IN ('public.field_service_orders'::regclass,'public.field_service_order_events'::regclass,'public.field_service_part_reservations'::regclass)),NOT (row_security_active('public.field_service_orders'::regclass) OR row_security_active('public.field_service_order_events'::regclass) OR row_security_active('public.field_service_part_reservations'::regclass)),current_setting('search_path')").fetch_one(&mut *c).await?;
-    if !held{return Err(PersistenceError::new("FIELD_PARTS_HISTORY_LOCKS_REQUIRED").into());}
-    if !visible{return Err(PersistenceError::new("FIELD_PARTS_HISTORY_RLS_UNSUPPORTED").into());}
+    if !held {
+        return Err(PersistenceError::new("FIELD_PARTS_HISTORY_LOCKS_REQUIRED").into());
+    }
+    if !visible {
+        return Err(PersistenceError::new("FIELD_PARTS_HISTORY_RLS_UNSUPPORTED").into());
+    }
     let oids:Vec<i64>=sqlx::query_scalar("SELECT unnest(ARRAY['public.field_service_orders'::regclass::oid::bigint,'public.field_service_order_events'::regclass::oid::bigint,'public.field_service_part_reservations'::regclass::oid::bigint])").fetch_all(&mut *c).await?;
-    let transaction=sqlx::query_as("SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text,current_user::text").fetch_one(c).await?;Ok((transaction,path,oids))
+    let transaction=sqlx::query_as("SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text,current_user::text").fetch_one(c).await?;
+    Ok((transaction, path, oids))
 }
-async fn field_parts_journal_history_candidate_exists(c:&mut PgConnection,r:&FieldPartsJournalHistoryCandidate)->Result<bool,Error>{
+async fn field_parts_journal_history_candidate_exists(
+    c: &mut PgConnection,
+    r: &FieldPartsJournalHistoryCandidate,
+) -> Result<bool, Error> {
     // Exact Field-owned predicates in finance-record-sources.ts partsJournal.
     // Positivity, receipt consumption ID, balanced lines and Money belong to
     // other owners; no extra event reason/status/current role is introduced.
@@ -300,50 +384,133 @@ async fn field_parts_journal_history_candidate_exists(c:&mut PgConnection,r:&Fie
 /// Retained truth of one concrete cross-owner candidate, including absence. A
 /// false result is not a global negative; enumerate actual receipt/Inventory
 /// candidates and retain/revalidate every other owner's matching evidence.
-pub struct CurrentFieldPartsJournalHistoryCandidate{request:FieldPartsJournalHistoryCandidate,unit:PartsCandidateUnit,matches:bool}
-impl CurrentFieldPartsJournalHistoryCandidate{
-    pub fn matches(&self)->bool{self.matches}
-    pub async fn require_current(&self,c:&mut PgConnection)->Result<(),Error>{if parts_candidate_unit(&mut *c).await?!=self.unit || field_parts_journal_history_candidate_exists(&mut *c,&self.request).await?!=self.matches || parts_candidate_unit(c).await?!=self.unit{return Err(BusinessError::new(FailureKind::Conflict,"FIELD_PARTS_HISTORY_SOURCE_CHANGED","The Field parts History source changed.").into());}Ok(())}
+pub struct CurrentFieldPartsJournalHistoryCandidate {
+    request: FieldPartsJournalHistoryCandidate,
+    unit: PartsCandidateUnit,
+    matches: bool,
 }
-pub async fn observe_field_parts_journal_history_candidate(c:&mut PgConnection,request:FieldPartsJournalHistoryCandidate)->Result<CurrentFieldPartsJournalHistoryCandidate,Error>{let unit=parts_candidate_unit(&mut *c).await?;let matches=field_parts_journal_history_candidate_exists(&mut *c,&request).await?;if parts_candidate_unit(c).await?!=unit{return Err(BusinessError::new(FailureKind::Conflict,"FIELD_PARTS_HISTORY_SOURCE_CHANGED","The Field parts History source changed.").into());}Ok(CurrentFieldPartsJournalHistoryCandidate{request,unit,matches})}
+impl CurrentFieldPartsJournalHistoryCandidate {
+    pub fn matches(&self) -> bool {
+        self.matches
+    }
+    pub async fn require_current(&self, c: &mut PgConnection) -> Result<(), Error> {
+        if parts_candidate_unit(&mut *c).await? != self.unit
+            || field_parts_journal_history_candidate_exists(&mut *c, &self.request).await?
+                != self.matches
+            || parts_candidate_unit(c).await? != self.unit
+        {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "FIELD_PARTS_HISTORY_SOURCE_CHANGED",
+                "The Field parts History source changed.",
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
+pub async fn observe_field_parts_journal_history_candidate(
+    c: &mut PgConnection,
+    request: FieldPartsJournalHistoryCandidate,
+) -> Result<CurrentFieldPartsJournalHistoryCandidate, Error> {
+    let unit = parts_candidate_unit(&mut *c).await?;
+    let matches = field_parts_journal_history_candidate_exists(&mut *c, &request).await?;
+    if parts_candidate_unit(c).await? != unit {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "FIELD_PARTS_HISTORY_SOURCE_CHANGED",
+            "The Field parts History source changed.",
+        )
+        .into());
+    }
+    Ok(CurrentFieldPartsJournalHistoryCandidate {
+        request,
+        unit,
+        matches,
+    })
+}
 
 /// Field-owned inputs for generic Finance History SQL. Each simple projection
 /// preserves PostgreSQL column types and collations; it is not a grant or a
 /// retained classification and does not transfer source rows into Rust.
-const FIELD_HISTORY_OWNER_CTES:&str=r#"field_history_orders AS (SELECT id,company_id,branch_id,department_id,agreement_id,version FROM public.field_service_orders),
+const FIELD_HISTORY_OWNER_CTES: &str = r#"field_history_orders AS (SELECT id,company_id,branch_id,department_id,agreement_id,version FROM public.field_service_orders),
 field_history_order_events AS (SELECT id,order_id,version,action,actor_id,status,details_json FROM public.field_service_order_events),
 field_history_agreements AS (SELECT id,company_id,branch_id,department_id,customer_id FROM public.field_service_agreements),
 field_history_billing_releases AS (SELECT id,order_id,agreement_id,customer_id,currency,amount_minor,source_order_version,status,released_by,pricing_date FROM public.field_service_billing_releases),
 field_history_part_reservations AS (SELECT id,order_id,warehouse_id,product_id FROM public.field_service_part_reservations)"#;
-type FieldHistoryOwnerUnit=((String,i32,String,String,String),String,Vec<i64>);
+type FieldHistoryOwnerUnit = ((String, i32, String, String, String), String, Vec<i64>);
 
 /// Field utility fences only; the coordinator acquires Support, Asset,
 /// Inventory, Finance, Workflow, Money, IAM and Commercial sources separately,
 /// before the first snapshot in one reviewed order, retrying the whole unit.
-pub async fn lock_field_history_join_sources(c:&mut PgConnection)->Result<(),Error>{
-    if !c.is_in_transaction(){return Err(PersistenceError::new("FIELD_HISTORY_JOIN_TRANSACTION_REQUIRED").into());}
-    for sql in ["LOCK TABLE public.field_service_agreements IN SHARE MODE NOWAIT","LOCK TABLE public.field_service_orders IN SHARE MODE NOWAIT","LOCK TABLE public.field_service_order_events IN SHARE MODE NOWAIT","LOCK TABLE public.field_service_part_reservations IN SHARE MODE NOWAIT","LOCK TABLE public.field_service_billing_releases IN SHARE MODE NOWAIT"] {
-        sqlx::query(sql).execute(&mut *c).await.map_err(PersistenceError::pre_snapshot_lock_conflict)?;
-    } Ok(())
+pub async fn lock_field_history_join_sources(c: &mut PgConnection) -> Result<(), Error> {
+    if !c.is_in_transaction() {
+        return Err(PersistenceError::new("FIELD_HISTORY_JOIN_TRANSACTION_REQUIRED").into());
+    }
+    for sql in [
+        "LOCK TABLE public.field_service_agreements IN SHARE MODE NOWAIT",
+        "LOCK TABLE public.field_service_orders IN SHARE MODE NOWAIT",
+        "LOCK TABLE public.field_service_order_events IN SHARE MODE NOWAIT",
+        "LOCK TABLE public.field_service_part_reservations IN SHARE MODE NOWAIT",
+        "LOCK TABLE public.field_service_billing_releases IN SHARE MODE NOWAIT",
+    ] {
+        sqlx::query(sql)
+            .execute(&mut *c)
+            .await
+            .map_err(PersistenceError::pre_snapshot_lock_conflict)?;
+    }
+    Ok(())
 }
-async fn field_history_join_unit(c:&mut PgConnection)->Result<FieldHistoryOwnerUnit,Error>{
-    if !c.is_in_transaction() || sqlx::query_scalar::<_,String>("SHOW transaction_isolation").fetch_one(&mut *c).await?!="serializable"{return Err(PersistenceError::new("FIELD_HISTORY_JOIN_SERIALIZABLE_REQUIRED").into());}
+async fn field_history_join_unit(c: &mut PgConnection) -> Result<FieldHistoryOwnerUnit, Error> {
+    if !c.is_in_transaction()
+        || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
+            .fetch_one(&mut *c)
+            .await?
+            != "serializable"
+    {
+        return Err(PersistenceError::new("FIELD_HISTORY_JOIN_SERIALIZABLE_REQUIRED").into());
+    }
     let (held,visible,path):(bool,bool,String)=sqlx::query_as("SELECT (SELECT count(*)=5 AND bool_and(c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p') AND c.relpersistence='p' AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=pg_backend_pid() AND l.locktype='relation' AND l.relation=c.oid AND l.granted AND l.mode IN ('ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock'))) FROM pg_class c WHERE c.oid IN ('public.field_service_agreements'::regclass,'public.field_service_orders'::regclass,'public.field_service_order_events'::regclass,'public.field_service_part_reservations'::regclass,'public.field_service_billing_releases'::regclass)),NOT (row_security_active('public.field_service_agreements'::regclass) OR row_security_active('public.field_service_orders'::regclass) OR row_security_active('public.field_service_order_events'::regclass) OR row_security_active('public.field_service_part_reservations'::regclass) OR row_security_active('public.field_service_billing_releases'::regclass)),current_setting('search_path')").fetch_one(&mut *c).await?;
-    if !held{return Err(PersistenceError::new("FIELD_HISTORY_JOIN_LOCKS_REQUIRED").into());}
-    if !visible{return Err(PersistenceError::new("FIELD_HISTORY_JOIN_RLS_UNSUPPORTED").into());}
+    if !held {
+        return Err(PersistenceError::new("FIELD_HISTORY_JOIN_LOCKS_REQUIRED").into());
+    }
+    if !visible {
+        return Err(PersistenceError::new("FIELD_HISTORY_JOIN_RLS_UNSUPPORTED").into());
+    }
     let oids:Vec<i64>=sqlx::query_scalar("SELECT unnest(ARRAY['public.field_service_agreements'::regclass::oid::bigint,'public.field_service_orders'::regclass::oid::bigint,'public.field_service_order_events'::regclass::oid::bigint,'public.field_service_part_reservations'::regclass::oid::bigint,'public.field_service_billing_releases'::regclass::oid::bigint])").fetch_all(&mut *c).await?;
-    let transaction=sqlx::query_as("SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text,current_user::text").fetch_one(c).await?;Ok((transaction,path,oids))
+    let transaction=sqlx::query_as("SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text,current_user::text").fetch_one(c).await?;
+    Ok((transaction, path, oids))
 }
 /// A canonical Field SQL source bound to one unit. This witness checks source
 /// identity/fences only, not content or classification. Consumer must retain
 /// its joined result and recompute it after all late effects.
-pub struct CurrentFieldHistoryJoin{unit:FieldHistoryOwnerUnit}
-impl CurrentFieldHistoryJoin{
-    /// Fixed fragments only; never interpolate any user-controlled SQL.
-    pub fn cte_sql(&self)->&'static str{FIELD_HISTORY_OWNER_CTES}
-    pub async fn require_current(&self,c:&mut PgConnection)->Result<(),Error>{if field_history_join_unit(c).await?!=self.unit{return Err(BusinessError::new(FailureKind::Conflict,"FIELD_HISTORY_JOIN_UNIT_CHANGED","The Field History join source changed.").into());}Ok(())}
+pub struct CurrentFieldHistoryJoin {
+    unit: FieldHistoryOwnerUnit,
 }
-pub async fn inspect_field_history_join(c:&mut PgConnection)->Result<CurrentFieldHistoryJoin,Error>{Ok(CurrentFieldHistoryJoin{unit:field_history_join_unit(c).await?})}
+impl CurrentFieldHistoryJoin {
+    /// Fixed fragments only; never interpolate any user-controlled SQL.
+    pub fn cte_sql(&self) -> &'static str {
+        FIELD_HISTORY_OWNER_CTES
+    }
+    pub async fn require_current(&self, c: &mut PgConnection) -> Result<(), Error> {
+        if field_history_join_unit(c).await? != self.unit {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "FIELD_HISTORY_JOIN_UNIT_CHANGED",
+                "The Field History join source changed.",
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
+pub async fn inspect_field_history_join(
+    c: &mut PgConnection,
+) -> Result<CurrentFieldHistoryJoin, Error> {
+    Ok(CurrentFieldHistoryJoin {
+        unit: field_history_join_unit(c).await?,
+    })
+}
 
 /// Native-owned fixed SQL for the retired TypeScript Field finance record
 /// sources. The exact literal text lives in this owner's Rust const below;
@@ -414,8 +581,10 @@ mod finance_source_contract_tests {
             assert!(sql.contains("field_service_orders"), "{kind}");
         }
         assert_eq!(field_finance_source_read_locks().len(), 2);
-        assert!(field_finance_source_read_locks()
-            .iter()
-            .all(|sql| sql.starts_with("LOCK TABLE ")));
+        assert!(
+            field_finance_source_read_locks()
+                .iter()
+                .all(|sql| sql.starts_with("LOCK TABLE "))
+        );
     }
 }

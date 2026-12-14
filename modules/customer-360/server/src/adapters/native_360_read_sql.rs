@@ -55,7 +55,6 @@ fn lock_sql(kind: &str) -> Option<&'static str> {
     locks().get(kind).map(String::as_str)
 }
 
-
 /// One planned read: the exact retired statement and its positional bind count.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeReadStatement {
@@ -114,7 +113,6 @@ pub fn lock_for(kind: &str, binds: usize) -> Result<NativeLockStatement, Busines
     })
 }
 
-
 /// Allow-listed native Customer 360 dynamic metric kind: recent-customer
 /// activity grouped by month. Values are `[legal_requester, service, finance,
 /// legal, support, ...binds]`; flags select closed fragments below.
@@ -147,7 +145,9 @@ pub fn plan_timeline_metric(
     values: &[serde_json::Value],
 ) -> Option<(String, Vec<serde_json::Value>)> {
     let label = match kind {
-        RD_TIMELINE_METRIC_MONTH => "to_char(to_timestamp(e.at/1000.0) AT TIME ZONE 'UTC','YYYY-MM')",
+        RD_TIMELINE_METRIC_MONTH => {
+            "to_char(to_timestamp(e.at/1000.0) AT TIME ZONE 'UTC','YYYY-MM')"
+        }
         RD_TIMELINE_METRIC_SOURCE => "e.source_type",
         _ => return None,
     };
@@ -202,8 +202,6 @@ pub fn plan_timeline_metric(
 
 const SELECT_TAIL: &str = ") SELECT e.id,e.source_id,e.source_type,e.title,e.status,e.version,e.at,e.href,e.customer_id,e.customer_name FROM events e";
 
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,7 +241,11 @@ mod tests {
         assert_eq!(planned.sql.len(), 9783);
         assert_eq!(fnv1a(planned.sql), 0xad8869199a92384d);
         assert_eq!(planned.sql.matches('?').count(), 1);
-        assert!(planned.sql.starts_with("WITH scope AS(SELECT ?::text company_id)\n SELECT 'action' kind,"));
+        assert!(
+            planned
+                .sql
+                .starts_with("WITH scope AS(SELECT ?::text company_id)\n SELECT 'action' kind,")
+        );
         assert!(planned.sql.ends_with("ORDER BY kind,id"));
         assert_eq!(planned.bind_count, 1);
         assert!(!planned.sql.contains(';'));
@@ -321,7 +323,10 @@ mod tests {
                 index % 2,
             ];
             for (kind, label) in [
-                (RD_TIMELINE_METRIC_MONTH, "to_char(to_timestamp(e.at/1000.0) AT TIME ZONE 'UTC','YYYY-MM')"),
+                (
+                    RD_TIMELINE_METRIC_MONTH,
+                    "to_char(to_timestamp(e.at/1000.0) AT TIME ZONE 'UTC','YYYY-MM')",
+                ),
                 (RD_TIMELINE_METRIC_SOURCE, "e.source_type"),
             ] {
                 let mut found = None;
@@ -342,31 +347,62 @@ mod tests {
                     )),
                     "{kind} variant {n} head"
                 );
-                assert!(sql.ends_with("GROUP BY 1 ORDER BY 1"), "{kind} variant {n} tail");
-                assert!(sql.contains("'order:'||o.id"), "{kind} variant {n} order arm");
+                assert!(
+                    sql.ends_with("GROUP BY 1 ORDER BY 1"),
+                    "{kind} variant {n} tail"
+                );
+                assert!(
+                    sql.contains("'order:'||o.id"),
+                    "{kind} variant {n} order arm"
+                );
                 assert!(sql.contains("'crm:'||e.id"), "{kind} variant {n} crm arm");
                 if flags[4] == 1 {
-                    assert!(sql.contains("'support:'||e.id"), "{kind} variant {n} support arm");
+                    assert!(
+                        sql.contains("'support:'||e.id"),
+                        "{kind} variant {n} support arm"
+                    );
                 } else {
-                    assert!(!sql.contains("'support:'||e.id"), "{kind} variant {n} support arm");
+                    assert!(
+                        !sql.contains("'support:'||e.id"),
+                        "{kind} variant {n} support arm"
+                    );
                 }
                 if flags[1] == 1 {
-                    assert!(sql.contains("'service-agreement:'||e.id"), "{kind} variant {n} service arm");
+                    assert!(
+                        sql.contains("'service-agreement:'||e.id"),
+                        "{kind} variant {n} service arm"
+                    );
                 }
                 if flags[2] == 1 {
-                    assert!(sql.contains("'invoice:'||i.id"), "{kind} variant {n} finance arm");
+                    assert!(
+                        sql.contains("'invoice:'||i.id"),
+                        "{kind} variant {n} finance arm"
+                    );
                     // Source type must match the certified timeline and the executive
                     // metric domain (SOURCE_TYPES); the retired TS 'finance' alias
                     // would fail validate_groups on the source-type breakdown.
-                    assert!(sql.contains("'invoice','Invoice · '"), "{kind} variant {n} invoice source type");
-                    assert!(!sql.contains("'finance','Invoice · '"), "{kind} variant {n} retired finance alias");
+                    assert!(
+                        sql.contains("'invoice','Invoice · '"),
+                        "{kind} variant {n} invoice source type"
+                    );
+                    assert!(
+                        !sql.contains("'finance','Invoice · '"),
+                        "{kind} variant {n} retired finance alias"
+                    );
                 }
                 if flags[3] == 1 {
-                    assert!(sql.contains("'legal:'||e.id"), "{kind} variant {n} legal arm");
+                    assert!(
+                        sql.contains("'legal:'||e.id"),
+                        "{kind} variant {n} legal arm"
+                    );
                 }
             }
         }
-        let good: Vec<serde_json::Value> = [0, 0, 0, 0, 0].iter().map(|flag| serde_json::json!(flag)).chain((0..25).map(|_| serde_json::json!("b"))).collect();
+        let good: Vec<serde_json::Value> = [0, 0, 0, 0, 0]
+            .iter()
+            .map(|flag| serde_json::json!(flag))
+            .chain((0..25).map(|_| serde_json::json!("b")))
+            .collect();
         assert!(plan_timeline_metric(RD_TIMELINE_METRIC_MONTH, &good).is_some());
         let mut bad_flag = good.clone();
         bad_flag[0] = serde_json::json!(2);

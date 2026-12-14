@@ -132,9 +132,9 @@ fn valid_host(host: &str) -> bool {
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 128
-        && slug
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
 }
 
 fn valid_email_header(email: &str) -> bool {
@@ -148,7 +148,10 @@ fn valid_email_header(email: &str) -> bool {
         && !domain.is_empty()
         && parts.next().is_none()
         && domain.contains('.')
-        && !local.chars().chain(domain.chars()).any(|c| c.is_whitespace())
+        && !local
+            .chars()
+            .chain(domain.chars())
+            .any(|c| c.is_whitespace())
 }
 
 /// The verified actor from the gateway-set context headers for the exact
@@ -235,10 +238,7 @@ impl PgCustomerPortalAttachmentsBackend {
     /// checked against the exact registered Host/Holding target on
     /// every request. One line for composition:
     /// `PgCustomerPortalAttachmentsBackend::new_with_header_session(repository, files)`.
-    pub fn new_with_header_session<R, F>(
-        repository: Arc<R>,
-        files: Arc<F>,
-    ) -> Self
+    pub fn new_with_header_session<R, F>(repository: Arc<R>, files: Arc<F>) -> Self
     where
         R: PortalAttachmentRepository + 'static,
         F: PortalAttachmentFiles + 'static,
@@ -764,7 +764,10 @@ mod tests {
         let mut duplicate_user = good_headers();
         duplicate_user.append(CONTEXT_USER, HeaderValue::from_static("other"));
         let mut duplicate_email = good_headers();
-        duplicate_email.append(CONTEXT_EMAIL, HeaderValue::from_static("other@example.test"));
+        duplicate_email.append(
+            CONTEXT_EMAIL,
+            HeaderValue::from_static("other@example.test"),
+        );
         let mut duplicate_holding = good_headers();
         duplicate_holding.append(CONTEXT_HOLDING, HeaderValue::from_static("foreign"));
         let bad_maps = [
@@ -835,10 +838,18 @@ mod tests {
             assert_eq!(error.kind, FailureKind::Unauthenticated);
             assert_eq!(error.code, "CUSTOMER_PORTAL_SESSION_INVALID");
         }
-        for (host, slug) in [("", SLUG), (HOST, ""), (HOST, "Bad Slug"), (HOST, "foreign")] {
+        for (host, slug) in [
+            ("", SLUG),
+            (HOST, ""),
+            (HOST, "Bad Slug"),
+            (HOST, "foreign"),
+        ] {
             // The last case: good headers name SLUG, not the foreign slug.
             let error = port.actor(host, slug, &good_headers()).await.unwrap_err();
-            assert_eq!(error.code, "CUSTOMER_PORTAL_SESSION_INVALID", "{host} {slug}");
+            assert_eq!(
+                error.code, "CUSTOMER_PORTAL_SESSION_INVALID",
+                "{host} {slug}"
+            );
         }
     }
 

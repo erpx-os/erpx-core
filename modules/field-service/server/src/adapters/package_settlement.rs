@@ -39,49 +39,86 @@ pub struct ServiceSettlementVisit {
 }
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct ServiceSettlementReservation {
-    pub id:String,pub order_id:String,pub warehouse_id:String,pub product_id:String,
-    pub quantity_milli:i64,pub consumed_milli:i64,pub released_milli:i64,pub digest:String,
+    pub id: String,
+    pub order_id: String,
+    pub warehouse_id: String,
+    pub product_id: String,
+    pub quantity_milli: i64,
+    pub consumed_milli: i64,
+    pub released_milli: i64,
+    pub digest: String,
 }
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct ServiceSettlementIssueEvent {
-    pub order_id:String,pub version:i64,pub action:String,pub details_json:serde_json::Value,
+    pub order_id: String,
+    pub version: i64,
+    pub action: String,
+    pub details_json: serde_json::Value,
 }
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct ServiceSettlementRelease {
-    pub id:String,pub order_id:String,pub agreement_id:String,pub source_order_version:i64,
-    pub customer_id:String,pub currency:String,pub amount_minor:i64,pub pricing_date:String,
-    pub released_by:String,pub status:String,pub digest:String,
+    pub id: String,
+    pub order_id: String,
+    pub agreement_id: String,
+    pub source_order_version: i64,
+    pub customer_id: String,
+    pub currency: String,
+    pub amount_minor: i64,
+    pub pricing_date: String,
+    pub released_by: String,
+    pub status: String,
+    pub digest: String,
 }
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct ServiceSettlementRows {
     pub agreements: Vec<ServiceSettlementAgreement>,
     pub visits: Vec<ServiceSettlementVisit>,
-    pub reservations:Vec<ServiceSettlementReservation>,
-    pub issue_events:Vec<ServiceSettlementIssueEvent>,
-    pub releases:Vec<ServiceSettlementRelease>,
+    pub reservations: Vec<ServiceSettlementReservation>,
+    pub issue_events: Vec<ServiceSettlementIssueEvent>,
+    pub releases: Vec<ServiceSettlementRelease>,
 }
 
 fn changed() -> Error {
-    BusinessError::new(FailureKind::Conflict,"SERVICE_PACKAGE_OBLIGATION_SOURCE_CHANGED","The original Service settlement source changed.").into()
+    BusinessError::new(
+        FailureKind::Conflict,
+        "SERVICE_PACKAGE_OBLIGATION_SOURCE_CHANGED",
+        "The original Service settlement source changed.",
+    )
+    .into()
 }
 fn limited() -> Error {
-    BusinessError::new(FailureKind::Unavailable,"SERVICE_PACKAGE_OBLIGATION_LIMIT","The raw Service settlement exceeds this bounded read.").into()
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "SERVICE_PACKAGE_OBLIGATION_LIMIT",
+        "The raw Service settlement exceeds this bounded read.",
+    )
+    .into()
 }
-async fn unit(c:&mut PgConnection)->Result<Unit,Error>{
-    if !c.is_in_transaction() || sqlx::query_scalar::<_,String>("SHOW transaction_isolation").fetch_one(&mut *c).await? != "serializable" {
+async fn unit(c: &mut PgConnection) -> Result<Unit, Error> {
+    if !c.is_in_transaction()
+        || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
+            .fetch_one(&mut *c)
+            .await?
+            != "serializable"
+    {
         return Err(PersistenceError::new("FIELD_SERVICE_SERIALIZABLE_REQUIRED").into());
     }
     Ok(sqlx::query_as("SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text").fetch_one(c).await?)
 }
 /// Outer composition acquires all required owner leases before its first
 /// source snapshot, using the same deterministic source preparation as grants.
-pub async fn lock_service_package_settlement(c:&mut PgConnection)->Result<(),Error>{
-    if !c.is_in_transaction(){return Err(PersistenceError::new("FIELD_SERVICE_TRANSACTION_REQUIRED").into());}
+pub async fn lock_service_package_settlement(c: &mut PgConnection) -> Result<(), Error> {
+    if !c.is_in_transaction() {
+        return Err(PersistenceError::new("FIELD_SERVICE_TRANSACTION_REQUIRED").into());
+    }
     sqlx::query("LOCK TABLE field_service_agreements,field_service_agreement_events,field_service_orders,field_service_order_events,field_service_part_reservations,field_service_billing_releases IN SHARE MODE").execute(c).await?;
     Ok(())
 }
 
-async fn image(c:&mut PgConnection,company:&CompanyId)->Result<(ServiceSettlementRows,String),Error>{
+async fn image(
+    c: &mut PgConnection,
+    company: &CompanyId,
+) -> Result<(ServiceSettlementRows, String), Error> {
     let row=sqlx::query(r#"
 WITH agreements AS MATERIALIZED (
  SELECT * FROM field_service_agreements WHERE company_id=$1
@@ -141,30 +178,44 @@ SELECT CASE WHEN octet_length(value::text)<=2097152 THEN value::text END payload
  (SELECT encode(sha256(convert_to(coalesce(string_agg(digest,'' ORDER BY kind,id),''),'UTF8')),'hex') FROM hashes) digest
 FROM payload
 "#).bind(company.as_str()).fetch_one(c).await?;
-    let payload:Option<String>=row.try_get("payload")?;
-    let data=serde_json::from_str(&payload.ok_or_else(limited)?).map_err(|_|limited())?;
-    Ok((data,row.try_get("digest")?))
+    let payload: Option<String> = row.try_get("payload")?;
+    let data = serde_json::from_str(&payload.ok_or_else(limited)?).map_err(|_| limited())?;
+    Ok((data, row.try_get("digest")?))
 }
 
 /// This witness proves Field-owned rows only. A consuming grant operation must
 /// also retain its current IAM/review and the other four settlement owners.
 pub struct CurrentServicePackageSettlement {
-    company:CompanyId,
-    unit:Unit,
-    data:ServiceSettlementRows,
-    digest:String,
+    company: CompanyId,
+    unit: Unit,
+    data: ServiceSettlementRows,
+    digest: String,
 }
 impl CurrentServicePackageSettlement {
-    pub fn data(&self)->&ServiceSettlementRows{&self.data}
-    pub async fn require_current(&self,c:&mut PgConnection)->Result<(),Error>{
-        if unit(c).await?!=self.unit{return Err(changed());}
-        let(data,digest)=image(c,&self.company).await?;
-        if data!=self.data || digest!=self.digest{return Err(changed());}
+    pub fn data(&self) -> &ServiceSettlementRows {
+        &self.data
+    }
+    pub async fn require_current(&self, c: &mut PgConnection) -> Result<(), Error> {
+        if unit(c).await? != self.unit {
+            return Err(changed());
+        }
+        let (data, digest) = image(c, &self.company).await?;
+        if data != self.data || digest != self.digest {
+            return Err(changed());
+        }
         Ok(())
     }
 }
-pub async fn read_service_package_settlement(c:&mut PgConnection,company:&CompanyId)->Result<CurrentServicePackageSettlement,Error>{
-    let unit=unit(c).await?;
-    let(data,digest)=image(c,company).await?;
-    Ok(CurrentServicePackageSettlement{company:company.clone(),unit,data,digest})
+pub async fn read_service_package_settlement(
+    c: &mut PgConnection,
+    company: &CompanyId,
+) -> Result<CurrentServicePackageSettlement, Error> {
+    let unit = unit(c).await?;
+    let (data, digest) = image(c, company).await?;
+    Ok(CurrentServicePackageSettlement {
+        company: company.clone(),
+        unit,
+        data,
+        digest,
+    })
 }
