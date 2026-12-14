@@ -1,8 +1,8 @@
 {
  "version": 1,
  "planRef": "docs/production-plan.md#rust-migration-current",
- "sourceSha": "35c638961b39ffb883355c1a3ad7fe3775c674e0",
- "generatedAt": "2026-12-13T21:10:40Z",
+ "sourceSha": "49068c87cd9ad42cc9fbcce555150088fcb8fb97",
+ "generatedAt": "2026-12-14T01:10:56Z",
  "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
  "counts": {
   "handlers": 248,
@@ -12921,11 +12921,11 @@
   "handlers": 107,
   "baseline": {
    "app": 1044,
-   "handlers": 150,
-   "total": 1194
+   "handlers": 181,
+   "total": 1225
   },
-  "retired": 646,
-  "retiredApp": 603,
-  "retiredHandlers": 43
+  "retired": 698,
+  "retiredApp": 624,
+  "retiredHandlers": 74
  }
 }
