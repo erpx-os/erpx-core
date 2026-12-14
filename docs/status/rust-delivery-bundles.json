@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41267,
+    "revision": 41269,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -428290,6 +428290,93 @@
           "owner:sales"
         ],
         "nextAction": "Draft from R8W694 census, re-measured by R8W743 at HEAD 49068c87cd9ad42cc9fbcce555150088fcb8fb97 (TS SELECT 0/51 files; strict audit 0; sales tree unchanged c562cc1938..49068c87cd). sales_rd_price_list_active and sales_rd_price_list_items_active are already in READ_EXECUTE_KINDS (41 of 56 READS), but commerce-facts.ts:12-13 keeps an owned-transaction arm on nativeSalesReadAll. Removal condition: no production nativeSalesReadAll caller remains for either kind (in-transaction native transport, or the locked-editor caller re-homed to autocommit with purchase/authority gates re-run), and the dead sql:\"\" field in metric-purchases.ts:24 is deleted with consumers dispatching on args only. Keep the census check at before 0 / after 0 / residual []. At refine, widen allowedPaths with tests/unit/sales/native-followup-metric.test.ts and tests/unit/sales/sales-services.test.ts (exact sql:\"\" pins at :30 and :467) and record the pool-arm visibility decision. Re-derive the transaction-arm caller set at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "sales",
+        "status": "pending",
+        "dependsOn": [
+          "retire.sales.next-read-family-14"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.sales.next-read-family-15",
+        "title": "sales next read family 15: lane-30 HTTP clients and notification worker bridge to mounted routes",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/sales/server/src/adapters/native-lane-30/client.ts",
+          "modules/sales/server/src/adapters/native-lane-30/pricing-client.ts",
+          "modules/sales/server/src/adapters/notes.ts",
+          "modules/sales/server/src/adapters/notifications.ts",
+          "modules/sales/server/src/adapters/pricing.ts",
+          "tests/unit/sales/native-lane-30-pricing.test.ts",
+          "tests/unit/sales/native-lane-30.test.ts",
+          "tests/unit/sales/read-tail-r22-dedupe.test.ts",
+          "tests/unit/sales/read-tail-r26-dedupe.test.ts",
+          "tests/unit/sales/read-tail-r27-dedupe.test.ts",
+          "tests/unit/sales/sales-services.test.ts"
+        ],
+        "resources": [
+          "owner:sales"
+        ],
+        "nextAction": "Draft from R8W694 census, re-measured at HEAD ce75d0336db99a579d06e598873ccd4d22c49691 (51 TS files and 1567 lines under modules/sales/server/src; SELECT split/word/true/substring 0/0/0/0; INSERT/UPDATE/DELETE split 0/0/0; executeCommand 0; strict audit TS_SQL_EXECUTION_AUDIT:0; beside the .ts glob sales-guard-plans.json 1 SELECT split over 180 chars and sales-lock-plans.json 0 over 528 chars stay fam13 scope). Removal condition: every production caller of readCustomerNotes (native-lane-30/client.ts:296), readPriceListWorkspace (pricing-client.ts:269) and deliverCustomerNotification (notifications.ts:29 execFile worker bridge, the sole execFile site in the sales tree) reaches the mounted native route (sales/customer-notes at native_lane_30/http.rs:154; sales/price-list-workspace at pricing_http.rs:108) or the native job runtime directly, both lane-30 client files and the execFile bridge are deleted, and a repo-wide caller grep for the three symbols returns only deletions in this family. Resolve the headers-absent fallback at customers.ts:66 inside this family or retain it as classified permanent with a pin flip. Keep the census check at before 0 / after 0 / residual []. At refine, widen allowedPaths for the fallback file and, if the workflow projector port moves, modules/workflow/server/src/adapters/job-projector.ts and modules/workflow/server/src/application/job-projector.ts with an owner:workflow resource. Re-derive caller sets at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "sales",
+        "status": "pending",
+        "dependsOn": [
+          "retire.sales.next-read-family-11",
+          "retire.sales.next-read-family-12",
+          "retire.sales.next-read-family-13",
+          "retire.sales.next-read-family-14",
+          "retire.sales.next-read-family-15"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.sales.next-read-family-16",
+        "title": "sales next read family 16: owner-zero TypeScript closure (application, domain, public barrels)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/sales/server/src/application/**",
+          "modules/sales/server/src/domain/**",
+          "modules/sales/server/src/public/**",
+          "modules/sales/server/src/public/rules/**",
+          "modules/sales/server/src/adapters/customers.ts",
+          "modules/sales/server/src/adapters/executive-followup-evidence-sources.ts",
+          "modules/sales/server/src/adapters/notification-purchases.ts",
+          "modules/sales/server/src/adapters/pricing-purchases.ts",
+          "modules/sales/server/src/adapters/redirect.ts",
+          "modules/sales/server/src/adapters/workflow-notification-source.ts",
+          "modules/sales/server/src/adapters/followups.ts",
+          "modules/sales/server/src/adapters/followup-purchases.ts",
+          "modules/sales/server/src/adapters/native-sales-read.ts",
+          "modules/sales/server/src/adapters/commerce-facts.ts",
+          "modules/sales/server/src/adapters/commerce-owner-sources.ts",
+          "tests/unit/sales/**"
+        ],
+        "resources": [
+          "owner:sales"
+        ],
+        "nextAction": "Draft from R8W751 recount, re-measured at HEAD ce75d0336db99a579d06e598873ccd4d22c49691 (ledger revision 41252; 51 TS files and 1567 lines under modules/sales/server/src; SELECT/INSERT/UPDATE/DELETE 0/0/0/0, executeCommand 0; strict audit TS_SQL_EXECUTION_AUDIT:0; beside the .ts glob sales-guard-plans.json 1 SELECT split over 180 chars, sales-lock-plans.json 0 over 528 chars). After fam11-fam15 land: per file, repoint or delete the last external importer first (repo-wide import grep for the file public symbols returns zero outside this family deletions), then delete the file; public barrels delete last per export. commerce-facts.ts and commerce-owner-sources.ts are deletion-only and enter scope only when fam13 has converted or deleted the sync guard/lock contracts; if fam13 retains permanent sync transport, lead removes these two paths before claim and the end census is 2 retained files under that classified exception. customers.ts:66 notes fallback (native notes with TypeScript fallback when request headers are absent) resolves in this family unless lead assigns it to fam15. domain/navigation.ts logic migrates to UI consumers or deletes as unreachable with evidence per symbol; record destinations in the claim handoff. Family completes only when git ls-tree at the implemented commit lists 0 .ts files under modules/sales/server/src. Keep the census check at before 0 / after 0 / residual []. Re-derive importer sets, guard settlement state, and the 51-file census at claim HEAD."
       }
     ],
     "migrationProgress": {
@@ -428298,10 +428385,10 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3505,
+      "totalPackets": 3507,
       "migratedPackets": 3296,
       "statusCounts": {
-        "pending": 55,
+        "pending": 57,
         "in_progress": 9,
         "ready_for_integration": 3,
         "integrating": 0,
@@ -428312,7 +428399,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:25:46.539Z",
+    "updatedAt": "2026-12-14T02:27:06.713Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
