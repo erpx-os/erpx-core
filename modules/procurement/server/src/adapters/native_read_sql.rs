@@ -2386,6 +2386,34 @@ const FRAGMENT_SCOPE_INBOX_NONE: NativeFragmentStatement = NativeFragmentStateme
     sql: r#"(e.source_type NOT IN ('procurement_rfq','supplier_promise','supplier_bill') OR (e.source_type='procurement_rfq' AND EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id=e.source_id AND procurement_source.company_id=e.company_id AND FALSE)) OR (e.source_type='supplier_promise' AND EXISTS(SELECT 1 FROM commerce_orders procurement_promise_source WHERE procurement_promise_source.id=e.source_id AND procurement_promise_source.company_id=e.company_id AND procurement_promise_source.kind='purchase' AND FALSE)) OR (e.source_type='supplier_bill' AND EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=e.source_id AND procurement_bill_source.company_id=e.company_id AND (FALSE) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=procurement_bill_source.fulfillment_id AND primary_receipt.order_id=procurement_bill_source.order_id AND primary_order.company_id=procurement_bill_source.company_id AND primary_order.kind='purchase' AND primary_order.party_id=procurement_bill_source.supplier_id AND primary_order.currency=procurement_bill_source.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=procurement_bill_source.id AND br.fulfillment_id=procurement_bill_source.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=procurement_bill_source.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>procurement_bill_source.company_id OR o.party_id<>procurement_bill_source.supplier_id OR o.currency<>procurement_bill_source.currency)))))"#,
 };
 
+/// Native successor of the retired `commerceFinalOwnerProjectionSources`
+/// bill-match-receipts head: the frozen projection from
+/// `owner_projection_head.rs`, planned as a zero-bind fragment. The caller
+/// splices its own scope/authority filters after this head.
+pub const FRAG_HEAD_BILL_MATCH_RECEIPTS: &str = "procurement_frag_head_bill_match_receipts";
+const FRAGMENT_HEAD_BILL_MATCH_RECEIPTS: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_HEAD_BILL_MATCH_RECEIPTS,
+    sql: crate::adapters::owner_projection_head::HEAD_BILL_MATCH_RECEIPTS,
+};
+
+/// Native successor of the retired `commerceFinalOwnerProjectionSources`
+/// bill-matches head: the frozen projection from `owner_projection_head.rs`,
+/// planned as a zero-bind fragment.
+pub const FRAG_HEAD_BILL_MATCHES: &str = "procurement_frag_head_bill_matches";
+const FRAGMENT_HEAD_BILL_MATCHES: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_HEAD_BILL_MATCHES,
+    sql: crate::adapters::owner_projection_head::HEAD_BILL_MATCHES,
+};
+
+/// Native successor of the retired `commerceFinalOwnerProjectionSources`
+/// request-orders head: the frozen projection from `owner_projection_head.rs`,
+/// planned as a zero-bind fragment.
+pub const FRAG_HEAD_REQUEST_ORDERS: &str = "procurement_frag_head_request_orders";
+const FRAGMENT_HEAD_REQUEST_ORDERS: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_HEAD_REQUEST_ORDERS,
+    sql: crate::adapters::owner_projection_head::HEAD_REQUEST_ORDERS,
+};
+
 const FRAGMENTS: &[NativeFragmentStatement] = &[
     FRAGMENT_SUPPLIER_BILL_OWNER_R,
     FRAGMENT_SUPPLIER_BILL_OWNER_BILL_SOURCE,
@@ -2427,6 +2455,9 @@ const FRAGMENTS: &[NativeFragmentStatement] = &[
     FRAGMENT_SCOPE_INBOX_COMMERCE,
     FRAGMENT_SCOPE_INBOX_FINANCE,
     FRAGMENT_SCOPE_INBOX_NONE,
+    FRAGMENT_HEAD_BILL_MATCH_RECEIPTS,
+    FRAGMENT_HEAD_BILL_MATCHES,
+    FRAGMENT_HEAD_REQUEST_ORDERS,
 ];
 
 /// Resolve an allow-listed owner fragment by kind (plan-only; never a read).
@@ -2624,6 +2655,31 @@ mod tests {
         ] {
             assert_eq!(clock_of(kind), typed_scope(type_ref, idref, company, "FALSE", "FALSE", bill_denied), "scope {kind}");
         }
+        // Owner projection heads (fam4): the fragment sql is the frozen
+        // head const itself, byte-identical at 104/452/141 bytes.
+        for (kind, head, len) in [
+            (
+                FRAG_HEAD_BILL_MATCH_RECEIPTS,
+                crate::adapters::owner_projection_head::HEAD_BILL_MATCH_RECEIPTS,
+                104usize,
+            ),
+            (
+                FRAG_HEAD_BILL_MATCHES,
+                crate::adapters::owner_projection_head::HEAD_BILL_MATCHES,
+                452,
+            ),
+            (
+                FRAG_HEAD_REQUEST_ORDERS,
+                crate::adapters::owner_projection_head::HEAD_REQUEST_ORDERS,
+                141,
+            ),
+        ] {
+            let fragment = fragment_statement(kind).expect("head fragment");
+            assert_eq!(fragment.sql, head, "head fragment {kind}");
+            assert_eq!(fragment.sql.len(), len, "head fragment {kind}");
+            assert_eq!(fragment.sql.matches('?').count(), 0, "head fragment {kind}");
+        }
+        assert_eq!(FRAGMENTS.len(), 43);
         // Fragments are plan-only: never executable reads, never writes.
         // Whole-predicate fragments carry caller-supplied `?` placeholders
         // (the plan route still sends zero values); every other fragment

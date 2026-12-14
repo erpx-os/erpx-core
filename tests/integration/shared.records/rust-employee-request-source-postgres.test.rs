@@ -359,17 +359,13 @@ async fn commerce_request_cte_matches_actual_typescript_direct_link_query() {
     let commerce = root.join("modules/commerce/server/src/adapters/commerce.ts");
     let records = root
         .join("modules/records/server/src/adapters/commerce-final-owner-projection-sources.ts");
-    let procurement = root.join(
-        "modules/procurement/server/src/adapters/commerce-final-owner-projection-sources.ts",
-    );
-    let script = r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const fs=await import('node:fs/promises'),r=await import(process.argv[2]),p=await import(process.argv[3]),s=await fs.readFile(process.argv[1],'utf8');const m=s.match(/readEmployeeRequests1:\s*\(facts:[\s\S]*?\)\s*=>\s*db\.prepare\(`([^`]+)`\)\.bind\(([^)]+)\)/);if(!m||m[2].replace(/\s/g,'')!=='facts.companyId,facts.id,facts.id2')throw Error('SOURCE_BINDS_CHANGED');const app=await fs.readFile('modules/commerce/server/src/application/commerce.ts','utf8');if(!/readEmployeeRequests1\(\{\s*companyId:\s*actor\.companyId,\s*id:\s*id,\s*id2:\s*id\s*\}\)/.test(app))throw Error('CALLER_ID2_CHANGED');let sql=m[1].replace('${recordsProjectionSources.employee_requests}',r.commerceFinalOwnerProjectionSources.employee_requests).replace('${procurementProjectionSources.procurement_request_orders}',p.commerceFinalOwnerProjectionSources.procurement_request_orders);if(sql.includes('${'))throw Error('UNRESOLVED_SOURCE');let n=0;sql=sql.replace(/\?/g,()=>'$'+(++n));if(n!==3)throw Error('BINDS_CHANGED');process.stdout.write(JSON.stringify({sql,records:r.commerceFinalOwnerProjectionSources.employee_requests}));"#;
+    let script = r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const fs=await import('node:fs/promises'),r=await import(process.argv[2]),s=await fs.readFile(process.argv[1],'utf8');const m=s.match(/readEmployeeRequests1:\s*\(facts:[\s\S]*?\)\s*=>\s*db\.prepare\(`([^`]+)`\)\.bind\(([^)]+)\)/);if(!m||m[2].replace(/\s/g,'')!=='facts.companyId,facts.id,facts.id2')throw Error('SOURCE_BINDS_CHANGED');const app=await fs.readFile('modules/commerce/server/src/application/commerce.ts','utf8');if(!/readEmployeeRequests1\(\{\s*companyId:\s*actor\.companyId,\s*id:\s*id,\s*id2:\s*id\s*\}\)/.test(app))throw Error('CALLER_ID2_CHANGED');let sql=m[1].replace('${recordsProjectionSources.employee_requests}',r.commerceFinalOwnerProjectionSources.employee_requests).replace('${procurementProjectionSources.procurement_request_orders}','SELECT "request_id","order_id","rfq_id","request_version","request_evidence_version","linked_by","created_at" FROM procurement_request_orders');if(sql.includes('${'))throw Error('UNRESOLVED_SOURCE');let n=0;sql=sql.replace(/\?/g,()=>'$'+(++n));if(n!==3)throw Error('BINDS_CHANGED');process.stdout.write(JSON.stringify({sql,records:r.commerceFinalOwnerProjectionSources.employee_requests}));"#;
     let output =
         std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required"))
             .current_dir(root)
             .args(["--conditions=react-server", "-e", script])
             .arg(commerce)
             .arg(records)
-            .arg(procurement)
             .output()
             .unwrap();
     assert!(

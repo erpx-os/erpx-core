@@ -1,41 +1,53 @@
 import { describe, expect, test, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
-import { commerceFinalOwnerProjectionSources } from '../../../modules/procurement/server/src/adapters/commerce-final-owner-projection-sources';
 
 const adapters = (name: string) => new URL(`../../../modules/procurement/server/src/adapters/${name}`, import.meta.url);
 const src = (name: string) => readFileSync(adapters(name), 'utf8');
 
 // OCW956 (retire.procurement.read-tail-r45): quotedProjection retired to the
 // Rust-owned JSON contract (owner_projection_head.rs, include_str!); the TS
-// facade carries no statement token. Literal oracles pin the exact bytes
-// the retired builder rendered.
+// facade carried no statement token. retire.procurement.next-read-family-4:
+// the JSON dual source and TS facade are deleted; the three heads live as
+// Rust consts in owner_projection_head.rs planned as zero-bind fragment
+// kinds in native_read_sql.rs. Literal oracles pin the exact bytes the
+// retired builder rendered.
 const RECEIPTS = 'SELECT "id","match_id","fulfillment_id","captured_version","active" FROM procurement_bill_match_receipts';
 const BILL_MATCHES = 'SELECT "id","company_id","branch_id","department_id","order_id","fulfillment_id","supplier_id","currency","chart_id","clearing_account_id","payable_account_id","tax_account_id","reference","invoice_date","due_date","evidence","expected_subtotal_minor","subtotal_minor","tax_minor","quantity_matches","variance_account_id","reviewed_by","review_reason","invoice_id","status","version","created_by","created_at","updated_at" FROM procurement_bill_matches';
 const REQUEST_ORDERS = 'SELECT "request_id","order_id","rfq_id","request_version","request_evidence_version","linked_by","created_at" FROM procurement_request_orders';
 
-describe('Procurement read-tail r33 retired to Rust-owned JSON contract (OCW956)', () => {
-  test('the three projections render byte-identically from the contract', () => {
-    expect(commerceFinalOwnerProjectionSources.procurement_bill_match_receipts).toBe(RECEIPTS);
-    expect(commerceFinalOwnerProjectionSources.procurement_bill_matches).toBe(BILL_MATCHES);
-    expect(commerceFinalOwnerProjectionSources.procurement_request_orders).toBe(REQUEST_ORDERS);
+describe('Procurement read-tail r33 retired to Rust consts and fragment kinds (fam4)', () => {
+  test('the three heads live as Rust consts behind zero-bind fragment kinds', () => {
     expect([RECEIPTS.length, BILL_MATCHES.length, REQUEST_ORDERS.length]).toEqual([104, 452, 141]);
+    const rust = src('owner_projection_head.rs');
+    // Rust const literals escape their inner quotes; pin the escaped bytes.
+    expect(rust).toContain(RECEIPTS.replaceAll('"', '\\"'));
+    expect(rust).toContain(BILL_MATCHES.replaceAll('"', '\\"'));
+    expect(rust).toContain(REQUEST_ORDERS.replaceAll('"', '\\"'));
+    expect(rust).toContain('HEAD_BILL_MATCH_RECEIPTS');
+    expect(rust).toContain('HEAD_BILL_MATCHES');
+    expect(rust).toContain('HEAD_REQUEST_ORDERS');
+    expect(rust).not.toContain('include_str!');
+    expect(rust).not.toContain('OWNER_PROJECTION_HEAD_SOURCES_JSON');
+    const reads = src('native_read_sql.rs');
+    for (const kind of ['procurement_frag_head_bill_match_receipts', 'procurement_frag_head_bill_matches', 'procurement_frag_head_request_orders'])
+      expect(reads).toContain(kind);
+    expect(reads).toContain('HEAD_BILL_MATCH_RECEIPTS');
+    expect(reads).toContain('HEAD_BILL_MATCHES');
+    expect(reads).toContain('HEAD_REQUEST_ORDERS');
   });
 
-  test('read-tail-r33.ts is retired; the caller reads the JSON contract and keeps no statement token', () => {
+  test('read-tail-r33.ts, the TS facade and both JSON contracts are retired', () => {
     expect(existsSync(adapters('read-tail-r33.ts'))).toBe(false);
-    const caller = src('commerce-final-owner-projection-sources.ts');
-    expect(caller).toContain('owner-projection-head-sources.json');
-    expect(caller).not.toContain('quotedProjection');
-    expect(caller).not.toContain('SELECT ');
-    expect(caller).not.toContain('SELECT \\"id\\"');
-    expect(caller).not.toContain('SELECT \\"request_id\\"');
-    const contract = JSON.parse(src('owner-projection-head-sources.json')) as Record<string, string>;
-    expect(contract.procurementBillMatchReceipts).toBe(RECEIPTS);
-    expect(contract.procurementBillMatches).toBe(BILL_MATCHES);
-    expect(contract.procurementRequestOrders).toBe(REQUEST_ORDERS);
-    expect(src('owner_projection_head.rs')).toContain('OWNER_PROJECTION_HEAD_SOURCES_JSON');
-    expect(src('owner_projection_head.rs')).toContain('include_str!("owner-projection-head-sources.json")');
+    expect(existsSync(adapters('commerce-final-owner-projection-sources.ts'))).toBe(false);
+    expect(existsSync(new URL('../../../modules/procurement/server/src/public/commerce-final-owner-projection-sources.ts', import.meta.url))).toBe(false);
+    expect(existsSync(adapters('owner-projection-head-sources.json'))).toBe(false);
+    expect(existsSync(adapters('lock-plan-sources.json'))).toBe(false);
+    const locks = src('native_lock_plan.rs');
+    expect(locks).not.toContain('include_str!');
+    expect(locks).not.toContain('lock-plan-sources.json');
+    expect(locks).not.toContain('PROCUREMENT_LOCK_PLAN_SOURCES_JSON');
+    expect(locks).toContain('LOCK TABLE procurement_rfqs,commerce_orders');
   });
 
   test('no write, lock, command_receipts or r17-r32 helper was touched', () => {
@@ -63,6 +75,6 @@ describe('Procurement read-tail r33 retired to Rust-owned JSON contract (OCW956)
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(122);
-    expect(total).toBe(0); // OCW956 retired r33 quotedProjection to Rust-owned JSON contract (4 -> 3); prior chain: native-read-r46 (8 -> 4), lane 168 (22 -> 11), lane 186 (11 -> 10), lane 254 (10 -> 9), read-tail-r45 dead duplicate (9 -> 8); R8W629 retired record-purchases purchase-clock fragment to Rust procurement_frag_purchase_clock_* kinds (2 -> 0).
+    expect(total).toBe(0); // fam4 retired the commerce lock comment token and both JSON contracts; prior chain: OCW956 (4 -> 3), native-read-r46 (8 -> 4), lane 168 (22 -> 11), lane 186 (11 -> 10), lane 254 (10 -> 9), read-tail-r45 dead duplicate (9 -> 8); R8W629 retired record-purchases purchase-clock fragment to Rust procurement_frag_purchase_clock_* kinds (2 -> 0).
   });
 });

@@ -4,7 +4,6 @@ import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { executeNativeBatch, executeNativeRun, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
-import lockContract from './lock-plan-sources.json' with { type: 'json' };
 
 /**
  * Strict owner transport for the native Procurement `command-plan` read route.
@@ -128,22 +127,6 @@ export async function nativeProcurementLock(
 ): Promise<SqlStatement> {
   if (!/^procurement_lock_[a-z0-9_]{1,100}$/.test(kind)) return unavailable();
   return nativeStatement(db, await planStatement('lock-plan', kind, values));
-}
-
-const LOCKS = lockContract as Readonly<Record<string, string>>;
-
-/** Prepare one allow-listed lock from the owner JSON contract. Used only by
- * synchronous owner lock chains that cannot await the lock-plan route; the
- * same contract is bound into Rust by `native_lock_plan.rs`. */
-export function nativeProcurementLockStatement(
-  database: SqlDatabase,
-  kind: string,
-  values: readonly unknown[] = [],
-): SqlStatement {
-  if (!Object.hasOwn(LOCKS, kind)) return unavailable();
-  const sql = LOCKS[kind]!;
-  if ((sql.match(/\?/g) ?? []).length !== values.length) return unavailable();
-  return nativeStatement(database, { sql, values });
 }
 
 /** Plan an owner read in Rust and run it on the caller's open unit. Pure read:

@@ -22,7 +22,7 @@ function commerceOwnerSourceReadLocks(database:SqlDatabase){return [
  * this grants neither another package nor another owner's command authority. */
 export async function commerceCompleteOwnerSourceReadLocks(database:SqlDatabase){return [
  ...commerceOwnerSourceReadLocks(database),
- ...procurementCommerceSourceReadLocks(database),
+ ...await procurementCommerceSourceReadLocks(database),
  ...commerceOwnerInventorySourceReadLocks(database),
  ...await commerceOwnerQualitySourceReadLocks(database),
  ...commerceOwnerRequestSourceReadLocks(database),

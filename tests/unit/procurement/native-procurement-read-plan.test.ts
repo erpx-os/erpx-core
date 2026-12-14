@@ -10,7 +10,6 @@ import {
   nativeProcurementReadPlan,
   nativeProcurementWriteStatement,
   nativeProcurementLock,
-  nativeProcurementLockStatement,
 } from '../../../modules/procurement/server/src/adapters/native-procurement-read';
 import { procurementInvoiceMatchForFinance } from '../../../modules/procurement/server/src/adapters/finance-entrypoint-queries';
 import { requestQuotation } from '../../../modules/procurement/server/src/adapters/people-app-entrypoint-facts';
@@ -28,7 +27,6 @@ const foreignBillReceiptWitness = (alias: string) =>
   `NOT EXISTS(${billMatchReceiptHead('br')} LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=${alias}.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>${alias}.company_id OR o.party_id<>${alias}.supplier_id OR o.currency<>${alias}.currency))`;
 const supplierBillOwnerPredicate = (alias: string) =>
   `EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=${alias}.fulfillment_id AND primary_receipt.order_id=${alias}.order_id AND primary_order.company_id=${alias}.company_id AND primary_order.kind='purchase' AND primary_order.party_id=${alias}.supplier_id AND primary_order.currency=${alias}.currency) AND ${billReceiptBinding(false, 'br', alias)} AND ${foreignBillReceiptWitness(alias)}`;
-import lockContract from '../../../modules/procurement/server/src/adapters/lock-plan-sources.json' with { type: 'json' };
 import { platformOwnerProjectionSources as commerceSources } from '../../../modules/commerce/server/src/adapters/platform-owner-projection-sources';
 import { platformOwnerProjectionSources as financeSources } from '../../../modules/finance/server/src/adapters/platform-owner-projection-sources';
 
@@ -429,15 +427,13 @@ describe('native Procurement caller-unit read plan', () => {
     // retire.procurement.native-read-r46: r25 retired; the visibility heads
     // plan as Rust fragments and record-purchases splices only id/company/where.
     expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r25.ts', import.meta.url))).toBe(false);
-    expect(source).toContain('procurement_frag_source_visible_rfq');
-    expect(source).toContain('procurement_frag_source_visible_bill');
-    expect(source).toContain('${rfqHead}${id} AND procurement_source.company_id=${company} AND ${rfq.where})');
-    expect(source).toContain('${billHead}${id} AND procurement_bill_source.company_id=${company} AND ${bill.where})');
-    // R7T9W27 (retire.procurement.native-read-r46 slice A): the supplier-promise
-    // source head plans as a zero-bind Rust fragment; the caller splices only
-    // id/company/kind/scope-where, byte-identical to the retired TS literal.
-    expect(source).toContain('procurement_frag_promise_source_visible');
-    expect(source).toContain('${promiseHead}${id} AND procurement_promise_source.company_id=${company} AND procurement_promise_source.kind=\'purchase\' AND ${promise.where})');
+    // retire.procurement.next-read-family-3: the whole enforced scope plans as
+    // one Rust fragment per surface and permission pair; the caller keeps only
+    // the bind order, byte-identical to the retired TS composition.
+    expect(source).toContain('procurement_frag_scope_${surface}_${variant}');
+    expect(source).not.toContain('${rfqHead}${id} AND procurement_source.company_id=${company} AND ${rfq.where})');
+    expect(source).not.toContain('${billHead}${id} AND procurement_bill_source.company_id=${company} AND ${bill.where})');
+    expect(source).not.toContain('${promiseHead}${id} AND procurement_promise_source.company_id=${company} AND procurement_promise_source.kind=\'purchase\' AND ${promise.where})');
     expect(source).not.toContain('EXISTS(SELECT 1 FROM commerce_orders procurement_promise_source');
 
     // Both kinds plan in Rust and execute on the caller's open unit with the
@@ -980,20 +976,21 @@ describe('native Procurement caller-unit read plan', () => {
       expect((JSON.parse(init.body as string) as {kind:string}).kind).toBe(kind);
     }
 
+    // retire.procurement.next-read-family-4: lock bytes live in the Rust
+    // const table (native_lock_plan.rs); every kind plans through the async
+    // lock-plan route and the synchronous JSON reader is retired.
     const locks=[
-      ['procurement_lock_attachment_source_read',[]],
-      ['procurement_lock_commerce_source_read',[]],
-      ['procurement_lock_package_obligation_sources',[]],
-      ['procurement_lock_attachment_rfq_row',['rfq-1','company']],
-      ['procurement_lock_attachment_bill_row',['bill-1','company']],
-      ['procurement_lock_assignment_row',['assignment-1','company']],
-      ['procurement_lock_source_rfq',['rfq-1']],
-      ['procurement_lock_source_purchase',['order-1']],
+      ["procurement_lock_attachment_source_read",[],"LOCK TABLE procurement_rfqs,commerce_orders,commerce_fulfillments,procurement_bill_matches,procurement_bill_match_receipts IN SHARE MODE"],
+      ["procurement_lock_commerce_source_read",[],"LOCK TABLE procurement_rfqs,procurement_rfq_lines,procurement_rfq_offers,procurement_rfq_offer_lines,procurement_rfq_events,\n procurement_request_orders,procurement_request_item_commitments,procurement_delivery_promises,procurement_delivery_promise_lines,\n procurement_bill_matches,procurement_bill_match_lines,procurement_bill_match_events,procurement_bill_match_receipts IN SHARE ROW EXCLUSIVE MODE"],
+      ["procurement_lock_package_obligation_sources",[],"LOCK TABLE procurement_rfqs,procurement_rfq_lines,procurement_rfq_offers,procurement_rfq_offer_lines,procurement_rfq_events,\n procurement_request_orders,procurement_request_item_commitments,procurement_delivery_promises,procurement_delivery_promise_lines,\n procurement_bill_matches,procurement_bill_match_lines,procurement_bill_match_events,procurement_bill_match_receipts,\n procurement_invoice_policies,procurement_invoice_policy_events,command_receipts IN SHARE MODE"],
+      ["procurement_lock_attachment_rfq_row",["rfq-1","company"],"SELECT id FROM procurement_rfqs WHERE id=? AND company_id=? FOR SHARE"],
+      ["procurement_lock_attachment_bill_row",["bill-1","company"],"SELECT id FROM procurement_bill_matches WHERE id=? AND company_id=? FOR SHARE"],
+      ["procurement_lock_assignment_row",["assignment-1","company"],"SELECT id FROM assignments WHERE id=? AND company_id=? FOR SHARE"],
+      ["procurement_lock_source_rfq",["rfq-1"],"SELECT r.id,r.company_id,r.branch_id,r.department_id,(jsonb_build_object('record',to_jsonb(r),\n 'lines',(SELECT jsonb_agg(to_jsonb(line) ORDER BY line.id) FROM procurement_rfq_lines line WHERE line.rfq_id=r.id),\n 'offers',(SELECT jsonb_agg(to_jsonb(offer) ORDER BY offer.id) FROM procurement_rfq_offers offer WHERE offer.rfq_id=r.id),\n 'offerLines',(SELECT jsonb_agg(to_jsonb(line) ORDER BY line.id) FROM procurement_rfq_offer_lines line JOIN procurement_rfq_offers offer ON offer.id=line.offer_id WHERE offer.rfq_id=r.id),\n 'events',(SELECT jsonb_agg(to_jsonb(event) ORDER BY event.id) FROM procurement_rfq_events event WHERE event.rfq_id=r.id),\n 'handoffs',(SELECT jsonb_agg(to_jsonb(binding) ORDER BY binding.request_id,binding.order_id) FROM procurement_request_orders binding WHERE binding.rfq_id=r.id)))::text image FROM procurement_rfqs r WHERE r.id=? FOR UPDATE"],
+      ["procurement_lock_source_purchase",["order-1"],"SELECT r.id,r.company_id,r.branch_id,r.department_id,(jsonb_build_object('record',to_jsonb(r),\n 'lines',(SELECT jsonb_agg(to_jsonb(line) ORDER BY line.id) FROM (SELECT line.* FROM commerce_order_lines line JOIN commerce_orders parent ON parent.id=line.order_id WHERE parent.kind='purchase') line WHERE line.order_id=r.id),\n 'receipts',(SELECT jsonb_agg(to_jsonb(receipt) ORDER BY receipt.id) FROM (SELECT receipt.* FROM commerce_fulfillments receipt JOIN commerce_orders parent ON parent.id=receipt.order_id WHERE parent.kind='purchase') receipt WHERE receipt.order_id=r.id),\n 'promises',(SELECT jsonb_agg(to_jsonb(promise) ORDER BY promise.id) FROM procurement_delivery_promises promise WHERE promise.order_id=r.id),\n 'promiseLines',(SELECT jsonb_agg(to_jsonb(line) ORDER BY line.id) FROM procurement_delivery_promise_lines line JOIN procurement_delivery_promises promise ON promise.id=line.promise_id WHERE promise.order_id=r.id),\n 'handoffs',(SELECT jsonb_agg(to_jsonb(binding) ORDER BY binding.request_id,binding.order_id) FROM procurement_request_orders binding WHERE binding.order_id=r.id)))::text image FROM commerce_orders r WHERE r.id=? AND r.kind='purchase' FOR UPDATE"],
     ] as const;
-    expect(Object.keys(lockContract)).toHaveLength(8);
-    for (const [kind,values] of locks) {
-      const sql=lockContract[kind];
-      expect(sql).toBeDefined();
+    expect(locks).toHaveLength(8);
+    for (const [kind,values,sql] of locks) {
       expect(sql.split('?').length-1).toBe(values.length);
       expect(sql.startsWith('LOCK TABLE ')||sql.includes(' FOR SHARE')||sql.endsWith(' FOR UPDATE')).toBe(true);
       const fetchMock=stubFetch({data:{statements:[{sql,values}]}});
@@ -1004,11 +1001,14 @@ describe('native Procurement caller-unit read plan', () => {
       expect(bound).toEqual([[...values]]);
       const [url]=fetchMock.mock.calls[0] as unknown as [URL,RequestInit];
       expect(String(url)).toContain('/procurement/lock-plan');
-      const sync=fakeDb();
-      nativeProcurementLockStatement(sync.db as never,kind,[...values]);
-      expect(sync.prepared).toEqual([sql]);
-      expect(sync.bound).toEqual([[...values]]);
     }
+    expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/lock-plan-sources.json',import.meta.url))).toBe(false);
+    const readBridge=readFileSync(new URL('../../../modules/procurement/server/src/adapters/native-procurement-read.ts',import.meta.url),'utf8');
+    expect(readBridge).not.toContain('nativeProcurementLockStatement');
+    expect(readBridge).not.toContain('lock-plan-sources.json');
+    const commerceLocks=readFileSync(new URL('../../../modules/procurement/server/src/adapters/commerce-source-locks.ts',import.meta.url),'utf8');
+    expect(commerceLocks).toContain('await nativeProcurementLock');
+    expect(commerceLocks).toContain('procurement_lock_commerce_source_read');
 
     const attachment=readFileSync(new URL('../../../modules/procurement/server/src/adapters/attachment-purchases.ts',import.meta.url),'utf8');
     expect(attachment).not.toContain('LOCK TABLE');

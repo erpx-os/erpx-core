@@ -7,7 +7,7 @@ import {nativeProcurementReadFirst} from './native-procurement-read';
 const targets=['procurement_rfq','supplier_bill_match'] as const;
 type ProcurementAttachmentReadTarget=typeof targets[number];
 export function isProcurementAttachmentReadTarget(target:string):target is ProcurementAttachmentReadTarget{return (targets as readonly string[]).includes(target);}
-export function procurementAttachmentReadSourceLocks(database:SqlDatabase){return [...procurementAttachmentCommerceSourceLocks(database),...procurementCommerceSourceReadLocks(database)];}
+export async function procurementAttachmentReadSourceLocks(database:SqlDatabase){return [...procurementAttachmentCommerceSourceLocks(database),...(await procurementCommerceSourceReadLocks(database))];}
 type Native={image:string;warehouse_id:string|null;product_ids:string[];supplier_ids:string[];order_id:string|null;invoice_id:string|null;receipt_ids:string[]};
 export async function procurementAttachmentReadSourceImage(database:SqlDatabase,companyId:string,target:ProcurementAttachmentReadTarget,id:string){
  const source=await nativeProcurementReadFirst<Native>(target==='procurement_rfq'?'procurement_rd_attachment_rfq_source_image':'procurement_rd_attachment_bill_source_image',[id,companyId],database);

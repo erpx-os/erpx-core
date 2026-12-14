@@ -14,7 +14,6 @@ export{getOrder};
 import { commerceOrderReadKinds, requireCommercePurchasedRead, withCommercePurchasedCommand } from "@erpx/commerce-server/adapters/purchase-boundary";
 import {ensureCustomerReceipt} from '@erpx/finance-server/public/customer-receipt-issue';
 
-import { commerceFinalOwnerProjectionSources as procurementProjectionSources } from "@erpx/procurement-server/public/commerce-final-owner-projection-sources";
 import { commerceFinalOwnerProjectionSources as recordsProjectionSources } from "@erpx/records-server/public/commerce-final-owner-projection-sources";
 import {commerceCommerceStockEffects} from '@erpx/inventory-server/public/commerce-stock-owner-effects';
 import { COMMERCE_LOCK_RETURN_UPDATE, nativeCommerceLock } from "./native-commerce-lock";

@@ -488,12 +488,11 @@ async fn commerce_request_link_source_fences_absence_and_unit() {
         let script = r#"if(process.version!=='v26.11.1')throw Error('PINNED_NODE_REQUIRED');
 const fs=await import('node:fs');
 const a=await import('./modules/records/server/src/adapters/commerce-final-owner-projection-sources.ts');
-const b=await import('./modules/procurement/server/src/adapters/commerce-final-owner-projection-sources.ts');
 const text=fs.readFileSync('./modules/commerce/server/src/adapters/commerce.ts','utf8');
 const match=text.match(/readEmployeeRequests1:[\s\S]*?db\.prepare\(`([^`]+)`\)/);
 if(!match)throw Error('COMMERCE_LOOKUP_SOURCE_MISSING');
 const records=a.commerceFinalOwnerProjectionSources.employee_requests;
-const procurement=b.commerceFinalOwnerProjectionSources.procurement_request_orders;
+const procurement='SELECT "request_id","order_id","rfq_id","request_version","request_evidence_version","linked_by","created_at" FROM procurement_request_orders';
 const sql=match[1].replace('${recordsProjectionSources.employee_requests}',records).replace('${procurementProjectionSources.procurement_request_orders}',procurement);
 if(sql.includes('${'))throw Error('UNRESOLVED_SOURCE');
 process.stdout.write(JSON.stringify({sql,procurement}));"#;
