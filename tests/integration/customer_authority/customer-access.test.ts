@@ -1,7 +1,7 @@
 import {afterEach,beforeAll,beforeEach,it,expect,vi} from 'vitest';
 import {createHash,createHmac} from 'node:crypto';
 import {spawn} from 'node:child_process';
-import {createServer} from 'node:http';
+import {createServer,request as httpRequest} from 'node:http';
 import {existsSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {seedSupportTicket} from "../../support/helpers/support-ticket-seed";
@@ -131,29 +131,38 @@ it('issues a tenant-token invitation and binds only the invited verified Portal 
  expect(await db.prepare('SELECT state,token_hash FROM customer_portal_invitations WHERE id=?').bind(issued.invitationId).first()).toMatchObject({state:'queued',token_hash:customerPortalInvitationTokenHash(issued.token)});
  const token=await seedDeliveredInvitation(issued);
  expect(await db.prepare('SELECT state FROM customer_portal_invitations WHERE id=?').bind(issued.invitationId).first('state')).toBe('sent');
- // Enrollment/acceptance now runs only in the native owner. Without its
- // reviewed configuration the public route fails closed: no account, no
- // attempt row and no identity is created from a TypeScript fallback.
- vi.stubEnv('ERPX_PRODUCT_ROUTING','enabled');vi.stubEnv('ERPX_PRODUCT_SSO','enabled');vi.stubEnv('ERPX_PRODUCT_ENVIRONMENT','development');vi.stubEnv('ERPX_ENVIRONMENT','local');
- const previous=process.env.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG;delete process.env.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG;
- const mail={api:Reflect.get(env,'RESEND_API_KEY'),from:Reflect.get(env,'RESEND_FROM')};Object.assign(env,{RESEND_API_KEY:'isolated-sandbox-no-provider-key',RESEND_FROM:'Fictional <no-reply@example.test>'});
+ // Enrollment/acceptance runs only in the native owner. Without the
+ // signing secret the exact ingress stays unmounted (404): no account,
+ // no attempt row and no identity is created.
+ const gated=await startPortalSignupApi({withoutSecret:true});
  try{
-  const {POST:enroll}=await import('@erpx/product-portal-ui/routes/api/customer-portal/enroll/route'),signup=await enroll(portalAuthRequest(portalAccountOrigin,'/api/customer-portal/enroll','','POST',{action:'signup',token,name:'Invited Portal customer',password:'Fictional-portal-invitation-2026!'}));
-  expect(signup.status).toBe(503);expect(await signup.json()).toMatchObject({error:{code:'NATIVE_PORTAL_ENROLLMENT_CONFIGURATION_REQUIRED'}});
+  const signup=await enrollPost(gated.baseUrl,portalAccountOrigin,{action:'signup',token,name:'Invited Portal customer',password:'Fictional-portal-invitation-2026!'});
+  expect(signup.status).toBe(404);
   expect(await db.prepare('SELECT attempts FROM customer_portal_enrollment_attempts WHERE invitation_id=?').bind(issued.invitationId).first()).toBeNull();
   expect(await db.prepare('SELECT binding_id FROM customer_access_identities WHERE binding_id=?').bind(id).first()).toBeNull();
   expect(await env.CONTROL_DB.prepare('SELECT id FROM "user" WHERE email=?').bind(body.email).first()).toBeNull();
- }finally{if(previous===undefined)delete process.env.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG;else process.env.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG=previous;if(mail.api===undefined)Reflect.deleteProperty(env,'RESEND_API_KEY');else Reflect.set(env,'RESEND_API_KEY',mail.api);if(mail.from===undefined)Reflect.deleteProperty(env,'RESEND_FROM');else Reflect.set(env,'RESEND_FROM',mail.from);}
+ }finally{await gated.stop();}
 });
 const portalAccountOrigin='https://account-dev-erpx.jesadakorn.com',portalProductOrigin='https://portal-dev-erpx.jesadakorn.com';
 function portalAuthRequest(origin:string,path:string,cookie='',method='GET',body?:unknown){return new Request(origin+path,{method,headers:{host:new URL(origin).host,origin,cookie,'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});}
+/** Direct native enroll POST (idx170): the exact ingress is PDA-mounted, so
+ * tests drive it over loopback HTTP with explicit Host/Origin headers. */
+function enrollPost(baseUrl:string,origin:string,body:unknown){
+ return new Promise<{status:number;json:()=>Promise<any>}>((resolvePost,rejectPost)=>{
+  const target=new URL(baseUrl),payload=JSON.stringify(body);
+  const req=httpRequest({host:target.hostname,port:Number(target.port),path:'/api/customer-portal/enroll',method:'POST',headers:{host:new URL(portalAccountOrigin).host,origin,'content-type':'application/json','content-length':Buffer.byteLength(payload)}},res=>{
+   let text='';res.setEncoding('utf8');res.on('data',chunk=>{text+=chunk;});res.on('end',()=>resolvePost({status:res.statusCode??0,json:async()=>JSON.parse(text)}));
+  });
+  req.on('error',rejectPost);req.end(payload);
+ });
+}
 function portalRouteSlug(){const raw=process.env.ERPX_NATIVE_CUSTOMER_PORTAL_CONFIG;if(!raw)throw Error('NATIVE_CUSTOMER_PORTAL_UNAVAILABLE');const slug=String((JSON.parse(raw) as {holdingSlug?:unknown}).holdingSlug);if(!slug||slug==='undefined')throw Error('NATIVE_CUSTOMER_PORTAL_CONFIGURATION_INVALID');return slug;}
 /** Disposable native signup API: spawns the real `private-api --test-config`
  * assembly over the suite manifest databases with the sandbox email adapter
  * and the fixture Better Auth secret, so reserve, cap, credential creation
  * and delivery run in the native owner. Holdings register under their
  * manifest slugs (`acme` for h001), which the seeded invitation must carry. */
-async function startPortalSignupApi(){
+async function startPortalSignupApi(options?:{withoutSecret?:boolean}){
  const manifestPath=process.env.ERPX_DATABASE_MANIFEST;if(!manifestPath)throw Error('NATIVE_PORTAL_SIGNUP_TEST_MANIFEST_REQUIRED');
  const manifest=JSON.parse(readFileSync(manifestPath,'utf8')) as {databases:Record<string,string>;slots:{id:string;write:string;read:string;files:string}[]};
  const hosts:Record<string,{slug:string;host:string}>={h001:{slug:'acme',host:'acme.jesadakorn.com'},h002:{slug:'northstar',host:'northstar.jesadakorn.com'},h003:{slug:'erpx',host:'erpx-internal.jesadakorn.com'}};
@@ -174,7 +183,7 @@ async function startPortalSignupApi(){
   accountBootstrap:true,
  };
  writeFileSync(path,JSON.stringify(configuration,null,2)+'\n',{mode:0o600});
- const childEnv={...process.env,ERPX_PROCESS_ROLE:'app',ERPX_EMAIL_ADAPTER:'sandbox',BETTER_AUTH_SECRET:String(Reflect.get(env,'BETTER_AUTH_SECRET'))};
+ const childEnv={...process.env,ERPX_PROCESS_ROLE:'app',ERPX_EMAIL_ADAPTER:'sandbox',BETTER_AUTH_SECRET:String(Reflect.get(env,'BETTER_AUTH_SECRET'))};if(options?.withoutSecret)delete childEnv.BETTER_AUTH_SECRET;
  delete childEnv.RESEND_API_KEY;delete childEnv.RESEND_FROM;
  let stderr='';const child=spawn(process.env.ERPX_NATIVE_ACCOUNT_BIN??resolve(process.cwd(),'target/debug/erpx-server'),['private-api','--test-config',path],{env:childEnv,stdio:['ignore','ignore','pipe']});
  child.stderr?.on('data',chunk=>{stderr=(stderr+String(chunk)).slice(-16384);});
@@ -242,11 +251,10 @@ it('releases signup reservations after mail infrastructure failures and caps fai
  const {body,id}=await approvedBinding();
  const native=await startPortalSignupApi(),issued=await seedInvitation(id,body.email,{holdingSlug:native.holdingSlug});
  vi.stubEnv('ERPX_ENVIRONMENT','local');vi.stubEnv('ERPX_PRODUCT_ENVIRONMENT','development');vi.stubEnv('ERPX_PRODUCT_ROUTING','enabled');vi.stubEnv('ERPX_PRODUCT_SSO','enabled');
- const token=await seedDeliveredInvitation(issued),previousEnrollment=process.env.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG;
- process.env.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG=JSON.stringify({privateBaseUrl:native.baseUrl,accountOrigin:portalAccountOrigin,timeoutMs:10000});
- const {POST:enroll}=await import('@erpx/product-portal-ui/routes/api/customer-portal/enroll/route'),signup=(password='Fictional-portal-invitation-2026!')=>portalAuthRequest(portalAccountOrigin,'/api/customer-portal/enroll','','POST',{action:'signup',token,name:'Invited Portal customer',password}),attempts=()=>db.prepare('SELECT attempts FROM customer_portal_enrollment_attempts WHERE invitation_id=?').bind(issued.invitationId).first();
+ const token=await seedDeliveredInvitation(issued);
+ const enroll=(body:unknown,origin=portalAccountOrigin)=>enrollPost(native.baseUrl,origin,body),signup=(password='Fictional-portal-invitation-2026!')=>enroll({action:'signup',token,name:'Invited Portal customer',password}),attempts=()=>db.prepare('SELECT attempts FROM customer_portal_enrollment_attempts WHERE invitation_id=?').bind(issued.invitationId).first();
  try {
-  const wrongOrigin=await enroll(new Request(`${portalAccountOrigin}/api/customer-portal/enroll`,{method:'POST',headers:{host:new URL(portalAccountOrigin).host,origin:'https://untrusted.example','content-type':'application/json'},body:JSON.stringify({action:'signup',token,name:'Invited Portal customer',password:'Fictional-portal-invitation-2026!'})}));expect(wrongOrigin.status).toBe(403);expect(await attempts()).toBeNull();
+  const wrongOrigin=await enroll({action:'signup',token,name:'Invited Portal customer',password:'Fictional-portal-invitation-2026!'},'https://untrusted.example');expect(wrongOrigin.status).toBe(403);expect(await attempts()).toBeNull();
   // Delivery-failure leg: the disposable API runs the sandbox adapter, so
   // renaming its Control store fails the send after the credential commits;
   // the reservation releases and the unverified user row remains as the pin.
@@ -263,7 +271,7 @@ it('releases signup reservations after mail infrastructure failures and caps fai
   expect(await attempts()).toEqual({attempts:3});
   const capped=await enroll(signup(longPassword));expect(capped.status).toBe(429);expect(await capped.json()).toMatchObject({error:{code:'INVITATION_RATE_LIMIT'}});expect(await attempts()).toEqual({attempts:3});
  } finally {
-  if(previousEnrollment===undefined)delete process.env.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG;else process.env.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG=previousEnrollment;await native.stop();
+  await native.stop();
  }
 });
 function portalAuthCookies(response:Response){return response.headers.getSetCookie().map(value=>value.split(';')[0]).join('; ');}

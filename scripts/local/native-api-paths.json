@@ -1946,6 +1946,11 @@
     },
     {
       "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/customer-portal/enroll"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
       "method": "PATCH",
       "path": "/api/v1/account/profile"
     },

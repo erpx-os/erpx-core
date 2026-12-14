@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "4f0b6cf48729f4ea3ed45f241214b78c04bce811",
+  "sourceSha": "200c2dcb7f3e46e33c6462ee14ece779f35cab4e",
   "generatedAt": "2026-12-14T22:10:07Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 163,
-    "remaining": 85,
+    "retired": 164,
+    "remaining": 84,
     "deleteReady": 0,
     "catchAlls": 33,
     "R3-ts-read": 122,
@@ -8471,22 +8471,26 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/customer-portal/enroll",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
         "apps/portal/src/app/api/customer-portal/enroll/route.ts"
       ],
-      "blockers": [
-        "No gateway entry for /api/customer-portal/enroll and tests import the Next route"
+      "blockers": [],
+      "gatewayEntries": [
+        "account-dev-erpx.jesadakorn.com|POST|/api/customer-portal/enroll"
       ],
-      "gatewayEntries": [],
-      "deletionPlan": [
-        "Move sign-up/verification-email and accept composition into the native customer-authority owner",
-        "Add a gateway entry for the Account host POST /api/customer-portal/enroll",
-        "Switch the enrollment component and delete the handler plus app re-exports"
-      ],
+      "deletionPlan": [],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L12",
@@ -12864,9 +12868,9 @@
     }
   ],
   "routeFiles": {
-    "current": 408,
-    "app": 323,
-    "handlers": 85,
+    "current": 407,
+    "app": 322,
+    "handlers": 84,
     "baseline": {
       "app": 1044,
       "handlers": 181,

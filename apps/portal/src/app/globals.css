@@ -391,10 +391,8 @@
 @source "../../../../platform/workplace/src/routes/not-found.tsx";
 @source "../../../../platform/workplace/src/routes/public/launch/route.ts";
 @source "../../../../products/portal/ui/src/adapters/server/native-customer-ticket-portal.ts";
-@source "../../../../products/portal/ui/src/public/native-portal-enrollment.ts";
 @source "../../../../products/portal/ui/src/routes/api/customer-portal/[holdingSlug]/quick-access/route.ts";
 @source "../../../../products/portal/ui/src/routes/api/customer-portal/[holdingSlug]/route.ts";
-@source "../../../../products/portal/ui/src/routes/api/customer-portal/enroll/route.ts";
 @source "../../../../products/portal/ui/src/routes/customer-portal/[holdingSlug]/page.tsx";
 @source "../../../../products/portal/ui/src/routes/customer-portal/[holdingSlug]/tickets/page.tsx";
 @source "../../../../products/portal/ui/src/routes/customer-portal/enroll/page.tsx";

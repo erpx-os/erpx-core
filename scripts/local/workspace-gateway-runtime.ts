@@ -164,13 +164,6 @@ async function acquire(id: string, startupAttempt = 0): Promise<RunningApp> {
           holdings,
         });
       }
-      if (!environment.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG) {
-        childEnvironment.ERPX_NATIVE_PORTAL_ENROLLMENT_CONFIG = JSON.stringify({
-          privateBaseUrl: base.origin,
-          accountOrigin: accountDevelopmentOrigin(originProfile()),
-          timeoutMs: 5000,
-        });
-      }
       if (!environment.ERPX_NATIVE_ATTACHMENT_COMMAND_CONFIG) {
         childEnvironment.ERPX_NATIVE_ATTACHMENT_COMMAND_CONFIG = JSON.stringify({
           privateBaseUrl: base.origin,
