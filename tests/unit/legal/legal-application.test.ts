@@ -603,7 +603,7 @@ it("keeps the approval reviewer-membership and current-route guards in the nativ
   };
   await walk(resolve(__dirname, "../../../modules/legal/server/src"));
   expect(total).toBeLessThan(41);
-  expect(total).toBe(3); // fam21 removed METRIC_PROC (11); fam22 residue remains
+  expect(total).toBe(0); // fam22 removed the visibility/prod-scheduled planner consts
 });
 
 

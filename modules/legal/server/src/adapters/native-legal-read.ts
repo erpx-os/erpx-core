@@ -330,16 +330,21 @@ function validateBuiltScheduled(scheduled: string, subject: string): boolean {
 }
 
 
-/** Metric fragment planner consts (byte-equal to the Rust planner consts):
- * the two visibility fragments and the unbuilt prod scheduled segment for
- * `i.company_id`. The metric purchase segment (retire.legal.next-read-
- * family-21) is no longer held here: callers pass the already-rendered
- * purchase segment as a trailing bind, shape-validated by
- * `validPurchaseSegment` below; the Rust planner byte-validates it
- * against its METRIC_PROC const. */
-const METRIC_VIS_N = "i.company_id=? AND (?::text IS NULL OR i.branch_id=?) AND (?::text IS NULL OR i.department_id=?) AND (i.classification='internal' OR EXISTS(SELECT 1 FROM legal_members lm WHERE lm.item_id=i.id AND lm.user_id=?))";
-const METRIC_VIS_R = "i.company_id=? AND (?::text IS NULL OR i.branch_id=?) AND (?::text IS NULL OR i.department_id=?) AND (i.classification='internal' OR EXISTS(SELECT 1 FROM legal_members lm WHERE lm.item_id=i.id AND lm.user_id=?)) AND i.kind='request' AND i.created_by=?";
-const METRIC_PROD_SCHEDULED_I = "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=i.company_id AND f.module_id='legal' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))";
+/** Visibility and prod-scheduled validation (retire.legal.next-read-
+ * family-22): callers pass already-rendered segments (the visibility
+ * helper and the scheduled feature predicate); the closed forms are
+ * rebuilt here from SEL-built pieces and compared byte-exact, mirroring
+ * the Rust planner consts, which remain the byte authority. The metric
+ * purchase segment left in family-21 (`validPurchaseSegment` below)
+ * follows the same split. */
+function validVis(vis: unknown): boolean {
+  if (typeof vis !== 'string') return false;
+  const head = `i.company_id=? AND (?::text IS NULL OR i.branch_id=?) AND (?::text IS NULL OR i.department_id=?) AND (i.classification='internal' OR EXISTS(${SEL} 1 FROM legal_members lm WHERE lm.item_id=i.id AND lm.user_id=?))`;
+  return vis === head || vis === `${head} AND i.kind='request' AND i.created_by=?`;
+}
+function validProd(scheduled: string, subject: string): boolean {
+  return scheduled === `EXISTS(${SEL} 1 FROM company_feature_rollouts f WHERE f.company_id=${subject} AND f.module_id='legal' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))`;
+}
 /** Purchase-segment validation (retire.legal.next-read-family-21): the
  * segment is `TRUE` (metric open only) or the fixed purchase predicate
  * plus a validated scheduled tail, in enforced or manager form.
@@ -347,7 +352,7 @@ const METRIC_PROD_SCHEDULED_I = "EXISTS(SELECT 1 FROM company_feature_rollouts f
  * remains authoritative and byte-validates against its METRIC_PROC. */
 const PURCHASE_HEAD_PREFIX = `EXISTS(WITH legal_purchase_clock AS MATERIALIZED (${SEL} floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) ${SEL} 1 FROM legal_purchase_clock WHERE ((`;
 function validFragmentScheduled(scheduled: string): boolean {
-  return scheduled === 'TRUE' || scheduled === METRIC_PROD_SCHEDULED_I || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id');
+  return scheduled === 'TRUE' || validProd(scheduled, 'i.company_id') || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id');
 }
 function validPurchaseSegment(segment: unknown, allowTrue: boolean): boolean {
   if (typeof segment !== 'string' || !segment.length || segment.length > 32768) return false;
@@ -369,8 +374,8 @@ function validPurchaseSegment(segment: unknown, allowTrue: boolean): boolean {
  * the settings probe splices one validated scheduled segment scoped to
  * `runtime_legal_settings.company_id` (the segment the retired TS adapter
  * rendered into this slot; the fixed kinds had hardcoded TRUE). The prod
- * const is byte-derived from METRIC_PROD_SCHEDULED_I by subject
- * substitution, so no new statement literal enters this bridge. */
+ * form is validated by subject (`validProd`), so no new statement
+ * literal enters this bridge. */
 const RUNTIME_CAPABILITY_KINDS = new Set([
   'legal_rd_runtime_capability',
   'legal_rd_runtime_capability_ai',
@@ -386,7 +391,7 @@ const INVITATION_SHARE_KINDS = new Set([
  * portal purchase predicate (`legalPortalPurchasePredicate('i')`), whose
  * final segment is `scheduledFeaturePredicate('i.company_id','legal')`;
  * the fixed templates hardcoded that segment as TRUE. They splice the
- * same `__SCHED__` slot scoped to `i.company_id` (the METRIC_PROD_SCHEDULED_I
+ * same `__SCHED__` slot scoped to `i.company_id` (the prod-scheduled
  * subject), so prod/built/eng forms validate here exactly as in the
  * metric branch. Open kinds keep their fixed `TRUE` purchase tails. */
 const PORTAL_ENFORCED_SCHED_KINDS = new Set([
@@ -424,7 +429,6 @@ const RELEASED_ITEM_SCHED_KINDS = new Set([
   'legal_rd_purchase_released_item',
   'legal_rd_purchase_released_item_holding_manager',
 ]);
-const RUNTIME_PROD_SCHEDULED_RUNTIME = METRIC_PROD_SCHEDULED_I.split('i.company_id').join('runtime_legal_settings.company_id');
 const METRIC_LABELS_OBLIGATIONS: readonly string[] = ['s.state', "coalesce(to_char(to_date(s.due_date,'YYYY-MM-DD'),'YYYY-MM'),'No due date')", 's.category'];
 const METRIC_LABELS_HOLDS: readonly string[] = ['h.state', 'i.kind'];
 
@@ -450,7 +454,7 @@ function plannedStatement(
     const table = values[totalBinds];
     if (typeof table !== 'string' || !OPS_TABLES.includes(table)) invalid();
     const vis = values[totalBinds + 1];
-    if (vis !== METRIC_VIS_N && vis !== METRIC_VIS_R) invalid();
+    if (!validVis(vis)) invalid();
     if ((vis as string).split('?').length - 1 + ((template.match(/\?/g) ?? []).length) !== totalBinds) invalid();
     let purchase = '';
     if (enf) {
@@ -479,7 +483,7 @@ function plannedStatement(
     if (values.length < trailing) invalid();
     const totalBinds = values.length - trailing;
     const vis = values[totalBinds];
-    if (vis !== METRIC_VIS_N && vis !== METRIC_VIS_R) invalid();
+    if (!validVis(vis)) invalid();
     if ((vis as string).split('?').length - 1 + placeholders !== totalBinds) invalid();
     const segment = values[totalBinds + 1];
     if (!validPurchaseSegment(segment, true)) invalid();
@@ -528,7 +532,7 @@ function plannedStatement(
     const placeholders = (template.match(/\?/g) ?? []).length;
     if (values.length !== placeholders + 1 || placeholders < 2) invalid();
     const scheduled = values[placeholders];
-    if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || scheduled === METRIC_PROD_SCHEDULED_I || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
+    if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || validProd(scheduled, 'i.company_id') || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
     const binds = values.slice(0, placeholders);
     if (!validIdListText(binds[1])) invalid();
     for (const [index, value] of binds.entries()) {
@@ -559,7 +563,7 @@ function plannedStatement(
     const placeholders = (template.match(/\?/g) ?? []).length;
     if (values.length !== placeholders + 1) invalid();
     const scheduled = values[placeholders];
-    if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || scheduled === RUNTIME_PROD_SCHEDULED_RUNTIME || validateBuiltScheduled(scheduled, 'runtime_legal_settings.company_id') || validateEngScheduled(scheduled, 'runtime_legal_settings.company_id'))) invalid();
+    if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || validProd(scheduled, 'runtime_legal_settings.company_id') || validateBuiltScheduled(scheduled, 'runtime_legal_settings.company_id') || validateEngScheduled(scheduled, 'runtime_legal_settings.company_id'))) invalid();
     const binds = values.slice(0, placeholders);
     for (const value of binds) {
       if (value === null) continue;
@@ -577,7 +581,7 @@ function plannedStatement(
     const placeholders = (template.match(/\?/g) ?? []).length;
     if (values.length !== placeholders + 1) invalid();
     const scheduled = values[placeholders];
-    if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || scheduled === METRIC_PROD_SCHEDULED_I || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
+    if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || validProd(scheduled, 'i.company_id') || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
     const binds = values.slice(0, placeholders);
     for (const value of binds) {
       if (value === null) continue;
@@ -596,7 +600,7 @@ function plannedStatement(
     if (values.length !== placeholders + 2) invalid();
     const dim = values[placeholders];
     const scheduled = values[placeholders + 1];
-    if ((dim !== 'enf' && dim !== 'mgr') || typeof scheduled !== 'string' || !(scheduled === 'TRUE' || scheduled === METRIC_PROD_SCHEDULED_I || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
+    if ((dim !== 'enf' && dim !== 'mgr') || typeof scheduled !== 'string' || !(scheduled === 'TRUE' || validProd(scheduled, 'i.company_id') || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
     const binds = values.slice(0, placeholders);
     for (const value of binds) {
       if (value === null) continue;
@@ -615,7 +619,7 @@ function plannedStatement(
     const placeholders = (template.match(/\?/g) ?? []).length;
     if (values.length !== placeholders + 1) invalid();
     const scheduled = values[placeholders];
-    if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || scheduled === METRIC_PROD_SCHEDULED_I || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
+    if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || validProd(scheduled, 'i.company_id') || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
     const binds = values.slice(0, placeholders);
     for (const value of binds) {
       if (value === null) continue;

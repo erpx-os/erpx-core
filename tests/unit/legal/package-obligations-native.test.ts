@@ -247,9 +247,9 @@ describe('native Legal package-obligation cutover', () => {
     };
     await walk(resolve(__dirname, '../../../modules/legal/server/src'));
     expect(total).toBeLessThan(41);
-    // Remaining 3 are the censused visibility/prod-scheduled planner
-    // consts in native-legal-read.ts (retire.legal.next-read-family-22).
-    expect(total).toBe(3);
+    // Fam22 removed the visibility/prod-scheduled planner consts from
+    // native-legal-read.ts; the legal TS census now reads zero.
+    expect(total).toBe(0);
   });
 });
 
@@ -2299,12 +2299,14 @@ describe('native Legal fixed read cutover', () => {
     expect(publicRead).toContain('legal_write_plan_sql');
     expect(publicRead).toContain('legal_write_plan_bind_count');
     expect(publicRead).toContain('plan_legal_write');
-    // The only FROM legal_ text in the bridge is the censused metric
-    // fragment planner consts (the two visibility fragments plus the
-    // purchase-head prefix; METRIC_PROC left in fam21).
+    // The bridge holds no visibility/prod-scheduled planner consts
+    // (fam22; METRIC_PROC left in fam21); the purchase-head prefix plus
+    // the visibility validator head are the only legal-table fragments
+    // left in the bridge text.
     expect(helper).not.toContain('const METRIC_PROC');
-    expect(helper).toContain('const METRIC_VIS_N');
-    expect(helper).toContain('const METRIC_VIS_R');
-    expect((helper.match(/FROM legal_/g) ?? []).length).toBe(3);
+    expect(helper).not.toContain('const METRIC_VIS_N');
+    expect(helper).not.toContain('const METRIC_VIS_R');
+    expect(helper).not.toContain('const METRIC_PROD_SCHEDULED_I');
+    expect((helper.match(/FROM legal_/g) ?? []).length).toBe(2);
   });
 });
