@@ -1,7 +1,5 @@
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {nativeCommerceEntrypointFacts,nativeCommerceEntrypointKind} from './native-lane-13/client';
-/** Closed Commerce relations used only by native owner projections. */
-export const commerceEntrypointReadSources={settings:'SELECT company_id,chart_id FROM commerce_settings',warehouses:'SELECT id,branch_id FROM commerce_warehouses',products:'SELECT id,sku,name FROM commerce_products'} as const;
 /**
  * Native owner entrypoint identity reads. The `database` argument is retained
  * only for call-site compatibility; no statement is prepared or executed on it.

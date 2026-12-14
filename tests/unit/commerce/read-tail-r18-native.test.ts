@@ -146,7 +146,7 @@ describe('commerce read-tail r18 native settings kinds', () => {
       }
     };
     walk(src);
-    expect(total).toBe(24);
+    expect(total).toBe(14);
     expect(authority.match(/SELECT /g) ?? []).toHaveLength(0);
   });
 });

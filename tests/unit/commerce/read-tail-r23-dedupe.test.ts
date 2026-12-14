@@ -229,6 +229,6 @@ describe('Commerce read-tail r23 head-dedupe retirement', () => {
       }
     };
     walk(src);
-    expect(total).toBe(24);
+    expect(total).toBe(14);
   });
 });

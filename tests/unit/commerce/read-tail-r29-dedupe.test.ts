@@ -33,8 +33,9 @@ describe('Commerce r29 fulfillment/invoice kind family native cutover', () => {
     expect(text).not.toContain('.prepare(');
     expect(text).not.toContain('SELECT o.kind FROM commerce_fulfillments');
     expect(text).not.toContain('SELECT o.kind FROM commerce_returns');
-    // The three exported cross-owner projection constants are still live.
-    expect((text.match(/SELECT /g) ?? []).length).toBe(3);
+    // Family-24: the dead cross-owner projection constants are deleted;
+    // the native lane-13 owner port owns every entrypoint query.
+    expect((text.match(/SELECT /g) ?? []).length).toBe(0);
   });
 
   test('replaced TS SQL is deleted and the exact literals live in the native plans', () => {
@@ -58,7 +59,7 @@ describe('Commerce r29 fulfillment/invoice kind family native cutover', () => {
   });
 
   test('retirement:ts-statements pins the owner TypeScript SELECT KPI at 275 (before 337)', () => {
-    expect(count(src, /SELECT /g)).toBe(24);
-    expect((read('entrypoint-facts.ts').match(/SELECT /g) ?? []).length).toBe(3);
+    expect(count(src, /SELECT /g)).toBe(14);
+    expect((read('entrypoint-facts.ts').match(/SELECT /g) ?? []).length).toBe(0);
   });
 });

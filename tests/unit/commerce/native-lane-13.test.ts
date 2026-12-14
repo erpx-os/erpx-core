@@ -143,10 +143,11 @@ describe('native Commerce entrypoint read contract', () => {
       new URL('../../../modules/commerce/server/src/adapters/entrypoint-facts.ts', import.meta.url),
       'utf8',
     );
-    expect((source.match(/SELECT /g) ?? []).length).toBe(3);
-    expect(source).toContain("settings:'SELECT company_id,chart_id FROM commerce_settings'");
-    expect(source).toContain("warehouses:'SELECT id,branch_id FROM commerce_warehouses'");
-    expect(source).toContain("products:'SELECT id,sku,name FROM commerce_products'");
+    expect((source.match(/SELECT /g) ?? []).length).toBe(0);
+    expect(source).not.toContain('commerceEntrypointReadSources');
+    expect(source).not.toContain('commerce_settings');
+    expect(source).not.toContain('commerce_warehouses');
+    expect(source).not.toContain('commerce_products');
     for (const retired of [
       'SELECT kind FROM commerce_orders',
       'SELECT kind,state FROM commerce_orders',

@@ -1184,7 +1184,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
       );
     }
     expect(plans).toContain('fn executive_projection_fragments_keep_their_exact_literals()');
-    expect(plans).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 58);');
+    expect(plans).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 64);');
     // The TS embedder plans the four fragments natively; no literal remains.
     const source = await readFile(adapters('inventory-executive-owner-projections.ts'), 'utf8');
     expect(source).toContain('inventoryExecutiveOwnerProjectionsAsync');
@@ -1323,9 +1323,14 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
     const source = await readFile(adapters('record-purchases.ts'), 'utf8');
     expect(source).not.toContain('SELECT 1 FROM commerce_orders WHERE id=?');
     expect(source).not.toContain("nativeCommerceReadFirst<{ '1': number }>('commerce_rd_workspace_order_exists',[id],database)");
-    // Cross-owner predicate is planned natively (client eval); assignment stays TS-owned.
-    expect(source).toContain('assignmentReadSql');
-    expect(source).toContain('nativeCommercialCapabilityPredicate');
+    // Family-24: the source-scope text (capability predicates, clock and
+    // assignment guard) is Rust-owned; record-purchases only plans it.
+    expect(source).not.toContain('assignmentReadSql');
+    expect(source).not.toContain('nativeCommercialCapabilityPredicate');
+    expect(source).not.toContain('packageClockSql');
+    expect(source).not.toContain('EXISTS(WITH commerce_source_clock');
+    expect(source).toContain('commerce_rd_source_scope_');
+    expect(source).toContain('nativeCommerceReadPlan');
   });
 
   it('owns the order source-id lookup as a native kind', async () => {

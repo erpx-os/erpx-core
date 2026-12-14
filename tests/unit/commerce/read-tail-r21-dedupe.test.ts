@@ -63,7 +63,7 @@ describe('Commerce read-tail r21 protected families and retirement', () => {
     expect(plans).toContain('assert_eq!(STATEMENTS.len(), 245);');
   });
 
-  test('pins the owner TypeScript SELECT KPI at 275 (before 337)', () => {
+  test('pins the owner TypeScript SELECT KPI at 14 (before 337)', () => {
     const src = resolve(root, 'modules/commerce/server/src');
     let total = 0;
     const walk = (dir: string) => {
@@ -74,6 +74,6 @@ describe('Commerce read-tail r21 protected families and retirement', () => {
       }
     };
     walk(src);
-    expect(total).toBe(24);
+    expect(total).toBe(14);
   });
 });
