@@ -28,6 +28,10 @@ tokio.workspace = true
 erpx-platform-shared-server.workspace = true
 erpx-platform-runtime-server.workspace = true
 erpx-platform-administration-server.workspace = true
+# Finance implements the Commerce returns journal/invoice ports. Commerce
+# lists Finance only as a dev-dependency, so this edge stays acyclic in
+# the library graph (same pattern as erpx-assets-server below).
+erpx-commerce-server.workspace = true
 sqlx.workspace = true
 icu_collator.workspace = true
 icu_locale.workspace = true

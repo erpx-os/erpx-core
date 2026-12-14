@@ -277,6 +277,11 @@ pub trait JournalPreparationPorts {
 /// The owned parts caller must independently retain its exact source binding.
 pub(crate) struct JournalIdentitySeed(String);
 impl JournalIdentitySeed {
+    /// Caller-owned seed (Commerce returns `{key}:credit` / `{key}:goods-fx`
+    /// identities), never a client-minted journal identity.
+    pub(crate) fn from_seed(seed: impl Into<String>) -> Self {
+        Self(seed.into())
+    }
     pub(crate) fn owner_parts(key: &CommandKey) -> Self {
         // A valid original owner key is at most180 bytes. The exact suffix makes
         // a186-byte seed, and its194-byte journal ID remains a valid RecordId.
