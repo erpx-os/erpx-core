@@ -190262,13 +190262,13 @@
       },
       "ci": {
         "critical": true,
-        "reason": "Native POS webhooks authenticate the exact bounded raw body, timestamp, key rotation and connected account before any owner write."
+        "reason": "Native POS startup GET returns the exact three-view envelope in declaration order with fail-closed target and shape validation."
       },
       "framework": "cargo",
       "cargo": {
         "package": "erpx-pos-server",
         "targets": [
-          "pos_stripe_http"
+          "pos_startup_http"
         ]
       },
       "verificationInputs": [
