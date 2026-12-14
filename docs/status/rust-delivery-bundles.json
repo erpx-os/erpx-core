@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43403,
+    "revision": 43405,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -430133,22 +430133,43 @@
       {
         "goalId": "G4",
         "owner": "commerce",
-        "status": "integrating",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T10:37:53.070Z",
-          "heartbeatAt": "2026-12-14T10:56:11.704Z",
-          "expiresAt": "2026-12-14T11:26:11.704Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "9f1303123f8b2164faa32efcc3e1c0b12e247cce",
+        "lastPushedSha": "9f1303123f8b2164faa32efcc3e1c0b12e247cce",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-commerce-server --lib native_commerce_read_sql (55 passed)",
+            "result": "passed",
+            "sourceSha": "9f1303123f8b2164faa32efcc3e1c0b12e247cce",
+            "note": "Six source-scope fragments byte-pinned; registry 58->64."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit tests/unit/commerce/native-commerce-read.test.ts tests/unit/commerce/native-lane-13.test.ts tests/unit/commerce/native-lane-14.test.ts (93 passed)",
+            "result": "passed",
+            "sourceSha": "9f1303123f8b2164faa32efcc3e1c0b12e247cce"
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src",
+            "result": "passed",
+            "sourceSha": "9f1303123f8b2164faa32efcc3e1c0b12e247cce",
+            "before": 20,
+            "after": 14,
+            "residual": [
+              {
+                "path": "modules/commerce/server/src",
+                "writes": 14,
+                "removalTaskId": "retire.commerce.next-read-family-25",
+                "removalCondition": "Fam25 then fam26 slices retire the remaining 14 commerce TS SELECT statements in the same chain."
+              }
+            ],
+            "note": "Commerce TS SELECT census 20->14; record-purchases + entrypoint-facts now 0; audit 1 pre-existing marketing finding only."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -430166,16 +430187,23 @@
         "resources": [
           "owner:commerce"
         ],
-        "nextAction": "Lead integration; code pushed"
+        "nextAction": "Verified landed; closed same wave"
       },
       {
         "goalId": "G4",
         "owner": "commerce",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T10:59:10.569Z",
+          "heartbeatAt": "2026-12-14T10:59:10.569Z",
+          "expiresAt": "2026-12-14T11:29:10.569Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -444920,20 +444948,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3664,
-      "migratedPackets": 3555,
+      "migratedPackets": 3556,
       "statusCounts": {
-        "pending": 5,
-        "in_progress": 8,
+        "pending": 4,
+        "in_progress": 9,
         "ready_for_integration": 0,
-        "integrating": 1,
-        "migrated": 3555,
+        "integrating": 0,
+        "migrated": 3556,
         "blocked": 95,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T10:58:09.925Z",
+    "updatedAt": "2026-12-14T10:59:10.579Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
