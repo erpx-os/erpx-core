@@ -29,7 +29,20 @@ const READ_COLLAB_NOTIFICATION_LEAD: NativeReadStatement = NativeReadStatement {
     bind_count: 2,
 };
 
-const READS: &[NativeReadStatement] = &[READ_COLLAB_NOTIFICATION_LEAD];
+/// Owner fragment successor of the canonical `crmSelectBodySql` renderer
+/// head retired from `read-tail-r46-sql.ts` (retire.crm.next-read-family-17):
+/// the exact `SELECT ` bytes every purchase-row and record-scope body was
+/// prefixed with. Callers plan this kind for its SQL bytes only and compose
+/// their registered bodies after it; the statement itself is never executed.
+pub const CRM_RD_SELECT_BODY_HEAD: &str = "crm_rd_select_body_head";
+const SQL_SELECT_BODY_HEAD: &str = "SELECT ";
+const READ_SELECT_BODY_HEAD: NativeReadStatement = NativeReadStatement {
+    kind: CRM_RD_SELECT_BODY_HEAD,
+    sql: SQL_SELECT_BODY_HEAD,
+    bind_count: 0,
+};
+
+const READS: &[NativeReadStatement] = &[READ_COLLAB_NOTIFICATION_LEAD, READ_SELECT_BODY_HEAD];
 
 /// Whether a kind is an allow-listed owner read (never a write command).
 pub fn is_read(kind: &str) -> bool {
@@ -109,6 +122,20 @@ mod tests {
         assert!(is_read(RD_COLLAB_NOTIFICATION_LEAD));
         assert!(!is_read("crm_stmt_1"));
         assert!(read_statement("not_a_native_read").is_none());
+    }
+
+    #[test]
+    fn select_body_head_kind_is_the_retired_renderer_bytes() {
+        let read = read_statement(CRM_RD_SELECT_BODY_HEAD).expect("read kind");
+        assert_eq!(read.sql, "SELECT ");
+        assert_eq!(read.bind_count, 0);
+        assert_eq!(read.sql.matches('?').count(), 0);
+        assert!(is_read(CRM_RD_SELECT_BODY_HEAD));
+        // Composition identity: head plus body reproduces the retired
+        // `crmSelectBodySql(body)` rendering byte for byte.
+        for body in ["1 FROM crm_leads", "lead.* FROM crm_leads lead", "DISTINCT id FROM assignments"] {
+            assert_eq!(format!("{}{body}", read.sql), format!("SELECT {body}"));
+        }
     }
 
     #[test]

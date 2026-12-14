@@ -22,8 +22,7 @@ import {crmHotelGuestSources,crmHotelReservationSources,crmHotelSourceReadLocks}
 import {crmMarketingSourceReadLocks,marketingCandidateLeadInput,marketingActionSchema} from "@erpx/marketing-server/public/crm-purchase-sources";
 import type {Row} from '@erpx/commerce-server/public/commerce';
 import {crmLeadSchema,type CRMLeadInput} from "@erpx/crm-server/domain/leads";
-import {crmSelectBodySql} from "./read-tail-r46-sql";
-import {nativeCrmReadFirst,nativeCrmLock} from './native-crm-read';
+import {nativeCrmReadFirst,nativeCrmLock,nativeCrmReadPlan} from './native-crm-read';
 
 type CRMPurchaseControls={newWork:boolean;settleExisting:boolean;history:boolean;revision:string};
 export type CRMPurchaseTarget={kind:"lead"|"activity"|"account"|"contact"|"guest-link";id:string};
@@ -50,45 +49,52 @@ const referenceReads:Record<string,string>={
  pms_read:'crm_rd_reference_allowed_pms_read',
 };
 function scopeReadKind(reads:Record<string,string>,permission:string){const kind=reads[permission.replaceAll('.','_')];if(!kind)throw new ApiError(503,'CRM_NATIVE_READ_UNAVAILABLE','The native CRM read service is unavailable.');return kind;}
+let selectBodyHead:Promise<string>|undefined;
+/** Owner-planned select-body head bytes (Rust kind
+ * `crm_rd_select_body_head`, successor of the retired canonical
+ * `crmSelectBodySql` renderer): planned once, then composed synchronously
+ * by the builders below so rendered SQL stays byte-identical. */
+export function crmSelectBodyHead(){return selectBodyHead??=nativeCrmReadPlan('crm_rd_select_body_head',[]).then(planned=>planned.sql);}
 /** r22: one renderer for the assignment-scoped EXISTS guard shared by the
  * analytics option/cost reads and the CRM record read scope. Callers pass only
- * the inner scope projection, the scope alias and the permission; rendered
- * text stays byte-identical to the retired inline literals. */
-export const crmAssignmentScopeExistsSql=(columns:string,alias:string,permission:string)=>`EXISTS(${crmSelectBodySql(`1 FROM (${crmSelectBodySql(columns)}) ${alias} WHERE ${assignmentReadSql(alias,permission)}`)})`;
+ * the owner-planned head, the inner scope projection, the scope alias and
+ * the permission; rendered text stays byte-identical to the retired inline
+ * literals. */
+export const crmAssignmentScopeExistsSql=(head:string,columns:string,alias:string,permission:string)=>`EXISTS(${head}1 FROM (${head}${columns}) ${alias} WHERE ${assignmentReadSql(alias,permission)})`;
 /** r23: one parameterized existence-probe renderer for the retained
  * form-candidate reference check. The campaign probe is a native owner read. */
-export const crmAssignmentModuleExists=`EXISTS(${crmSelectBodySql(`1 FROM assignments selected WHERE selected.id=? AND (jsonb_array_length(selected.modules_json::jsonb)=0 OR selected.modules_json::jsonb @> jsonb_build_array(`)}`;
-/** r47/fam12: the MATERIALIZED scope head folds into the canonical r46
- * select-body renderer; rendered SQL stays byte-identical to the retired
+export const crmAssignmentModuleExists=(head:string)=>`EXISTS(${head}1 FROM assignments selected WHERE selected.id=? AND (jsonb_array_length(selected.modules_json::jsonb)=0 OR selected.modules_json::jsonb @> jsonb_build_array(`;
+/** r47/fam12: the MATERIALIZED scope head folds into the owner-planned
+ * select-body head; rendered SQL stays byte-identical to the retired
  * r47 wrapper (Rust successor: native_read_sql.rs
  * materialized_scope_head_is_the_owner_select_body_plan). */
-export const crmClockCteSql=` AS MATERIALIZED(${crmSelectBodySql(`${packageClockSql} now_ms`)})`;
-/** r25/fam11: the purchase-row projection prefix folds into the canonical
- * r46 select-body renderer at each site below; rendered SQL stays
+export const crmClockCteSql=(head:string)=>` AS MATERIALIZED(${head}${packageClockSql} now_ms)`;
+/** r25/fam11: the purchase-row projection prefix folds into the
+ * owner-planned select-body head at each site below; rendered SQL stays
  * byte-identical to the retired r25 wrapper (Rust successor:
  * purchase_row_projection.rs). */
-export const crmPurchaseAccountRows=`${crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')}account.created_by,${accountIdentity} witness FROM crm_accounts account LEFT JOIN (${crmFinanceCustomerSources}) customer ON customer.id=account.finance_party_id AND customer.company_id=account.company_id AND customer.kind='customer' WHERE account.finance_party_id IS NULL OR customer.id IS NOT NULL`;
-export const crmPurchaseContactRows=`${crmSelectBodySql('contact.id,contact.company_id,NULL::text branch_id,NULL::text department_id,')}account.created_by,${contactIdentity} witness FROM crm_contacts contact JOIN (${crmPurchaseAccountRows}) account ON account.id=contact.account_id AND account.company_id=contact.company_id`;
-export const crmPurchaseLeadRows=`${crmSelectBodySql('lead.id,lead.company_id,lead.branch_id,lead.department_id,')}
+export const crmPurchaseAccountRows=(head:string)=>`${head}account.id,account.company_id,NULL::text branch_id,NULL::text department_id,account.created_by,${accountIdentity} witness FROM crm_accounts account LEFT JOIN (${crmFinanceCustomerSources}) customer ON customer.id=account.finance_party_id AND customer.company_id=account.company_id AND customer.kind='customer' WHERE account.finance_party_id IS NULL OR customer.id IS NOT NULL`;
+export const crmPurchaseContactRows=(head:string)=>`${head}contact.id,contact.company_id,NULL::text branch_id,NULL::text department_id,account.created_by,${contactIdentity} witness FROM crm_contacts contact JOIN (${crmPurchaseAccountRows(head)}) account ON account.id=contact.account_id AND account.company_id=contact.company_id`;
+export const crmPurchaseLeadRows=(head:string)=>`${head}lead.id,lead.company_id,lead.branch_id,lead.department_id,
  jsonb_build_object('lead',jsonb_build_array(lead.id,lead.company_id,lead.branch_id,lead.department_id,lead.account_id,lead.contact_id,lead.created_by),'account',${accountIdentity},'contact',${contactIdentity},'customer',jsonb_build_array(customer.id,customer.company_id,customer.kind)) witness
  FROM crm_leads lead JOIN crm_accounts account ON account.id=lead.account_id AND account.company_id=lead.company_id
  JOIN crm_contacts contact ON contact.id=lead.contact_id AND contact.account_id=account.id AND contact.company_id=lead.company_id
  LEFT JOIN (${crmFinanceCustomerSources}) customer ON customer.id=account.finance_party_id AND customer.company_id=lead.company_id AND customer.kind='customer'
  WHERE account.finance_party_id IS NULL OR customer.id IS NOT NULL`;
-export const crmPurchaseActivityRows=`${crmSelectBodySql('activity.id,activity.company_id,lead.branch_id,lead.department_id,')}jsonb_build_object('activity',jsonb_build_array(activity.id,activity.company_id,activity.lead_id,activity.created_by),'lead',lead.witness) witness FROM crm_lead_activities activity JOIN (${crmPurchaseLeadRows}) lead ON lead.id=activity.lead_id AND lead.company_id=activity.company_id`;
-export const crmPurchaseOpportunityRows=`${crmSelectBodySql('lead.id,lead.company_id,lead.branch_id,lead.department_id,')}jsonb_build_object('lead',lead.witness,'opportunity',jsonb_build_array(opportunity.id,opportunity.lead_id,opportunity.customer_id,opportunity.currency,opportunity.quote_id,opportunity.sales_id,opportunity.reservation_id),'quote',to_jsonb(quote),'sale',to_jsonb(sale),'reservation',to_jsonb(reservation)) witness
- FROM (${crmPurchaseLeadRows}) lead JOIN crm_leads native ON native.id=lead.id JOIN crm_accounts account ON account.id=native.account_id
+export const crmPurchaseActivityRows=(head:string)=>`${head}activity.id,activity.company_id,lead.branch_id,lead.department_id,jsonb_build_object('activity',jsonb_build_array(activity.id,activity.company_id,activity.lead_id,activity.created_by),'lead',lead.witness) witness FROM crm_lead_activities activity JOIN (${crmPurchaseLeadRows(head)}) lead ON lead.id=activity.lead_id AND lead.company_id=activity.company_id`;
+export const crmPurchaseOpportunityRows=(head:string)=>`${head}lead.id,lead.company_id,lead.branch_id,lead.department_id,jsonb_build_object('lead',lead.witness,'opportunity',jsonb_build_array(opportunity.id,opportunity.lead_id,opportunity.customer_id,opportunity.currency,opportunity.quote_id,opportunity.sales_id,opportunity.reservation_id),'quote',to_jsonb(quote),'sale',to_jsonb(sale),'reservation',to_jsonb(reservation)) witness
+ FROM (${crmPurchaseLeadRows(head)}) lead JOIN crm_leads native ON native.id=lead.id JOIN crm_accounts account ON account.id=native.account_id
  JOIN crm_opportunities opportunity ON opportunity.lead_id=lead.id JOIN (${crmFinanceCustomerSources}) customer ON customer.id=opportunity.customer_id AND customer.company_id=lead.company_id AND customer.kind='customer' AND account.finance_party_id=customer.id AND account.reviewed_by IS NOT NULL
  LEFT JOIN (${crmCommerceOrderSources}) quote ON quote.id=opportunity.quote_id AND quote.company_id=lead.company_id AND quote.branch_id=lead.branch_id AND quote.department_id IS NOT DISTINCT FROM lead.department_id AND quote.party_id=customer.id AND quote.currency=opportunity.currency AND quote.kind='quote'
  LEFT JOIN (${crmCommerceOrderSources}) sale ON sale.id=opportunity.sales_id AND sale.company_id=lead.company_id AND sale.branch_id=lead.branch_id AND sale.department_id IS NOT DISTINCT FROM lead.department_id AND sale.party_id=customer.id AND sale.currency=opportunity.currency AND sale.kind='sales' AND sale.source_id=quote.id
- LEFT JOIN (${crmHotelReservationSources}) reservation ON reservation.id=opportunity.reservation_id AND reservation.company_id=lead.company_id AND reservation.branch_id=lead.branch_id AND EXISTS(${crmSelectBodySql(`1 FROM crm_guest_links guest_link WHERE guest_link.contact_id=native.contact_id AND guest_link.company_id=lead.company_id AND guest_link.guest_id=reservation.guest_id AND guest_link.property_id=reservation.property_id`)})
+ LEFT JOIN (${crmHotelReservationSources}) reservation ON reservation.id=opportunity.reservation_id AND reservation.company_id=lead.company_id AND reservation.branch_id=lead.branch_id AND EXISTS(${head}1 FROM crm_guest_links guest_link WHERE guest_link.contact_id=native.contact_id AND guest_link.company_id=lead.company_id AND guest_link.guest_id=reservation.guest_id AND guest_link.property_id=reservation.property_id)
  WHERE (opportunity.quote_id IS NULL OR quote.id IS NOT NULL) AND (opportunity.sales_id IS NULL OR sale.id IS NOT NULL) AND (opportunity.reservation_id IS NULL OR reservation.id IS NOT NULL)`;
-export const crmOpportunityExistsSql=crmSelectBodySql(`1 FROM (${crmPurchaseOpportunityRows}) opportunity WHERE `);
+export const crmOpportunityExistsSql=(head:string)=>`${head}1 FROM (${crmPurchaseOpportunityRows(head)}) opportunity WHERE `;
 /** r14: one owner literal for the retained-customer opportunity lead probe.
  * The record-scope and Sales-obligation fact sites pass only their differing
  * tails; rendered SQL stays byte-identical to the pre-dedupe text. */
-export const crmOpportunityLeadSql=crmSelectBodySql('1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=');
-export const crmPurchaseGuestLinkRows=`${crmSelectBodySql('link.id,link.company_id,guest.branch_id,NULL::text department_id,')}account.created_by,
+export const crmOpportunityLeadSql=(head:string)=>`${head}1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=`;
+export const crmPurchaseGuestLinkRows=(head:string)=>`${head}link.id,link.company_id,guest.branch_id,NULL::text department_id,account.created_by,
  jsonb_build_object('link',jsonb_build_array(link.id,link.company_id,link.contact_id,link.guest_id,link.property_id),'contact',${contactIdentity},'guest',to_jsonb(guest)) witness FROM crm_guest_links link
  JOIN crm_contacts contact ON contact.id=link.contact_id AND contact.company_id=link.company_id
  JOIN crm_accounts account ON account.id=contact.account_id AND account.company_id=link.company_id
