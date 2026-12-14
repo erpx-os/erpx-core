@@ -304,10 +304,6 @@ mod tests {
     fn typescript_adapters_carry_no_statement_token() {
         for (file, content) in [
             (
-                "package-obligations.ts",
-                include_str!("package-obligations.ts"),
-            ),
-            (
                 "platform-owner-projection-sources.ts",
                 include_str!("platform-owner-projection-sources.ts"),
             ),
@@ -323,6 +319,21 @@ mod tests {
                 "addon-package-obligations.ts",
                 include_str!("addon-package-obligations.ts"),
             ),
+        ] {
+            assert!(
+                !content.contains("SELECT "),
+                "{file} must carry no statement token"
+            );
+            assert!(
+                content.contains("owner-projection-fragments.json"),
+                "{file} must read the contract"
+            );
+        }
+        for (file, content) in [
+            (
+                "package-obligations.ts",
+                include_str!("package-obligations.ts"),
+            ),
             (
                 "records-source-facts.ts",
                 include_str!("records-source-facts.ts"),
@@ -333,8 +344,8 @@ mod tests {
                 "{file} must carry no statement token"
             );
             assert!(
-                content.contains("owner-projection-fragments.json"),
-                "{file} must read the contract"
+                !content.contains("owner-projection-fragments.json"),
+                "{file} must not read the contract"
             );
         }
     }

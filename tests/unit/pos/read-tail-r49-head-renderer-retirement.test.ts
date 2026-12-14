@@ -82,11 +82,12 @@ describe('POS read-tail r49 head renderer retirement (fam3)', () => {
     for (const file of walkTs(srcRoot)) total += (readFileSync(file, 'utf8').match(/SELECT /g) ?? []).length;
     expect(total).toBe(2);
     expect(total).toBeLessThan(39);
-    // Retained remainder, unchanged by fam3 and retired by fam4: the
-    // WHERE FALSE sentinel in records-source-facts.ts (its support
-    // caller keys on that shape) plus two doc comments. Fam4 moved the
-    // sentinel bytes into the Rust JSON contract; the shape is unchanged.
+    // Retained remainder, unchanged by fam3: two doc comments in the
+    // POS TS tree. Fam8 G6: the denied shape in records-source-facts.ts
+    // now carries empty sql beside denied:true (its support caller gates
+    // on the flag) and the adapter no longer reads the JSON contract.
     expect((read('records-source-facts.ts').match(/SELECT /g) ?? []).length).toBe(0);
-    expect(read('records-source-facts.ts')).toContain('contract.recordSourceIdsDenied');
+    expect(read('records-source-facts.ts')).toContain('sql: ""');
+    expect(read('records-source-facts.ts')).not.toContain('owner-projection-fragments.json');
   });
 });

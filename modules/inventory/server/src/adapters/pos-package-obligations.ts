@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import type { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { packageSettlementSource, type PackageSettlementSourceLock } from "@erpx/commercial-server/public/package-settlement-sources";
-import { assertPosPackageObligationSources, posPackageSettlementSources as pos } from "@erpx/pos-server/public/package-obligations";
+import { assertPosPackageObligationSources } from "@erpx/pos-server/public/package-obligations";
 type Input = { companyId: string; packageId: string; packageVersion: number; moduleId: string; now: number };
 const sources = new WeakMap<SqlDatabase, string>();
 export async function lockPosInventoryPackageObligationSources(owner: PostgresDatabase, lock: PackageSettlementSourceLock) {

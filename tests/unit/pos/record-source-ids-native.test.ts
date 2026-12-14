@@ -88,10 +88,10 @@ describe('POS record-source ids native read', () => {
   it.each([
     { name: 'without pos.read', overrides: { iam: { permissions: [] } } },
     { name: 'with a department scope', overrides: { departmentId: 'dept_1' } },
-  ])('keeps the WHERE FALSE sentinel with denied:true $name and never calls the native owner', async (item) => {
+  ])('returns empty sql with denied:true $name and never calls the native owner', async (item) => {
     process.env.ERPX_NATIVE_POS_OWNER_CONFIG = posOwnerConfig(server);
     const result = await readableRecordSourceIds(actor(item.overrides));
-    expect(result).toEqual({ sql: 'SELECT NULL::text id WHERE FALSE', bindings: [], denied: true });
+    expect(result).toEqual({ sql: '', bindings: [], denied: true });
     expect(server.requests).toHaveLength(0);
   });
 

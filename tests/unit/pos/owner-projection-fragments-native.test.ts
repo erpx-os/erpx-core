@@ -4,7 +4,6 @@ import { resolve } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 
-import { posPackageSettlementSources } from '../../../modules/pos/server/src/adapters/package-obligations';
 import { platformOwnerProjectionSources } from '../../../modules/pos/server/src/adapters/platform-owner-projection-sources';
 import { posFinanceRecordSources } from '../../../modules/pos/server/src/adapters/finance-record-sources';
 import { financeBankPosCashAvailableSql } from '../../../modules/pos/server/src/adapters/finance-bank-cash-source';
@@ -34,10 +33,10 @@ const ORACLES: Array<[string, string, number, string]> = [
 describe('POS owner-projection fragments native contract (OCW925)', () => {
   test('the live TS exports render byte-identically from the contract', () => {
     const byKey = Object.fromEntries(ORACLES.map(([k, v]) => [k, v]));
-    expect(posPackageSettlementSources.postings).toBe(byKey.packageSettlementPostings);
-    expect(posPackageSettlementSources.payments).toBe(byKey.packageSettlementPayments);
-    expect(posPackageSettlementSources.settings).toBe(byKey.packageSettlementSettings);
-    expect(posPackageSettlementSources.reservations).toBe(byKey.packageSettlementReservations);
+    // Fam8 G1: the package settlement fragment export had no live reader
+    // and is deleted from the TS port; its JSON/Rust contract rows below
+    // stay pinned until the public Rust re-export is stamped for removal.
+    expect(read('package-obligations.ts')).not.toContain('posPackageSettlementSources');
     expect(platformOwnerProjectionSources.pos_settings).toBe(byKey.platformPosSettings);
     expect(posFinanceRecordSources.invoice).toBe(byKey.financeRecordInvoice);
     expect(posFinanceRecordSources.journal).toBe(byKey.financeRecordJournal);
@@ -89,8 +88,17 @@ describe('POS owner-projection fragments native contract (OCW925)', () => {
       'finance-bank-cash-source.ts', 'addon-package-obligations.ts', 'records-source-facts.ts',
     ]) {
       expect(read(file)).not.toMatch(/SELECT /);
+    }
+    for (const file of [
+      'platform-owner-projection-sources.ts', 'finance-record-sources.ts',
+      'finance-bank-cash-source.ts', 'addon-package-obligations.ts',
+    ]) {
       expect(read(file)).toContain('owner-projection-fragments.json');
     }
+    // Fam8 G1/G6: these two adapters no longer read the contract.
+    expect(read('package-obligations.ts')).not.toContain('owner-projection-fragments.json');
+    expect(read('records-source-facts.ts')).not.toContain('owner-projection-fragments.json');
+    expect(read('records-source-facts.ts')).toContain('sql: ""');
   });
 
   test('the zero-production-caller fragments are deleted', () => {
