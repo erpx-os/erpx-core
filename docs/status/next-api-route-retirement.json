@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "e261b93a228c38356bf711d281b586f0ddb06e6e",
-  "generatedAt": "2026-12-14T16:38:15Z",
+  "sourceSha": "f42395cf22df598f91fb9556db3dcbcfa384bfea",
+  "generatedAt": "2026-12-14T17:18:53Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 150,
-    "remaining": 98,
+    "retired": 151,
+    "remaining": 97,
     "deleteReady": 0,
     "catchAlls": 35,
     "R3-ts-read": 122,
@@ -6821,15 +6821,30 @@
       "class": "R3-ts-read",
       "catchAll": true,
       "deleteReady": false,
-      "rust": [],
+      "rust": [
+        {
+          "path": "/api/legal-portal/enroll",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/legal-portal/{holding_slug}/continue",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/legal-portal/src/app/api/legal-portal/[holdingSlug]/[[...path]]/route.ts"
       ],
       "blockers": [
-        "No Rust route matches /api/legal-portal/{holding_slug}/{...path}; rg for legal-portal in *.rs finds only native-legal-portal-binding/writes source helpers, not a mounted HTTP route.",
         "Catch-all: GET list/detail/download and POST upload/command are served by TypeScript SQL in modules/legal/server/src/adapters/legal/portal.ts; not one subpath is native.",
         "R5 semantics remain in TS: legalPortalUploadRequest buffers up to 10 MiB, uses sessionFromRequest/withCurrentPrivateSessionRead and file staging/scan, and throws ORIGIN_FORBIDDEN/IDEMPOTENCY-Key errors.",
-        "No gateway entry exists for an /api/legal-portal/* native route.",
         "Integration tests assert the current TS portal session/authority behavior and would need native equivalents before deletion."
       ],
       "gatewayEntries": [
@@ -8294,24 +8309,30 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/legal-portal/enroll",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
         "apps/account/src/app/api/legal-portal/enroll/route.ts"
       ],
-      "blockers": [
-        "Rust route covers enrollment creation only; TS still performs TS-SQL rate limiting and provider email delivery",
-        "Origin/return-path and verification-URL assembly remain in the Next handler",
-        "No gateway entry and no test proving the native route alone returns the payload"
+      "blockers": [],
+      "gatewayEntries": [
+        "account-dev-erpx.jesadakorn.com|POST|/api/legal-portal/enroll"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "Move rate-limit proof and verification-email continuation into the native legal enrollment owner",
         "Add a gateway entry for account host POST /api/legal-portal/enroll",
         "Delete the handler, app re-exports and TS email/rate-limit branch"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L12",
@@ -12722,16 +12743,16 @@
     }
   ],
   "routeFiles": {
-    "current": 461,
-    "app": 364,
-    "handlers": 97,
+    "current": 459,
+    "app": 363,
+    "handlers": 96,
     "baseline": {
       "app": 1044,
       "handlers": 181,
       "total": 1225
     },
-    "retired": 703,
-    "retiredApp": 675,
-    "retiredHandlers": 79
+    "retired": 705,
+    "retiredApp": 676,
+    "retiredHandlers": 80
   }
 }

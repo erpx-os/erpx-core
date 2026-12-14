@@ -14,7 +14,6 @@ import type { WorkContext } from "@erpx/identity-access-server/public/authorizat
 import { createLegalAccessApplication } from "@erpx/legal-server/application/access";
 type LegalAccessRepository=Parameters<typeof createLegalAccessApplication>[0]["repository"];
 import { createLegalPeopleQuery } from "@erpx/legal-server/application/assignees";
-import { createLegalEnrollmentAccess } from "@erpx/legal-server/application/enrollment";
 import { createLegalInvitationWorker } from "@erpx/legal-server/application/invitations";
 type LegalInvitationRepository=Parameters<typeof createLegalInvitationWorker>[0]["repository"];
 import { readBoundedLegalBody } from "@erpx/legal-server/application/body";
@@ -54,13 +53,10 @@ it("reviewer selection requires approval eligibility and retains current actor l
   const application = createLegalPeopleQuery({ actor, require: () => {}, error, item: async () => item, activeUnit: async () => true, departmentInBranch: async () => true, people: async (_query, scope) => { expect(scope).toEqual({ branch: "branch", department: "department", permission: "legal.approve", itemId: "item" }); return [{ id: "person", name: "Stored person", role: "legal_editor" }, { id: "person", name: "Stored person", role: "legal_manager" }]; } });
   expect(await application({ purpose: "reviewer", itemId: "item" })).toEqual([{ id: "person", name: "Current person", role: "legal_manager" }]);
 });
-it("invalid enrollment tokens cannot resolve a Holding or consult the application clock", async () => {
-  const application = createLegalEnrollmentAccess({ verify: async () => { throw new Error("invalid signature"); }, load: async () => { throw new Error("unexpected Holding"); }, clock: { now: () => { throw new Error("unexpected clock"); } }, error });
-  await expect(application("tampered")).rejects.toThrow("LEGAL_INVITATION_UNAVAILABLE");
-});
-it("accepted or expired invitations never return the resolved Company resources", async () => {
-  const application = createLegalEnrollmentAccess({ verify: async () => ({ slug: "holding", shareId: "share" }), load: async () => ({ resource: { marker: "private" }, share: async (id, now) => { expect([id, now]).toEqual(["share", 100]); return null; } }), clock: { now: () => 100 }, error });
-  await expect(application("valid")).rejects.toThrow("LEGAL_INVITATION_UNAVAILABLE");
+it("retires TS legal enrollment access; native enroll access owns token verification", async () => {
+  const { existsSync } = await import("node:fs");
+  expect(existsSync(new URL("../../../modules/legal/server/src/application/enrollment.ts", import.meta.url))).toBe(false);
+  expect(existsSync(new URL("../../../modules/legal/server/src/adapters/legal/enrollment.ts", import.meta.url))).toBe(true);
 });
 const job = { id: "job", share_id: "share", holding_slug: "holding", attempts: 6 };
 const invitation = (source: LegalInvitationRepository, overrides: Partial<Parameters<typeof createLegalInvitationWorker>[0]> = {}) => createLegalInvitationWorker({ repository: source, clock: { now: () => 100 }, identifiers: { next: () => "lease" }, publicOrigin: "https://console.example.test", enrollmentEnabled: false, enrollmentToken: async () => { throw new Error("unexpected enrollment token"); }, send: async () => { throw new Error("unexpected delivery"); }, ...overrides });

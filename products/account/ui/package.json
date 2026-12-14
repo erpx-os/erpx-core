@@ -14,7 +14,6 @@
     "./routes/api/v1/join/route": "./src/routes/api/v1/join/route.ts",
     "./routes/api/v1/account/quick-access/[area]/route": "./src/routes/api/v1/account/quick-access/[area]/route.ts",
     "./routes/api/v1/account/iam/[[...path]]/route": "./src/routes/api/v1/account/iam/[[...path]]/route.ts",
-    "./routes/api/legal-portal/enroll/route": "./src/routes/api/legal-portal/enroll/route.ts",
     "./routes/reset-password/page": "./src/routes/reset-password/page.tsx",
     "./routes/activate/page": "./src/routes/activate/page.tsx",
     "./routes/account/launch/route": "./src/routes/account/launch/route.ts",
