@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43209,
+    "revision": 43234,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:32:01.787Z",
-      "expiresAt": "2026-12-14T10:02:01.787Z",
+      "heartbeatAt": "2026-12-14T09:32:57.738Z",
+      "expiresAt": "2026-12-14T10:02:57.738Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -274852,17 +274852,45 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+        "lastPushedSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src control-read-plan-router SQL",
+            "result": "passed",
+            "sourceSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: SELECT/INSERT INTO/UPDATE/DELETE FROM/executeCommand/db.prepare all 0 across identity TS; planIdentityControlRead 243 sites in 62 files native-planned. Tests: access-problem 47 passed, 2 pre-existing lane-661 stale-pin failures (deleted iam-api.ts) outside slice."
+          },
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src control-read-plan-router SQL",
+            "result": "passed",
+            "sourceSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: SELECT/INSERT INTO/UPDATE/DELETE FROM/executeCommand/db.prepare all 0 across identity TS; planIdentityControlRead 243 sites in 62 files native-planned. Tests: access-problem 47 passed, 2 pre-existing lane-661 stale-pin failures (deleted iam-api.ts) outside slice."
+          },
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src control-read-plan-router SQL",
+            "result": "passed",
+            "sourceSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: SELECT/INSERT INTO/UPDATE/DELETE FROM/executeCommand/db.prepare all 0 across identity TS; planIdentityControlRead 243 sites in 62 files native-planned. Tests: access-problem 47 passed, 2 pre-existing lane-661 stale-pin failures (deleted iam-api.ts) outside slice."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-identity-access",
@@ -274882,7 +274910,7 @@
         "resources": [
           "lane:retire-identity-access-control-read-plan-router"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Five Control reads cut 389->383; config provisioning remains"
+        "nextAction": "migrated zero-edit close"
       },
       {
         "goalId": "G4",
@@ -294996,17 +295024,45 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+        "lastPushedSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/inventory-executive-owner-projections.ts RD_PROJECTION literals",
+            "result": "passed",
+            "sourceSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+            "before": 4,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: all 4 RD_PROJECTION SQL literals 0 in TS; file delegates nativeCommerceReadPlan, SELECT/db.prepare/executeCommand 0; SOURCE_FRAGMENTS.len 57 native. Tests: native-commerce-read 62/62, orders-transport 31/31, inventory executive reads 5/5, cargo executive_projection_fragments 1/1 passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/inventory-executive-owner-projections.ts RD_PROJECTION literals",
+            "result": "passed",
+            "sourceSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+            "before": 4,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: all 4 RD_PROJECTION SQL literals 0 in TS; file delegates nativeCommerceReadPlan, SELECT/db.prepare/executeCommand 0; SOURCE_FRAGMENTS.len 57 native. Tests: native-commerce-read 62/62, orders-transport 31/31, inventory executive reads 5/5, cargo executive_projection_fragments 1/1 passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/inventory-executive-owner-projections.ts RD_PROJECTION literals",
+            "result": "passed",
+            "sourceSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+            "before": 4,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: all 4 RD_PROJECTION SQL literals 0 in TS; file delegates nativeCommerceReadPlan, SELECT/db.prepare/executeCommand 0; SOURCE_FRAGMENTS.len 57 native. Tests: native-commerce-read 62/62, orders-transport 31/31, inventory executive reads 5/5, cargo executive_projection_fragments 1/1 passed."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-commerce",
@@ -295026,7 +295082,7 @@
         "resources": [
           "lane:retire-commerce-next-read-family-15"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Inventory executive fragments registered but blocked on cross-owner consumers; KPI flat 364; next area needed"
+        "nextAction": "migrated zero-edit close"
       },
       {
         "goalId": "G4",
@@ -441860,15 +441916,43 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+        "lastPushedSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (V15 LANDED via fam18/19/20 supersession): SELECT/WHERE/EXISTS/FROM/JOIN/UPDATE/DELETE word lines 0, executeCommand 0 across 320 owner TS files; INSERT 7 all doc-comments. Cargo queued_reply_guard test 1/1 passed; trio suites 26 passed, 2 pre-existing baseline failures unchanged (work-social guard repin + wave3 env outside stamp)."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (V15 LANDED via fam18/19/20 supersession): SELECT/WHERE/EXISTS/FROM/JOIN/UPDATE/DELETE word lines 0, executeCommand 0 across 320 owner TS files; INSERT 7 all doc-comments. Cargo queued_reply_guard test 1/1 passed; trio suites 26 passed, 2 pre-existing baseline failures unchanged (work-social guard repin + wave3 env outside stamp)."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "761c9593f738a5b4b634d41427c4a1a60fdfa67e",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (V15 LANDED via fam18/19/20 supersession): SELECT/WHERE/EXISTS/FROM/JOIN/UPDATE/DELETE word lines 0, executeCommand 0 across 320 owner TS files; INSERT 7 all doc-comments. Cargo queued_reply_guard test 1/1 passed; trio suites 26 passed, 2 pre-existing baseline failures unchanged (work-social guard repin + wave3 env outside stamp)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -441882,7 +441966,7 @@
         "resources": [
           "lane:zverify-retire-collaboration-next-read-family-6"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.collaboration.next-read-family-6: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Work-social first family 284->279; next queued-reply/claim",
+        "nextAction": "migrated zero-edit close",
         "deliverables": "Zero-edit verification verdict for retire.collaboration.next-read-family-6: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Work-social first family 284->279; next queued-reply/claim",
         "scope": "Zero-edit verification verdict for retire.collaboration.next-read-family-6: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Work-social first family 284->279; next queued-reply/claim"
       },
@@ -441949,7 +442033,7 @@
         "owner": "collaboration",
         "title": "Zero-edit verification of retire.collaboration.plan-followup-source-scope",
         "kind": "migration",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -441961,12 +442045,40 @@
         ],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+        "lastPushedSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src/adapters/inbox.ts followup source-scope delegation",
+            "result": "passed",
+            "sourceSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Twin close LANDED verdict: inbox/staff call followupSourceReadScope, sales publicly exports it delegating nativeSalesPlan to sales_rd_followup kinds; no subpath gap. Tests: apps-messaging-route-gone 5/5, sales read-tail-r17 9/9, native-purchase-projection 13/13 passed; sibling posts/member-id failures outside scope."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src/adapters/inbox.ts followup source-scope delegation",
+            "result": "passed",
+            "sourceSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Twin close LANDED verdict: inbox/staff call followupSourceReadScope, sales publicly exports it delegating nativeSalesPlan to sales_rd_followup kinds; no subpath gap. Tests: apps-messaging-route-gone 5/5, sales read-tail-r17 9/9, native-purchase-projection 13/13 passed; sibling posts/member-id failures outside scope."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src/adapters/inbox.ts followup source-scope delegation",
+            "result": "passed",
+            "sourceSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Twin close LANDED verdict: inbox/staff call followupSourceReadScope, sales publicly exports it delegating nativeSalesPlan to sales_rd_followup kinds; no subpath gap. Tests: apps-messaging-route-gone 5/5, sales read-tail-r17 9/9, native-purchase-projection 13/13 passed; sibling posts/member-id failures outside scope."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Zero-edit verification verdict for retire.collaboration.plan-followup-source-scope: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Restored to blocked: R8W81 packet stands (all 4 kinds blocked; sales exports no native fragment helper; nativeSalesPlan subpath unexported ERR_MODULE_NOT_FOUND). Bulk-scan re-claim in error.",
+        "nextAction": "migrated zero-edit close",
         "handoff": null,
         "scopeRefinementRequired": false,
         "deliverables": "Zero-edit verification verdict for retire.collaboration.plan-followup-source-scope: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Restored to blocked: R8W81 packet stands (all 4 kinds blocked; sales exports no native fragment helper; nativeSalesPlan subpath unexported ERR_MODULE_NOT_FOUND). Bulk-scan re-claim in error.",
@@ -442147,15 +442259,43 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+        "lastPushedSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/inventory-executive-owner-projections.ts RD_PROJECTION literals",
+            "result": "passed",
+            "sourceSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+            "before": 4,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: all 4 RD_PROJECTION SQL literals 0 in TS; file delegates nativeCommerceReadPlan, SELECT/db.prepare/executeCommand 0; SOURCE_FRAGMENTS.len 57 native. Tests: native-commerce-read 62/62, orders-transport 31/31, inventory executive reads 5/5, cargo executive_projection_fragments 1/1 passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/inventory-executive-owner-projections.ts RD_PROJECTION literals",
+            "result": "passed",
+            "sourceSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+            "before": 4,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: all 4 RD_PROJECTION SQL literals 0 in TS; file delegates nativeCommerceReadPlan, SELECT/db.prepare/executeCommand 0; SOURCE_FRAGMENTS.len 57 native. Tests: native-commerce-read 62/62, orders-transport 31/31, inventory executive reads 5/5, cargo executive_projection_fragments 1/1 passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/inventory-executive-owner-projections.ts RD_PROJECTION literals",
+            "result": "passed",
+            "sourceSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+            "before": 4,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: all 4 RD_PROJECTION SQL literals 0 in TS; file delegates nativeCommerceReadPlan, SELECT/db.prepare/executeCommand 0; SOURCE_FRAGMENTS.len 57 native. Tests: native-commerce-read 62/62, orders-transport 31/31, inventory executive reads 5/5, cargo executive_projection_fragments 1/1 passed."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -442169,7 +442309,7 @@
         "resources": [
           "lane:zverify-retire-commerce-next-read-family-15"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.commerce.next-read-family-15: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Inventory executive fragments registered but blocked on cross-owner consumers; KPI flat 364; next area needed",
+        "nextAction": "migrated zero-edit close",
         "deliverables": "Zero-edit verification verdict for retire.commerce.next-read-family-15: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Inventory executive fragments registered but blocked on cross-owner consumers; KPI flat 364; next area needed",
         "scope": "Zero-edit verification verdict for retire.commerce.next-read-family-15: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Inventory executive fragments registered but blocked on cross-owner consumers; KPI flat 364; next area needed"
       },
@@ -442718,17 +442858,45 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+        "lastPushedSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src control-read-plan-router SQL",
+            "result": "passed",
+            "sourceSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: SELECT/INSERT INTO/UPDATE/DELETE FROM/executeCommand/db.prepare all 0 across identity TS; planIdentityControlRead 243 sites in 62 files native-planned. Tests: access-problem 47 passed, 2 pre-existing lane-661 stale-pin failures (deleted iam-api.ts) outside slice."
+          },
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src control-read-plan-router SQL",
+            "result": "passed",
+            "sourceSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: SELECT/INSERT INTO/UPDATE/DELETE FROM/executeCommand/db.prepare all 0 across identity TS; planIdentityControlRead 243 sites in 62 files native-planned. Tests: access-problem 47 passed, 2 pre-existing lane-661 stale-pin failures (deleted iam-api.ts) outside slice."
+          },
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src control-read-plan-router SQL",
+            "result": "passed",
+            "sourceSha": "746b4d43428e6bd6dded25ff6bc7e15cb73546b9",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: SELECT/INSERT INTO/UPDATE/DELETE FROM/executeCommand/db.prepare all 0 across identity TS; planIdentityControlRead 243 sites in 62 files native-planned. Tests: access-problem 47 passed, 2 pre-existing lane-661 stale-pin failures (deleted iam-api.ts) outside slice."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
@@ -442747,7 +442915,7 @@
         "resources": [
           "lane:zverify-retire-identity-access-control-read-plan-router"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.identity_access.control-read-plan-router: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Five Control reads cut 389->383; config provisioning remains",
+        "nextAction": "migrated zero-edit close",
         "deliverables": "Zero-edit verification verdict for retire.identity_access.control-read-plan-router: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Five Control reads cut 389->383; config provisioning remains",
         "scope": "Zero-edit verification verdict for retire.identity_access.control-read-plan-router: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Five Control reads cut 389->383; config provisioning remains"
       },
@@ -443923,20 +444091,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3525,
+      "migratedPackets": 3531,
       "statusCounts": {
-        "pending": 25,
+        "pending": 22,
         "in_progress": 0,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3525,
-        "blocked": 107,
+        "migrated": 3531,
+        "blocked": 104,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:32:07.834Z",
+    "updatedAt": "2026-12-14T09:33:17.886Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
