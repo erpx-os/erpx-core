@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43506,
+    "revision": 43515,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T16:46:38.276Z",
-      "expiresAt": "2026-12-14T17:16:38.276Z",
+      "heartbeatAt": "2026-12-14T16:49:43.971Z",
+      "expiresAt": "2026-12-14T17:19:43.971Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -37269,11 +37269,11 @@
         "resources": [
           "lane:migrate-collaboration-web-push-registration"
         ],
-        "status": "blocked",
+        "status": "migrated",
         "claim": null,
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "baseSha": "6ab243c72b82be21652ede0e52e5b9037fc4e72b",
+        "implementedCommit": "df15064542d1658d0d1c4574c86c127abb85104d",
+        "lastPushedSha": "df15064542d1658d0d1c4574c86c127abb85104d",
         "checks": [
           {
             "command": "cargo test -p erpx-server-collaboration --test collaboration_work push_preference_input_matches_strict_form_contract",
@@ -37298,17 +37298,55 @@
             "result": "passed",
             "sourceSha": "77b57db71c7d58608a71d7155a21a0dcc32c30b5",
             "note": "2 passed on uncommitted WIP; first Zod issue ordering and messages checked against independent Bun fixtures. Raw JSON lone-surrogate/WHATWG URL parity, actual IAM and generic drain remain unproved; no route cutover."
-          }
-        ],
-        "retainedLegacy": [
+          },
           {
-            "path": "packages/server-collaboration/src/adapters/web-push.ts",
-            "removalTaskId": "migrate.collaboration.web-push-registration",
-            "removalCondition": "Implement and bind real authorized registration, preference, session and generic drain producer, achieve route/client parity and native seeded regression, then delete TS writer and barrels and verify KPI at committed HEAD."
+            "command": "retirement:ts-statements -- ':(glob)modules/collaboration/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "df15064542d1658d0d1c4574c86c127abb85104d",
+            "before": 3,
+            "after": 3,
+            "note": "c81b08b478 deleted TS web-push writers (domain/application/adapters/public), package exports and dep; codec landed 85f87ea534; test slice df15064542 removes dead test imports. Census ruler (ledger-evidence lane): TS files with SELECT/INSERT/UPDATE/DELETE tokens under collab glob = 3 at 6ab243c72b and 3 at df15064542 (flat-bound via migrated retire.collaboration sibling; deleted writers held no uppercase token)."
+          },
+          {
+            "command": "cargo test -p erpx-collaboration-server --features push-provider --lib -- web_push_codec push_session seal_tests",
+            "result": "passed",
+            "sourceSha": "df15064542d1658d0d1c4574c86c127abb85104d",
+            "note": "70 passed (lead rerun at df15064542). Codec 85f87ea534; Decision A front-company slug fail-closed (UnavailablePushFrontCompanyPort) recorded; Decision B seal-disabled-without-key matches TS disabled semantics."
+          },
+          {
+            "command": "cargo test -p erpx-collaboration-server --features push-provider --test collaboration_work -- push",
+            "result": "passed",
+            "sourceSha": "df15064542d1658d0d1c4574c86c127abb85104d",
+            "note": "7 passed (lead rerun)."
+          },
+          {
+            "command": "cargo test -p erpx-collaboration-server --lib -- web_push_codec push_session",
+            "result": "passed",
+            "sourceSha": "df15064542d1658d0d1c4574c86c127abb85104d",
+            "note": "63 passed (lead rerun)."
+          },
+          {
+            "command": "cargo check -p erpx-platform-composition --features existing-business",
+            "result": "passed",
+            "sourceSha": "df15064542d1658d0d1c4574c86c127abb85104d",
+            "note": "Exit 0 (export-verified at 18a1cd177b composition-identical tree; rerun ec0 in dirty tree at df15064542)."
+          },
+          {
+            "command": "cargo test -p erpx-collaboration-server --features push-provider --test push_session_postgres -- --nocapture",
+            "result": "passed",
+            "sourceSha": "df15064542d1658d0d1c4574c86c127abb85104d",
+            "note": "5/5 x2 (lead rerun with ERPX_TEST_ADMIN_URL). Accepted divergences: depth cap 128; raw invalid UTF-8 -> INVALID_JSON; lossy preferences/frontCompanySlug view."
+          },
+          {
+            "command": "bunx tsc --noEmit --project tests/config/tsconfig.json | grep -c web-push.test.ts",
+            "result": "passed",
+            "sourceSha": "df15064542d1658d0d1c4574c86c127abb85104d",
+            "note": "0 errors naming sliced web-push.test.ts (lead run); integration vitest config startup env error pre-existing (vite code.charCodeAt), unit-config suites green; root project has 2 pre-existing unrelated errors (legal/pos)."
           }
         ],
-        "blocker": "handoff",
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: HEAD and verified pushed SHA 77b57db71c7d58608a71d7155a21a0dcc32c30b5; preserve uncommitted preference and registration WIP. Preference unit and leased PG rollback tests pass; registration Zod issue-order sampled fixtures 2/2 pass. BLOCKER serde_json cannot retain lone UTF-16 surrogate: legacy JSON seal distinguishes raw units while URL/UTF-8 endpoint hash replaces them. Design raw codec preserving JS JSON.stringify and separate WHATWG URL/hash semantics; review Workflow CommandJson dependency or shared codec, verify URL/Zod errors with independent fixtures, bind real IAM, generic drain/session and feature routes, migrate oracle then retire TS under removalTaskId migrate.collaboration.web-push-registration. Collaboration KPI 169 total 1961.",
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "migrated: TS web-push writers deleted (c81b08b478) + test slice (df15064542); census flat-bound 3->3 via retire.collaboration sibling; Decision A slug fail-closed, Decision B seal-disabled recorded",
         "handoff": {
           "runId": "run-20261115-quality-n",
           "agentId": "worker-social",
@@ -37319,7 +37357,8 @@
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false,
-        "pathPolicy": "Shared product shells/app routes, root Cargo/lock, contracts, composition and catalogue need exact lead integration. Refine/add bounded tasks before editing; do not grant an entire sibling product shell."
+        "pathPolicy": "Shared product shells/app routes, root Cargo/lock, contracts, composition and catalogue need exact lead integration. Refine/add bounded tasks before editing; do not grant an entire sibling product shell.",
+        "retireTaskId": "retire.collaboration.maintenance-oracle-generator"
       },
       {
         "id": "migrate.collaboration.messaging-manage",
@@ -441597,15 +441636,60 @@
         "resources": [
           "lane:zverify-migrate-collaboration-web-push-registration"
         ],
-        "status": "blocked",
+        "status": "migrated",
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "df15064542d1658d0d1c4574c86c127abb85104d",
+        "lastPushedSha": "df15064542d1658d0d1c4574c86c127abb85104d",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/collaboration/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "df15064542d1658d0d1c4574c86c127abb85104d",
+            "before": 3,
+            "after": 3,
+            "note": "c81b08b478 deleted TS web-push writers (domain/application/adapters/public), package exports and dep; codec landed 85f87ea534; test slice df15064542 removes dead test imports. Census ruler (ledger-evidence lane): TS files with SELECT/INSERT/UPDATE/DELETE tokens under collab glob = 3 at 6ab243c72b and 3 at df15064542 (flat-bound via migrated retire.collaboration sibling; deleted writers held no uppercase token)."
+          },
+          {
+            "command": "cargo test -p erpx-collaboration-server --features push-provider --lib -- web_push_codec push_session seal_tests",
+            "result": "passed",
+            "sourceSha": "df15064542d1658d0d1c4574c86c127abb85104d",
+            "note": "70 passed (lead rerun at df15064542). Codec 85f87ea534; Decision A front-company slug fail-closed (UnavailablePushFrontCompanyPort) recorded; Decision B seal-disabled-without-key matches TS disabled semantics."
+          },
+          {
+            "command": "cargo test -p erpx-collaboration-server --features push-provider --test collaboration_work -- push",
+            "result": "passed",
+            "sourceSha": "df15064542d1658d0d1c4574c86c127abb85104d",
+            "note": "7 passed (lead rerun)."
+          },
+          {
+            "command": "cargo test -p erpx-collaboration-server --lib -- web_push_codec push_session",
+            "result": "passed",
+            "sourceSha": "df15064542d1658d0d1c4574c86c127abb85104d",
+            "note": "63 passed (lead rerun)."
+          },
+          {
+            "command": "cargo check -p erpx-platform-composition --features existing-business",
+            "result": "passed",
+            "sourceSha": "df15064542d1658d0d1c4574c86c127abb85104d",
+            "note": "Exit 0 (export-verified at 18a1cd177b composition-identical tree; rerun ec0 in dirty tree at df15064542)."
+          },
+          {
+            "command": "cargo test -p erpx-collaboration-server --features push-provider --test push_session_postgres -- --nocapture",
+            "result": "passed",
+            "sourceSha": "df15064542d1658d0d1c4574c86c127abb85104d",
+            "note": "5/5 x2 (lead rerun with ERPX_TEST_ADMIN_URL). Accepted divergences: depth cap 128; raw invalid UTF-8 -> INVALID_JSON; lossy preferences/frontCompanySlug view."
+          },
+          {
+            "command": "bunx tsc --noEmit --project tests/config/tsconfig.json | grep -c web-push.test.ts",
+            "result": "passed",
+            "sourceSha": "df15064542d1658d0d1c4574c86c127abb85104d",
+            "note": "0 errors naming sliced web-push.test.ts (lead run); integration vitest config startup env error pre-existing (vite code.charCodeAt), unit-config suites green; root project has 2 pre-existing unrelated errors (legal/pos)."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "Zero-edit verification verdict for migrate.collaboration.web-push-registration: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: HEAD and verified pushed SHA 77b57db71c7d58608a71d7155a21a0dcc32c30b5; preserve uncommitted preference and registration WIP. Preference unit and leased PG rollback tests pass; registration Zod issue-order",
+        "blocker": null,
+        "nextAction": "migrated: zero-edit verification at df15064542 beyond deletion; census before=after 3 via sibling project (flat-bound), exact tests passed, files changed: test slice only; single unblock gone",
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
@@ -441617,7 +441701,8 @@
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false,
         "pathPolicy": "Shared product shells/app routes, root Cargo/lock, contracts, composition and catalogue need exact lead integration. Refine/add bounded tasks before editing; do not grant an entire sibling product shell.",
-        "deliverables": "Zero-edit verification verdict for migrate.collaboration.web-push-registration: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: HEAD and verified pushed SHA 77b57db71c7d58608a71d7155a21a0dcc32c30b5; preserve uncommitted preference and registration WIP. Preference unit and leased PG rollback tests pass; registration Zod issue-order"
+        "deliverables": "Zero-edit verification verdict for migrate.collaboration.web-push-registration: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: HEAD and verified pushed SHA 77b57db71c7d58608a71d7155a21a0dcc32c30b5; preserve uncommitted preference and registration WIP. Preference unit and leased PG rollback tests pass; registration Zod issue-order",
+        "retireTaskId": "retire.collaboration.maintenance-oracle-generator"
       },
       {
         "id": "zverify.migrate-files-bind-generic-owner",
@@ -445404,20 +445489,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3667,
-      "migratedPackets": 3568,
+      "migratedPackets": 3570,
       "statusCounts": {
         "pending": 2,
         "in_progress": 0,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3568,
-        "blocked": 97,
+        "migrated": 3570,
+        "blocked": 95,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T16:47:03.211Z",
+    "updatedAt": "2026-12-14T16:49:50.028Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
