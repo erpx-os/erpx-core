@@ -5,7 +5,7 @@ pub use crate::adapters::leads_native::{
     QualifiedCrmLeadFacts, RetainedCrmLeadChange, RetainedCrmLeadCreate,
     RetainedCrmLeadCreateFacts, RetainedCrmOpportunityChange, RetainedCrmQualification,
     apply_crm_qualification, apply_crm_qualification_retained, canonical_lead_create_input,
-    deal_event_id, lead_event_id,
+    create_lead_on_connection, deal_event_id, lead_event_id,
 };
 pub use crate::application::leads_native::{
     LeadFacts, LeadRepository, LeadsFuture, OpportunityFacts, change_lead, change_opportunity,

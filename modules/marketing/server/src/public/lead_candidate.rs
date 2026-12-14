@@ -1,4 +1,5 @@
 //! Native Marketing campaign/lead/engagement reads and commands.
+pub use crate::adapters::crm_handoff::{CrmLeadHandoffPort, crm_lead_input};
 pub use crate::adapters::lead_candidate::PgMarketingLead;
 pub use crate::adapters::lead_candidate_use_cases::{
     MarketingAuditEntry, MarketingCrmHandoffPort, MarketingLeadRepository, MarketingOutboxEntry,

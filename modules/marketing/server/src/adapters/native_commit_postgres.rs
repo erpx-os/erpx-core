@@ -208,3 +208,32 @@ impl<C: Clock + Send + Sync + 'static> NativeCommitBackend for PgMarketingCommit
         })
     }
 }
+
+/// Execute one admitted commit command on the caller's connection inside
+/// the caller's transaction (for example the browser-session campaign
+/// link-cost on the Marketing authorizer unit): the statement family and
+/// the receipt ledger run on `connection`; no unit is opened and no
+/// second transaction exists. The caller owns session, authority,
+/// purchase admission, replay and commit.
+pub async fn execute_commit_on_connection(
+    connection: &mut PgConnection,
+    key: &str,
+    user: &str,
+    assignment: &str,
+    company: &str,
+    now: i64,
+    command: &crate::adapters::native_commit_http::NativeCommitCommand,
+) -> Result<Value, BusinessError> {
+    crate::adapters::native_commit_http::admit(command)?;
+    let primary = crate::adapters::native_command_sql::statement(&command.kind)
+        .ok_or_else(unavailable)?;
+    execute_statement(connection, primary.sql, command.values.clone()).await?;
+    let mut rows = 1_u64;
+    for followup in &command.statements {
+        let statement = crate::adapters::native_command_sql::statement(&followup.kind)
+            .ok_or_else(unavailable)?;
+        execute_statement(connection, statement.sql, followup.values.clone()).await?;
+        rows += 1;
+    }
+    write_ledger(connection, key, user, assignment, company, now, command, rows).await
+}

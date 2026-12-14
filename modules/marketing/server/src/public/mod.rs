@@ -3,6 +3,8 @@ pub mod campaign_attribution_http;
 pub mod lead_candidate;
 pub mod lead_candidate_command_http;
 pub mod lead_candidate_http;
+pub mod link_cost;
+pub mod marketing_route_command_http;
 pub mod marketing_select_head;
 pub mod native_command;
 pub mod native_command_http;

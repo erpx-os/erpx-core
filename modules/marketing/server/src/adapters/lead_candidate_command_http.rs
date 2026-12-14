@@ -8,7 +8,7 @@
 //! responsibilities behind [`MarketingLeadCommandHttpBackend`].
 use crate::domain::lead_candidate::{
     MarketingAssetCreateInput, MarketingAssetReviewInput, MarketingCampaignCreateInput,
-    MarketingLeadActionInput, MarketingLeadCandidateInput,
+    MarketingLeadActionInput, MarketingLeadCandidateInput, js_trim,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -18,9 +18,9 @@ use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind
 use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
 
-const COMMAND_BODY_LIMIT: usize = 16 * 1024;
-const CANDIDATE_BODY_LIMIT: usize = 64 * 1024;
-const ASSET_BODY_LIMIT: usize = 256 * 1024;
+pub(crate) const COMMAND_BODY_LIMIT: usize = 16 * 1024;
+pub(crate) const CANDIDATE_BODY_LIMIT: usize = 64 * 1024;
+pub(crate) const ASSET_BODY_LIMIT: usize = 256 * 1024;
 
 pub type MarketingLeadCommandHttpFuture<'a> =
     Pin<Box<dyn Future<Output = Result<serde_json::Value, BusinessError>> + Send + 'a>>;
@@ -89,6 +89,29 @@ pub trait MarketingLeadCommandHttpBackend: Send + Sync {
     fn review_asset<'a>(
         &'a self,
         request: MarketingAssetReviewHttpRequest<'a>,
+    ) -> MarketingLeadCommandHttpFuture<'a> {
+        let _ = request;
+        Box::pin(async { Err(command_not_mounted()) })
+    }
+
+    /// Campaign cost linking. `body` is the normalized
+    /// `{campaignId,journalLineId,evidence}` input. Fails closed until
+    /// composition binds the native statement-commit port.
+    fn link_campaign_cost<'a>(
+        &'a self,
+        request: MarketingCommandHttpRequest<'a>,
+    ) -> MarketingLeadCommandHttpFuture<'a> {
+        let _ = request;
+        Box::pin(async { Err(command_not_mounted()) })
+    }
+
+    /// Candidate CRM handoff. `body` is the stripped
+    /// `{action:"handoff",expectedVersion,reason,dueDate?}` input.
+    /// Fails closed until composition binds the CRM candidate
+    /// transaction port.
+    fn handoff_candidate<'a>(
+        &'a self,
+        request: MarketingLeadCommandHttpRequest<'a>,
     ) -> MarketingLeadCommandHttpFuture<'a> {
         let _ = request;
         Box::pin(async { Err(command_not_mounted()) })
@@ -212,21 +235,22 @@ fn target<'a>(
         .ok_or_else(missing)
 }
 
-struct ParsedCommand {
-    headers: HeaderMap,
-    key: CommandKey,
-    body: serde_json::Value,
+pub(crate) struct ParsedCommand {
+    pub(crate) headers: HeaderMap,
+    pub(crate) key: CommandKey,
+    pub(crate) body: serde_json::Value,
+    pub(crate) body_len: usize,
 }
 
-async fn parse_command(
+pub(crate) async fn parse_command(
     request: Request,
-    target: &MarketingLeadCommandHttpTarget,
+    origin: &str,
     limit: usize,
 ) -> Result<ParsedCommand, BusinessError> {
     if request.uri().query().is_some() {
         return Err(malformed());
     }
-    if unique_header(request.headers(), header::ORIGIN)?.is_some_and(|value| value != target.origin)
+    if unique_header(request.headers(), header::ORIGIN)?.is_some_and(|value| value != origin)
     {
         return Err(BusinessError::new(
             FailureKind::Forbidden,
@@ -253,11 +277,17 @@ async fn parse_command(
     let body = to_bytes(request.into_body(), limit).await.map_err(|_| {
         BusinessError::invalid("BODY_TOO_LARGE", "Use a smaller Marketing command.")
     })?;
+    let body_len = body.len();
     let body = serde_json::from_slice::<serde_json::Value>(&body).map_err(|_| malformed())?;
-    Ok(ParsedCommand { headers, key, body })
+    Ok(ParsedCommand {
+        headers,
+        key,
+        body,
+        body_len,
+    })
 }
 
-fn parse_engagement(body: &serde_json::Value) -> Result<MarketingLeadActionInput, BusinessError> {
+pub(crate) fn parse_engagement(body: &serde_json::Value) -> Result<MarketingLeadActionInput, BusinessError> {
     let input: MarketingLeadActionInput =
         serde_json::from_value(body.clone()).map_err(|_| malformed())?;
     if input.action != "record-engagement" {
@@ -308,7 +338,7 @@ fn review_object(
     Ok(object)
 }
 
-fn parse_campaign_create(
+pub(crate) fn parse_campaign_create(
     body: &serde_json::Value,
 ) -> Result<MarketingCampaignCreateInput, BusinessError> {
     let input: MarketingCampaignCreateInput =
@@ -318,14 +348,14 @@ fn parse_campaign_create(
     Ok(input)
 }
 
-fn parse_candidate_create(
+pub(crate) fn parse_candidate_create(
     body: &serde_json::Value,
 ) -> Result<MarketingLeadCandidateInput, BusinessError> {
     serde_json::from_value(serde_json::Value::Object(create_object(body, "candidate")?))
         .map_err(|_| malformed())
 }
 
-fn parse_asset_create(
+pub(crate) fn parse_asset_create(
     body: &serde_json::Value,
 ) -> Result<MarketingAssetCreateInput, BusinessError> {
     #[derive(serde::Deserialize)]
@@ -349,7 +379,7 @@ fn parse_asset_create(
     Ok(input)
 }
 
-fn parse_asset_review(
+pub(crate) fn parse_asset_review(
     body: &serde_json::Value,
     asset_id: &str,
 ) -> Result<MarketingAssetReviewInput, BusinessError> {
@@ -358,6 +388,49 @@ fn parse_asset_review(
             .map_err(|_| malformed())?;
     input.validate()?;
     Ok(input)
+}
+
+pub(crate) fn parse_handoff(
+    body: &serde_json::Value,
+) -> Result<MarketingLeadActionInput, BusinessError> {
+    let input: MarketingLeadActionInput =
+        serde_json::from_value(body.clone()).map_err(|_| malformed())?;
+    if input.action != "handoff" {
+        return Err(BusinessError::invalid(
+            "MARKETING_COMMAND_NOT_NATIVE",
+            "Only the native Marketing handoff command is available.",
+        ));
+    }
+    Ok(input)
+}
+
+/// Retained campaign `link-cost` wire shape (`marketingCampaignCommand`):
+/// bounded identifiers and trimmed 3..=2000 evidence. Returns the
+/// normalized input value for the statement-commit port.
+pub(crate) fn parse_link_cost(
+    body: &serde_json::Value,
+) -> Result<serde_json::Value, BusinessError> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct LinkCostBody {
+        campaign_id: String,
+        journal_line_id: String,
+        evidence: String,
+    }
+    let input: LinkCostBody = serde_json::from_value(body.clone()).map_err(|_| malformed())?;
+    let evidence = js_trim(&input.evidence);
+    if input.campaign_id.is_empty()
+        || input.journal_line_id.is_empty()
+        || !(3..=2000).contains(&evidence.chars().count())
+        || evidence.contains('\0')
+    {
+        return Err(malformed());
+    }
+    Ok(serde_json::json!({
+        "campaignId": input.campaign_id,
+        "journalLineId": input.journal_line_id,
+        "evidence": evidence,
+    }))
 }
 
 /// Native Marketing campaign, candidate, asset and engagement command ingress.
@@ -411,7 +484,7 @@ async fn create_campaign(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
-        let parsed = parse_command(request, target, COMMAND_BODY_LIMIT).await?;
+        let parsed = parse_command(request, &target.origin, COMMAND_BODY_LIMIT).await?;
         let input = parse_campaign_create(&parsed.body)?;
         let body = serde_json::json!({"code": input.code(), "name": input.name()});
         target
@@ -439,7 +512,7 @@ async fn create_candidate(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
-        let parsed = parse_command(request, target, CANDIDATE_BODY_LIMIT).await?;
+        let parsed = parse_command(request, &target.origin, CANDIDATE_BODY_LIMIT).await?;
         let body =
             serde_json::to_value(parse_candidate_create(&parsed.body)?).map_err(|_| malformed())?;
         target
@@ -467,7 +540,7 @@ async fn create_asset(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
-        let parsed = parse_command(request, target, ASSET_BODY_LIMIT).await?;
+        let parsed = parse_command(request, &target.origin, ASSET_BODY_LIMIT).await?;
         let body =
             serde_json::to_value(parse_asset_create(&parsed.body)?).map_err(|_| malformed())?;
         target
@@ -495,7 +568,7 @@ async fn review_asset(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
-        let parsed = parse_command(request, target, COMMAND_BODY_LIMIT).await?;
+        let parsed = parse_command(request, &target.origin, COMMAND_BODY_LIMIT).await?;
         let asset_id = RecordId::new(asset_id)?;
         let body = serde_json::to_value(parse_asset_review(&parsed.body, asset_id.as_str())?)
             .map_err(|_| malformed())?;
@@ -525,7 +598,7 @@ async fn record_engagement(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
-        let parsed = parse_command(request, target, COMMAND_BODY_LIMIT).await?;
+        let parsed = parse_command(request, &target.origin, COMMAND_BODY_LIMIT).await?;
         let candidate_id = RecordId::new(candidate_id)?;
         parse_engagement(&parsed.body)?;
         target

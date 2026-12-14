@@ -35,6 +35,12 @@ use erpx_marketing_server::public::lead_candidate_command_http::{
     MarketingAssetReviewHttpRequest, MarketingCommandHttpRequest, MarketingLeadCommandHttpBackend,
     MarketingLeadCommandHttpFuture, MarketingLeadCommandHttpRequest,
 };
+use erpx_crm_server::public::leads_native::LeadActor;
+use erpx_marketing_server::public::lead_candidate::{
+    CrmLeadHandoffPort, handoff_candidate as handoff_marketing_candidate,
+};
+use erpx_marketing_server::public::link_cost::{CampaignCostLink, campaign_cost_link_command};
+use erpx_marketing_server::public::native_commit_postgres::execute_commit_on_connection;
 use erpx_marketing_server::public::lead_candidate_http::{
     MarketingLeadHttpBackend, MarketingLeadHttpFuture, MarketingLeadHttpReadRequest,
     MarketingLeadHttpResponse,
@@ -879,6 +885,235 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                         .await
                         .map_err(business)?
                         .require_allowed()?;
+                        Ok(receipt)
+                    })
+                },
+            )
+            .await
+    }
+
+    /// Link one campaign cost to a finance journal line. The session
+    /// finance authority (`finance.read` + `records.write`), same-unit
+    /// settle-existing purchase admission, the owner statement-commit and
+    /// its receipt ledger stay in one serializable Holding transaction.
+    pub async fn link_campaign_cost<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        key: CommandKey,
+        campaign_id: String,
+        journal_line_id: String,
+        evidence: String,
+    ) -> Result<serde_json::Value, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.command_input(input),
+                Self::write_access(),
+                MarketingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let key = key.clone();
+                    let campaign_id = campaign_id.clone();
+                    let journal_line_id = journal_line_id.clone();
+                    let evidence = evidence.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("finance.read")?;
+                        current.require_permission("records.write")?;
+                        let actor = marketing_actor(current)?;
+                        let now = clock.now();
+                        let catalogue = current_package_catalogue()?;
+                        let record_id = format!("campaign-cost-{}", key.as_str());
+                        let replayed = command_replayed(
+                            connection,
+                            &key,
+                            &actor,
+                            "marketing.campaign.link-cost",
+                            &record_id,
+                        )
+                        .await?;
+                        let purpose = if replayed {
+                            CapabilityPurpose::History
+                        } else {
+                            CapabilityPurpose::SettleExisting
+                        };
+                        let witness = marketing_purchase_witness(
+                            connection, &holding, &company, &catalogue, purpose, now,
+                        )
+                        .await?;
+                        let command = campaign_cost_link_command(
+                            &CampaignCostLink {
+                                company_id: &actor.company_id,
+                                reviewer_id: &actor.user_id,
+                                campaign_id: &campaign_id,
+                                journal_line_id: &journal_line_id,
+                                evidence: &evidence,
+                                command_key: key.as_str(),
+                            },
+                            now.get(),
+                            context(current),
+                        );
+                        if replayed {
+                            let prior = sqlx::query_scalar::<_, String>(
+                                "SELECT request_hash FROM command_receipts receipt \
+                                 WHERE receipt.command_id=$1 AND receipt.operation=$2 \
+                                 AND receipt.record_id=$3 AND receipt.actor_id=$4 \
+                                 AND receipt.authority_json::jsonb->>'companyId'=$5",
+                            )
+                            .bind(key.as_str())
+                            .bind("marketing.campaign.link-cost")
+                            .bind(&record_id)
+                            .bind(&actor.user_id)
+                            .bind(&actor.company_id)
+                            .fetch_optional(&mut *connection)
+                            .await?;
+                            if prior.as_deref() != Some(command.request_hash.as_str()) {
+                                return Err(BusinessError::new(
+                                    FailureKind::Conflict,
+                                    "IDEMPOTENCY_CONFLICT",
+                                    "This command key belongs to a different request.",
+                                )
+                                .into());
+                            }
+                        } else {
+                            execute_commit_on_connection(
+                                connection,
+                                key.as_str(),
+                                &actor.user_id,
+                                &actor.assignment_id,
+                                &actor.company_id,
+                                now.get(),
+                                &command,
+                            )
+                            .await
+                            .map_err(PgTransactionError::Business)?;
+                        }
+                        revalidate_marketing_purchase(
+                            connection, &holding, &company, &catalogue, &witness, now,
+                        )
+                        .await?;
+                        Ok(command.result)
+                    })
+                },
+            )
+            .await
+    }
+
+    /// Hand one reviewed Marketing candidate to CRM. The current Account
+    /// session, selected Company workspace, current IAM, same-unit
+    /// settle-existing purchase admission, the owner candidate transaction
+    /// (CRM lead create on this connection), engagement and receipt stay
+    /// in one serializable Holding transaction.
+    pub async fn handoff_candidate<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        candidate_id: String,
+        key: CommandKey,
+        action: MarketingLeadActionInput,
+    ) -> Result<MarketingCommandReceipt, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.command_input(input),
+                Self::write_access(),
+                MarketingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let key = key.clone();
+                    let candidate_id = candidate_id.clone();
+                    let action = action.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.write")?;
+                        let actor = marketing_actor(current)?;
+                        let now = clock.now();
+                        let catalogue = current_package_catalogue()?;
+                        let replayed = command_replayed(
+                            connection,
+                            &key,
+                            &actor,
+                            "marketing.candidate.handoff",
+                            &candidate_id,
+                        )
+                        .await?;
+                        let purpose = if replayed {
+                            CapabilityPurpose::History
+                        } else {
+                            CapabilityPurpose::SettleExisting
+                        };
+                        let witness = marketing_purchase_witness(
+                            connection, &holding, &company, &catalogue, purpose, now,
+                        )
+                        .await?;
+                        let before =
+                            candidate_source_witness(connection, &actor, &candidate_id).await?;
+                        let mut crm = CrmLeadHandoffPort {
+                            actor: LeadActor {
+                                user_id: actor.user_id.clone(),
+                                company_id: actor.company_id.clone(),
+                                can_read: current.has_permission("commerce.read"),
+                                can_sales: current.has_permission("commerce.sales"),
+                                can_manage: current.has_permission("commerce.approve"),
+                                can_pms: current.has_permission("pms.read"),
+                                can_support: current.has_permission("support.read"),
+                                same_person_ids: Vec::new(),
+                            },
+                            department_id: actor
+                                .department_id
+                                .as_ref()
+                                .map(|id| id.as_str().to_owned()),
+                        };
+                        let receipt = handoff_marketing_candidate(
+                            &actor,
+                            &candidate_id,
+                            &action,
+                            key.as_str(),
+                            &mut PgMarketingLead,
+                            &mut crm,
+                            connection,
+                            now,
+                        )
+                        .await
+                        .map_err(business)?;
+                        let after =
+                            candidate_source_witness(connection, &actor, &candidate_id).await?;
+                        if before != after {
+                            return Err(source_changed().into());
+                        }
+                        revalidate_marketing_purchase(
+                            connection, &holding, &company, &catalogue, &witness, now,
+                        )
+                        .await?;
                         Ok(receipt)
                     })
                 },
@@ -1741,6 +1976,80 @@ impl<C: Clock + Send + Sync + 'static> MarketingLeadCommandHttpBackend for Marke
                     request.asset_id.to_owned(),
                     request.key.clone(),
                     review,
+                )
+                .await
+                .map_err(business)?;
+            receipt_reply(receipt)
+        })
+    }
+
+    fn link_campaign_cost<'a>(
+        &'a self,
+        request: MarketingCommandHttpRequest<'a>,
+    ) -> MarketingLeadCommandHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.command_context(request.headers)?;
+            let campaign_id = request
+                .body
+                .get("campaignId")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(command_body_invalid)?
+                .to_owned();
+            let journal_line_id = request
+                .body
+                .get("journalLineId")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(command_body_invalid)?
+                .to_owned();
+            let evidence = request
+                .body
+                .get("evidence")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(command_body_invalid)?
+                .to_owned();
+            let result = self
+                .service
+                .link_campaign_cost(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    request.key.clone(),
+                    campaign_id,
+                    journal_line_id,
+                    evidence,
+                )
+                .await
+                .map_err(business)?;
+            Ok(serde_json::json!({ "data": result }))
+        })
+    }
+
+    fn handoff_candidate<'a>(
+        &'a self,
+        request: MarketingLeadCommandHttpRequest<'a>,
+    ) -> MarketingLeadCommandHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.command_context(request.headers)?;
+            let input: MarketingLeadActionInput = serde_json::from_value(request.body.clone())
+                .map_err(|_| crate::marketing::command_request_invalid())?;
+            if input.action != "handoff" {
+                return Err(BusinessError::invalid(
+                    "MARKETING_COMMAND_NOT_NATIVE",
+                    "Only the native Marketing handoff command is available.",
+                ));
+            }
+            let receipt = self
+                .service
+                .handoff_candidate(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    request.candidate_id.to_owned(),
+                    request.key.clone(),
+                    input,
                 )
                 .await
                 .map_err(business)?;

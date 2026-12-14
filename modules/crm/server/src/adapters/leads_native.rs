@@ -1639,3 +1639,33 @@ impl LeadRepository for PgCrmLeadCommands<'_> {
         })
     }
 }
+
+/// Create a lead on the caller's connection, inside the caller's
+/// transaction (for example the Marketing candidate handoff, keyed
+/// `{key}-crm`). Validates with the CRM owner rules and inserts the
+/// account/contact/lead/event rows only: no unit is opened and no receipt
+/// is written here. The caller owns replay, the receipt ledger and commit,
+/// so a rollback removes the lead with the caller's writes.
+pub async fn create_lead_on_connection(
+    actor: &LeadActor,
+    command_key: &str,
+    input: &LeadCreateInput,
+    department_id: Option<&str>,
+    connection: &mut PgConnection,
+    now: i64,
+) -> Result<crate::domain::leads_native::LeadCreateReceipt, Error> {
+    let mut repository = PgCrmLeadCommands::new(connection);
+    crate::application::leads_native::create_lead(
+        actor,
+        command_key,
+        input,
+        department_id,
+        &mut repository,
+        now,
+    )
+    .await?;
+    Ok(crate::domain::leads_native::LeadCreateReceipt {
+        id: crate::domain::leads_native::lead_record_id(command_key),
+        version: 1,
+    })
+}
