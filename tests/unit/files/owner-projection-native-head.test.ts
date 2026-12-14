@@ -89,7 +89,7 @@ describe('Files owner projections are native-owned', () => {
     }
     expect(literal).toBe(0);
     expect(total).toBe(0);
-    expect(broad).toBe(2);
+    expect(broad).toBe(0);
     expect(literal).toBeLessThan(210);
     expect(total).toBeLessThan(211);
   });

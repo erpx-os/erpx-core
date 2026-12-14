@@ -176,6 +176,7 @@ describe('Files read-tail r41 byte-oracle dedupe', () => {
       'modules/files/server/src/adapters/read-tail-r34-source-sql.ts',
       'modules/files/server/src/adapters/scan-pending-dedupe-sql.ts',
       'modules/files/server/src/adapters/pms-command-facts.ts',
+      'modules/files/server/src/adapters/pms-front-attachment-facts.ts',
       'modules/files/server/src/adapters/read-tail-r29-source-sql.ts',
       'modules/files/server/src/adapters/hospitality-owner-projection-sources.ts',
       'modules/files/server/src/public/hospitality-owner-projection-sources.ts',

@@ -88,7 +88,7 @@ describe('Files orphan-preservation witnesses are native-owned', () => {
     }
     expect(literal).toBe(0);
     expect(total).toBe(0);
-    expect(broad).toBe(2);
+    expect(broad).toBe(0);
     expect(literal).toBeLessThan(207);
     expect(total).toBeLessThan(208);
   });
