@@ -490,8 +490,6 @@
     "./routes/api/v1/holdings/[holdingSlug]/hospitality/setup/route": "./src/routes/api/v1/holdings/[holdingSlug]/hospitality/setup/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/page-layouts/[pageKey]/route": "./src/routes/api/v1/holdings/[holdingSlug]/page-layouts/[pageKey]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/media-publications/route": "./src/routes/api/v1/holdings/[holdingSlug]/media-publications/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/expenses/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/expenses/[[...path]]/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/expenses/preview/route": "./src/routes/api/v1/holdings/[holdingSlug]/expenses/preview/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/self-service/summary/route": "./src/routes/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/links/route": "./src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/links/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/files/route": "./src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/files/route.ts",

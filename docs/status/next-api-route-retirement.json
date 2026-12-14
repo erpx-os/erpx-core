@@ -1,7 +1,7 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "5a5fb584e1127f64ed48cd000c6f0128ebcc1cc4",
+  "sourceSha": "1ccd8397e60de15a26ee03507cb61c874f194779",
   "generatedAt": "2026-12-14T12:43:40Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
@@ -902,15 +902,32 @@
       "class": "R3-ts-read",
       "catchAll": true,
       "deleteReady": false,
-      "rust": [],
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/expenses",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/expenses/{id}",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/expenses/[[...path]]/route.ts",
         "apps/finance/src/app/api/v1/holdings/[holdingSlug]/expenses/[[...path]]/route.ts"
       ],
       "blockers": [
-        "Catch-all serves ~16 GET/POST subpaths; no Rust route covers them",
-        "TS owner adapters still prepare raw SQL and bind nativePpStatement",
-        "No gateway entry for native expenses path"
+        "HTTP handlers deleted (native_r3_expenses mounted via expenses_r3, gateway pinned); TS server functions still have live non-HTTP consumers — cut consumers to native ports, then delete TS expense logic. Pooled-step evidence branch landed in pool_evidence.rs."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/expenses",
@@ -951,15 +968,22 @@
       "class": "R3-ts-read",
       "catchAll": false,
       "deleteReady": false,
-      "rust": [],
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/expenses/preview",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/expenses/preview/route.ts",
         "apps/finance/src/app/api/v1/holdings/[holdingSlug]/expenses/preview/route.ts"
       ],
       "blockers": [
-        "No exact Rust preview route",
-        "previewExpense still runs TS business calculation over SQL reads",
-        "Preview must be reproduced in native owner before deletion"
+        "HTTP handler deleted (PgExpensePreviewRoute mounted via expenses_r3:797, gateway pinned); TS previewExpense still serves non-HTTP consumers — cut consumers to the native preview port, then delete TS preview logic."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/preview"
@@ -12640,9 +12664,9 @@
     }
   ],
   "routeFiles": {
-    "current": 468,
-    "app": 368,
-    "handlers": 100,
+    "current": 462,
+    "app": 364,
+    "handlers": 98,
     "baseline": {
       "app": 1044,
       "handlers": 181,
