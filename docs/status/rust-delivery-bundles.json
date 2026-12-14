@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41090,
+    "revision": 41094,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T01:19:49.963Z",
-      "expiresAt": "2026-12-14T01:49:49.963Z",
+      "heartbeatAt": "2026-12-14T01:26:31.248Z",
+      "expiresAt": "2026-12-14T01:56:31.248Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52314,8 +52314,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-14T01:19:49.963Z",
-          "expiresAt": "2026-12-14T01:49:49.963Z",
+          "heartbeatAt": "2026-12-14T01:26:31.248Z",
+          "expiresAt": "2026-12-14T01:56:31.248Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289547,8 +289547,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T01:19:49.963Z",
-          "expiresAt": "2026-12-14T01:49:49.963Z",
+          "heartbeatAt": "2026-12-14T01:26:31.248Z",
+          "expiresAt": "2026-12-14T01:56:31.248Z",
           "generation": 356
         },
         "baseSha": null,
@@ -421044,8 +421044,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-14T01:19:49.963Z",
-          "expiresAt": "2026-12-14T01:49:49.963Z",
+          "heartbeatAt": "2026-12-14T01:26:31.248Z",
+          "expiresAt": "2026-12-14T01:56:31.248Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424418,8 +424418,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:26:02.326Z",
-          "heartbeatAt": "2026-12-14T01:26:02.326Z",
-          "expiresAt": "2026-12-14T01:56:02.326Z",
+          "heartbeatAt": "2026-12-14T01:26:31.248Z",
+          "expiresAt": "2026-12-14T01:56:31.248Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424956,8 +424956,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:24:24.144Z",
-          "heartbeatAt": "2026-12-14T01:24:24.144Z",
-          "expiresAt": "2026-12-14T01:54:24.144Z",
+          "heartbeatAt": "2026-12-14T01:26:31.248Z",
+          "expiresAt": "2026-12-14T01:56:31.248Z",
           "generation": 356
         },
         "baseSha": null,
@@ -425009,8 +425009,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:53:47.745Z",
-          "heartbeatAt": "2026-12-14T01:19:49.963Z",
-          "expiresAt": "2026-12-14T01:49:49.963Z",
+          "heartbeatAt": "2026-12-14T01:26:31.248Z",
+          "expiresAt": "2026-12-14T01:56:31.248Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426006,8 +426006,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:24:24.812Z",
-          "heartbeatAt": "2026-12-14T01:24:24.812Z",
-          "expiresAt": "2026-12-14T01:54:24.812Z",
+          "heartbeatAt": "2026-12-14T01:26:31.248Z",
+          "expiresAt": "2026-12-14T01:56:31.248Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426176,8 +426176,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:24:52.636Z",
-          "heartbeatAt": "2026-12-14T01:24:52.636Z",
-          "expiresAt": "2026-12-14T01:54:52.636Z",
+          "heartbeatAt": "2026-12-14T01:26:31.248Z",
+          "expiresAt": "2026-12-14T01:56:31.248Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426324,8 +426324,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:24:53.860Z",
-          "heartbeatAt": "2026-12-14T01:24:53.860Z",
-          "expiresAt": "2026-12-14T01:54:53.860Z",
+          "heartbeatAt": "2026-12-14T01:26:31.248Z",
+          "expiresAt": "2026-12-14T01:56:31.248Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426464,8 +426464,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:24:55.102Z",
-          "heartbeatAt": "2026-12-14T01:24:55.102Z",
-          "expiresAt": "2026-12-14T01:54:55.102Z",
+          "heartbeatAt": "2026-12-14T01:26:31.248Z",
+          "expiresAt": "2026-12-14T01:56:31.248Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426759,6 +426759,122 @@
         "handoff": null,
         "scopeRefinementRequired": true,
         "nextAction": "Prep census R8W730 at 444f639514f7b3cf7b30e226c5cb461c68afaad6: the nine strict native bridges total 2080 lines and each defines its own configuration() parser (native-crm-read.ts:28 219 lines; native-crm-command.ts:23 116; native-activity-workspace.ts:335 695 with its own node:http Agent/request transport; native-crm-workspace-detail.ts:68 205; native-crm-calendar-lead-facts.ts:69 205; native-crm-collaboration-lead.ts:28 114; native-crm-sales-projection.ts:62 212; native-crm-attachment-policy.ts:58 188; native-guest-history.ts:35 126). Six bridges already call the shared nativeRequest helper; the activity-workspace bridge does not. Removal condition: exactly one configuration parser serves every crm bridge from the platform-runtime shared transport (grep count of function configuration under modules/crm/server/src equals 0) and the bridges keep only kind routing and payload validation, with transport suites green. Guard proposal: that grep plus native transport test files green. Touches the shared platform-runtime surface, so scopeRefinementRequired is true and the lead stamps platform paths; sequence after fam21 because native-crm-read.ts is shared."
+      },
+      {
+        "goalId": "G4",
+        "owner": "customer_authority",
+        "status": "pending",
+        "dependsOn": [
+          "retire.customer_authority.next-read-family-2"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.customer_authority.next-read-family-3",
+        "title": "Retire customer-authority lock-plan JSON leases single-source (next-read family 3)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/customer-authority/server/src/adapters/native-lock-plan.ts",
+          "modules/customer-authority/server/src/adapters/customer-authority-lock-plan-sources.json",
+          "modules/customer-authority/server/src/adapters/native_lock_plan.rs",
+          "modules/customer-authority/server/src/adapters/portal-source-locks.ts",
+          "modules/customer-authority/server/src/adapters/portal-support-sources.ts",
+          "modules/customer-authority/server/src/adapters/attachment-read.ts",
+          "modules/customer-authority/server/src/adapters/attachment-request-sources.ts",
+          "modules/customer-authority/server/src/adapters/package-obligations.ts",
+          "tests/unit/customer_authority/**"
+        ],
+        "resources": [
+          "owner:customer_authority"
+        ],
+        "nextAction": "Census at HEAD a6521153a4e94d5980b3a756d9434c360d607ec4 (R8W685): 4 LOCK TABLE leases in adapters/customer-authority-lock-plan-sources.json execute through the TS native-lock-plan bridge (1 nativeStatement site, allow-listed kind, caller unit); the same JSON is bound into Rust by native_lock_plan.rs, so lease text has two sources. Five direct TS callers: portal-source-locks.ts, portal-support-sources.ts, attachment-read.ts, attachment-request-sources.ts, package-obligations.ts. removalCondition: Delete the duplicate lease-text source only after the single source is mounted, the five callers execute leases from it on their caller units, lease bytes are pinned equal, and no live TS caller or fallback remains. Supersedes the pending retire.customer_authority.lock-plan-json-leases draft already in the HEAD ledger: lead keeps exactly one id for this scope. Re-derive counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "customer_authority",
+        "status": "pending",
+        "dependsOn": [
+          "retire.customer_authority.next-read-family-3"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.customer_authority.next-read-family-4",
+        "title": "Retire customer-authority HTTP read transport and TS bridge (next-read family 4)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/customer-authority/server/src/adapters/native-owner-read.ts",
+          "modules/customer-authority/server/src/adapters/access.ts",
+          "modules/customer-authority/server/src/adapters/attachment-purchases.ts",
+          "modules/customer-authority/server/src/adapters/attachment-read.ts",
+          "modules/customer-authority/server/src/adapters/attachment-withdraw-proof.ts",
+          "modules/customer-authority/server/src/adapters/attachments-portal-facts.ts",
+          "modules/customer-authority/server/src/adapters/duplicates.ts",
+          "modules/customer-authority/server/src/adapters/executive-main-evidence-sources.ts",
+          "modules/customer-authority/server/src/adapters/executive-metric-projections.ts",
+          "modules/customer-authority/server/src/adapters/identity.ts",
+          "modules/customer-authority/server/src/adapters/package-obligations.ts",
+          "modules/customer-authority/server/src/adapters/portal-access.ts",
+          "modules/customer-authority/server/src/adapters/portal-purchases.ts",
+          "modules/customer-authority/server/src/adapters/portal-read-purchases.ts",
+          "modules/customer-authority/server/src/adapters/portal-release-gate.ts",
+          "tests/unit/customer_authority/**"
+        ],
+        "resources": [
+          "owner:customer_authority"
+        ],
+        "nextAction": "Census at HEAD a6521153a4e94d5980b3a756d9434c360d607ec4 (R8W685): adapters/native-owner-read.ts (268 lines) is the strict HTTP read transport: 1 fetch POST to the mounted customer-access command-plan route, env config ERPX_NATIVE_CUSTOMER_AUTHORITY_READ_CONFIG, 8 exported planning/execution/guard entrypoints, 1 nativeStatement site; 30 rd kinds and 5 gd kinds, 32 read/guard/execute call sites in 14 in-owner caller adapters. The Rust route (access_http.rs) already resolves every kind; TS still plans over HTTP and executes on caller units. removalCondition: Delete the TS bridge and its in-owner callers only after the native route serves every external consumer directly (collaboration staff notifications, work-projection work items, files attachment service/policy/portal facts/customer-portal files, commercial package obligations, customer-360 package obligations, platform executive evidence/metrics), the route/client is switched in each owning module, and no live TS caller or fallback remains. Split by consumer group at claim if the lead allows; re-derive call-site and kind counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "customer_authority",
+        "status": "pending",
+        "dependsOn": [
+          "retire.customer_authority.next-read-family-4"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.customer_authority.next-read-family-5",
+        "title": "Retire customer-authority frozen fragment exports and read-head contract (next-read family 5)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/customer-authority/server/src/adapters/last-audit-owner-projection-sources.ts",
+          "modules/customer-authority/server/src/public/last-audit-owner-projection-sources.ts",
+          "modules/customer-authority/server/src/adapters/read-head-sources.json",
+          "modules/customer-authority/server/src/adapters/read_head.rs",
+          "modules/customer-authority/server/src/public/owner_read.rs",
+          "modules/customer-authority/server/package.json",
+          "tests/unit/customer_authority/**"
+        ],
+        "resources": [
+          "owner:customer_authority"
+        ],
+        "nextAction": "Census at HEAD a6521153a4e94d5980b3a756d9434c360d607ec4 (R8W685): fam2 froze 2 fragments in adapters/read-head-sources.json beside the selectHead template (3 SELECT occurrences in JSON, 0 assembly in TS); the last-audit TS map re-exports both fragments through the public barrel and package exports, and Rust read_head.rs render_select plus the two projection functions have only in-owner test callers (0 external Rust references). No production TS consumer exists at HEAD. removalCondition: Delete the TS fragment map, public barrel, package export entries, JSON contract and Rust head helpers only after claim-time re-proof confirms zero production consumers in TS and Rust; if a consumer surfaces, convert the two values to Rust-rendered fragment kinds and narrow this scope instead. Re-derive consumer counts at claim HEAD."
       }
     ],
     "migrationProgress": {
@@ -426767,10 +426883,10 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3497,
+      "totalPackets": 3500,
       "migratedPackets": 3266,
       "statusCounts": {
-        "pending": 75,
+        "pending": 78,
         "in_progress": 10,
         "ready_for_integration": 3,
         "integrating": 0,
@@ -426781,7 +426897,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:26:02.336Z",
+    "updatedAt": "2026-12-14T01:26:51.454Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
