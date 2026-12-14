@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43280,
+    "revision": 43281,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:38:54.044Z",
-      "expiresAt": "2026-12-14T10:08:54.044Z",
+      "heartbeatAt": "2026-12-14T09:39:22.700Z",
+      "expiresAt": "2026-12-14T10:09:22.700Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -19181,8 +19181,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:37:45.249Z",
-          "heartbeatAt": "2026-12-14T09:38:54.044Z",
-          "expiresAt": "2026-12-14T10:08:54.044Z",
+          "heartbeatAt": "2026-12-14T09:39:22.700Z",
+          "expiresAt": "2026-12-14T10:09:22.700Z",
           "generation": 357
         },
         "baseSha": null,
@@ -424814,8 +424814,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:35:02.915Z",
-          "heartbeatAt": "2026-12-14T09:38:54.044Z",
-          "expiresAt": "2026-12-14T10:08:54.044Z",
+          "heartbeatAt": "2026-12-14T09:39:22.700Z",
+          "expiresAt": "2026-12-14T10:09:22.700Z",
           "generation": 357
         },
         "baseSha": null,
@@ -438310,8 +438310,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:37:05.609Z",
-          "heartbeatAt": "2026-12-14T09:38:54.044Z",
-          "expiresAt": "2026-12-14T10:08:54.044Z",
+          "heartbeatAt": "2026-12-14T09:39:22.700Z",
+          "expiresAt": "2026-12-14T10:09:22.700Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444310,7 +444310,7 @@
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:38:55.079Z",
+    "updatedAt": "2026-12-14T09:39:22.710Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
