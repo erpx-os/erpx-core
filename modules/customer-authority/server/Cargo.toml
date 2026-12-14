@@ -102,6 +102,10 @@ path = "../../../tests/unit/customer_authority/rust-portal-signup-http.test.rs"
 workspace = true
 
 [[test]]
+name = "portal_enroll_http"
+path = "../../../tests/unit/customer_authority/rust-portal-enroll-http.test.rs"
+
+[[test]]
 name = "portal_support"
 path = "../../../tests/unit/customer_authority/rust-portal-support.test.rs"
 

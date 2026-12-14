@@ -12,6 +12,7 @@ pub mod owner_read_sql;
 pub mod portal_binding_http;
 pub mod portal_binding_postgres;
 pub mod portal_enrollment;
+pub mod portal_enroll_http;
 pub mod portal_enrollment_http;
 pub mod portal_evidence;
 pub mod portal_invitation_delivery;

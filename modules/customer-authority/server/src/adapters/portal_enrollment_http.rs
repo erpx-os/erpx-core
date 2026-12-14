@@ -81,7 +81,7 @@ fn status(kind: FailureKind) -> StatusCode {
     }
 }
 
-fn error_response(error: BusinessError) -> Response {
+pub(crate) fn error_response(error: BusinessError) -> Response {
     (
         status(error.kind),
         Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
@@ -130,7 +130,7 @@ pub(crate) fn bounded_token(value: Option<&Value>) -> Result<String, BusinessErr
 /// Exact opaque session token; never a caller-supplied user identity. The
 /// enrollment page runs on the Account origin, so its Account session cookie is
 /// the primary source and a product session is accepted as the SSO variant.
-fn session_cookie(headers: &HeaderMap) -> Result<String, BusinessError> {
+pub(crate) fn session_cookie(headers: &HeaderMap) -> Result<String, BusinessError> {
     let raw = headers
         .get(header::COOKIE)
         .and_then(|value| value.to_str().ok())

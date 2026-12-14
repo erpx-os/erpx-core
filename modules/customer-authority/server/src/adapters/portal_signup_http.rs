@@ -76,7 +76,7 @@ fn error_response(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(error_body(code, message))).into_response()
 }
 
-fn outcome_response(outcome: PortalSignupOutcome) -> Response {
+pub(crate) fn outcome_response(outcome: PortalSignupOutcome) -> Response {
     match outcome {
         PortalSignupOutcome::Created { user } => {
             // Retained TS passthrough: better-auth `{token: null, user}`.
@@ -99,7 +99,7 @@ fn outcome_response(outcome: PortalSignupOutcome) -> Response {
     }
 }
 
-fn failure_response(failure: PortalSignupFailure) -> Response {
+pub(crate) fn failure_response(failure: PortalSignupFailure) -> Response {
     match failure {
         PortalSignupFailure::Rejected {
             status,
@@ -118,7 +118,7 @@ fn failure_response(failure: PortalSignupFailure) -> Response {
 /// Retained TS zod bounds, measured in UTF-16 units like JavaScript length:
 /// name trimmed 1..=100, password 12..=200. Runs before any reservation, so a
 /// malformed body never consumes an enrollment attempt.
-fn bounded_name(value: Option<&Value>) -> Result<String, BusinessError> {
+pub(crate) fn bounded_name(value: Option<&Value>) -> Result<String, BusinessError> {
     let name = value
         .and_then(Value::as_str)
         .map(str::trim)
@@ -130,7 +130,7 @@ fn bounded_name(value: Option<&Value>) -> Result<String, BusinessError> {
     Ok(name.to_owned())
 }
 
-fn bounded_password(value: Option<&Value>) -> Result<String, BusinessError> {
+pub(crate) fn bounded_password(value: Option<&Value>) -> Result<String, BusinessError> {
     let password = value
         .and_then(Value::as_str)
         .filter(|password| {

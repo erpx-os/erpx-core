@@ -12148,11 +12148,12 @@ async fn assemble_checked(
             // origin; the signed token selects the Holding. Missing signing
             // secret or Account origin keeps the native surface unmounted so the
             // Next route fails closed.
-            let account_host = config
-                .products
-                .iter()
-                .find(|product| product.audience == "account")
-                .map(|product| product.host.clone());
+            // The Account host comes from the policy directly: an
+            // "account"-audience product can never validate alongside it
+            // (distinct-host rule in AccountPolicy::validate), so the
+            // previous product lookup kept this gate closed in every
+            // profile and enrollment/signup/enroll never mounted.
+            let account_host = Some(config.account_host().to_owned());
             let secret = std::env::var("BETTER_AUTH_SECRET")
                 .ok()
                 .filter(|value| !value.is_empty());
@@ -12219,6 +12220,24 @@ async fn assemble_checked(
                     ),
                     clock.clone(),
                 ));
+                let enroll_host = host.clone();
+                let enroll_signup_backend = signup_backend.clone();
+                let enroll_service = service.clone();
+                // Exactly one portal product -> absolute portalUrl origin; zero or
+                // per-holding many -> None (relative portalUrl, always safe).
+                // Non-https (loopback profile) also -> None.
+                let portal_origin = {
+                    let mut portal_products = config
+                        .products
+                        .iter()
+                        .filter(|product| product.audience == "portal");
+                    match (portal_products.next(), portal_products.next()) {
+                        (Some(product), None) if product.origin.starts_with("https://") => {
+                            Some(product.origin.clone())
+                        }
+                        _ => None,
+                    }
+                };
                 router = router.merge(
                     erpx_customer_authority_server::public::portal_enrollment::portal_enrollment_http_router(
                         vec![erpx_customer_authority_server::public::portal_enrollment::PortalEnrollmentHttpTarget {
@@ -12236,6 +12255,15 @@ async fn assemble_checked(
                         }],
                     )
                     .map_err(|_| "PRIVATE_API_PORTAL_SIGNUP_CONFIGURATION_INVALID")?,
+                );
+                router = router.merge(
+                    erpx_customer_authority_server::public::portal_enroll::portal_enroll_router(
+                        enroll_host,
+                        enroll_signup_backend,
+                        Arc::new(crate::portal_enrollment::PortalEnrollmentBackend::new(enroll_service)),
+                        portal_origin,
+                    )
+                    .map_err(|_| "PRIVATE_API_PORTAL_ENROLL_CONFIGURATION_INVALID")?,
                 );
             }
         }
