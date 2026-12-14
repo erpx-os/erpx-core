@@ -1,7 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
-import { financePaymentReversalSources } from '../../../modules/finance/server/src/adapters/supplier-payment-correction-sources';
 
 vi.mock('server-only', () => ({}));
 
@@ -25,7 +24,7 @@ const SEC_CHART_LITERAL = "NOT EXISTS(SELECT 1 FROM finance_book_rules r WHERE r
 const APPROVED_SECONDARY_CHART_CORRELATED_GUARD = SEC_CHART_LITERAL;
 const WITHHOLDING_LITERAL = "SELECT 1 FROM finance_withholding_remittance_items i JOIN finance_withholding_remittances r ON r.id=i.remittance_id WHERE i.assessment_id=";
 const withholdingRemittedGuardSql = (ref: string) => `${WITHHOLDING_LITERAL}${ref} AND r.status='confirmed'`;
-const PAYMENT_REVERSAL_LITERAL = `AND (original.status='settled' OR EXISTS(SELECT 1 FROM (${financePaymentReversalSources}) reversal WHERE reversal.id=original.id AND reversal.company_id=original.company_id))`;
+const PAYMENT_REVERSAL_LITERAL = "AND (original.status='settled' OR EXISTS(SELECT 1 FROM (SELECT payment.id,payment.company_id,payment.journal_id original_journal_id,reversal.reversal_journal_id";
 
 describe('Finance read-tail r41 byte-identical NEW families', () => {
   test('approved-secondary-chart correlated guard moved to the native registry byte-identically', () => {
@@ -68,21 +67,22 @@ describe('Finance read-tail r41 byte-identical NEW families', () => {
     expect(packageObligations).toContain("'finance_rd_package_obligations_advanced'");
   });
 
-  test('original payment-reversal existence guard renders byte-identically at both retained TypeScript sites', () => {
-    const reconstructed = `AND (original.status='settled' OR EXISTS(SELECT 1 FROM (${financePaymentReversalSources}) reversal WHERE reversal.id=original.id AND reversal.company_id=original.company_id))`;
-    expect(reconstructed).toBe(PAYMENT_REVERSAL_LITERAL);
-    expect(reconstructed).toContain('AND (original.status=\'settled\' OR EXISTS(SELECT 1 FROM (');
-    expect(reconstructed).toContain(') reversal WHERE reversal.id=original.id AND reversal.company_id=original.company_id))');
+  test('original payment-reversal existence guard lives only in the native registry', () => {
+    // The TS correction source file retired; the rendered reversal statement
+    // and its settled-or-reversed guard live verbatim in the native registry.
+    expect(() => read('supplier-payment-correction-sources.ts')).toThrow();
+    expect(rust).toContain('SELECT payment.id,payment.company_id,payment.journal_id original_journal_id,reversal.reversal_journal_id,reversal.fx_reversal_journal_id,command.command_id reverse_command_id');
+    expect(rust.split(PAYMENT_REVERSAL_LITERAL).length - 1).toBeGreaterThan(0);
     expect(() => read('finance-read-tail-r41-sql.ts')).toThrow();
     expect(salesReversal.split('${ORIGINAL_PAYMENT_REVERSAL_GUARD}').length - 1).toBe(0);
     expect(salesReversal).toContain("'finance_rd_sales_reversal_source'");
     expect(supplierCorrections.split('${ORIGINAL_PAYMENT_REVERSAL_GUARD}').length - 1).toBe(0);
     expect(supplierCorrections).toContain("'finance_rd_supplier_correction_source'");
-    for (const src of [salesReversal, supplierCorrections]) {
-      expect(src).not.toContain("AND (original.status='settled' OR EXISTS(SELECT 1 FROM (${financePaymentReversalSources}) reversal WHERE reversal.id=original.id AND reversal.company_id=original.company_id))");
+    for (const src of [salesReversal, supplierCorrections, supplyObligations]) {
+      expect(src).not.toContain(PAYMENT_REVERSAL_LITERAL);
+      expect(src).not.toContain('financePaymentReversalSources');
     }
     // The non-byte-identical package reader retired to the native registry.
-    expect(supplyObligations).not.toContain('EXISTS(SELECT 1 FROM (${financePaymentReversalSources})');
     expect(supplyObligations).toContain("'finance_rd_supply_package_obligations'");
     expect(supplyObligations).not.toContain('FINANCE_RD_SUPPLY_PACKAGE_OBLIGATIONS');
   });

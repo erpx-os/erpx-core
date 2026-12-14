@@ -105,10 +105,23 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
     expect(dedupe).toContain("export const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL = fulfillmentsHead(',\"completion_kind\",\"completion_note\"');");
   });
 
+  test('finance record reversal-union and supplier-batch heads live once', () => {
+    const finance = read('finance-record-sources.ts');
+    expect(textCopies('UNION SELECT reversal.company_id,owned_journal.id FROM ')).toBe(0);
+    expect(textCopies('reversalJournalUnion("purchasing_reversed_payments")')).toBe(0);
+    expect(textCopies('reversalJournalUnion("sales_reversed_payments")')).toBe(0);
+    expect(textCopies('FROM purchasing_reversed_payments reversal')).toBe(0);
+    expect(textCopies('FROM sales_reversed_payments reversal')).toBe(0);
+    expect(textCopies('SELECT ${columns} FROM finance_supplier_batches${alias} WHERE ${where}')).toBe(1);
+    expect(textCopies('SELECT company_id,id FROM finance_supplier_batches WHERE FALSE')).toBe(0);
+    expect(finance).toContain('supplierBatchHead("b.company_id,b.id"');
+    expect(finance).toContain('supplierBatchHead("company_id,id"');
+  });
+
   test('exports and SELECT census are preserved at the deduped total', () => {
     expect(read('finance-owned-snapshot-sources.ts')).toContain('export function financeOwnedSnapshotSources');
     expect(read('workflow-final-owner-projections.ts')).toContain('export function workflowFinalOwnerProjections');
     expect(read('projection-source-dedupe-sql.ts')).toContain('export const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL');
-    expect(count(src, /SELECT /g)).toBe(65);
+    expect(count(src, /SELECT /g)).toBe(55);
   });
 });

@@ -57,10 +57,10 @@ function commerceOwnerPredicate(kind:FinanceDocumentKind,capability:string,comme
   const standalone=`(d.kind='receivable' AND d.source_type='standalone' AND d.source_id IS NULL AND EXISTS(${standaloneSalesCompletionReceiptQuery("d")}))`;
   return `(${linked} OR ${standalone})`;
 }
-async function ownerPredicate(kind:FinanceDocumentKind,capability:string,commerceProof?:CommerceProof){
+async function ownerPredicate(kind:FinanceDocumentKind,capability:string,commerceProof?:CommerceProof,retainedJournalSource?:(capability:string)=>Promise<string>){
   if(capability==="finance.service-invoice")return kind==="journal"?serviceInitialStockJournalPredicate("d"):"FALSE";
   if(capability==="finance.sales-posting"||capability==="finance.inventory-valuation"){
-    const commerce=commerceOwnerPredicate(kind,capability,commerceProof);
+    const commerce=kind==="journal"&&commerceProof!=="ordinary"&&retainedJournalSource?rootOwnerExistsSql(roots(kind),await retainedJournalSource(capability),'owner_source'):commerceOwnerPredicate(kind,capability,commerceProof);
     const inventory=capability==="finance.inventory-valuation"?await inventoryFinanceRecordSourcesJournal():await salesCountJournal();
     return kind==="journal"?`(${commerce} OR ${rootOwnerExistsSql(roots(kind), inventory, 'owner_source')})`:commerce;
   }
@@ -239,7 +239,15 @@ export async function financeNotificationReadScope(database:SqlDatabase,actor:Wo
   const mode=await financePackageEnforcementMode();
   const type=surface==="staff"?"record_type":"e.source_type",id=surface==="staff"?"record_id":"e.source_id",company=surface==="staff"?"staff_notifications.company_id":"e.company_id";
   const purchase=(capability:string)=>clockProbeSql(purchasedCapabilityPredicate("d.company_id",capability,"history","finance_notice_clock.now_ms"),'finance_notice_clock');
-  const document=async(kind:"invoice"|"journal"|"refund"|"supplier-batch")=>`(${type}='${kind==="supplier-batch"?"supplier_batch":kind}' AND EXISTS(SELECT 1 FROM ${tables[kind]} d WHERE d.id=${id} AND d.company_id=${company} AND (${purchase(base(kind))} OR ${(await Promise.all(foundations.map(async capability=>`(${purchase(capability)} AND ${await ownerPredicate(kind,capability)})`))).join(" OR ")})))`;
+  // Retained journal proofs splice the native zero-bind source fragments;
+  // each kind is planned once per scope build.
+  const retainedJournalSources=new Map<string,string>();
+  const retainedJournalSource=async(capability:string)=>{
+    const sourceKind=capability==="finance.sales-posting"?'finance_rd_document_notification_journal_sales_retained_source':'finance_rd_document_notification_journal_inventory_retained_source';
+    const cached=retainedJournalSources.get(sourceKind);if(cached)return cached;
+    const sql=(await nativeFinanceReadStatement(sourceKind,[])).sql;retainedJournalSources.set(sourceKind,sql);return sql;
+  };
+  const document=async(kind:"invoice"|"journal"|"refund"|"supplier-batch")=>`(${type}='${kind==="supplier-batch"?"supplier_batch":kind}' AND EXISTS(SELECT 1 FROM ${tables[kind]} d WHERE d.id=${id} AND d.company_id=${company} AND (${purchase(base(kind))} OR ${(await Promise.all(foundations.map(async capability=>`(${purchase(capability)} AND ${await ownerPredicate(kind,capability,undefined,retainedJournalSource)})`))).join(" OR ")})))`;
   const initialRow=`EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=${id} AND d.company_id=${company} AND (${initialStockJournalPredicate} OR ${manufacturingInitialStockJournalPredicate('d')} OR ${posInitialStockJournalPredicate('d')} OR ${serviceInitialStockJournalPredicate('d')}))`;
   const knownInitial=`EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=${id} AND d.company_id=${company} AND (${rootOwnerExistsSql(roots('journal'), inventoryFinanceRecordSources.initialPhysicalCountMarkedJournal, 'marker')} OR ${manufacturingInitialStockJournalMarkedPredicate('d')} OR ${posInitialStockJournalMarkedPredicate('d')} OR ${serviceInitialStockJournalMarkedPredicate('d')}))`;
   const initialAllowed=`EXISTS(SELECT 1 FROM finance_journals d WHERE d.id=${id} AND d.company_id=${company} AND ${clockProbeSql(initialPhysicalStockFinanceJournalFilter('d','finance_notice_clock.now_ms'),'finance_notice_clock')})`;
@@ -256,7 +264,7 @@ export async function financeNotificationReadScope(database:SqlDatabase,actor:Wo
     const exists=(condition:string)=>`(${type}='${kindName}' AND EXISTS(SELECT 1 FROM ${tables[kind]} d WHERE d.id=${id} AND d.company_id=${company} AND ${condition}))`;
     return [
       exists(purchase(base(kind))),
-      ...(await Promise.all(foundations.map(async capability=>exists(`(${purchase(capability)} AND ${await ownerPredicate(kind,capability)})`)))),
+      ...(await Promise.all(foundations.map(async capability=>exists(`(${purchase(capability)} AND ${await ownerPredicate(kind,capability,undefined,retainedJournalSource)})`)))),
     ];
   };
   const markers=[rootOwnerExistsSql(roots('journal'), inventoryFinanceRecordSources.initialPhysicalCountMarkedJournal, 'marker'),manufacturingInitialStockJournalMarkedPredicate('d'),posInitialStockJournalMarkedPredicate('d'),serviceInitialStockJournalMarkedPredicate('d')];

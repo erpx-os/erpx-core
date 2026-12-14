@@ -9,6 +9,7 @@ vi.mock('@erpx/quality-server/public/native-quality-read', () => ({
 }));
 vi.mock('next/headers',()=>({headers:async()=>new Headers({host:'acme.example.com'})}));
 import {initialPhysicalStockFinanceJournalFilter} from '../../../modules/finance/server/src/adapters/document-purchases';
+import {setNativeFinanceReadTransportForTest} from '../../../modules/finance/server/src/adapters/native-finance-read';
 import {rootOwnerExistsSql} from '../../../modules/finance/server/src/adapters/finance-read-tail-r19-sql';
 import {inventoryFinanceRecordSources} from '@erpx/inventory-server/public/finance-record-sources';
 import {serviceInitialStockJournalPredicate} from '@erpx/finance-server/adapters/service-initial-stock-journal-sources';
@@ -98,6 +99,19 @@ describe('finance notification scope per-kind alternatives',()=>{
    timeoutMs:1000,
    holdings:[{origin:'https://acme.example.com',holdingSlug:'acme',holdingId:'h001'}],
   }));
+  vi.stubEnv('ERPX_NATIVE_FINANCE_READ_CONFIG',JSON.stringify({
+   privateBaseUrl:'http://127.0.0.1:44992',
+   timeoutMs:1000,
+   holdings:[{origin:'https://acme.example.com',holdingSlug:'acme',holdingId:'h001',companyId:'company-1'}],
+  }));
+  // Retained journal fragments are planned by the native Finance registry
+  // (zero binds) and spliced into the scope; answer with a sentinel relation.
+  const retainedJournalSql='SELECT company_id,id FROM commerce_orders';
+  const financeBodies:Array<{kind:string;values?:unknown[]}> = [];
+  setNativeFinanceReadTransportForTest(async (_url,init)=>{
+   financeBodies.push(JSON.parse(String(init.body)) as {kind:string;values?:unknown[]});
+   return new Response(JSON.stringify({data:{statements:[{sql:retainedJournalSql,values:[]}]}}),{status:200,headers:{'content-type':'application/json'}});
+  });
   const manufacturingJournalSql='SELECT posting.company_id,posting.journal_id id FROM manufacturing_order_postings posting';
   const fetchSpy=vi.spyOn(globalThis,'fetch').mockImplementation(async(input)=>{
    const url=String((input as {url?:string})?.url ?? input);
@@ -134,7 +148,11 @@ describe('finance notification scope per-kind alternatives',()=>{
    expect(bodies.some(body=>body.kind==='maintenance_rd_finance_journal_sources')).toBe(true);
    expect(bodies.some(body=>body.kind==='finance-journal-sources')).toBe(true);
    for (const body of bodies.filter(body=>body.kind==='finance-journal-sources')) expect(body).toEqual({kind:'finance-journal-sources',scope:{}});
+   expect(joined).toContain(retainedJournalSql);
+   expect(financeBodies.filter(body=>body.kind==='finance_rd_document_notification_journal_sales_retained_source').map(body=>({kind:body.kind,values:body.values}))).toEqual([{kind:'finance_rd_document_notification_journal_sales_retained_source',values:[]}]);
+   expect(financeBodies.filter(body=>body.kind==='finance_rd_document_notification_journal_inventory_retained_source').map(body=>({kind:body.kind,values:body.values}))).toEqual([{kind:'finance_rd_document_notification_journal_inventory_retained_source',values:[]}]);
   } finally {
+   setNativeFinanceReadTransportForTest(async()=>{throw new Error('finance read transport not stubbed');});
    fetchSpy.mockRestore();
    vi.unstubAllEnvs();
   }

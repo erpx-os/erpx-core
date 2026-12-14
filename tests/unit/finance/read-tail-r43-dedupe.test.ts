@@ -12,7 +12,6 @@ const helper = read('finance-read-tail-r43-sql.ts');
 const assets = read('assets-package-obligations.ts');
 const benefits = read('benefits-package-obligations.ts');
 const manufacturing = read('manufacturing-package-obligations.ts');
-const supplier = read('supplier-payment-correction-sources.ts');
 const booksAssets = existsSync(resolve(srcRoot, 'adapters', 'assets-financial-sources.ts')) ? read('assets-financial-sources.ts') : '';
 const booksExpense = read('expense-posting-setup-sources.ts');
 const booksManufacturing = read('manufacturing-existing-posting-setup.ts');
@@ -39,8 +38,12 @@ describe('Finance read-tail r43 byte-identical NEW families', () => {
     expect(assets.split('${journalLineCountSql(').length - 1).toBe(0);
     expect(benefits.split('${journalLineCountSql(').length - 1).toBe(0);
     expect(manufacturing.split('${journalLineCountSql(').length - 1).toBe(0);
-    expect(supplier.split('${journalLineCountSql(').length - 1).toBe(5);
-    for (const src of [assets, benefits, manufacturing, supplier]) {
+    // The supplier correction source file retired; its five count probes
+    // live only in the native registry citizens.
+    expect(existsSync(resolve(srcRoot, 'adapters', 'supplier-payment-correction-sources.ts'))).toBe(false);
+    expect(read('native_finance_read_sql.rs')).toContain(`${COUNT_HEAD}original_secondary.id`);
+    expect(read('native_finance_read_sql.rs')).toContain(`${COUNT_HEAD}correction_secondary.id`);
+    for (const src of [assets, benefits, manufacturing]) {
       expect(src).not.toContain(COUNT_HEAD);
     }
     // Non-byte-identical uppercase/alias siblings retired to the native registry.
