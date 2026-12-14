@@ -33,6 +33,9 @@ const ORACLE_WHERE = `EXISTS(SELECT 1 FROM assignments g WHERE g.id=?)`;
 // SQL_ADMIN_WORKSPACE_ACTOR_SCOPE*) in control_read_plan.rs.
 const renderedHead = (where: string) => `${O_HEAD}${where}`;
 const port = readAbsent('adapters/control_read_plan.rs');
+const guardOracle: Record<string, string> = {};
+for (const m of port.matchAll(/pub const SQL_GUARD_([A-Z_]+): &str =\s*\n\s*"((?:[^"\\]|\\.)*)";/g))
+  guardOracle[`pc_guard_${m[1]!.toLowerCase()}`] = m[2]!.replace(/\\"/g, '"');
 
 describe('Identity access read-tail r31 byte oracles', () => {
   test('workforce actor-scope head oracle matches the native registry head byte-identically', () => {
@@ -47,9 +50,11 @@ describe('Identity access read-tail r31 byte oracles', () => {
     expect(port).toContain('pub const IA_WORKFORCE_ACTOR_SCOPE_BASE: &str');
   });
 
-  test('quoted-literal company argument renders the original revoked-session probe', () => {
-    expect(revokedSessionProbeSql('?', "'platform'", '?')).toBe(O_REVOKED);
-    expect(revokedSessionProbeSql('?', "'platform'", '?')).not.toBe(revokedSessionProbeSql('?', '?', '?'));
+  test('quoted-literal company argument renders the original revoked-session probe', async () => {
+    setIdentityControlReadForTest(async kind => ({ sql: guardOracle[kind] ?? '', values: [] }));
+    expect(await revokedSessionProbeSql('?', "'platform'", '?')).toBe(O_REVOKED);
+    expect(await revokedSessionProbeSql('?', "'platform'", '?')).not.toBe(await revokedSessionProbeSql('?', '?', '?'));
+    setIdentityControlReadForTest(undefined);
   });
 });
 
@@ -120,11 +125,12 @@ describe('Identity access workforce actor-scope native kinds', () => {
   afterEach(() => setIdentityControlReadForTest(undefined));
 
   test('each closed kind resolves from the scope bind count and remains byte-identical to the retired TS builder oracle', async () => {
+    setIdentityControlReadForTest(async kind => ({ sql: guardOracle[kind] ?? '', values: [] }));
     for (const shape of shapes) {
-      const scope = currentAssignmentReadScope(shape.actor as never, 'workforce_actor_scope');
+      const scope = await currentAssignmentReadScope(shape.actor as never, 'workforce_actor_scope');
       const sql = renderedHead(scope.where);
       expect(port, shape.kind).toContain(shape.sha);
-      setIdentityControlReadForTest(async (_kind, values) => ({ sql, values: [...values] }));
+      setIdentityControlReadForTest(async (kind, values) => kind.startsWith('pc_guard_') ? { sql: guardOracle[kind] ?? '', values: [] } : { sql, values: [...values] });
       let captured: { sql: string; values: readonly unknown[] } | undefined;
       const database = {
         prepare: (planned: string) => ({
@@ -222,7 +228,7 @@ describe('Identity access private-file denial native witness', () => {
 });
 
 describe('Identity access read-tail r31 retirement check', () => {
-  test('retirement:ts-statements pins the current owner count of 32', () => {
+  test('retirement:ts-statements pins the current owner count of 9', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -233,7 +239,7 @@ describe('Identity access read-tail r31 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(372);
-    expect(total).toBe(30);
+    expect(total).toBe(9);
   });
 });
 

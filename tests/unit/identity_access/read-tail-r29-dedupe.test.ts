@@ -163,7 +163,7 @@ describe('Identity access read-tail r29 assignment probe families', () => {
 });
 
 describe('Identity access read-tail r29 retirement check', () => {
-  test('retirement:ts-statements pins the current owner count of 35 (BEFORE=499)', () => {
+  test('retirement:ts-statements pins the current owner count of 9 (BEFORE=499)', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -174,6 +174,6 @@ describe('Identity access read-tail r29 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(499);
-    expect(total).toBe(50);
+    expect(total).toBe(9);
   });
 });

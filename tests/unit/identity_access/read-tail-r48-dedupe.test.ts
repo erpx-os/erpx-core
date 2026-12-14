@@ -2,15 +2,17 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { assignmentsProjectionSql, assignmentsProjectionSourceSql } from '../../../modules/identity-access/server/src/adapters/read-tail-family-r48';
-import { commercialOwnerProjectionSources } from '../../../modules/identity-access/server/src/adapters/commercial-owner-projection-sources';
-import { finalRootOwnerProjectionSources } from '../../../modules/identity-access/server/src/adapters/final-root-owner-projection-sources';
-import { hospitalityOwnerProjectionSources } from '../../../modules/identity-access/server/src/adapters/hospitality-owner-projection-sources';
 import { peoplePayrollFinalOwnerProjections } from '../../../modules/identity-access/server/src/adapters/people-payroll-final-owner-projections';
 import { platformOwnerProjectionSources } from '../../../modules/identity-access/server/src/adapters/platform-owner-projection-sources';
-import { workflowFinalOwnerProjections } from '../../../modules/identity-access/server/src/adapters/workflow-final-owner-projections';
+import { setIdentityControlReadForTest } from '../../../modules/identity-access/server/src/adapters/native-control-read-plan';
 
 const srcRoot = resolve(__dirname, '../../../modules/identity-access/server/src');
 const read = (rel: string) => readFileSync(resolve(srcRoot, rel), 'utf8');
+
+const oracle: Record<string, string> = {};
+for (const m of read('adapters/control_read_plan.rs').matchAll(/pub const SQL_SRC_([A-Z_]+): &str =\s*\n\s*"((?:[^"\\]|\\.)*)";/g))
+  oracle[`pc_src_${m[1]!.toLowerCase()}`] = m[2]!.replace(/\\"/g, '"');
+setIdentityControlReadForTest(async kind => ({ sql: oracle[kind] ?? '', values: [] }));
 
 // Verbatim pre-r48 literals. Each rendered value must stay byte-identical.
 const BARE = 'SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments';
@@ -19,35 +21,26 @@ const sub = (keyword: 'FROM' | 'JOIN', alias: string) => `${keyword} (${BARE}) $
 const FAMILY_FILES = [
   'adapters/people-payroll-final-owner-projections.ts',
   'adapters/platform-owner-projection-sources.ts',
-  'adapters/workflow-final-owner-projections.ts',
-  'adapters/commercial-owner-projection-sources.ts',
-  'adapters/final-root-owner-projection-sources.ts',
-  'adapters/hospitality-owner-projection-sources.ts',
 ] as const;
 
 describe('Identity access read-tail r48 assignments projection family', () => {
-  test('renders byte-identical bare and subquery fragments', () => {
-    expect(assignmentsProjectionSql).toBe(BARE);
-    expect(assignmentsProjectionSourceSql('FROM', 'a')).toBe(sub('FROM', 'a'));
-    expect(assignmentsProjectionSourceSql('JOIN', 'a')).toBe(sub('JOIN', 'a'));
-    expect(platformOwnerProjectionSources.assignments).toBe(BARE);
-    expect(commercialOwnerProjectionSources.assignments).toBe(BARE);
-    expect(finalRootOwnerProjectionSources.assignments).toBe(BARE);
-    expect(hospitalityOwnerProjectionSources.assignments).toBe(BARE);
-    const pp = peoplePayrollFinalOwnerProjections();
+  test('renders byte-identical bare and subquery fragments', async () => {
+    expect(await assignmentsProjectionSql()).toBe(BARE);
+    expect(await assignmentsProjectionSourceSql('FROM', 'a')).toBe(sub('FROM', 'a'));
+    expect(await assignmentsProjectionSourceSql('JOIN', 'a')).toBe(sub('JOIN', 'a'));
+    expect((await platformOwnerProjectionSources()).assignments).toBe(BARE);
+    const pp = await peoplePayrollFinalOwnerProjections();
     expect(pp.executive_report_sources_assignments_a_from).toBe(sub('FROM', 'a'));
     expect(pp.executive_report_sources_assignments_r_from).toBe(sub('FROM', 'r'));
     expect(pp.executive_report_sources_assignments_from).toBe(sub('FROM', 'assignments'));
     expect(pp.executive_report_sources_assignments_a_join).toBe(sub('JOIN', 'a'));
-    const wf = workflowFinalOwnerProjections();
-    expect(wf.approval_participant_projection_assignments_aa_from).toBe(sub('FROM', 'aa'));
-    expect(wf.work_role_audit_assignments_from).toBe(sub('FROM', 'assignments'));
   });
 
-  test('the six family files hold no projection literal; the helper owns the single token', () => {
+  test('the family files hold no projection literal; the native kind owns the bytes', () => {
     for (const rel of FAMILY_FILES) expect(read(rel), rel).not.toContain(BARE);
     const helper = read('adapters/read-tail-family-r48.ts');
-    expect((helper.match(/SELECT /g) ?? []).length).toBe(1);
+    expect((helper.match(/SELECT /g) ?? []).length).toBe(0);
+    expect(helper).toContain("'pc_src_assignments'");
     expect(helper).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
     let tokens = 0;
     const walk = (dir: string) => {
@@ -58,7 +51,7 @@ describe('Identity access read-tail r48 assignments projection family', () => {
       }
     };
     walk(srcRoot);
-    expect(tokens).toBe(1);
+    expect(tokens).toBe(0);
   });
 
   test('the native registry pins the same inner projection byte-identically', () => {

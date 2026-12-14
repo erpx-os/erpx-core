@@ -180,7 +180,7 @@ describe('Identity access read-tail r36 wiring', () => {
   test('locks, existing helpers and native kinds stay untouched', () => {
     // Lane 142 hashes: iam-probe keeps only the live revoked probe; r34/r35
     // keep only their live members.
-    expect(hash('adapters/iam-probe-sql.ts')).toBe('c4584e8ed7189f8ad21b1e247734ba6a7903ae3abded9f5c19c5dbe0c4bf13b9');
+    expect(hash('adapters/iam-probe-sql.ts')).toBe('5075444e5d20a133bc1cf59b2ad3afef9c31ced33ef4b2477f768615b3afb6f8');
     expect(hash('adapters/read-tail-family-r34.ts')).toBe('9c8adf1702a657a06a8a348b9a02cbbaa50c6c4875003b0bb631850a46154a43');
     expect(hash('adapters/read-tail-family-r35.ts')).toBe('19261ce773c995efe31d9fb7ee9738e1f5c17c9090798204a2460dea8d38e305');
     expect(hash('adapters/payroll-cancellation-grant.ts')).toBe('c6f503fb19207249644cf0362739e7e07fab3f245b4d2fb58897317cc30e0ffb');
@@ -188,7 +188,8 @@ describe('Identity access read-tail r36 wiring', () => {
     // (platform_commercial_authority.rs + control_read_plan.rs) owns it.
     expect(existsSync(resolve(srcRoot, 'adapters/platform-commercial-authority.ts'))).toBe(false);
     expect(readAbsent('adapters/control_read_plan.rs')).toContain('PC_COMMERCIAL_CURRENT_AUTHORITY');
-    expect(readAbsent('adapters/iam-probe-sql.ts')).toContain('SELECT 1 FROM iam_revoked_sessions WHERE session_id=${sessionParam}');
+    expect(readAbsent('adapters/iam-probe-sql.ts')).toContain("'pc_guard_revoked_session_probe_head'");
+    expect(readAbsent('adapters/control_read_plan.rs')).toContain('SELECT 1 FROM iam_revoked_sessions WHERE session_id=');
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");
     expect(readAbsent('adapters/account-preference-session.ts')).toContain('pc_pref_session_share');
     expect(readdirSync(srcRoot, { recursive: true }).filter((f) => String(f).endsWith('.rs')).length).toBeGreaterThan(0);
@@ -508,7 +509,7 @@ describe('Identity access project-worker startup native plan cutover', () => {
 });
 
 describe('Identity access read-tail r36 retirement check', () => {
-  test('retirement:ts-statements pins the current owner count of 35', () => {
+  test('retirement:ts-statements pins the current owner count of 9', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -519,6 +520,6 @@ describe('Identity access read-tail r36 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(454);
-    expect(total).toBe(47);
+    expect(total).toBe(9);
   });
 });

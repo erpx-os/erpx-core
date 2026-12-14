@@ -1,7 +1,8 @@
 import { pmsSourceBranchActiveSql } from "@erpx/organization-server/public/pms-source-authorization";
-export function pmsSourceReadableSql(source: string, user: string, assignment?: string) {
+import { identitySourceSql } from './native-control-read-plan';
+export async function pmsSourceReadableSql(source: string, user: string, assignment?: string) {
     const allows = (permission: string) => `iam_role_allows(pa.role,pa.company_id,'${permission}')`;
-    return `EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=${user} AND pa.company_id=${source}.company_id
+    return `${await identitySourceSql('pc_guard_pms_source_readable_head')}${user} AND pa.company_id=${source}.company_id
     ${assignment ? `AND pa.id=${assignment}` : ""}
     AND pa.revoked_at IS NULL AND iam_assignment_active(pa.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_principal_active(pa.user_id,pa.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)

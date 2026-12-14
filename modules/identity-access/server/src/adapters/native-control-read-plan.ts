@@ -447,6 +447,14 @@ const BINDS: Readonly<Record<string, readonly Bind[]>> = {
   ['pc_src_iam_role_revisions']: [],
   ['pc_src_position_jobs']: [],
   ['pc_src_iam_reviews']: [],
+  ['pc_guard_assignment_read_head']: [],
+  ['pc_guard_actor_scope_base']: [],
+  ['pc_guard_actor_scope_authority']: [],
+  ['pc_guard_messaging_active_account_head']: [],
+  ['pc_guard_social_assignment_head']: [],
+  ['pc_guard_pms_source_readable_head']: [],
+  ['pc_guard_org_channel_assignment']: [],
+  ['pc_guard_revoked_session_probe_head']: [],
 };
 /** Byte-oracle SHA-256 of each owner statement: a plan with unexpected bytes is rejected. */
 const PLAN_SHAS: Readonly<Record<string, string>> = {
@@ -841,6 +849,14 @@ const PLAN_SHAS: Readonly<Record<string, string>> = {
   ['pc_src_iam_role_revisions']: 'afa1df158931bdd11188b2e308c69b4ebeb42186a1d9bf42017a1ce0474dc5e3',
   ['pc_src_position_jobs']: '5f4f316c040bc5be6ec0b88a89fada815421e1dbbcc6f8532de6fbb01123dc0f',
   ['pc_src_iam_reviews']: '93948da5f6749754e33fa1c7ac9d28091d3135aff108864c0a368b774f9889c7',
+  ['pc_guard_assignment_read_head']: '240450e785a4c47ac5bd1fb51a7bc54c9de9290fac17b80769b7f6db1a60cfb8',
+  ['pc_guard_actor_scope_base']: '5b1fc501ffb9058639cfa8212826b9a06e55bb743cb8b4cadd94d58351e60ec9',
+  ['pc_guard_actor_scope_authority']: '7f7c38c484af990c3e047e6c2473d13437739720155b5a1e3a3be6b94693f28a',
+  ['pc_guard_messaging_active_account_head']: '62d32f97b3c3353c344f57a31866affedf5eacbf1652d0ccc1c5c93be2c7df63',
+  ['pc_guard_social_assignment_head']: 'b8b18ae14a3b947bae0ec80c3c39da0b87028bba1fe3de07c486184c804c3c82',
+  ['pc_guard_pms_source_readable_head']: 'febc240950866036438c1f164c1beccc27bc9b11e8d83d6bbb7b6e6cccd80504',
+  ['pc_guard_org_channel_assignment']: 'f1da01fbb8f498b19ba40377749356800d634d4f5e547d5ab56c6a0bb103a1cf',
+  ['pc_guard_revoked_session_probe_head']: '28a446806026b84650042118aadc915fbf0989d3fed4fe59060d3ee1b9ec3914',
 };
 
 const unavailable = (code = 'IDENTITY_CONTROL_READ_UNAVAILABLE', status = 503): never => {

@@ -1,7 +1,8 @@
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test } from 'vitest';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { revokedSessionProbeSql } from '../../../modules/identity-access/server/src/adapters/iam-probe-sql';
+import { setIdentityControlReadForTest } from '../../../modules/identity-access/server/src/adapters/native-control-read-plan';
 
 const srcRoot = resolve(__dirname, '../../../modules/identity-access/server/src');
 const read = (rel: string) => readFileSync(resolve(srcRoot, rel), 'utf8');
@@ -15,10 +16,15 @@ const qmarkProbe = 'SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND co
 const pgProbe = 'SELECT 1 FROM iam_revoked_sessions WHERE session_id=$1 AND company_id=$2 AND user_id=$3';
 
 describe('Identity access read-tail r19 revoked-session probe family', () => {
-  test('renders byte-identical SQL to every pre-dedupe caller literal', () => {
-    expect(revokedSessionProbeSql('?', '?', '?')).toBe(qmarkProbe);
-    expect(`AND NOT EXISTS(${revokedSessionProbeSql('?', '?', '?')})`).toBe(`AND NOT EXISTS(${qmarkProbe})`);
-    expect(revokedSessionProbeSql('$1', '$2', '$3')).toBe(pgProbe);
+  afterEach(() => setIdentityControlReadForTest(undefined));
+
+  test('renders byte-identical SQL to every pre-dedupe caller literal', async () => {
+    const port = readAbsent('adapters/control_read_plan.rs');
+    const head = port.match(/pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =\s*\n\s*"((?:[^"\\]|\\.)*)";/)?.[1]?.replace(/\\"/g, '"') ?? '';
+    setIdentityControlReadForTest(async () => ({ sql: head, values: [] }));
+    expect(await revokedSessionProbeSql('?', '?', '?')).toBe(qmarkProbe);
+    expect(`AND NOT EXISTS(${await revokedSessionProbeSql('?', '?', '?')})`).toBe(`AND NOT EXISTS(${qmarkProbe})`);
+    expect(await revokedSessionProbeSql('$1', '$2', '$3')).toBe(pgProbe);
   });
 
   test('is one live owner helper with one remaining qmark caller, no inline literal left behind', () => {

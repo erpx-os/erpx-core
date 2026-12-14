@@ -3,9 +3,15 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { platformOwnerProjectionSources } from '../../../modules/identity-access/server/src/adapters/platform-owner-projection-sources';
 import { peoplePayrollFinalOwnerProjections } from '../../../modules/identity-access/server/src/adapters/people-payroll-final-owner-projections';
+import { setIdentityControlReadForTest } from '../../../modules/identity-access/server/src/adapters/native-control-read-plan';
 
 const srcRoot = resolve(__dirname, '../../../modules/identity-access/server/src');
 const read = (rel: string) => readFileSync(resolve(srcRoot, rel), 'utf8');
+
+const oracle: Record<string, string> = {};
+for (const m of read('adapters/control_read_plan.rs').matchAll(/pub const SQL_SRC_([A-Z_]+): &str =\s*\n\s*"((?:[^"\\]|\\.)*)";/g))
+  oracle[`pc_src_${m[1]!.toLowerCase()}`] = m[2]!.replace(/\\"/g, '"');
+setIdentityControlReadForTest(async kind => ({ sql: oracle[kind] ?? '', values: [] }));
 const readAbsent = (rel: string) => existsSync(resolve(srcRoot, rel)) ? read(rel) : '';
 const helperSrc = readAbsent('adapters/assignment-projection-source.ts');
 const platformSrc = readAbsent('adapters/platform-owner-projection-sources.ts');
@@ -13,9 +19,9 @@ const payrollSrc = readAbsent('adapters/people-payroll-final-owner-projections.t
 const inline = 'SELECT "id","company_id","target_kind","target_id","version","revision","connection_id","gpo_id","user_filter_group_id","computer_target_ou_id","active","directory_config_status","directory_config_error","legacy_position_id","last_actor_id","last_reason","updated_at" FROM organization_gpo_rules';
 
 describe('Identity access read-tail r22 GPO rules projection family', () => {
-  test('renders byte-identical SQL to both pre-dedupe wrapper literals', () => {
-    expect(platformOwnerProjectionSources.organization_gpo_rules).toBe(inline);
-    const join = peoplePayrollFinalOwnerProjections().people_lifecycle_organization_gpo_rules_r_join;
+  test('renders byte-identical SQL to both pre-dedupe wrapper literals', async () => {
+    expect((await platformOwnerProjectionSources()).organization_gpo_rules).toBe(inline);
+    const join = (await peoplePayrollFinalOwnerProjections()).people_lifecycle_organization_gpo_rules_r_join;
     expect(join).toBe(`JOIN (${inline}) r`);
   });
 
@@ -24,8 +30,8 @@ describe('Identity access read-tail r22 GPO rules projection family', () => {
     expect((helperSrc.match(/export const organizationGpoRulesProjection =/g) ?? []).length).toBe(0);
     expect((platformSrc.match(/\borganizationGpoRulesProjection\b/g) ?? []).length).toBe(0);
     expect((payrollSrc.match(/\borganizationGpoRulesProjection\b/g) ?? []).length).toBe(0);
-    // Superseded by r50 (R8W118): the single literal now lives in the shared
-    // r50 helper; both owners render it byte-identically (oracle above).
+    // Superseded by r50 (R8W118) then fam5: the native pc_src_gpo_rules kind
+    // owns the bytes; both owners render it byte-identically (oracle above).
     expect(platformSrc).toContain('organizationGpoRulesProjectionSql');
     expect(payrollSrc).toContain('organizationGpoRulesProjectionSourceSql');
     expect(platformSrc).not.toContain(inline.replace(/"/g, '\\"'));

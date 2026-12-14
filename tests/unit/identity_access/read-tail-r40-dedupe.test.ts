@@ -96,7 +96,8 @@ describe('Identity access read-tail r40 wiring', () => {
       ['adapters/read-tail-family-r39.ts', 'verifiedLifecycleAccountSql'],
       ['adapters/read-tail-family-r40.ts', 'execMetricLabelHead'],
     ] as const) expect((readAbsent(rel).match(new RegExp(`export const ${name} =`, 'g')) ?? []).length, rel).toBe(0);
-    expect(readAbsent('adapters/iam-probe-sql.ts')).toContain('SELECT 1 FROM iam_revoked_sessions WHERE session_id=${sessionParam}');
+    expect(readAbsent('adapters/iam-probe-sql.ts')).toContain("'pc_guard_revoked_session_probe_head'");
+    expect(readAbsent('adapters/control_read_plan.rs')).toContain('SELECT 1 FROM iam_revoked_sessions WHERE session_id=');
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");
     expect(readAbsent('adapters/attachment-read-sources.ts')).toContain("'pc_attachment_read_locks'");
     expect(readAbsent('adapters/control_read_plan.rs')).toContain('pub const SQL_ATTACHMENT_READ_LOCKS: &str = "LOCK TABLE iam_reviews,iam_migrations,iam_connections,iam_connection_previews,iam_mappings,iam_audit IN SHARE ROW EXCLUSIVE MODE";');
@@ -105,7 +106,7 @@ describe('Identity access read-tail r40 wiring', () => {
 });
 
 describe('Identity access read-tail r40 retirement check', () => {
-  test('retirement:ts-statements pins the current owner count of 30', () => {
+  test('retirement:ts-statements pins the current owner count of 9', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -116,6 +117,6 @@ describe('Identity access read-tail r40 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(440);
-    expect(total).toBe(30);
+    expect(total).toBe(9);
   });
 });

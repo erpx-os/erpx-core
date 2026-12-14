@@ -191,7 +191,9 @@ describe('Identity access read-tail r45 plan wiring', () => {
 
   test('the Collaboration caller keeps its byte-pinned retained tail', () => {
     const source = read('adapters/collaboration-messaging-authorization.ts');
-    expect(source).toContain(MESSAGING);
+    expect(source).toContain("'pc_guard_messaging_active_account_head'");
+    expect(source).toContain('${alias}.company_id AND a.user_id=? AND a.revoked_at IS NULL AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)');
+    expect(read('adapters/control_read_plan.rs')).toContain('EXISTS(SELECT 1 FROM assignments a WHERE a.company_id=');
     expect(source).toContain('messagingActiveAccountSql');
     expect(source).not.toContain('planIdentityControlRead(');
   });
@@ -244,6 +246,6 @@ describe('Identity access read-tail r45 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(360);
-    expect(total).toBe(47);
+    expect(total).toBe(9);
   });
 });

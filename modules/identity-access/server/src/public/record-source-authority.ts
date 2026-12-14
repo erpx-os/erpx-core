@@ -29,7 +29,7 @@ export async function identityAccessWorkforceActorScope(
   database: SqlDatabase,
   actor: StaffActor,
 ): Promise<SqlStatement> {
-  const scope = currentAssignmentReadScope(actor, 'workforce_actor_scope');
+  const scope = await currentAssignmentReadScope(actor, 'workforce_actor_scope');
   const kind = WORKFORCE_ACTOR_SCOPE_KINDS.get(scope.args.length);
   if (!kind)
     throw new ApiError(503, 'IDENTITY_ACTOR_SCOPE_UNAVAILABLE', 'The native identity actor-scope read is unavailable.');

@@ -194,7 +194,7 @@ describe('Identity access read-tail r34 wiring', () => {
       ['adapters/iam-store.ts', '5edee4fe79cd60253d98d114f5f4c918c468b898dd8058058411fbacf4517851'],
       ['adapters/queued-social-source-authority.ts', '5a4ec01bbb31d17bfb17e0b326abbc8b11ede05c866d1faea13f1000b68bee36'],
       ['adapters/executive-authority-source.ts', '97894dfd7c3fe4936679efad13eb6348f902dac76925dda54aefd238baf5f1d4'],
-      ['adapters/record-source-authority.ts', 'dc174ab0259afeee841fe8ca847d5b1ba3ba6d8e4077ec819928e63c6cd7aec1'],
+      ['adapters/record-source-authority.ts', 'cf672985296c1b53b047f89e15b481f2f6c4095a9f291befedcf81be13fa1489'],
       ['adapters/executive-report-sources.ts', '0e76dacf40b9edc9c55d26619b2df5a9be71bd427d18c5651b49c36f4b00f8bf'],
     ];
     for (const [rel, sha] of pins) (existsSync(resolve(srcRoot, rel)) ? expect(hash(rel), rel).toBe(sha) : expect(existsSync(resolve(srcRoot, rel)), rel).toBe(false));
@@ -214,7 +214,7 @@ describe('Identity access read-tail r34 wiring', () => {
 });
 
 describe('Identity access read-tail r34 retirement check', () => {
-  test('retirement:ts-statements pins the current owner count of 32', () => {
+  test('retirement:ts-statements pins the current owner count of 9', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -225,6 +225,6 @@ describe('Identity access read-tail r34 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(468);
-    expect(total).toBe(30);
+    expect(total).toBe(9);
   });
 });

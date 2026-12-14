@@ -60,7 +60,7 @@ describe('Identity access read-tail r25 active role probe family', () => {
 });
 
 describe('Identity access read-tail r25 retirement check', () => {
-  test('retirement:ts-statements pins the current owner count of 35 (r25 BEFORE=518)', () => {
+  test('retirement:ts-statements pins the current owner count of 9 (r25 BEFORE=518)', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -71,6 +71,6 @@ describe('Identity access read-tail r25 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(518);
-    expect(total).toBe(47);
+    expect(total).toBe(9);
   });
 });

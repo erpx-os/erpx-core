@@ -258,6 +258,14 @@ pub const PC_SRC_IAM_ROLES: &str = "pc_src_iam_roles";
 pub const PC_SRC_IAM_ROLE_REVISIONS: &str = "pc_src_iam_role_revisions";
 pub const PC_SRC_POSITION_JOBS: &str = "pc_src_position_jobs";
 pub const PC_SRC_IAM_REVIEWS: &str = "pc_src_iam_reviews";
+pub const PC_GUARD_ASSIGNMENT_READ_HEAD: &str = "pc_guard_assignment_read_head";
+pub const PC_GUARD_ACTOR_SCOPE_BASE: &str = "pc_guard_actor_scope_base";
+pub const PC_GUARD_ACTOR_SCOPE_AUTHORITY: &str = "pc_guard_actor_scope_authority";
+pub const PC_GUARD_MESSAGING_ACTIVE_ACCOUNT_HEAD: &str = "pc_guard_messaging_active_account_head";
+pub const PC_GUARD_SOCIAL_ASSIGNMENT_HEAD: &str = "pc_guard_social_assignment_head";
+pub const PC_GUARD_PMS_SOURCE_READABLE_HEAD: &str = "pc_guard_pms_source_readable_head";
+pub const PC_GUARD_ORG_CHANNEL_ASSIGNMENT: &str = "pc_guard_org_channel_assignment";
+pub const PC_GUARD_REVOKED_SESSION_PROBE_HEAD: &str = "pc_guard_revoked_session_probe_head";
 pub const PC_SAME_PERSON_QUERY: &str = "pc_same_person_query";
 pub const PC_MEMBER_FOR_SHARE: &str = "pc_member_for_share";
 pub const PC_ASSIGNMENT_ACTIVE_QUERY: &str = "pc_assignment_active_query";
@@ -1652,6 +1660,22 @@ pub const SQL_SRC_POSITION_JOBS: &str =
     "SELECT \"id\",\"company_id\",\"position_id\",\"person_id\",\"revision\",\"engagement_version\",\"connection_id\",\"gpo_id\",\"filter_group_id\",\"computer_target_ou_id\",\"desired_action\",\"status\",\"version\",\"attempts\",\"last_error\",\"directory_observed_at\",\"endpoint_observed_at\",\"created_at\",\"updated_at\",\"engagement_id\",\"account_id\",\"rule_id\",\"source_id\" FROM position_gpo_jobs";
 pub const SQL_SRC_IAM_REVIEWS: &str =
     "SELECT id,company_id,status,version,reviewed_by FROM iam_reviews";
+pub const SQL_GUARD_ASSIGNMENT_READ_HEAD: &str =
+    "EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=";
+pub const SQL_GUARD_ACTOR_SCOPE_BASE: &str =
+    "EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?))";
+pub const SQL_GUARD_ACTOR_SCOPE_AUTHORITY: &str =
+    "EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=? AND c.company_id=? AND c.user_id=? AND c.assignment_id=? AND c.revision=? AND c.assignment_version=? AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)";
+pub const SQL_GUARD_MESSAGING_ACTIVE_ACCOUNT_HEAD: &str =
+    "EXISTS(SELECT 1 FROM assignments a WHERE a.company_id=";
+pub const SQL_GUARD_SOCIAL_ASSIGNMENT_HEAD: &str =
+    "EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=";
+pub const SQL_GUARD_PMS_SOURCE_READABLE_HEAD: &str =
+    "EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=";
+pub const SQL_GUARD_ORG_CHANNEL_ASSIGNMENT: &str =
+    "EXISTS(SELECT 1 FROM assignments oa WHERE oa.company_id=op.company_id AND oa.user_id=op.user_id AND oa.revoked_at IS NULL AND oa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND oa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)";
+pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =
+    "SELECT 1 FROM iam_revoked_sessions WHERE session_id=";
 /// Fixed probes and caller-lock reads shared by the IAM command, grant,
 /// lifecycle, technology and directory transports. The caller still opens its
 /// own unit; these rows only pin bytes, bind order and the original lock shape.
@@ -2677,6 +2701,14 @@ pub fn plan(kind: &str, values: &[Value]) -> Result<ControlReadPlan, BusinessErr
         PC_SRC_IAM_ROLE_REVISIONS => (SQL_SRC_IAM_ROLE_REVISIONS, &[]),
         PC_SRC_POSITION_JOBS => (SQL_SRC_POSITION_JOBS, &[]),
         PC_SRC_IAM_REVIEWS => (SQL_SRC_IAM_REVIEWS, &[]),
+        PC_GUARD_ASSIGNMENT_READ_HEAD => (SQL_GUARD_ASSIGNMENT_READ_HEAD, &[]),
+        PC_GUARD_ACTOR_SCOPE_BASE => (SQL_GUARD_ACTOR_SCOPE_BASE, &[]),
+        PC_GUARD_ACTOR_SCOPE_AUTHORITY => (SQL_GUARD_ACTOR_SCOPE_AUTHORITY, &[]),
+        PC_GUARD_MESSAGING_ACTIVE_ACCOUNT_HEAD => (SQL_GUARD_MESSAGING_ACTIVE_ACCOUNT_HEAD, &[]),
+        PC_GUARD_SOCIAL_ASSIGNMENT_HEAD => (SQL_GUARD_SOCIAL_ASSIGNMENT_HEAD, &[]),
+        PC_GUARD_PMS_SOURCE_READABLE_HEAD => (SQL_GUARD_PMS_SOURCE_READABLE_HEAD, &[]),
+        PC_GUARD_ORG_CHANNEL_ASSIGNMENT => (SQL_GUARD_ORG_CHANNEL_ASSIGNMENT, &[]),
+        PC_GUARD_REVOKED_SESSION_PROBE_HEAD => (SQL_GUARD_REVOKED_SESSION_PROBE_HEAD, &[]),
         PC_SAME_PERSON_QUERY => (
             SQL_SAME_PERSON_QUERY,
             &[Bind::Text, Bind::Text, Bind::Text],
@@ -4304,6 +4336,31 @@ mod tests {
             assert!(planned.sql.starts_with("SELECT "), "{kind}");
         }
         assert!(plan(PC_SRC_ASSIGNMENTS, &[Value::from("company-1")]).is_err());
+    }
+
+    #[test]
+    fn next_read_family_six_pins_guard_head_statements() {
+        let cases: [(&str, &str, &str, usize, Vec<Value>); 8] = [
+            (PC_GUARD_ASSIGNMENT_READ_HEAD, SQL_GUARD_ASSIGNMENT_READ_HEAD, "240450e785a4c47ac5bd1fb51a7bc54c9de9290fac17b80769b7f6db1a60cfb8", 94, vec![]),
+            (PC_GUARD_ACTOR_SCOPE_BASE, SQL_GUARD_ACTOR_SCOPE_BASE, "5b1fc501ffb9058639cfa8212826b9a06e55bb743cb8b4cadd94d58351e60ec9", 737, vec![]),
+            (PC_GUARD_ACTOR_SCOPE_AUTHORITY, SQL_GUARD_ACTOR_SCOPE_AUTHORITY, "7f7c38c484af990c3e047e6c2473d13437739720155b5a1e3a3be6b94693f28a", 241, vec![]),
+            (PC_GUARD_MESSAGING_ACTIVE_ACCOUNT_HEAD, SQL_GUARD_MESSAGING_ACTIVE_ACCOUNT_HEAD, "62d32f97b3c3353c344f57a31866affedf5eacbf1652d0ccc1c5c93be2c7df63", 54, vec![]),
+            (PC_GUARD_SOCIAL_ASSIGNMENT_HEAD, SQL_GUARD_SOCIAL_ASSIGNMENT_HEAD, "b8b18ae14a3b947bae0ec80c3c39da0b87028bba1fe3de07c486184c804c3c82", 51, vec![]),
+            (PC_GUARD_PMS_SOURCE_READABLE_HEAD, SQL_GUARD_PMS_SOURCE_READABLE_HEAD, "febc240950866036438c1f164c1beccc27bc9b11e8d83d6bbb7b6e6cccd80504", 53, vec![]),
+            (PC_GUARD_ORG_CHANNEL_ASSIGNMENT, SQL_GUARD_ORG_CHANNEL_ASSIGNMENT, "f1da01fbb8f498b19ba40377749356800d634d4f5e547d5ab56c6a0bb103a1cf", 276, vec![]),
+            (PC_GUARD_REVOKED_SESSION_PROBE_HEAD, SQL_GUARD_REVOKED_SESSION_PROBE_HEAD, "28a446806026b84650042118aadc915fbf0989d3fed4fe59060d3ee1b9ec3914", 52, vec![]),
+        ];
+        for (kind, sql, sha, bytes, values) in &cases {
+            let planned = plan(kind, values).unwrap();
+            assert_eq!(planned.sql, *sql, "{kind}");
+            assert_eq!(planned.sql.len(), *bytes, "{kind}");
+            assert_eq!(sha256(planned.sql), *sha, "{kind}");
+            assert!(
+                planned.sql.starts_with("EXISTS(") || planned.sql.starts_with("SELECT "),
+                "{kind}"
+            );
+        }
+        assert!(plan(PC_GUARD_ASSIGNMENT_READ_HEAD, &[Value::from("company-1")]).is_err());
     }
 
     #[test]
