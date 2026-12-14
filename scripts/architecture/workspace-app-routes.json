@@ -2362,7 +2362,6 @@
         "src/app/api/customer-portal/enroll/route.ts",
         "src/app/api/customer-portal/[holdingSlug]/tickets/[bindingId]/files/[linkId]/content/route.ts",
         "src/app/api/customer-portal/[holdingSlug]/tickets/route.ts",
-        "src/app/api/customer-portal/[holdingSlug]/route.ts",
         "src/app/customer-portal/enroll/page.tsx",
         "src/app/customer-portal/[holdingSlug]/tickets/page.tsx",
         "src/app/customer-portal/[holdingSlug]/page.tsx",

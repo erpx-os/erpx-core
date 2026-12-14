@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "0d9f110b6b644982a339de29fad6341a2ba3b233",
+  "sourceSha": "91f734ebdf465bb91edf9a6570d20f261a5f7ccc",
   "generatedAt": "2026-12-14T22:10:07Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 168,
-    "remaining": 80,
+    "retired": 169,
+    "remaining": 79,
     "deleteReady": 0,
     "catchAlls": 32,
     "R3-ts-read": 122,
@@ -111,10 +111,10 @@
     },
     {
       "lane": "L12",
-      "handlers": 9,
+      "handlers": 8,
       "readyToDelete": 0,
       "classes": {
-        "R3-ts-read": 6,
+        "R3-ts-read": 5,
         "R5-provider": 3
       }
     },
@@ -8703,24 +8703,36 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/customer-portal/{holding_slug}",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
-      "consumers": [
-        "apps/portal/src/app/api/customer-portal/[holdingSlug]/route.ts"
+      "consumers": [],
+      "blockers": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/customer-portal/{holdingSlug}",
+        "acme.jesadakorn.com|POST|/api/customer-portal/{holdingSlug}",
+        "northstar.jesadakorn.com|GET|/api/customer-portal/{holdingSlug}",
+        "northstar.jesadakorn.com|POST|/api/customer-portal/{holdingSlug}",
+        "admin.jesadakorn.com|GET|/api/customer-portal/{holdingSlug}",
+        "admin.jesadakorn.com|POST|/api/customer-portal/{holdingSlug}",
+        "ezze-dev.jesadakorn.com|GET|/api/customer-portal/{holdingSlug}",
+        "ezze-dev.jesadakorn.com|POST|/api/customer-portal/{holdingSlug}"
       ],
-      "blockers": [
-        "No Rust route for the public /api/customer-portal/{holding_slug} path; the holding-scoped portal_http.rs route is a different surface",
-        "TS owner still executes projection/command SQL and session-lease composition",
-        "No gateway entry and integration tests import the Next handler"
-      ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "Implement native public portal projection/command routes with exact transaction guards",
         "Mount in composition and add a gateway entry for the Portal host",
         "Switch portal page/action callers and delete the handler plus app re-exports"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L12",
@@ -12956,9 +12968,9 @@
     }
   ],
   "routeFiles": {
-    "current": 398,
-    "app": 317,
-    "handlers": 80,
+    "current": 396,
+    "app": 316,
+    "handlers": 79,
     "baseline": {
       "app": 1044,
       "handlers": 181,
