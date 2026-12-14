@@ -983,6 +983,7 @@ dependencies = [
  "base64 0.23.1",
  "erpx-assets-server",
  "erpx-collaboration-server",
+ "erpx-commerce-server",
  "erpx-field-service-server",
  "erpx-platform-administration-server",
  "erpx-platform-runtime-server",
@@ -1111,6 +1112,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tower",
  "url",
  "uuid",
  "x509-cert",
@@ -1166,11 +1168,13 @@ dependencies = [
 name = "erpx-marketing-server"
 version = "0.1.0"
 dependencies = [
+ "erpx-crm-server",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
  "erpx-workflow-server",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "tokio",
  "uuid",
@@ -1355,6 +1359,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "erpx-platform-shared-server",
+ "futures-util",
  "getrandom 0.4.3",
  "hex",
  "nix",
