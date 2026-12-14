@@ -154,6 +154,30 @@ const READ_INVOICE_POLICY_MATCHING_REQUIRED: NativeReadStatement = NativeReadSta
     scope: "holding",
 };
 
+/// Native successor of the mounted owner policy route head literal
+/// (`supplier_bill_policy_read.rs`). Byte-identical modulo the placeholder
+/// dialect (`?` here, `$1` in the Pg literal); one `[companyId]` bind.
+pub const RD_SUPPLIER_BILL_POLICY_HEAD: &str = "procurement_rd_supplier_bill_policy_head";
+const SQL_SUPPLIER_BILL_POLICY_HEAD: &str = "SELECT p.matching_mode,p.version,p.updated_by,p.updated_at,COALESCE(person.legal_name,p.updated_by) updated_by_name FROM procurement_invoice_policies p LEFT JOIN hr_people person ON person.company_id=p.company_id AND person.user_id=p.updated_by AND person.merged_into_id IS NULL WHERE p.company_id=?";
+const READ_SUPPLIER_BILL_POLICY_HEAD: NativeReadStatement = NativeReadStatement {
+    kind: RD_SUPPLIER_BILL_POLICY_HEAD,
+    sql: SQL_SUPPLIER_BILL_POLICY_HEAD,
+    bind_count: 1,
+    scope: "holding",
+};
+
+/// Native successor of the mounted owner policy route events literal
+/// (`supplier_bill_policy_read.rs`). Byte-identical modulo the placeholder
+/// dialect (`?` here, `$1` in the Pg literal); one `[companyId]` bind.
+pub const RD_SUPPLIER_BILL_POLICY_EVENTS: &str = "procurement_rd_supplier_bill_policy_events";
+const SQL_SUPPLIER_BILL_POLICY_EVENTS: &str = "SELECT e.id,e.company_id,e.version,e.previous_mode,e.matching_mode,e.actor_id,e.reason,e.created_at,COALESCE(person.legal_name,e.actor_id) actor_name FROM procurement_invoice_policy_events e LEFT JOIN hr_people person ON person.company_id=e.company_id AND person.user_id=e.actor_id AND person.merged_into_id IS NULL WHERE e.company_id=? ORDER BY e.version DESC";
+const READ_SUPPLIER_BILL_POLICY_EVENTS: NativeReadStatement = NativeReadStatement {
+    kind: RD_SUPPLIER_BILL_POLICY_EVENTS,
+    sql: SQL_SUPPLIER_BILL_POLICY_EVENTS,
+    bind_count: 1,
+    scope: "holding",
+};
+
 /// Native successor of the TypeScript `record-purchases`
 /// `requireProcurementWorkspaceRecordRead` supplier-bill existence literal. The
 /// owner plans this exact literal; the caller executes it on its open unit with
@@ -1765,6 +1789,8 @@ const READS: &[NativeReadStatement] = &[
     READ_REQUEST_ORDER_LINK,
     READ_BILL_MATCH_RECEIPT_HISTORY,
     READ_INVOICE_POLICY_MATCHING_REQUIRED,
+    READ_SUPPLIER_BILL_POLICY_HEAD,
+    READ_SUPPLIER_BILL_POLICY_EVENTS,
     READ_RECORD_BILL_MATCH_EXISTS,
     READ_RECORD_RFQ_EXISTS,
     READ_BILL_MATCH_EVENTS,
@@ -3168,6 +3194,88 @@ mod tests {
         assert_eq!(read.scope, "holding");
         assert!(is_read(RD_BILL_MATCH_EVENTS));
         assert!(!is_read("procurement_stmt_1"));
+    }
+
+    #[test]
+    fn supplier_bill_policy_plans_match_pg_literals_modulo_placeholder() {
+        use crate::domain::supplier_bill_policy_read::{
+            PolicyEventRow, PolicyHeadRow, project_policy,
+        };
+        use erpx_platform_shared_server::public::CompanyId;
+
+        let pg_head = "SELECT p.matching_mode,p.version,p.updated_by,p.updated_at,COALESCE(person.legal_name,p.updated_by) updated_by_name FROM procurement_invoice_policies p LEFT JOIN hr_people person ON person.company_id=p.company_id AND person.user_id=p.updated_by AND person.merged_into_id IS NULL WHERE p.company_id=$1";
+        let pg_events = "SELECT e.id,e.company_id,e.version,e.previous_mode,e.matching_mode,e.actor_id,e.reason,e.created_at,COALESCE(person.legal_name,e.actor_id) actor_name FROM procurement_invoice_policy_events e LEFT JOIN hr_people person ON person.company_id=e.company_id AND person.user_id=e.actor_id AND person.merged_into_id IS NULL WHERE e.company_id=$1 ORDER BY e.version DESC";
+        for (kind, pg) in [
+            (RD_SUPPLIER_BILL_POLICY_HEAD, pg_head),
+            (RD_SUPPLIER_BILL_POLICY_EVENTS, pg_events),
+        ] {
+            let read = read_statement(kind).expect("read kind");
+            assert_eq!(read.sql, pg.replace("$1", "?"), "kind {kind}");
+            assert_eq!(read.bind_count, 1, "kind {kind}");
+            assert_eq!(read.sql.matches('?').count(), 1, "kind {kind}");
+            assert_eq!(read.scope, "holding", "kind {kind}");
+            assert!(is_read(kind), "kind {kind}");
+        }
+        assert!(!is_read("procurement_stmt_1"));
+
+        let company = CompanyId::new("company").unwrap();
+        let absent = project_policy(None, Vec::new(), false, &company, None).unwrap();
+        assert_eq!(absent.matching_mode, "optional");
+        assert_eq!(absent.version, 0);
+        assert!(absent.updated_by_name.is_none());
+        assert!(absent.updated_at.is_none());
+        assert!(absent.events.is_empty());
+
+        let head = PolicyHeadRow {
+            matching_mode: "required".into(),
+            version: 2,
+            updated_by: "approver".into(),
+            updated_at: 50,
+            updated_by_name: None,
+        };
+        let event = PolicyEventRow {
+            id: "policy-event-2".into(),
+            company_id: "company".into(),
+            version: 2,
+            previous_mode: "optional".into(),
+            matching_mode: "required".into(),
+            actor_id: "approver".into(),
+            reason: "Require supplier matches".into(),
+            created_at: 50,
+            actor_name: Some("Approver Name".into()),
+        };
+        let gated = project_policy(
+            Some(head.clone()),
+            vec![event.clone()],
+            false,
+            &company,
+            None,
+        )
+        .unwrap();
+        assert!(!gated.can_manage);
+        assert!(gated.events.is_empty());
+        assert_eq!(gated.updated_by_name.as_deref(), Some("approver"));
+
+        let revealed =
+            project_policy(Some(head), vec![event.clone()], true, &company, None).unwrap();
+        assert!(revealed.can_manage);
+        assert_eq!(revealed.events.len(), 1);
+        assert_eq!(revealed.events[0].company_id, "company");
+        assert_eq!(revealed.events[0].actor_name.as_deref(), Some("Approver Name"));
+
+        let foreign = PolicyEventRow {
+            company_id: "foreign".into(),
+            ..event
+        };
+        let refused = project_policy(
+            None,
+            vec![foreign],
+            true,
+            &company,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, "SUPPLIER_BILL_POLICY_INVALID");
     }
 
     #[test]
