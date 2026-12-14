@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43405,
+    "revision": 43411,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T10:56:11.704Z",
-      "expiresAt": "2026-12-14T11:26:11.704Z",
+      "heartbeatAt": "2026-12-14T11:06:12.492Z",
+      "expiresAt": "2026-12-14T11:36:12.492Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -430200,8 +430200,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:59:10.569Z",
-          "heartbeatAt": "2026-12-14T10:59:10.569Z",
-          "expiresAt": "2026-12-14T11:29:10.569Z",
+          "heartbeatAt": "2026-12-14T11:06:12.492Z",
+          "expiresAt": "2026-12-14T11:36:12.492Z",
           "generation": 357
         },
         "baseSha": null,
@@ -435450,7 +435450,7 @@
       {
         "goalId": "G4",
         "owner": "sales",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.sales.next-read-family-11",
           "retire.sales.next-read-family-12",
@@ -435460,18 +435460,26 @@
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T10:45:00.878Z",
-          "heartbeatAt": "2026-12-14T10:56:11.704Z",
-          "expiresAt": "2026-12-14T11:26:11.704Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "7e98e104e143ba8918fdaaff1157a71a86659a9b",
+        "lastPushedSha": "c04776253431308bfbbf2a98d9a87d3c1a6da583",
+        "checks": [
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts (0 findings under modules/sales; 1 pre-existing marketing)",
+            "result": "passed",
+            "sourceSha": "7e98e104e143ba8918fdaaff1157a71a86659a9b",
+            "note": "Zero-edit landed close at 74607b57c6: sales TS census SELECT/INSERT/UPDATE/DELETE 0 in scope, executeCommand 0."
+          },
+          {
+            "command": "retirement:ts-statements modules/sales/server/src",
+            "result": "passed",
+            "sourceSha": "7e98e104e143ba8918fdaaff1157a71a86659a9b",
+            "before": 0,
+            "after": 0,
+            "note": "Flat-zero landed slice; same-owner fam13/fam15 migrated siblings carry after=0 retirement checks. Pin fix in sales-services.test.ts."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -435500,7 +435508,7 @@
         "resources": [
           "owner:sales"
         ],
-        "nextAction": "Draft from R8W751 recount, re-measured at HEAD ce75d0336db99a579d06e598873ccd4d22c49691 (ledger revision 41252; 51 TS files and 1567 lines under modules/sales/server/src; SELECT/INSERT/UPDATE/DELETE 0/0/0/0, executeCommand 0; strict audit TS_SQL_EXECUTION_AUDIT:0; beside the .ts glob sales-guard-plans.json 1 SELECT split over 180 chars, sales-lock-plans.json 0 over 528 chars). After fam11-fam15 la Lead refinement r9: deps re-derived at HEAD 2d97ab7702; paths+resources confirmed non-empty."
+        "nextAction": "Verified landed; closed same wave"
       },
       {
         "goalId": "G4",
@@ -437714,7 +437722,7 @@
       {
         "goalId": "G4",
         "owner": "workflow",
-        "status": "in_progress",
+        "status": "integrating",
         "dependsOn": [
           "retire.workflow.next-read-family-6"
         ],
@@ -437724,8 +437732,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:45:02.374Z",
-          "heartbeatAt": "2026-12-14T10:56:11.704Z",
-          "expiresAt": "2026-12-14T11:26:11.704Z",
+          "heartbeatAt": "2026-12-14T11:06:12.492Z",
+          "expiresAt": "2026-12-14T11:36:12.492Z",
           "generation": 357
         },
         "baseSha": null,
@@ -437748,7 +437756,7 @@
         "resources": [
           "owner:workflow"
         ],
-        "nextAction": "R8W1122 refresh census at HEAD c780890c5d8fadd9f0aa14094cf5d6c06cd540c5 (4055 ledger tasks, revision 41501, HEAD ledger copy; workflow source and test trees byte-stable from the R8W1053 pin ba94470a191db7bee0a5718bbbd32b101c1ffda9 and the R8W1068 pin e71a483db5d2a730a73ea03dfd9bf30cc5e42b3a to this pin, both diffs empty; lead pins baseSha at claim and re-derives). Ledger verified: retire.workflow. Lead refinement r9: deps re-derived at HEAD 2d97ab7702; paths+resources confirmed non-empty.",
+        "nextAction": "Lead integration; code pushed",
         "scope": "R8W1122 refresh of the R8W993 packet for the minted ledger row retire.workflow.next-read-family-9 (index 4046, pending, 23 keys field-equal to the R8W1068 add-payload), the workflow read family after the fam6 mint (R8W1053), the fam7 zero-guard prep (R8W943) and the fam8 prep (R8W962, public evidence .sql primary). Census at HEAD c780890c5d8fadd9f0aa14094cf5d6c06cd540c5 over modules/workflow/server/src/**/*.ts (149 files, 5332 lines by newline count): split SELECT-space 0, word SELECT 0, substring SELECT 0, split INSERT/UPDATE/DELETE 0/0/0, executeCommand substring 1 at adapters/native-workflow-commit.ts:28 in a doc comment (call sites 0), nativeStatement lines 5 (1 fam9 wire at adapters/flow-planning-ports.ts:65, 2 planned execution at adapters/native-workflow-read.ts:176 and :195, 2 retained transports at adapters/native-workflow-wave3.ts:130 and adapters/native-workflow-write.ts:143), JSON import lines 10 (9 fragments importers plus 1 flow-advance), .prepare lifecycle lines 4, CASE WHEN tokens 8 on lines 57 and 58 of flow-planning-ports.ts. Contracts at HEAD: workflow-read-fragments-sql.json 20 keys and 22 SELECT (fam6 minted pending at index 4041, dependsOn fam5, 12 paths, scopeRefinementRequired false at this read, twin domain/read_fragments.rs:39); the 3 fam4 adapter JSON contracts absent (fam4 migrated at 5f12933edc31ff133606e1373359fdf1375582af); flow-advance-sql.json 11 keys, 26 SELECT split and substring, 11 UPDATE, 1 TypeScript importer and twin domain/flow_advance.rs:113. The fam5 row is migrated (90f8cc14333cc60e1b8bf9470dfa9c3543137974, 4 stamped paths) as a stamped slice only: its stamp nextAction holds the wave3 wire cut plus JSON deletion plus guard25 for a follow-up stamp, and the JSON is confirmed untouched at HEAD (import flow-planning-ports.ts:6, JSON map :14, selector flowAdvanceStatement :15, wire nativeStatement :65 forwarding flowAdvanceStatement(kind) with binds kind, key, actor.companyId, id). That follow-up is this row: cut the TS wire to the Rust-owned flow_advance successor (the fam5 seam; successor mechanism held for the lead at stamp), delete flow-advance-sql.json in the same landing, and re-pin the flow_advance.rs contract oracle to the Rust consts. Guard25 is excluded: its key flowDefaultsMaxRevision (read flow-planning-ports.ts:13, splice :130) already sits in the fam6 stamp, and guard24 (:129, via flowVersionGuardSql :75 to tableExistsGuard) resolves through a fam6 key as well. The fam8 primary slice (public/field_outbox_command_evidence.sql and public/field_files_outbox_command_evidence.sql, 25 lines and 8 split SELECT, binds public/field_outbox.rs:3,5, zero TS readers) is disjoint and stays in fam8. Sequencing: fam9 dependsOn fam6 for the shared flow-planning-ports.ts; fam7 and fam8 still have no rows, and the fam7 and fam8 edges stay held.",
         "deliverables": [
           "TS flow-advance wire cut at modules/workflow/server/src/adapters/flow-planning-ports.ts (import, JSON map, selector and the line-65 execution) to the Rust-owned flow_advance successor with byte-identical statement text per kind and unchanged bind order",
@@ -441918,8 +441926,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:37:54.215Z",
-          "heartbeatAt": "2026-12-14T10:56:11.704Z",
-          "expiresAt": "2026-12-14T11:26:11.704Z",
+          "heartbeatAt": "2026-12-14T11:06:12.492Z",
+          "expiresAt": "2026-12-14T11:36:12.492Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444620,8 +444628,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:30.780Z",
-          "heartbeatAt": "2026-12-14T10:56:11.704Z",
-          "expiresAt": "2026-12-14T11:26:11.704Z",
+          "heartbeatAt": "2026-12-14T11:06:12.492Z",
+          "expiresAt": "2026-12-14T11:36:12.492Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444657,8 +444665,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:31.509Z",
-          "heartbeatAt": "2026-12-14T10:56:11.704Z",
-          "expiresAt": "2026-12-14T11:26:11.704Z",
+          "heartbeatAt": "2026-12-14T11:06:12.492Z",
+          "expiresAt": "2026-12-14T11:36:12.492Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444696,8 +444704,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:32.221Z",
-          "heartbeatAt": "2026-12-14T10:56:11.704Z",
-          "expiresAt": "2026-12-14T11:26:11.704Z",
+          "heartbeatAt": "2026-12-14T11:06:12.492Z",
+          "expiresAt": "2026-12-14T11:36:12.492Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444732,8 +444740,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:33.001Z",
-          "heartbeatAt": "2026-12-14T10:56:11.704Z",
-          "expiresAt": "2026-12-14T11:26:11.704Z",
+          "heartbeatAt": "2026-12-14T11:06:12.492Z",
+          "expiresAt": "2026-12-14T11:36:12.492Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444768,8 +444776,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:33.750Z",
-          "heartbeatAt": "2026-12-14T10:56:11.704Z",
-          "expiresAt": "2026-12-14T11:26:11.704Z",
+          "heartbeatAt": "2026-12-14T11:06:12.492Z",
+          "expiresAt": "2026-12-14T11:36:12.492Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444948,20 +444956,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3664,
-      "migratedPackets": 3556,
+      "migratedPackets": 3557,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 9,
+        "in_progress": 7,
         "ready_for_integration": 0,
-        "integrating": 0,
-        "migrated": 3556,
+        "integrating": 1,
+        "migrated": 3557,
         "blocked": 95,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T10:59:10.579Z",
+    "updatedAt": "2026-12-14T11:12:40.090Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
