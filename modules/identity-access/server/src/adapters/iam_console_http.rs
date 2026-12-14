@@ -10,6 +10,12 @@
 //! behind [`IamConsoleHttpBackend`]; this router never mints an
 //! actor. The retained catch-all `iamApi` mounting stays in
 //! composition and is deliberately not reproduced here.
+//!
+//! [`iam_platform_console_http_router`] is the Platform twin: the
+//! same eleven commands under `/api/v1/platform/iam/...` with no
+//! Holding slug. The registered Host is the Platform target and the
+//! exact browser origin is required; the composition backend
+//! resolves the Platform actor behind `execute_platform`.
 use crate::domain::iam_console::{export_selection_required, input_invalid, validate_export_selection};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -49,6 +55,14 @@ pub struct IamConsoleHttpRequest<'a> {
     pub command: IamConsoleHttpCommand,
 }
 
+/// Platform ingress has no Holding slug: the registered Host identifies
+/// the Platform Company and the backend resolves the Platform actor.
+pub struct IamPlatformConsoleHttpRequest<'a> {
+    pub host: &'a str,
+    pub headers: &'a HeaderMap,
+    pub command: IamConsoleHttpCommand,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct IamConsoleHttpResponse {
     pub data: Value,
@@ -72,6 +86,16 @@ impl IamConsoleHttpResponse {
 /// Composition-owned session/scope/authority/owner-unit adapter.
 pub trait IamConsoleHttpBackend: Send + Sync {
     fn execute<'a>(&'a self, request: IamConsoleHttpRequest<'a>) -> IamConsoleHttpFuture<'a, IamConsoleHttpResponse>;
+
+    /// The same command/response contract for the Platform namespace.
+    /// Holding backends keep the fail-closed default; the Platform
+    /// composition backend resolves the Platform actor itself.
+    fn execute_platform<'a>(
+        &'a self,
+        _request: IamPlatformConsoleHttpRequest<'a>,
+    ) -> IamConsoleHttpFuture<'a, IamConsoleHttpResponse> {
+        Box::pin(async { Err(missing()) })
+    }
 }
 
 pub struct IamConsoleHttpTarget {
@@ -81,8 +105,22 @@ pub struct IamConsoleHttpTarget {
     pub backend: Arc<dyn IamConsoleHttpBackend>,
 }
 
+/// Registered Platform Host target. There is no Holding slug in the
+/// path; the composition backend supplies the Platform actor.
+pub struct IamPlatformConsoleHttpTarget {
+    pub host: String,
+    /// Exact browser origin for this registered Platform Host, for
+    /// example `https://erpx-internal.jesadakorn.com`.
+    pub origin: String,
+    pub backend: Arc<dyn IamConsoleHttpBackend>,
+}
+
 struct IamConsoleHttpState {
     targets: BTreeMap<(String, String), IamConsoleHttpTarget>,
+}
+
+struct IamPlatformConsoleHttpState {
+    targets: BTreeMap<String, IamPlatformConsoleHttpTarget>,
 }
 
 fn missing() -> BusinessError {
@@ -99,6 +137,9 @@ fn origin_forbidden() -> BusinessError {
 }
 fn configuration_invalid() -> BusinessError {
     BusinessError::invalid("IAM_CONSOLE_CONFIGURATION_INVALID", "Use exact distinct registered Holding targets.")
+}
+fn platform_configuration_invalid() -> BusinessError {
+    BusinessError::invalid("IAM_PLATFORM_CONSOLE_HTTP_CONFIGURATION_INVALID", "Use exact distinct registered Platform Host targets.")
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty() && slug.len() <= 128
@@ -184,6 +225,14 @@ fn require_origin(target: &IamConsoleHttpTarget, headers: &HeaderMap) -> Result<
     }
     Ok(())
 }
+fn platform_target<'a>(state: &'a IamPlatformConsoleHttpState, headers: &HeaderMap) -> Result<&'a IamPlatformConsoleHttpTarget, BusinessError> {
+    let host = unique_header(headers, header::HOST)?.filter(|value| !value.is_empty()).ok_or_else(missing)?;
+    let target = state.targets.get(host).ok_or_else(missing)?;
+    if unique_header(headers, header::ORIGIN)? != Some(target.origin.as_str()) {
+        return Err(origin_forbidden());
+    }
+    Ok(target)
+}
 fn query_pairs(request: &Request) -> Result<Vec<(String, String)>, BusinessError> {
     let query = request.uri().query().unwrap_or_default();
     if query.is_empty() { return Ok(Vec::new()); }
@@ -243,6 +292,20 @@ async fn run(
     found.backend.execute(IamConsoleHttpRequest {
         host: &host,
         holding_slug: slug,
+        headers,
+        command,
+    }).await
+}
+
+async fn platform_run(
+    state: &IamPlatformConsoleHttpState,
+    headers: &HeaderMap,
+    command: IamConsoleHttpCommand,
+) -> Result<IamConsoleHttpResponse, BusinessError> {
+    let found = platform_target(state, headers)?;
+    let host = host_of(headers)?.to_owned();
+    found.backend.execute_platform(IamPlatformConsoleHttpRequest {
+        host: &host,
         headers,
         command,
     }).await
@@ -381,6 +444,146 @@ async fn migration_evidence(
     }).await)
 }
 
+async fn platform_overview(State(state): State<Arc<IamPlatformConsoleHttpState>>, request: Request) -> Response {
+    let headers = request.headers().clone();
+    let result = async move {
+        if !query_pairs(&request)?.is_empty() { return Err(malformed()); }
+        platform_run(&state, &headers, IamConsoleHttpCommand::Overview).await
+    }.await;
+    respond(result)
+}
+
+async fn platform_my_access(State(state): State<Arc<IamPlatformConsoleHttpState>>, request: Request) -> Response {
+    let headers = request.headers().clone();
+    let result = async move {
+        if !query_pairs(&request)?.is_empty() { return Err(malformed()); }
+        platform_run(&state, &headers, IamConsoleHttpCommand::MyAccess).await
+    }.await;
+    respond(result)
+}
+
+async fn platform_audit(State(state): State<Arc<IamPlatformConsoleHttpState>>, request: Request) -> Response {
+    let headers = request.headers().clone();
+    let result = async move {
+        let pairs = query_pairs(&request)?;
+        let search = single_query(&pairs, "search")?.unwrap_or_default();
+        let cursor = single_query(&pairs, "cursor")?;
+        platform_run(&state, &headers, IamConsoleHttpCommand::Audit { search, cursor }).await
+    }.await;
+    respond(result)
+}
+
+async fn platform_inspector(State(state): State<Arc<IamPlatformConsoleHttpState>>, request: Request) -> Response {
+    let headers = request.headers().clone();
+    let result = async move {
+        let pairs = query_pairs(&request)?;
+        let mut object = serde_json::Map::new();
+        for (key, value) in &pairs {
+            if object.contains_key(key) { return Err(malformed()); }
+            if value.is_empty() { continue; }
+            object.insert(key.clone(), Value::String(value.clone()));
+        }
+        platform_run(&state, &headers, IamConsoleHttpCommand::Inspector { input: Value::Object(object) }).await
+    }.await;
+    respond(result)
+}
+
+async fn platform_matrix_export(State(state): State<Arc<IamPlatformConsoleHttpState>>, request: Request) -> Response {
+    let headers = request.headers().clone();
+    let result = async move {
+        let pairs = query_pairs(&request)?;
+        let assignment_ids: Vec<String> = pairs.iter()
+            .filter(|(key, _)| key == "assignment")
+            .map(|(_, value)| value.clone())
+            .collect();
+        validate_export_selection(&assignment_ids).map_err(|_| export_selection_required())?;
+        platform_run(&state, &headers, IamConsoleHttpCommand::MatrixExport { assignment_ids }).await
+    }.await;
+    respond(result)
+}
+
+macro_rules! platform_post_command {
+    ($name:ident, $build:expr) => {
+        async fn $name(
+            State(state): State<Arc<IamPlatformConsoleHttpState>>,
+            request: Request,
+        ) -> Response {
+            let (headers, key, value) = match command_body(request).await {
+                Ok(parts) => parts,
+                Err(response) => return response,
+            };
+            let build: fn(Value, String) -> IamConsoleHttpCommand = $build;
+            match platform_run(&state, &headers, build(value, key)).await {
+                Ok(response) => respond(Ok(response)),
+                Err(error) => respond(Err(error)),
+            }
+        }
+    };
+}
+
+platform_post_command!(platform_grant, |input, key| IamConsoleHttpCommand::Grant { input, idempotency_key: key });
+platform_post_command!(platform_mapping, |input, key| IamConsoleHttpCommand::Mapping { input, idempotency_key: key });
+platform_post_command!(platform_migration, |input, key| IamConsoleHttpCommand::Migration { input, idempotency_key: key });
+platform_post_command!(platform_emergency, |input, key| IamConsoleHttpCommand::Emergency { input, idempotency_key: key });
+
+async fn platform_review_evidence(
+    State(state): State<Arc<IamPlatformConsoleHttpState>>,
+    Path(review_id): Path<String>,
+    request: Request,
+) -> Response {
+    let (headers, key, value) = match command_body(request).await {
+        Ok(parts) => parts,
+        Err(response) => return response,
+    };
+    respond(platform_run(&state, &headers, IamConsoleHttpCommand::ReviewEvidence {
+        review_id, input: value, idempotency_key: key,
+    }).await)
+}
+
+async fn platform_migration_evidence(
+    State(state): State<Arc<IamPlatformConsoleHttpState>>,
+    Path(migration_id): Path<String>,
+    request: Request,
+) -> Response {
+    let (headers, key, value) = match command_body(request).await {
+        Ok(parts) => parts,
+        Err(response) => return response,
+    };
+    respond(platform_run(&state, &headers, IamConsoleHttpCommand::MigrationEvidence {
+        migration_id, input: value, idempotency_key: key,
+    }).await)
+}
+
+/// Platform namespace ingress for the same eleven console commands.
+/// Paths carry no Holding slug and the exact browser origin is
+/// required on every route.
+pub fn iam_platform_console_http_router(targets: Vec<IamPlatformConsoleHttpTarget>) -> Result<Router, BusinessError> {
+    let mut map = BTreeMap::new();
+    for target in targets {
+        if target.host.is_empty()
+            || !valid_origin(&target.origin)
+            || target.origin.strip_prefix("https://") != Some(target.host.as_str())
+            || map.insert(target.host.clone(), target).is_some()
+        {
+            return Err(platform_configuration_invalid());
+        }
+    }
+    let state = Arc::new(IamPlatformConsoleHttpState { targets: map });
+    Ok(Router::new()
+        .route("/api/v1/platform/iam/overview", get(platform_overview))
+        .route("/api/v1/platform/iam/my-access", get(platform_my_access))
+        .route("/api/v1/platform/iam/audit", get(platform_audit))
+        .route("/api/v1/platform/iam/inspector", get(platform_inspector))
+        .route("/api/v1/platform/iam/matrix/export", get(platform_matrix_export))
+        .route("/api/v1/platform/iam/assignments", post(platform_grant))
+        .route("/api/v1/platform/iam/mappings", post(platform_mapping))
+        .route("/api/v1/platform/iam/migrations", post(platform_migration))
+        .route("/api/v1/platform/iam/emergency", post(platform_emergency))
+        .route("/api/v1/platform/iam/reviews/{review_id}/evidence", post(platform_review_evidence))
+        .route("/api/v1/platform/iam/migrations/{migration_id}/evidence", post(platform_migration_evidence))
+        .with_state(state))
+}
+
 pub fn iam_console_http_router(targets: Vec<IamConsoleHttpTarget>) -> Result<Router, BusinessError> {
     let mut map = BTreeMap::new();
     for target in targets {
@@ -443,6 +646,38 @@ mod tests {
                 })
             })
         }
+
+        fn execute_platform<'a>(
+            &'a self,
+            request: IamPlatformConsoleHttpRequest<'a>,
+        ) -> IamConsoleHttpFuture<'a, IamConsoleHttpResponse> {
+            Box::pin(async move {
+                if matches!(request.command, IamConsoleHttpCommand::MatrixExport { .. }) {
+                    return Ok(IamConsoleHttpResponse::csv("\"User\"\r\n\"u1\"".into()));
+                }
+                Ok(IamConsoleHttpResponse {
+                    data: serde_json::json!({"ok": true}),
+                    context: serde_json::json!({"userId": "platform-actor"}),
+                    csv: None,
+                })
+            })
+        }
+    }
+
+    struct HoldingOnly;
+    impl IamConsoleHttpBackend for HoldingOnly {
+        fn execute<'a>(
+            &'a self,
+            _request: IamConsoleHttpRequest<'a>,
+        ) -> IamConsoleHttpFuture<'a, IamConsoleHttpResponse> {
+            Box::pin(async move {
+                Ok(IamConsoleHttpResponse {
+                    data: serde_json::json!({"ok": true}),
+                    context: serde_json::json!({"userId": "actor"}),
+                    csv: None,
+                })
+            })
+        }
     }
 
     struct ErrProbe;
@@ -450,6 +685,19 @@ mod tests {
         fn execute<'a>(
             &'a self,
             _request: IamConsoleHttpRequest<'a>,
+        ) -> IamConsoleHttpFuture<'a, IamConsoleHttpResponse> {
+            Box::pin(async move {
+                Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "PERMISSION_REQUIRED",
+                    "Your selected role does not grant this permission.",
+                ))
+            })
+        }
+
+        fn execute_platform<'a>(
+            &'a self,
+            _request: IamPlatformConsoleHttpRequest<'a>,
         ) -> IamConsoleHttpFuture<'a, IamConsoleHttpResponse> {
             Box::pin(async move {
                 Err(BusinessError::new(
@@ -880,5 +1128,222 @@ mod tests {
                 "Use exact distinct registered Holding targets."
             );
         }
+    }
+
+    const PLATFORM_SUCCESS: &str =
+        r#"{"context":{"userId":"platform-actor"},"data":{"ok":true}}"#;
+    const EXACT_ORIGIN_FORBIDDEN: &str =
+        r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the application origin."}}"#;
+
+    fn platform_target(host: &str, origin: &str) -> IamPlatformConsoleHttpTarget {
+        IamPlatformConsoleHttpTarget {
+            host: host.into(),
+            origin: origin.into(),
+            backend: Arc::new(OkProbe),
+        }
+    }
+
+    async fn serve_platform() -> std::net::SocketAddr {
+        use erpx_platform_runtime_server::public::http_support::serve;
+        let router = iam_platform_console_http_router(vec![
+            platform_target(
+                "erpx-internal.example.test",
+                "https://erpx-internal.example.test",
+            ),
+            IamPlatformConsoleHttpTarget {
+                host: "denied.example.test".into(),
+                origin: "https://denied.example.test".into(),
+                backend: Arc::new(ErrProbe),
+            },
+            IamPlatformConsoleHttpTarget {
+                host: "holding-only.example.test".into(),
+                origin: "https://holding-only.example.test".into(),
+                backend: Arc::new(HoldingOnly),
+            },
+        ])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        addr
+    }
+
+    fn get_origin(host: &str, path: &str) -> String {
+        format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\nConnection: close\r\n\r\n")
+    }
+
+    #[test]
+    fn platform_router_configuration_errors_are_exact() {
+        assert!(iam_platform_console_http_router(vec![]).is_ok());
+        let cases: Vec<Vec<IamPlatformConsoleHttpTarget>> = vec![
+            vec![
+                platform_target("erpx-internal.example.test", "https://erpx-internal.example.test"),
+                platform_target("erpx-internal.example.test", "https://erpx-internal.example.test"),
+            ],
+            vec![platform_target(
+                "erpx-internal.example.test",
+                "https://other.example.test",
+            )],
+            vec![platform_target(
+                "erpx-internal.example.test",
+                "http://erpx-internal.example.test",
+            )],
+            vec![platform_target("", "https://erpx-internal.example.test")],
+        ];
+        for targets in cases {
+            let error = iam_platform_console_http_router(targets).err().unwrap();
+            assert_eq!(error.code, "IAM_PLATFORM_CONSOLE_HTTP_CONFIGURATION_INVALID");
+            assert_eq!(
+                error.message,
+                "Use exact distinct registered Platform Host targets."
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn platform_router_exact_success_for_all_eleven_routes() {
+        let addr = serve_platform().await;
+        let host = "erpx-internal.example.test";
+        let base = "/api/v1/platform/iam";
+
+        for path in [
+            format!("{base}/overview"),
+            format!("{base}/my-access"),
+            format!("{base}/audit?search=needle&cursor=c1"),
+            format!("{base}/inspector?userId=&permission=finance.read"),
+        ] {
+            let (status, text, body) = raw(addr, get_origin(host, &path)).await;
+            assert_eq!(status, 200, "{path}");
+            assert_eq!(body, PLATFORM_SUCCESS, "{path}");
+            let lowered = text.to_ascii_lowercase();
+            for header in [
+                "cache-control: private, no-store",
+                "referrer-policy: no-referrer",
+                "x-content-type-options: nosniff",
+            ] {
+                assert!(lowered.contains(header), "{header} in {text}");
+            }
+        }
+
+        let (status, text, body) = raw(
+            addr,
+            get_origin(host, &format!("{base}/matrix/export?assignment=a1")),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(text.to_ascii_lowercase().contains("text/csv; charset=utf-8"), "{text}");
+        assert_eq!(body, "\"User\"\r\n\"u1\"");
+
+        for path in [
+            format!("{base}/assignments"),
+            format!("{base}/mappings"),
+            format!("{base}/migrations"),
+            format!("{base}/emergency"),
+            format!("{base}/reviews/rev-1/evidence"),
+            format!("{base}/migrations/mig-1/evidence"),
+        ] {
+            let (status, _, body) =
+                raw(addr, post(host, &path, Some("console-key-1"), "{}")).await;
+            assert_eq!(status, 200, "{path}");
+            assert_eq!(body, PLATFORM_SUCCESS, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn platform_router_requires_exact_origin_and_fails_closed() {
+        let addr = serve_platform().await;
+        let host = "erpx-internal.example.test";
+        let path = "/api/v1/platform/iam/overview";
+
+        // Missing Origin is forbidden on the Platform namespace.
+        let (status, _, body) = raw(addr, get(host, path)).await;
+        assert_eq!(status, 403);
+        assert_eq!(body, EXACT_ORIGIN_FORBIDDEN);
+
+        let (status, _, body) = raw(
+            addr,
+            format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: https://other.example.test\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(body, EXACT_ORIGIN_FORBIDDEN);
+
+        let (status, _, body) = raw(
+            addr,
+            get_origin("unknown.example.test", path),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert_eq!(body, EXACT_NOT_FOUND);
+
+        let (status, _, body) = raw(
+            addr,
+            get_origin("denied.example.test", path),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            error_body(
+                "PERMISSION_REQUIRED",
+                "Your selected role does not grant this permission."
+            )
+        );
+
+        // A Holding-only backend keeps the fail-closed default.
+        let (status, _, body) = raw(
+            addr,
+            get_origin("holding-only.example.test", path),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert_eq!(body, EXACT_NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn platform_router_rejects_bad_queries_keys_and_bodies() {
+        let addr = serve_platform().await;
+        let host = "erpx-internal.example.test";
+        let base = "/api/v1/platform/iam";
+
+        for path in [
+            format!("{base}/overview?foo=bar"),
+            format!("{base}/my-access?foo=bar"),
+            format!("{base}/audit?search=a&search=b"),
+            format!("{base}/inspector?permission=a&permission=b"),
+        ] {
+            let (status, _, body) = raw(addr, get_origin(host, &path)).await;
+            assert_eq!(status, 422, "{path}");
+            assert_eq!(body, EXACT_MALFORMED, "{path}");
+        }
+
+        let (status, _, body) = raw(addr, get_origin(host, &format!("{base}/matrix/export"))).await;
+        assert_eq!(status, 422);
+        assert_eq!(body, EXACT_EXPORT_REQUIRED);
+
+        let path = format!("{base}/assignments");
+        let (status, _, body) = raw(addr, post(host, &path, None, "{}")).await;
+        assert_eq!(status, 422);
+        assert_eq!(body, EXACT_KEY_REQUIRED);
+
+        let (status, _, body) = raw(addr, post(host, &path, Some("short"), "{}")).await;
+        assert_eq!(status, 422);
+        assert_eq!(body, EXACT_KEY_REQUIRED);
+
+        let wrong_type = format!(
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\nContent-Type: text/plain\r\nIdempotency-Key: console-key-1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        let (status, _, body) = raw(addr, wrong_type).await;
+        assert_eq!(status, 422);
+        assert_eq!(body, EXACT_MALFORMED);
+
+        let duplicate_origin = format!(
+            "GET {base}/overview HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\nOrigin: https://{host}\r\nConnection: close\r\n\r\n"
+        );
+        let (status, _, body) = raw(addr, duplicate_origin).await;
+        assert_eq!(status, 422);
+        assert_eq!(body, EXACT_MALFORMED);
     }
 }
