@@ -958,12 +958,13 @@ async fn field_finance_ts_bool(
 }
 
 /// Exercises the Finance owner's invoice/payment/parts candidate and Money
-/// witnesses against the actual Field Rust JSON contract
-/// (`finance-lineage-sources.json`, via `field_finance_source`) SQL. The fixture rows are staged in a rollback-only unit with deferred native
+/// witnesses against the actual Field Rust const contract
+/// (`FIELD_FINANCE_SOURCES_JSON`, via `field_finance_source`) SQL. The fixture rows are staged in a rollback-only unit with deferred native
 /// guards enabled; this proves source phase behavior only, not authority,
 /// purchase, a committed Field command or the unmounted composition mount.
 #[tokio::test]
 async fn field_finance_history_phases_match_imported_typescript_sources_and_money_pointers() {
+    use erpx_field_service_server::public::finance_lineage::field_finance_source;
     use erpx_finance_server::public::attachment_target_source::*;
     use erpx_finance_server::public::field_history_candidates::*;
     use erpx_finance_server::public::field_history_money_lines::*;
@@ -975,14 +976,13 @@ async fn field_finance_history_phases_match_imported_typescript_sources_and_mone
     }
     fixture::with_database(2,|pool|async move{
         review::setup(&pool,false).await;
-        // Oracle is the owner's fixed Rust JSON contract; no TypeScript
-        // source import and no Node runtime are needed for the retired literal.
-        let source=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../field-service/server/src/adapters/finance-lineage-sources.json");
-        let sources:serde_json::Value=serde_json::from_slice(&std::fs::read(source).expect("Field Finance JSON source oracle")).unwrap();
-        let invoice_ts=format!("SELECT EXISTS(SELECT 1 FROM ({}) owner_source WHERE owner_source.company_id=$1 AND owner_source.id=$2)",sources["invoice"].as_str().unwrap());
-        let payment_ts=format!("SELECT EXISTS(SELECT 1 FROM ({}) owner_source WHERE owner_source.company_id=$1 AND owner_source.id=$2)",sources["payment"].as_str().unwrap());
-        let journal_ts=format!("SELECT EXISTS(SELECT 1 FROM ({}) owner_source WHERE owner_source.company_id=$1 AND owner_source.id=$2)",sources["journal"].as_str().unwrap());
-        let parts_ts=format!("SELECT EXISTS(SELECT 1 FROM ({}) owner_source WHERE owner_source.company_id=$1 AND owner_source.id=$2)",sources["partsJournal"].as_str().unwrap());
+        // Oracle is the owner's fixed Rust const contract via
+        // `field_finance_source`; no TypeScript source import and no Node
+        // runtime are needed for the retired literal.
+        let invoice_ts=format!("SELECT EXISTS(SELECT 1 FROM ({}) owner_source WHERE owner_source.company_id=$1 AND owner_source.id=$2)",field_finance_source("invoice"));
+        let payment_ts=format!("SELECT EXISTS(SELECT 1 FROM ({}) owner_source WHERE owner_source.company_id=$1 AND owner_source.id=$2)",field_finance_source("payment"));
+        let journal_ts=format!("SELECT EXISTS(SELECT 1 FROM ({}) owner_source WHERE owner_source.company_id=$1 AND owner_source.id=$2)",field_finance_source("journal"));
+        let parts_ts=format!("SELECT EXISTS(SELECT 1 FROM ({}) owner_source WHERE owner_source.company_id=$1 AND owner_source.id=$2)",field_finance_source("partsJournal"));
 
         let mut conn=pool.raw().acquire().await.unwrap();
         let mut tx=conn.begin().await.unwrap();

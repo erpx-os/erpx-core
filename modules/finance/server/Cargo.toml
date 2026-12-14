@@ -46,6 +46,7 @@ erpx-assets-server.workspace = true
 base64.workspace = true
 tokio.workspace = true
 uuid.workspace = true
+erpx-field-service-server.workspace = true
 
 [[test]]
 name = "instrument_policies"

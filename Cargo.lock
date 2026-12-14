@@ -982,6 +982,7 @@ dependencies = [
  "base64 0.23.1",
  "erpx-assets-server",
  "erpx-collaboration-server",
+ "erpx-field-service-server",
  "erpx-platform-administration-server",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
