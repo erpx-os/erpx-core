@@ -11971,6 +11971,20 @@ const SQL_FINANCE_RD_DOCUMENT_SEARCH_PURCHASE: &str = r#"(SELECT ((EXISTS(SELECT
         AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='finance' AND purchase.package_version=1))) FROM finance_search_clock)"#;
 const READ_FINANCE_RD_DOCUMENT_SEARCH_PURCHASE: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_DOCUMENT_SEARCH_PURCHASE, sql: SQL_FINANCE_RD_DOCUMENT_SEARCH_PURCHASE, bind_count: 0, scope: "holding" };
 
+/// Commerce parties page (retire.finance.next-read-family-14): byte-identical
+/// to the retired TypeScript commerceFinancePageSources.parties literal;
+/// planned with three binds for the Commerce list-page splice.
+pub const FINANCE_RD_COMMERCE_PARTIES_PAGED: &str = "finance_rd_commerce_parties_paged";
+const SQL_FINANCE_RD_COMMERCE_PARTIES_PAGED: &str = r#"SELECT *,name AS page_key FROM finance_parties WHERE company_id=? AND kind IN ('customer','supplier') AND person_id IS NULL AND (?::text='' OR kind=?)"#;
+const READ_FINANCE_RD_COMMERCE_PARTIES_PAGED: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_COMMERCE_PARTIES_PAGED, sql: SQL_FINANCE_RD_COMMERCE_PARTIES_PAGED, bind_count: 3, scope: "holding" };
+
+/// CRM customer source fragment (retire.finance.next-read-family-14):
+/// byte-identical to the retired TypeScript crmFinanceCustomerSources
+/// literal; planned zero-bind for the Sales followup oracle splice.
+pub const FINANCE_RD_CRM_CUSTOMER_SOURCES: &str = "finance_rd_crm_customer_sources";
+const SQL_FINANCE_RD_CRM_CUSTOMER_SOURCES: &str = r#"SELECT id,company_id,kind,status FROM finance_parties"#;
+const READ_FINANCE_RD_CRM_CUSTOMER_SOURCES: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_CRM_CUSTOMER_SOURCES, sql: SQL_FINANCE_RD_CRM_CUSTOMER_SOURCES, bind_count: 0, scope: "holding" };
+
 /// Owner-projection source fragments (retire.finance.projection-sources-sql):
 /// the closed explicit-column SELECT text formerly held as TypeScript string
 /// constants in the finance dedupe and owner-projection source files. Each
@@ -16407,6 +16421,8 @@ const READS: &[NativeReadStatement] = &[
     READ_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_REFUND_HEAD,
     READ_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_SUPPLIER_BATCH_HEAD,
     READ_FINANCE_RD_DOCUMENT_SEARCH_PURCHASE,
+    READ_FINANCE_RD_COMMERCE_PARTIES_PAGED,
+    READ_FINANCE_RD_CRM_CUSTOMER_SOURCES,
     READ_ENGINE_CLOSE_UNAPPROVED_CALCULATIONS,
 ];
 
@@ -17876,7 +17892,7 @@ mod tests {
             assert_eq!(read.sql.matches('?').count(), read.bind_count, "{kind}");
             assert_eq!(read.scope, "holding", "{kind}");
         }
-        assert_eq!(READS.len(), 1156);
+        assert_eq!(READS.len(), 1158);
         assert!(!is_read("finance_stmt_1"));
         assert!(read_statement("finance_stmt_1").is_none());
     }
@@ -20262,6 +20278,30 @@ mod tests {
             (FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_REFUND_HEAD, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_REFUND_HEAD, 149, "61dc85b6ef7007c70ddc1ddd5e25e42725707d68de755989b312de9df4b08f19", 0),
             (FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_SUPPLIER_BATCH_HEAD, SQL_FINANCE_RD_DOCUMENT_NOTIFICATION_STAFF_SUPPLIER_BATCH_HEAD, 155, "99436bc33d14a78c4e4d1328080f894ee260355ddc81cf3eb5943c9bda095e5f", 0),
             (FINANCE_RD_DOCUMENT_SEARCH_PURCHASE, SQL_FINANCE_RD_DOCUMENT_SEARCH_PURCHASE, 596, "9d0bcf14ee0a94f6362f8e9f029c31cf81affce3d127bfae61e53f53901e409a", 0),
+        ] {
+            let stmt = read_statement(kind).expect("read kind");
+            assert!(is_read(kind), "{kind}");
+            assert_eq!(stmt.bind_count, binds, "{kind}");
+            assert_eq!(stmt.sql.matches('?').count(), binds, "{kind}");
+            assert_eq!(stmt.sql, sql, "{kind}");
+            assert_eq!(sql.len(), len, "{kind}");
+            let sha = Sha256::digest(sql.as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            assert_eq!(sha, hash, "{kind}");
+        }
+    }
+
+    /// Fam14 reads (retire.finance.next-read-family-14): the commerce parties
+    /// page and CRM customer source kinds are registry-planned with their
+    /// golden length/hash from the retired TypeScript literals.
+    #[test]
+    fn fam14_reads_match_retired_bytes() {
+        use sha2::{Digest, Sha256};
+        for (kind, sql, len, hash, binds) in [
+            (FINANCE_RD_COMMERCE_PARTIES_PAGED, SQL_FINANCE_RD_COMMERCE_PARTIES_PAGED, 150, "6e295e60190d4deba88ea61a8015ea5ea2d5bb1763b56c263d15db5872d7ac3e", 3),
+            (FINANCE_RD_CRM_CUSTOMER_SOURCES, SQL_FINANCE_RD_CRM_CUSTOMER_SOURCES, 53, "20d0e6b81248ddaea658c41a30c3e61e27f40cb2cf8ecc51d78e40a14504c4c2", 0),
         ] {
             let stmt = read_statement(kind).expect("read kind");
             assert!(is_read(kind), "{kind}");

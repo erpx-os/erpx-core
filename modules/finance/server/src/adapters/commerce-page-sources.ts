@@ -1,2 +1,7 @@
 import "server-only";
-export const commerceFinancePageSources={orderPartyJoin:'JOIN finance_parties p ON p.id=o.party_id',parties:(companyId:string,partyKind:string)=>({ sql: "SELECT *,name AS page_key FROM finance_parties WHERE company_id=? AND kind IN ('customer','supplier') AND person_id IS NULL AND (?::text='' OR kind=?)", args: [companyId, partyKind, partyKind] })};
+import {nativeFinanceReadStatement} from './native-finance-read';
+/** Native-planned Commerce parties page fragment. The Rust registry owns
+ * the byte-identical parties statement; the caller splices the planned
+ * fragment into its list-page wrapper with the same three scoped binds.
+ * No statement text remains in TypeScript. */
+export const commerceFinancePageSources={parties:async(companyId:string,partyKind:string)=>{const plan=await nativeFinanceReadStatement('finance_rd_commerce_parties_paged',[companyId,partyKind,partyKind]);return {sql:plan.sql,args:[...plan.values]};}};

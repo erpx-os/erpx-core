@@ -6,12 +6,13 @@ import { describe, expect, test, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 
 import { crmCommerceOrderSources } from '@erpx/commerce-server/public/crm-purchase-sources';
-import { crmFinanceCustomerSources } from '@erpx/finance-server/public/crm-purchase-sources';
 const followupMetricPrefix='SELECT followup.*,actual.branch_id,actual.department_id,actual.kind order_kind';
 
 const srcRoot = resolve(__dirname, '../../../modules/sales/server/src');
 const read = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
 const registry = read('native_sales_read_sql.rs');
+const financeRegistry = readFileSync(resolve(__dirname, '../../../modules/finance/server/src/adapters/native_finance_read_sql.rs'), 'utf8');
+const crmFinanceCustomerSources = /const SQL_FINANCE_RD_CRM_CUSTOMER_SOURCES: &str = r#"([^"]*)"#;/.exec(financeRegistry)?.[1] ?? '';
 const purchases = read('followup-purchases.ts');
 const transport = read('native-sales-read.ts');
 const obligations = read('package-obligations.ts');

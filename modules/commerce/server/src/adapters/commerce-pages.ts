@@ -118,7 +118,7 @@ export async function commercePages(write: SqlDatabase, actor: WorkContext, quer
         args: unknown[];
         descending?: boolean;
     }> = {
-        parties: commerceFinancePageSources.parties(actor.companyId, partyKind),
+        parties: await commerceFinancePageSources.parties(actor.companyId, partyKind),
     };
     const list = orderView ? 'orders' : query.view;
     const pageScope = [actor.companyId, actor.branchId, list, query.view, ...(list === 'parties' ? [partyKind] : []), search, ...(query.status ? [query.status] : []), query.startDate ?? '', query.endDate ?? ''];

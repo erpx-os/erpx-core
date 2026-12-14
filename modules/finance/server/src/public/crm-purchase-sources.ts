@@ -1,1 +1,1 @@
-export {crmFinanceCustomerSources,crmFinanceSourceReadLocks} from "@erpx/finance-server/adapters/crm-purchase-sources";
+export {crmFinanceSourceReadLocks} from "@erpx/finance-server/adapters/crm-purchase-sources";

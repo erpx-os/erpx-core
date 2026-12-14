@@ -24,8 +24,6 @@ import { nativeCommerceGuard, nativeCommerceReadAll, nativeCommerceReadFirst } f
  * statements execute only in the mounted native command-plan resolver. */
 
 import { commerceExpensePaymentEffects } from "@erpx/people-payroll-server/public/commerce-expense-payment-effects";
-import { commerceFinancePageSources } from "@erpx/finance-server/public/commerce-page-sources";
-
 import { commerceFinanceJoinedFacts } from "@erpx/finance-server/public/commerce-joined-facts";
 import { commerceInventoryJoinedFacts } from "@erpx/inventory-server/public/commerce-joined-facts";
 import { nativeRefundNotification } from "@erpx/finance-server/public/refund-notifications";
