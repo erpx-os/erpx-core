@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41283,
+    "revision": 41292,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T02:29:22.314Z",
-      "expiresAt": "2026-12-14T02:59:22.314Z",
+      "heartbeatAt": "2026-12-14T02:30:21.521Z",
+      "expiresAt": "2026-12-14T03:00:21.521Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52314,8 +52314,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:28:47.222Z",
-          "heartbeatAt": "2026-12-14T02:29:22.314Z",
-          "expiresAt": "2026-12-14T02:59:22.314Z",
+          "heartbeatAt": "2026-12-14T02:30:21.521Z",
+          "expiresAt": "2026-12-14T03:00:21.521Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289763,8 +289763,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T02:29:22.314Z",
-          "expiresAt": "2026-12-14T02:59:22.314Z",
+          "heartbeatAt": "2026-12-14T02:30:21.521Z",
+          "expiresAt": "2026-12-14T03:00:21.521Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423280,13 +423280,20 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.quality.next-read-family-4"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:30:31.450Z",
+          "heartbeatAt": "2026-12-14T02:30:31.450Z",
+          "expiresAt": "2026-12-14T03:00:31.450Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -423298,7 +423305,7 @@
         "id": "retire.quality.customer-return-hold-descriptor",
         "owner": "quality",
         "title": "quality customer-return hold statement-descriptor port",
-        "scope": "Follow-up split left open by retire.quality.next-read-family-4 (migrated, retainedLegacy writes 1 reads 0 on modules/quality/server/src/adapters/native-customer-return-hold.ts; measured base b52fef8cf8fccca76154644451ecc4931d8ab472; design packet .scratch/dev/lanes/R8W583/REPORT.md). Convert the bespoke customer-return hold pair to the native-quality-read bridge precedent: (1) register four plan-only kinds in modules/quality/server/src/adapters/native_quality_read_sql.rs plan_statement (never data_statement): quality_rd_customer_return_active_spec (2 binds companyId, productId; ?-form of the current $1/$2 lookup, 146 bytes), quality_rd_customer_return_hold_spec_guard (4 binds key, quality-spec, specId, specVersion; 181 bytes), quality_rd_customer_return_hold_insert (16 binds in current Rust order, customer_return bound at position 13, partial stays a SQL literal; 268 bytes), quality_rd_customer_return_hold_notification (2 binds key, id; 2119 bytes). Byte identity is against compiler-decoded Rust literals in customer_return_hold_statement.rs (HOLD_SQL, NOTIFICATION_SQL, inline guard, inline lookup), hashes in the cargo check note. (2) TS: receiptHold in adapters/quality.ts keeps its async application-port signature and step order (guard if spec present, hold, notification); it first reads the witness on the caller write db via nativeQualityPlanFirst with the active-spec kind, reproduces the CUSTOMER_RETURN_HOLD_INVALID empty-id/product and non-positive-quantity rejection, then returns nativeQualityWriteStatement deferred descriptors for guard/hold/notification with complete values (spec binds null when no active spec). Delete adapters/native-customer-return-hold.ts. (3) Rust deletions after registry pins land: customer_return_hold_statement.rs builder and customer_return_hold_http.rs ingress, public re-exports in public/mod.rs:31-44 and adapters/mod.rs:1-2, composition QualityService::customer_return_hold_statement (platform/composition/src/quality.rs:646-688), HoldStatementBackend impl (quality.rs:1481-1496) and mounts/targets in private_development_api.rs (8617, 10400); composition edits are lead-integrated. Accepted tradeoffs to record at execution: the read-plan route (quality_http.rs read_plan) checks only exact Host+slug target with no WorkContext headers and no quality.hold permission check, unlike the bespoke composition path; the bridge plan transport selects holdings[0] while the bespoke TS selected by holdingSlug+holdingId and rejected unknown targets; witness timing moves to a caller-db read during commerce step preparation, with the specGuard CASE assertion still failing closed at batch execution if the active spec moves. Stricter deferred-witness composite descriptor (lookup memoized at first run on the flush context db) is the named alternative if the lead requires the witness inside the flush unit; it needs a custom descriptor in native-quality-read.ts and a fixed three-step array whose guard no-ops when no spec exists. Untouched: modules/quality/server/src/application/quality.ts port shape, commerce caller, and tests/support/quality/customer-return-hold-fixture.ts (separate residual-writers tracking). Removal condition: bespoke TS file and Rust builder/ingress gone, four kinds registered plan-only with exact hashes, cargo and quality unit suites green, audit zero.",
+        "scope": "Follow-up split left open by retire.quality.next-read-family-4 (migrated; retainedLegacy writes 1 reads 0 on modules/quality/server/src/adapters/native-customer-return-hold.ts; design packet .scratch/dev/lanes/R8W583/REPORT.md; census refreshed at HEAD a07b5eb21ae19f4fdcbf52b7a6717b3b5fa0ff07 in .scratch/dev/lanes/R8W924/REPORT.md over a git archive HEAD extract with probe /tmp/r8w924_census.py run twice identical — re-derive sha-pinned at claim HEAD before editing; owner TS split SELECT 0 and executeCommand 0 at the census HEAD, and the cutover adds no TS SQL text and no executeCommand call). Convert the bespoke customer-return hold pair to the native-quality-read bridge precedent in sequenced steps in this one task: (1) register four plan-only kinds in modules/quality/server/src/adapters/native_quality_read_sql.rs plan_statement (lines 1221-1276 at census, 51 arms; never data_statement at 1281-1288, 3 arms): quality_rd_customer_return_active_spec (2 binds companyId, productId; question form of the current dollar lookup, 146 bytes), quality_rd_customer_return_hold_spec_guard (4 binds key, quality-spec, specId, specVersion; 181 bytes), quality_rd_customer_return_hold_insert (16 binds in current Rust order, customer_return bound at position 13, partial stays a SQL literal; 268 bytes), quality_rd_customer_return_hold_notification (2 binds key, id; 2119 bytes). Byte identity is against compiler-decoded Rust literals in customer_return_hold_statement.rs (HOLD_SQL, NOTIFICATION_SQL, inline guard, inline lookup); the full sha256 set is in the R8W924 REPORT census table. Add a dedicated registry test in the write-kind shape (attachment_spec_version_step_write_is_exact precedent at line 1542); do not reuse the planned() helper (lines 1294-1305), which asserts FROM inventory_quality_ and fails the bare hold INSERT. (2) TS: receiptHold in adapters/quality.ts keeps its async application-port signature and step order (guard if spec present, hold, notification); it first reproduces the CUSTOMER_RETURN_HOLD_INVALID empty-id/product and non-positive-quantity rejection, reads the witness on the caller write db via nativeQualityPlanFirst(kind, values, db) with the active-spec kind, then returns nativeQualityWriteStatement deferred descriptors for guard/hold/notification with complete values (spec binds null together when no active spec; no guard step then). Delete adapters/native-customer-return-hold.ts. (3) Rust deletions after registry pins land: customer_return_hold_statement.rs builder and customer_return_hold_http.rs ingress, module lines in adapters/mod.rs:1-2, public re-exports in public/mod.rs:31-44, composition QualityService::customer_return_hold_statement, HoldStatementBackend impl, and mounts/targets in private_development_api.rs; composition edits are lead-integrated. Update in existing suites only: the six read-tail dedupe pins that read the bespoke Rust files and the domain rejection-list pin for the four new kinds; keep the transport adapter pin accurate (quality.ts must still contain no read-plan route text and no nativeQualityReadSql) and extend the guard-context harness with customer-return witness and deferred-write cases. Untouched: modules/quality/server/src/application/quality.ts port shape, the commerce caller, and tests/support/quality/customer-return-hold-fixture.ts (separate residual-writers tracking); no route change (read-plan is generic over plan kinds) and no lock-plan change. Accepted tradeoffs to record at execution: the read-plan route checks only exact Host+slug target with no WorkContext headers and no quality.hold permission check, unlike the bespoke composition path; the bridge plan transport selects holdings[0] while the bespoke TS selected by holdingSlug+holdingId and rejected unknown targets; witness timing moves to a caller-db read during commerce step preparation, with the specGuard CASE assertion still failing closed at batch execution if the active spec moves. Stricter deferred-witness composite descriptor (lookup memoized at first run on the flush context db) is the named alternative if the lead requires the witness inside the flush unit. Removal condition: bespoke TS file and Rust builder/ingress gone, four kinds registered plan-only with exact hashes, cargo and quality unit suites green, audit zero. The fam4 retainedLegacy writes:1 reads:0 entry stays accurate until this task stamps migrated, then the lead removes it by ledger edit.",
         "allowedPaths": [
           "modules/quality/server/src/adapters/native_quality_read_sql.rs",
           "modules/quality/server/src/adapters/native_quality_read/domain.rs",
@@ -423317,7 +423324,7 @@
           "owner:quality",
           "heavy-build"
         ],
-        "nextAction": "Lead: accept or amend the two recorded tradeoffs (no quality.hold permission check and holdings[0] selection on the read-plan route, witness read during preparation vs deferred-witness composite), then insert this JSON (refresh baseSha), validate, and claim. Sequence: registry kinds plus hash pins first, TS receiptHold cutover second, bespoke TS/Rust/composition deletions last in the same task; update the six read-tail dedupe pins and the transport adapter pin in existing suites only. Stamp actual check results/sourceShas; never copy fam4 numbers. Keep the fam4 retainedLegacy writes:1 reads:0 entry accurate until this task lands, then remove it by ledger edit at migration stamp.",
+        "nextAction": "Refined R8W924 at HEAD a07b5eb21ae19f4fdcbf52b7a6717b3b5fa0ff07 (census .scratch/dev/lanes/R8W924/REPORT.md; design .scratch/dev/lanes/R8W583/REPORT.md; ledger HEAD revision 41269, worktree revision 41272 at prep, target row identical in both). Lead: accept or amend the two recorded tradeoffs (no quality.hold permission check and holdings[0] selection on the read-plan route; witness read during preparation vs deferred-witness composite), then refine this task from .scratch/dev/lanes/R8W924/refine-ready.json, re-check claim conflicts, validate, and claim. Re-run the sha-pinned census at the claim HEAD before editing (statement hashes, TS rulers including split SELECT and executeCommand, anchor lines; pin private_development_api.rs mount lines from the claim HEAD blob) and baseline the TS SQL execution audit; never copy fam4, R8W583, W862, or R8W924 numbers without re-derivation. Sequence: registry kinds plus hash pins first, TS receiptHold cutover second, bespoke TS/Rust/composition deletions last in the same task; update the six read-tail dedupe pins, the domain rejection pin, and the guard-context harness in existing suites only. Record checks with actual results and sourceShas: cargo test -p erpx-quality-server --lib, cargo check -p erpx-platform-composition, bun scripts/testing/test.ts unit --suite=quality.native-quality-guard-context.unit, bun scripts/testing/test.ts unit --suite=quality.final-head-audit.unit, bun scripts/testing/ts-sql-execution-audit.ts (expect 0 after the bespoke TS deletion), bun run typecheck, bun run structure:check, bun run test:catalogue. Keep the fam4 retainedLegacy writes:1 reads:0 entry accurate until this task stamps migrated, then remove it by ledger edit at the stamp.",
         "planRef": "docs/production-plan.md#rust-migration-current",
         "procedureRef": "executionPlan.sliceProcedure"
       },
@@ -424335,13 +424342,20 @@
       {
         "goalId": "G4",
         "owner": "support",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.support.next-read-family-7"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:30:34.213Z",
+          "heartbeatAt": "2026-12-14T02:30:34.213Z",
+          "expiresAt": "2026-12-14T03:00:34.213Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -424349,19 +424363,22 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.support.next-read-family-8",
         "title": "support bridge bind-oracle retirement (TS arity mirrors)",
         "kind": "migration",
         "allowedPaths": [
           "modules/support/server/src/adapters/native-support-read.ts",
           "tests/unit/support/native-support-read-literalized-kinds.test.ts",
-          "tests/unit/support/read-tail-r33-dedupe.test.ts"
+          "tests/unit/support/read-tail-r33-dedupe.test.ts",
+          "tests/unit/support/read-tail-r37-dedupe.test.ts",
+          "tests/unit/support/service-team-native-read.test.ts"
         ],
         "resources": [
           "owner:support"
         ],
-        "nextAction": "R8W592 census at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: support TS SELECT literals are 0 on the split ruler, the word ruler, and the true-executed estimate across all 79 files, so no SELECT-bearing family remains and no SELECT draft is proposed. This draft covers the sole remaining countable owner-local cluster, which is an oracle class rather than a SELECT class: the TS arity mirrors in native-support-read.ts (BIND_COUNTS 69 entries = 63 literal keys + 6 computed keys, LOCK_BIND_COUNTS 8, GUARD_BIND_COUNTS 5; 82 total, every resolved kind present in the HEAD Rust registries). The Rust plan routes already re-validate arity; the worker deletes the three TS tables and the pre-flight arity branches in plan(), maps Rust 4xx rejections through the existing error passthrough, and repins the literalized-kinds and r33 pins. Held for the lead decision at stamp time: the TS tables fail fast before any round trip (fam4 precedent: a missing guard mirror 422ed every TS call), so scopeRefinementRequired is true and the lead may decline or keep a generated count source instead. Depends on fam7 closeout first; re-derive counts at claim HEAD."
+        "nextAction": "Prep R8W929 census at HEAD a07b5eb21ae19f4fdcbf52b7a6717b3b5fa0ff07 (census.py and census.json beside REPORT.md in this lane; ledger executionPlan revision 41269, 4018 tasks, sourceHead 4516ca047dc6f149594d1f0ed5be46680600dbcf; the lead pins baseSha at claim and re-derives from committed blobs then). Ledger verified at HEAD: retire.support.next-read-family-7 migrated (tasks[3906], implementedCommit 1268555bd55d, fam7 gates pos.denied at ticket-source-read-policy.ts:132 and pms.denied at line 139, sniff strings absent); retire.support.next-read-family-8 pending (tasks[3938], claim null, scopeRefinementRequired true at read, dependsOn fam7, no task lists fam8 in dependsOn); fam8 is the sole pending retire.support row. Census (modules/support/server/src/**/*.ts, 79 files, 2180 lines): split SELECT-space 0, word SELECT 0, substring SELECT 0, case-insensitive word 2 in 1 file (application/service-access.ts lines 23 and 25, English message prose), uppercase union 0, executeCommand 1 (doc-comment negation at native-support-command.ts:213), prepare/query/exec calls 0, audit-regex raw 11 hits in 7 files all prose or identifier true-executed 0. The support scope is byte-identical between bc3e0a99e448 (R8W592 census) and HEAD (0 changed files under modules/support/server/src and tests/unit/support), so the zero stands and the R8W592 draft row needs refinement, not replacement. Residual design: delete BIND_COUNTS (69 = 63 literal + 6 computed), LOCK_BIND_COUNTS (8), and GUARD_BIND_COUNTS (5) from native-support-read.ts with their plan() pre-flight branches and the six SUPPORT_RD_* consts; every resolved kind already exists in the HEAD Rust registries, and plan_read/plan_lock in service_teams_http.rs re-validate kind and bind_count with 422 VALIDATION_FAILED through the existing bridge passthrough (status preserved, error code changes, one round trip added). Allowed paths widen the stamped draft from 3 to 5 by adding read-tail-r37-dedupe.test.ts and service-team-native-read.test.ts, which pin the local 422 fail-fast path (2 and 4 cases) and predate the R8W592 draft. Held for the lead at stamp time: (1) the fail-fast trade-off, that TS-local rejection before transport (fam4 precedent: a missing guard mirror 422ed every TS call) is replaced by a Rust round trip with a different error code, so the lead may decline this slice, keep scopeRefinementRequired true, or choose a generated count source instead of deletion; this refine payload recommends proceeding with deletion and records the trade-off in scope. (2) Sequencing is clean: the dependsOn fam7 gate is already met by the migrated fam7 row, and no dependent waits on fam8. (3) The five .sql pass-through reads and the 11 prose audit hits stay held outside this slice. Packet: .scratch/dev/lanes/R8W929/REPORT.md.",
+        "scope": "Support TS statement literals are already zero (fam6 close; re-verified at HEAD in the R8W929 census: split, word, and substring SELECT rulers all read 0 across 79 TS files, 2180 lines, and executeCommand reads 1 doc-comment negation). The sole remaining countable owner-local cluster is the TS fixed-arity mirror in modules/support/server/src/adapters/native-support-read.ts: BIND_COUNTS with 69 entries (63 literal keys plus 6 computed keys through the SUPPORT_RD_* consts at lines 23-28), LOCK_BIND_COUNTS with 8, and GUARD_BIND_COUNTS with 5, 82 total, and every resolved kind string is present in the HEAD Rust registries (native_support_read_sql.rs and native_support_lock_sql.rs; missing count 0). Delete the three tables, the six SUPPORT_RD_* consts that only feed computed keys, and the three pre-flight arity branches in plan() (lines 178-193, including the support_lock_ prefix gate). The Rust plan routes already re-validate: plan_read in adapters/service_teams_http.rs resolves guard and read kinds through guard_statement and read_statement, rejects wrong bind arity and unknown or SQL-text kinds with validation_failed (HTTP 422, code VALIDATION_FAILED; in-crate tests pin 422 for wrong arity and for SQL-text kinds), and plan_lock rejects non-support_lock_ kinds and wrong lock arity the same way. The bridge already maps Rust 4xx replies through its error passthrough in plan(), so wrong-arity calls still fail with status 422; only the error code changes from the TS-local SUPPORT_NATIVE_READ_BINDS_INVALID and SUPPORT_NATIVE_LOCK_BINDS_INVALID to the Rust VALIDATION_FAILED, and rejection costs one round trip instead of failing before transport. All eight bridge exports stay unchanged (nativeSupportReadAll, nativeSupportReadFirst, nativeSupportLock, nativeSupportGuard, nativeSupportGuardEffect, nativeSupportGuardPlan, nativeSupportReadPlan, nativeSupportEventHistory), the public barrel is untouched, and no Rust file needs an edit. Repin the four pinning suites: native-support-read-literalized-kinds (36 rows pin per-kind bridge entries and an exactly-one bridge occurrence count; drop the entry column and invert the count), read-tail-r33-dedupe (drop the BIND_COUNTS declaration pin at line 66), read-tail-r37-dedupe (replace the local fail-fast 422 cases and the work-team coverage bridge-entry pin with Rust-reply passthrough cases), and service-team-native-read (same replacement for its four local 422 arity cases). The two extra test paths widen the stamped R8W592 draft, whose 3-path scope missed pins that already existed at its census HEAD. removalCondition: the three tables, six consts, and three plan() branches are gone from native-support-read.ts; SUPPORT_NATIVE_READ_BINDS_INVALID and SUPPORT_NATIVE_LOCK_BINDS_INVALID occur nowhere in modules/support or tests/unit/support; and the four repinned suites plus support.native-support-read.unit and support.native-support-guard-context.unit pass at claim HEAD with the census rulers still at zero. Held out of this slice: the five plan pass-through .sql reads (native-support-read.ts lines 230, 233, 235, 359 and native-support-command.ts line 185) forward Rust-returned statement text and stay as the transport contract, and the 11 audit-raw prose or identifier hits in 7 files carry zero executed SQL and stay held for a comment-aware closeout ruler."
       },
       {
         "goalId": "G4",
@@ -426495,8 +426512,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:36.450Z",
-          "heartbeatAt": "2026-12-14T02:29:22.314Z",
-          "expiresAt": "2026-12-14T02:59:22.314Z",
+          "heartbeatAt": "2026-12-14T02:30:21.521Z",
+          "expiresAt": "2026-12-14T03:00:21.521Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426918,8 +426935,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:25:46.528Z",
-          "heartbeatAt": "2026-12-14T02:29:22.314Z",
-          "expiresAt": "2026-12-14T02:59:22.314Z",
+          "heartbeatAt": "2026-12-14T02:30:21.521Z",
+          "expiresAt": "2026-12-14T03:00:21.521Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427186,8 +427203,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:51:24.011Z",
-          "heartbeatAt": "2026-12-14T02:29:22.314Z",
-          "expiresAt": "2026-12-14T02:59:22.314Z",
+          "heartbeatAt": "2026-12-14T02:30:21.521Z",
+          "expiresAt": "2026-12-14T03:00:21.521Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427573,8 +427590,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:17:14.682Z",
-          "heartbeatAt": "2026-12-14T02:29:22.314Z",
-          "expiresAt": "2026-12-14T02:59:22.314Z",
+          "heartbeatAt": "2026-12-14T02:30:21.521Z",
+          "expiresAt": "2026-12-14T03:00:21.521Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427755,13 +427772,48 @@
           "modules/identity-access/server/src/adapters/iam-probe-sql.ts",
           "modules/identity-access/server/src/adapters/control_read_plan.rs",
           "modules/identity-access/server/src/adapters/native-control-read-plan.ts",
-          "tests/unit/identity_access/**"
+          "tests/unit/identity_access/native-control-read-plan-literalize.test.ts",
+          "tests/unit/identity_access/read-tail-r13-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r14-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r15-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r16-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r17-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r18-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r19-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r20-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r21-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r22-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r23-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r24-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r25-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r26-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r27-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r28-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r29-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r31-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r32-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r33-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r34-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r35-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r36-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r38-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r39-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r40-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r45-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r46-native-retirement.test.ts"
         ],
         "resources": [
           "owner:identity_access"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:30:32.856Z",
+          "heartbeatAt": "2026-12-14T02:30:32.856Z",
+          "expiresAt": "2026-12-14T03:00:32.856Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -427769,8 +427821,8 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
-        "nextAction": "R8W699 census at c562cc193884a587f15a9ce016313ff3314ae0cd: 12 split SELECT in 7 files beyond the W642/W608 owner-write defect class (record-source-authority x4, queued-social-source-authority x3, collaboration-messaging-authorization/collaboration-social-authorization/pms-source-authorization/organization-channel-assignment-projection/iam-probe-sql x1 each), all EXISTS/probe fragments with ? binds and alias splices. Widest surface: record-source-authority public barrel has 69 importing files repo-wide at HEAD, so keep exported function signatures and bind order; serve fragments via Rust-planned pc_* guard kinds (control_read_plan.rs + PLAN_SHAS/BINDS in native-control-read-plan.ts) or an owner-returned fragment proof, byte-checked at claim. iam-probe-sql header claims zero production call sites for revokedSessionProbeSql while record-source-authority imports it; re-verify live call sites by specifier at claim. removalCondition: git grep -o -I 'SELECT ' HEAD -- the 7 adapter paths returns no lines (12 before, 0 after), comment-aware true count 0, 69 record-source importers unchanged in shape, dedupe pins (read-tail-r33/r34/r35/r45 and r13-r23 probe oracles) re-derived. Re-derive at claim HEAD; sequence before family-7 builders it splices."
+        "scopeRefinementRequired": false,
+        "nextAction": "Refined R8W931 at census HEAD ref a07b5eb21ae19f4fdcbf52b7a6717b3b5fa0ff07 (working-tree census over a source-clean tree; census.py and census.json beside REPORT.md in this lane): identity-access TS split SELECT = 18 in 393 files, word 20, word-CI 53, executeCommand 0, String.fromCharCode 0, matching the post-fam5 owner total. Fam5 is migrated (Train R8-209, 8ace70832e517fc96f9592d7713a05f2f5301424), so owner:identity_access is free. This family owns 12 split SELECT in 7 adapter files, exactly the R8W699 pin at c562cc193884a587f15a9ce016313ff3314ae0cd and the R8W818 refresh (record-source-authority x4 on lines 2,26,30; queued-social-source-authority x3 on lines 14,18; collaboration-messaging-authorization, collaboration-social-authorization, pms-source-authorization, organization-channel-assignment-projection, iam-probe-sql x1 each). All 12 are EXISTS or probe fragments with ? binds and alias, permission, viewer, user or splice interpolation, never standalone executed statements. Design on the fam5 pc_src pattern: cut each fragment at its first interpolation slot and home the SELECT-bearing head segment in a zero-bind Rust pc_guard_* kind in control_read_plan.rs (const, SQL const, plan arm with no binds, sha/length pin test) with BINDS [] and PLAN_SHAS entries in native-control-read-plan.ts, consumed through the cached identitySourceSql helper; alias, permission, viewer, user, assignment and caller-fragment interpolation stays in TS, where it carries no SELECT token, and caller ? bind order is unchanged. Proposed kinds: pc_guard_assignment_read_head, pc_guard_actor_scope_base, pc_guard_actor_scope_authority (cut without its leading AND), pc_guard_messaging_active_account_head, pc_guard_social_assignment_head, pc_guard_pms_source_readable_head, pc_guard_org_channel_assignment (whole fixed fragment), pc_guard_revoked_session_probe_head (distinct from pc_revoked_session_query). Keep exported signatures and bind order unless the lead chooses the async form (see held decisions); byte-check every composed fragment against its kind for each closed slot value at claim (alias is caller-supplied at assignmentReadSql sites, permissions are the closed 8-value WorkforceSourcePermission union at currentAssignmentReadScope sites). Two held decisions gate the claim and must be recorded in the claim nextAction: (1) sync exports against async plans — social, pms and queued-social consumers are already async, organization-channel has one sync consumer, and the record-source pair has 53 public-specifier plus 3 adapter-specifier importer files, many sync, so the lead picks async exports with consumer updates, a split holding the record-source pair (and the iam-probe head it splices at line 27), or per-consumer executed-guard conversion; (2) queued-social validator admission — the predicate starts with a CASE actor expression and mid segments start with AND or a closing paren, neither admitted by verified() at native-control-read-plan.ts line 946 today, so the lead picks validator admission (fam8 file), consumer restructure, or a whole-predicate kind with fam7 bytes baked and re-cut by fam7. Smaller held items: messagingActiveAccountSql has no production caller at HEAD (delete export and barrel re-export, or keep behind its head kind — pick one); iam-probe-sql header lines 1-6 are now accurate while the doc comment at lines 7-13 still names gone legal and pg callers (settle text at claim, keep the export while record-source line 27 stands). Splice points into fam7 builders stay in view and unchanged: iamMemberVersionProbeSql (read-tail-family-r34), hrSeatExistsSql (r35) and, in queued-social only, revokedSessionHeadSql (r36); fam7 is sequenced after this family. Sequencing: fam7 depends on this task; fam8 owns the validator in the same native-control-read-plan.ts file. removalCondition: split SELECT over the 7 fam6 adapter paths is 12 before and 0 after with a comment-aware true count of 0 (owner total 18 to 6; r34/r35/r36, directory-lookup and native-session-list are the remaining 6 under other tasks), consumer shapes and bind order unchanged, pms consumer replace target pa.id=?::text byte-stable, and the 29 listed pinning suites re-derived (native-control-read-plan-literalize plus read-tail-r13 to r46 dedupe and native-retirement pins). Re-derive every count, alias and permission value at claim HEAD before stamping."
       },
       {
         "id": "retire.identity_access.next-read-family-7",
@@ -428146,8 +428198,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:25:45.036Z",
-          "heartbeatAt": "2026-12-14T02:29:22.314Z",
-          "expiresAt": "2026-12-14T02:59:22.314Z",
+          "heartbeatAt": "2026-12-14T02:30:21.521Z",
+          "expiresAt": "2026-12-14T03:00:21.521Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428535,6 +428587,66 @@
           "owner:sales"
         ],
         "nextAction": "Draft from R8W751 recount, re-measured at HEAD ce75d0336db99a579d06e598873ccd4d22c49691 (ledger revision 41252; 51 TS files and 1567 lines under modules/sales/server/src; SELECT/INSERT/UPDATE/DELETE 0/0/0/0, executeCommand 0; strict audit TS_SQL_EXECUTION_AUDIT:0; beside the .ts glob sales-guard-plans.json 1 SELECT split over 180 chars, sales-lock-plans.json 0 over 528 chars). After fam11-fam15 land: per file, repoint or delete the last external importer first (repo-wide import grep for the file public symbols returns zero outside this family deletions), then delete the file; public barrels delete last per export. commerce-facts.ts and commerce-owner-sources.ts are deletion-only and enter scope only when fam13 has converted or deleted the sync guard/lock contracts; if fam13 retains permanent sync transport, lead removes these two paths before claim and the end census is 2 retained files under that classified exception. customers.ts:66 notes fallback (native notes with TypeScript fallback when request headers are absent) resolves in this family unless lead assigns it to fam15. domain/navigation.ts logic migrates to UI consumers or deletes as unreachable with evidence per symbol; record destinations in the claim handoff. Family completes only when git ls-tree at the implemented commit lists 0 .ts files under modules/sales/server/src. Keep the census check at before 0 / after 0 / residual []. Re-derive importer sets, guard settlement state, and the 51-file census at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "collaboration",
+        "status": "in_progress",
+        "dependsOn": [
+          "retire.collaboration.next-read-family-17"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:30:34.925Z",
+          "heartbeatAt": "2026-12-14T02:30:34.925Z",
+          "expiresAt": "2026-12-14T03:00:34.925Z",
+          "generation": 356
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.collaboration.next-read-family-18",
+        "title": "collaboration next read family 18: social source-access and work-social/work-task read-policy fragments to native kinds",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/collaboration/server/src/adapters/social-source-policy.ts",
+          "modules/collaboration/server/src/adapters/work-social-read-policy.ts",
+          "modules/collaboration/server/src/adapters/work-task-read-policy.ts",
+          "modules/collaboration/server/src/adapters/native-inbox-statements.ts",
+          "modules/collaboration/server/src/adapters/notification_statement.rs",
+          "tests/unit/collaboration/native-purchase-actor-fragments.test.ts",
+          "tests/unit/collaboration/native-read-family-2.test.ts",
+          "tests/unit/collaboration/native-seven-site-reads.test.ts",
+          "tests/unit/collaboration/native-social-activity-read.test.ts",
+          "tests/unit/collaboration/native-social-feed-read.test.ts",
+          "tests/unit/collaboration/native-social-home-published-reads.test.ts",
+          "tests/unit/collaboration/native-social-source-published-post.test.ts",
+          "tests/unit/collaboration/native-work-social-guard-read.test.ts",
+          "tests/unit/collaboration/read-tail-r16-dedupe.test.ts",
+          "tests/unit/collaboration/read-tail-r17-dedupe.test.ts",
+          "tests/unit/collaboration/read-tail-r21-dedupe.test.ts",
+          "tests/unit/collaboration/read-tail-r24-dedupe.test.ts",
+          "tests/unit/collaboration/read-tail-r29-dedupe.test.ts",
+          "tests/unit/collaboration/read-tail-r30-dedupe.test.ts",
+          "tests/unit/collaboration/read-tail-r34-dedupe.test.ts",
+          "tests/unit/collaboration/read-tail-r38-dedupe.test.ts",
+          "tests/unit/collaboration/read-tail-r39-dedupe.test.ts",
+          "tests/unit/collaboration/read-tail-r40-dedupe.test.ts",
+          "tests/unit/collaboration/read-tail-r46-dedupe.test.ts",
+          "tests/unit/collaboration/read-tail-r55-dedupe.test.ts"
+        ],
+        "resources": [
+          "owner:collaboration"
+        ],
+        "nextAction": "Proposed new entry, refined by census R8W802, corrected by R8W846, reconciled by R8W936. No entry with this id exists in the ledger at revision 41272 (4018 tasks, updatedAt 2026-12-14T02:27:31.741Z, ledger sourceHead 4516ca047dc6f149594d1f0ed5be46680600dbcf); the lead creates the entry from this draft and pins baseSha at claim (recheck revision, counts and holders at stamp time, as the ledger and HEAD moved during prep). Predecessor retire.collaboration.next-read-family-17 is migrated at implementedCommit 94bda2dbcf2ed995522725be9cedb88ff87fcc1f with retirement:ts-statements for modules/collaboration/server/src/**/*.ts recorded 24 to 0; fam16 recorded 19 to 1 with the sole residual bound to fam17 (final-root-owner-projection-sources.ts, writes 1, removalTaskId retire.collaboration.next-read-family-17), so the residual chain closed 1 to 0. Census at worktree HEAD a07b5eb21ae19f4fdcbf52b7a6717b3b5fa0ff07 (modules/collaboration/server/src is clean in the worktree, so filesystem reads equal HEAD; recheck at claim): 320 TS files, 12127 lines; SELECT 2 split as 0 in code and 2 in doc comments, INSERT INTO 0, DELETE FROM 0, UPDATE word 0, executeCommand 1, FROM 1, JOIN 2, EXISTS 8, WHERE 5, UNION ALL 0, MATERIALIZED 0. Both SELECT hits and the executeCommand hit are doc comments (handover-receipts.ts line 8, work-task-read-policy.ts line 21, native-command-commit.ts line 63); canonical-read-heads.json holds the fam17 SELECT/FROM head and stays. Literal fragment text remains only in three policy composers: social-source-policy.ts (32 lines, sourceAccessSql line 14 and socialPostScope line 26, 10 nativeInboxSqlFragment calls and 1 operations read kind), work-social-read-policy.ts (103 lines, actorScope line 30, projectRead line 42, purchasedReadWhere line 47, pmsRead line 54, workSocialPresentation line 66, 23 fragment calls over 15 unique kinds), and work-task-read-policy.ts (23 lines, scopeFor line 12 with the LEFT JOIN origin guard at line 17, 2 fragment calls). Rust fragment successors already exist in notification_statement.rs (kind table near lines 1724-1790: social_purchase_actor_cte_head/close, social_purchase_actor_exists_head, social_purchase_actor_feature_head, workforce_actor_scope_exists_head, project_purchase_source_absent_head/join/tail, social_post_source_rows, social_post_source_absent_head/mid, social_post_source_pms_guard_head/mid, social_source_access_participants_head/tail, social_source_access_team_head/mid/tail, social_source_access_pms_tail_head/mid/company, social_task_origin_guard_head, social_operational_handover_cte/exists_head). Consumers keep the exported names and the {prefix,where,args} and {sql,bindings} shapes: collaboration social.ts, social-source.ts, social-home.ts, handover-receipts.ts, work-social-purchases.ts, work-social-draft-policy.ts, executive-main-evidence-sources.ts, executive-metric-projections.ts, profile-posts.ts, native-social-text.ts; operations executive-task-cohort.ts, handover-acknowledgement-read.ts, record-purchases.ts, task-attachment-purchases.ts, work-task-purchases.ts. Repin the 20 exact tests/unit/collaboration suites in allowedPaths. Overlap at snapshot: retire.operations.handover-access-fragments-sql is now migrated at implementedCommit b51b3d9d99a38c296b5ca1ee7423650973105d81 and lists social-source-policy.ts (handover leg at line 22/24), so it holds no active claim over that leg, and no in-progress or ready entry lists a roster path; held retire.collaboration.native-inbox-read lists notification_statement.rs; lead confirms the fragment-kind grain touches only the kind table near lines 1724-1790 and rechecks holders before claim. removalCondition: no template literal in social-source-policy.ts, work-social-read-policy.ts or work-task-read-policy.ts contains literal EXISTS, FROM, JOIN or WHERE fragment text (doc comments reworded with the builders), the audience, actor-scope, purchase, project, PMS, handover and task-origin predicates are served by Rust fragment or whole kinds with byte-identical rendered text and unchanged bind order for every consumer above, and retirement:ts-statements for the collaboration server scope stays at 0. Proposed guard at claim: that grep over the three files, bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/collaboration, cargo test -p erpx-collaboration-server, bun scripts/testing/ts-sql-execution-audit.ts, and retirement:ts-statements staying 0 with sourceSha set to the implementing commit. Lead confirms fragment-kind versus whole-kind grain before editing (the operations handover entry is already migrated, so no split is needed for that leg unless holders change at stamp time); no composition, register or public-shim edits by the worker."
       }
     ],
     "migrationProgress": {
@@ -428543,11 +428655,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3507,
+      "totalPackets": 3508,
       "migratedPackets": 3299,
       "statusCounts": {
-        "pending": 56,
-        "in_progress": 7,
+        "pending": 53,
+        "in_progress": 11,
         "ready_for_integration": 3,
         "integrating": 0,
         "migrated": 3299,
@@ -428557,7 +428669,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:30:16.719Z",
+    "updatedAt": "2026-12-14T02:30:34.935Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
