@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43271,
+    "revision": 43280,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:37:36.080Z",
-      "expiresAt": "2026-12-14T10:07:36.080Z",
+      "heartbeatAt": "2026-12-14T09:38:54.044Z",
+      "expiresAt": "2026-12-14T10:08:54.044Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -19181,8 +19181,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:37:45.249Z",
-          "heartbeatAt": "2026-12-14T09:37:45.249Z",
-          "expiresAt": "2026-12-14T10:07:45.249Z",
+          "heartbeatAt": "2026-12-14T09:38:54.044Z",
+          "expiresAt": "2026-12-14T10:08:54.044Z",
           "generation": 357
         },
         "baseSha": null,
@@ -424814,8 +424814,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:35:02.915Z",
-          "heartbeatAt": "2026-12-14T09:37:36.080Z",
-          "expiresAt": "2026-12-14T10:07:36.080Z",
+          "heartbeatAt": "2026-12-14T09:38:54.044Z",
+          "expiresAt": "2026-12-14T10:08:54.044Z",
           "generation": 357
         },
         "baseSha": null,
@@ -429896,17 +429896,45 @@
       {
         "goalId": "G4",
         "owner": "commerce",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "745e79d161c14c1d7027d93b656fc4c695ebde42",
+        "lastPushedSha": "69dde23f177c17fd7375b5e75d4ddc51a02321e4",
+        "checks": [
+          {
+            "command": "retirement:ts-statements tests/unit/commerce/commerce-route-branches.test.ts fam23 native execution pins",
+            "result": "passed",
+            "sourceSha": "94c07fc847c91cc17574db26ccefe9544e4f53ef",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: quality adapter executes commerce_rd_quality_origin_row, CRM image executes commerce_rd_crm_order_source_image; RD_QUALITY_ORIGIN_ROW/RD_LANDED_COST_RECEIPT(_LINES)/RD_CRM_ORDER_SOURCE_IMAGE defined+wired native; no TS executor for quality/CRM strings. Tests: orders-transport 31/31 (route-branches 12/12) passed. Landed-cost zero-bind fragment remains fam4 scope."
+          },
+          {
+            "command": "retirement:ts-statements tests/unit/commerce/commerce-route-branches.test.ts fam23 native execution pins",
+            "result": "passed",
+            "sourceSha": "94c07fc847c91cc17574db26ccefe9544e4f53ef",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: quality adapter executes commerce_rd_quality_origin_row, CRM image executes commerce_rd_crm_order_source_image; RD_QUALITY_ORIGIN_ROW/RD_LANDED_COST_RECEIPT(_LINES)/RD_CRM_ORDER_SOURCE_IMAGE defined+wired native; no TS executor for quality/CRM strings. Tests: orders-transport 31/31 (route-branches 12/12) passed. Landed-cost zero-bind fragment remains fam4 scope."
+          },
+          {
+            "command": "retirement:ts-statements tests/unit/commerce/commerce-route-branches.test.ts fam23 native execution pins",
+            "result": "passed",
+            "sourceSha": "745e79d161c14c1d7027d93b656fc4c695ebde42",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: quality adapter executes commerce_rd_quality_origin_row, CRM image executes commerce_rd_crm_order_source_image; RD_QUALITY_ORIGIN_ROW/RD_LANDED_COST_RECEIPT(_LINES)/RD_CRM_ORDER_SOURCE_IMAGE defined+wired native; no TS executor for quality/CRM strings. Tests: orders-transport 31/31 (route-branches 12/12) passed. Landed-cost zero-bind fragment remains fam4 scope."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
@@ -429930,16 +429958,12 @@
           "modules/commerce/server/src/adapters/native_commerce_read_sql.rs",
           "modules/inventory/server/src/adapters/landed-cost-purchases.ts",
           "modules/inventory/server/src/adapters/finance-record-sources.ts",
-          "modules/inventory/server/src/adapters/landed-cost-record-purchases.ts",
-          "tests/unit/quality/**",
-          "tests/unit/crm/**",
-          "tests/unit/sales/**",
-          "tests/unit/inventory/**"
+          "modules/inventory/server/src/adapters/landed-cost-record-purchases.ts"
         ],
         "resources": [
           "lane:retire-commerce-next-read-family-23"
         ],
-        "nextAction": "scope confirmed at HEAD census; proceed implementation"
+        "nextAction": "migrated zero-edit close narrowed stamp"
       },
       {
         "goalId": "G4",
@@ -438286,8 +438310,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:37:05.609Z",
-          "heartbeatAt": "2026-12-14T09:37:36.080Z",
-          "expiresAt": "2026-12-14T10:07:36.080Z",
+          "heartbeatAt": "2026-12-14T09:38:54.044Z",
+          "expiresAt": "2026-12-14T10:08:54.044Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444273,20 +444297,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3536,
+      "migratedPackets": 3537,
       "statusCounts": {
         "pending": 17,
         "in_progress": 2,
         "ready_for_integration": 0,
         "integrating": 1,
-        "migrated": 3536,
-        "blocked": 101,
+        "migrated": 3537,
+        "blocked": 100,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:37:47.512Z",
+    "updatedAt": "2026-12-14T09:38:55.079Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
