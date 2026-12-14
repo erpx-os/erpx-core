@@ -41,9 +41,27 @@ const SQL_IDENTITY_GUEST_LINKS_FILTERED: &str = r#"SELECT g.id,g.contact_id,g.gu
  JOIN (SELECT guest.id,property.company_id,property.branch_id,property.id property_id FROM pms_records guest JOIN pms_properties property ON property.id=guest.property_id WHERE guest.kind='guest') guest ON guest.id=link.guest_id AND guest.property_id=link.property_id AND guest.company_id=link.company_id) crm_native WHERE crm_native.id=g.id AND crm_native.company_id=g.company_id) AND (?::text IS NULL OR p.branch_id=?) AND (?::text IS NULL OR acc.created_by=? OR EXISTS(SELECT 1 FROM crm_leads l WHERE l.contact_id=c.id AND l.branch_id=? AND (?::text IS NULL OR l.department_id=?))) ORDER BY g.created_at DESC LIMIT 200"#;
 const READ_IDENTITY_GUEST_LINKS_FILTERED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_IDENTITY_GUEST_LINKS_FILTERED, sql: SQL_IDENTITY_GUEST_LINKS_FILTERED, bind_count: 8 };
 
-/// Allow-listed fixed CRM identity reads. Callers supply only the positional
-/// values; the package-enforcement mode selects the filtered or unfiltered
-/// variant.
+/// The identity statement for one enforcement selection (family-25): the
+/// planner selects the filtered variant when the commerce-package mode
+/// is not `disabled`, the unfiltered variant when it is. Both arms are
+/// the registered entries above, so per-mode SQL bytes and bind counts
+/// (6, 6 and 8) never change; the planner strips the leading mode plan
+/// value.
+pub fn identity_statement(kind: &str, filtered: bool) -> Option<&'static NativeReadStatement> {
+    match (kind, filtered) {
+        (CRM_RD_IDENTITY_ACCOUNTS, false) => Some(&READ_IDENTITY_ACCOUNTS),
+        (CRM_RD_IDENTITY_ACCOUNTS, true) => Some(&READ_IDENTITY_ACCOUNTS_FILTERED),
+        (CRM_RD_IDENTITY_CONTACTS, false) => Some(&READ_IDENTITY_CONTACTS),
+        (CRM_RD_IDENTITY_CONTACTS, true) => Some(&READ_IDENTITY_CONTACTS_FILTERED),
+        (CRM_RD_IDENTITY_GUEST_LINKS, false) => Some(&READ_IDENTITY_GUEST_LINKS),
+        (CRM_RD_IDENTITY_GUEST_LINKS, true) => Some(&READ_IDENTITY_GUEST_LINKS_FILTERED),
+        _ => None,
+    }
+}
+
+/// Allow-listed fixed CRM identity reads. Callers supply the leading
+/// enforcement-mode plan value followed by the positional values; the
+/// planner selects the filtered or unfiltered variant and strips the mode.
 pub const READS: &[NativeReadStatement] = &[
     READ_IDENTITY_ACCOUNTS,
     READ_IDENTITY_ACCOUNTS_FILTERED,
@@ -69,6 +87,59 @@ mod tests {
             assert!(!upper.contains("FOR UPDATE"), "{}", read.kind);
             assert!(!upper.contains("LOCK TABLE"), "{}", read.kind);
         }
+    }
+
+    #[test]
+    fn identity_mode_selection_keeps_per_mode_bytes_and_binds_per_pair() {
+        // Family-25 per-pair cases: each base kind with each mode returns
+        // the exact registered statement at its unchanged bind count.
+        let pairs = [
+            (
+                CRM_RD_IDENTITY_ACCOUNTS,
+                SQL_IDENTITY_ACCOUNTS,
+                SQL_IDENTITY_ACCOUNTS_FILTERED,
+                6usize,
+            ),
+            (
+                CRM_RD_IDENTITY_CONTACTS,
+                SQL_IDENTITY_CONTACTS,
+                SQL_IDENTITY_CONTACTS_FILTERED,
+                6,
+            ),
+            (
+                CRM_RD_IDENTITY_GUEST_LINKS,
+                SQL_IDENTITY_GUEST_LINKS,
+                SQL_IDENTITY_GUEST_LINKS_FILTERED,
+                8,
+            ),
+        ];
+        for (base, unfiltered_sql, filtered_sql, binds) in pairs {
+            assert_eq!(identity_statement(base, false).expect(base).sql, unfiltered_sql, "{base}");
+            assert_eq!(identity_statement(base, true).expect(base).sql, filtered_sql, "{base}");
+            let disabled = crate::adapters::native_read_sql::enforcement_mode_statement(
+                base, "disabled",
+            )
+            .expect("disabled mode");
+            assert_eq!(disabled.kind, base, "{base}");
+            assert_eq!(disabled.sql, unfiltered_sql, "{base} disabled bytes");
+            assert_eq!(disabled.bind_count, binds, "{base} disabled binds");
+            for mode in ["shadow", "enforced"] {
+                let selected =
+                    crate::adapters::native_read_sql::enforcement_mode_statement(base, mode)
+                        .expect(mode);
+                assert!(selected.kind.ends_with("_filtered"), "{base} {mode}");
+                assert_eq!(selected.sql, filtered_sql, "{base} {mode} bytes");
+                assert_eq!(selected.bind_count, binds, "{base} {mode} binds");
+                assert_eq!(selected.sql.matches('?').count(), binds, "{base} {mode}");
+            }
+            assert!(
+                crate::adapters::native_read_sql::enforcement_mode_statement(base, "bogus")
+                    .is_none(),
+                "{base}"
+            );
+        }
+        assert!(identity_statement("crm_rd_not_registered", true).is_none());
+        assert!(identity_statement("crm_rd_not_registered", false).is_none());
     }
 
     #[test]

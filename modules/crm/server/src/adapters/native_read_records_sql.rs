@@ -188,6 +188,19 @@ const SQL_SALES_PACKAGE_OBLIGATIONS: &str = r#"WITH scope AS(SELECT ?::text comp
  UNION ALL SELECT 'guest-identity',guest.id,to_jsonb(guest),NOT EXISTS(SELECT 1 FROM crm_contacts contact JOIN (SELECT guest.id,property.company_id,property.branch_id,property.id property_id FROM pms_records guest JOIN pms_properties property ON property.id=guest.property_id WHERE guest.kind='guest') original ON original.id=guest.guest_id AND original.property_id=guest.property_id AND original.company_id=guest.company_id WHERE contact.id=guest.contact_id AND contact.company_id=guest.company_id) FROM crm_guest_links guest,scope WHERE guest.company_id=scope.company_id ORDER BY kind,id"#;
 const READ_SALES_PACKAGE_OBLIGATIONS: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SALES_PACKAGE_OBLIGATIONS, sql: SQL_SALES_PACKAGE_OBLIGATIONS, bind_count: 1 };
 
+/// The lead-records statement for one enforcement selection (family-25):
+/// the filtered variant when the commerce-package mode is not `disabled`,
+/// the unfiltered variant when it is. Both arms are the registered
+/// entries above, so per-mode SQL bytes and the bind count (7) never
+/// change; the planner strips the leading mode plan value.
+pub fn lead_records_statement(filtered: bool) -> &'static NativeReadStatement {
+    if filtered {
+        &READ_LEAD_RECORDS_FILTERED
+    } else {
+        &READ_LEAD_RECORDS
+    }
+}
+
 /// Allow-listed fixed CRM record, projection, calendar and obligation reads.
 pub const READS: &[NativeReadStatement] = &[
     READ_LEAD_RECORDS,
@@ -218,6 +231,40 @@ mod tests {
             assert!(!upper.contains("FOR UPDATE"), "{}", read.kind);
             assert!(!upper.contains("LOCK TABLE"), "{}", read.kind);
         }
+    }
+
+    #[test]
+    fn lead_records_mode_selection_keeps_per_mode_bytes_and_binds() {
+        // Family-25 per-pair case: mode selection returns the exact
+        // registered statement for each mode at the unchanged bind count.
+        assert_eq!(lead_records_statement(false).sql, SQL_LEAD_RECORDS);
+        assert_eq!(lead_records_statement(false).bind_count, 7);
+        assert_eq!(lead_records_statement(true).sql, SQL_LEAD_RECORDS_FILTERED);
+        assert_eq!(lead_records_statement(true).bind_count, 7);
+        let disabled = crate::adapters::native_read_sql::enforcement_mode_statement(
+            CRM_RD_LEAD_RECORDS,
+            "disabled",
+        )
+        .expect("disabled mode");
+        assert_eq!(disabled.kind, CRM_RD_LEAD_RECORDS);
+        assert_eq!(disabled.sql, SQL_LEAD_RECORDS);
+        assert_eq!(disabled.bind_count, 7);
+        for mode in ["shadow", "enforced"] {
+            let selected = crate::adapters::native_read_sql::enforcement_mode_statement(
+                CRM_RD_LEAD_RECORDS,
+                mode,
+            )
+            .expect(mode);
+            assert_eq!(selected.kind, CRM_RD_LEAD_RECORDS_FILTERED, "{mode}");
+            assert_eq!(selected.sql, SQL_LEAD_RECORDS_FILTERED, "{mode}");
+            assert_eq!(selected.bind_count, 7, "{mode}");
+            assert_eq!(selected.sql.matches('?').count(), 7, "{mode}");
+        }
+        assert!(crate::adapters::native_read_sql::enforcement_mode_statement(
+            CRM_RD_LEAD_RECORDS,
+            "bogus"
+        )
+        .is_none());
     }
 
     #[test]

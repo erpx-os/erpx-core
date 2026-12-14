@@ -151,6 +151,10 @@ describe('crm read-tail r46 byte-identical projection/FROM head', () => {
   test('the lead records reader is a native owner read', () => {
     const leads = src('leads.ts');
     expect(leads).toContain('crm_rd_lead_records');
+    // Family-25: base kind plus the leading enforcement-mode plan value;
+    // the planner selects the per-mode statement.
+    expect(leads).toContain("'crm_rd_lead_records',[mode,");
+    expect(leads).not.toContain('_filtered');
     expect(leads).not.toContain('db.prepare(');
     expect(leads).not.toContain('crmSelectBodySql(');
     expect((leads.match(/SELECT /g) ?? []).length).toBe(0);

@@ -117,6 +117,52 @@ pub fn read_statement(kind: &str) -> Option<&'static NativeReadStatement> {
         .find(|statement| statement.kind == kind)
 }
 
+/// Map a commerce-package enforcement mode, passed as the leading plan
+/// value by the caller, to its filtered-read selection (family-25): the
+/// TypeScript `commercePackageEnforcementMode` result selects the
+/// filtered statement unless it is `disabled`. Any other value is not a
+/// mode and never selects a statement.
+pub fn enforcement_filtered(mode: &str) -> Option<bool> {
+    match mode {
+        "disabled" => Some(false),
+        "shadow" | "enforced" => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether `kind` is an enforcement-mode-selected base read: the lead
+/// records read and the identity accounts, contacts and guest-links
+/// reads. Their callers pass the commerce-package enforcement mode as
+/// the leading plan value and this planner selects the per-mode
+/// statement, so callers name no filtered kind.
+pub fn is_enforcement_mode_kind(kind: &str) -> bool {
+    enforcement_mode_statement(kind, "disabled").is_some()
+}
+
+/// Resolve an enforcement-mode-selected base kind and mode to the exact
+/// registered per-mode statement. Per-mode SQL bytes and bind counts are
+/// therefore unchanged; the planner strips the leading mode value and
+/// the caller executes the remaining binds. Filtered kinds stay
+/// directly resolvable through [`read_statement`] for owner-internal
+/// consumers.
+pub fn enforcement_mode_statement(
+    kind: &str,
+    mode: &str,
+) -> Option<&'static NativeReadStatement> {
+    let filtered = enforcement_filtered(mode)?;
+    match kind {
+        crate::adapters::native_read_records_sql::CRM_RD_LEAD_RECORDS => Some(
+            crate::adapters::native_read_records_sql::lead_records_statement(filtered),
+        ),
+        crate::adapters::native_read_identity_sql::CRM_RD_IDENTITY_ACCOUNTS
+        | crate::adapters::native_read_identity_sql::CRM_RD_IDENTITY_CONTACTS
+        | crate::adapters::native_read_identity_sql::CRM_RD_IDENTITY_GUEST_LINKS => {
+            crate::adapters::native_read_identity_sql::identity_statement(kind, filtered)
+        }
+        _ => None,
+    }
+}
+
 /// Owner-planned caller-unit attachment version steps retired from
 /// `attachments-service-facts.ts`. The axum `command-plan` route resolves
 /// these write kinds only from this registry; the caller executes the
@@ -787,6 +833,51 @@ mod tests {
         );
         assert!(write_statement("crm_rd_collab_notification_lead").is_none());
         assert!(write_statement("crm_write_not_registered").is_none());
+    }
+
+    #[test]
+    fn enforcement_mode_selection_is_planner_side_per_pair() {
+        // Family-25: the caller passes the commerce-package enforcement
+        // mode as data; the planner selects the exact registered per-mode
+        // statement, so per-mode bytes and bind counts never change.
+        assert_eq!(enforcement_filtered("disabled"), Some(false));
+        assert_eq!(enforcement_filtered("shadow"), Some(true));
+        assert_eq!(enforcement_filtered("enforced"), Some(true));
+        for mode in ["", "Disabled", "on", " shadow", "enforce"] {
+            assert_eq!(enforcement_filtered(mode), None, "{mode:?}");
+        }
+        let pairs = [
+            ("crm_rd_lead_records", "crm_rd_lead_records_filtered", 7usize),
+            ("crm_rd_identity_accounts", "crm_rd_identity_accounts_filtered", 6),
+            ("crm_rd_identity_contacts", "crm_rd_identity_contacts_filtered", 6),
+            ("crm_rd_identity_guest_links", "crm_rd_identity_guest_links_filtered", 8),
+        ];
+        for (base, filtered_kind, binds) in pairs {
+            assert!(is_enforcement_mode_kind(base), "{base}");
+            assert!(!is_enforcement_mode_kind(filtered_kind), "{filtered_kind}");
+            let unfiltered = read_statement(base).expect("base kind");
+            let filtered = read_statement(filtered_kind).expect("filtered kind");
+            assert_eq!(unfiltered.bind_count, binds, "{base}");
+            assert_eq!(filtered.bind_count, binds, "{filtered_kind}");
+            let disabled = enforcement_mode_statement(base, "disabled").expect("disabled");
+            assert_eq!(disabled.kind, base, "{base}");
+            assert_eq!(disabled.sql, unfiltered.sql, "{base} disabled bytes");
+            assert_eq!(disabled.bind_count, binds, "{base} disabled binds");
+            for mode in ["shadow", "enforced"] {
+                let selected = enforcement_mode_statement(base, mode).expect(mode);
+                assert_eq!(selected.kind, filtered_kind, "{base} {mode}");
+                assert_eq!(selected.sql, filtered.sql, "{base} {mode} bytes");
+                assert_eq!(selected.bind_count, binds, "{base} {mode} binds");
+                assert_eq!(selected.sql.matches('?').count(), binds, "{base} {mode}");
+            }
+            assert!(enforcement_mode_statement(base, "bogus").is_none(), "{base}");
+            // The filtered kind remains directly resolvable for
+            // owner-internal consumers that plan it by name.
+            assert!(read_statement(filtered_kind).is_some(), "{filtered_kind}");
+        }
+        assert!(!is_enforcement_mode_kind(RD_COLLAB_NOTIFICATION_LEAD));
+        assert!(enforcement_mode_statement(RD_COLLAB_NOTIFICATION_LEAD, "enforced").is_none());
+        assert!(enforcement_mode_statement("crm_rd_not_registered", "disabled").is_none());
     }
 
     #[test]

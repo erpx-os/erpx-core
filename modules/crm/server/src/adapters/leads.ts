@@ -21,7 +21,7 @@ import {BusinessRuleError} from "@erpx/platform-shared-server/index";
 import {createCRMApplication,type CRMRepository} from "@erpx/crm-server/application/leads";
 import {crmLeadSchema,crmLeadChangeSchema,crmOpportunitySchema} from "@erpx/crm-server/domain/leads";
 import {requireCRMPurchasedRead} from "@erpx/crm-server/adapters/purchases";
-async function records(db:SqlDatabase,a:WorkContext,id?:string){const filtered=await commercePackageEnforcementMode()!=='disabled';return (await nativeCrmReadAll<Row>(filtered?'crm_rd_lead_records_filtered':'crm_rd_lead_records',[a.companyId,a.branchId,a.branchId,a.departmentId,a.departmentId,id??null,id??null],db)).results;}
+async function records(db:SqlDatabase,a:WorkContext,id?:string){const mode=await commercePackageEnforcementMode();return (await nativeCrmReadAll<Row>('crm_rd_lead_records',[mode,a.companyId,a.branchId,a.branchId,a.departmentId,a.departmentId,id??null,id??null],db)).results;}
 function application(a:WorkContext,provided?:SqlDatabase){let resource:Promise<SqlDatabase>|null=provided?Promise.resolve(provided):null;const database=()=>resource??=holdingResources(a.holdingId).then(x=>x.write);
 return createCRMApplication({actorId:a.userId,canApprove:hasPermission(a,'commerce.approve'),clock:{now:()=>Date.now()},authorize:permission=>{requirePermission(a,permission);},async repository(){const write=await database();const repository:CRMRepository={
 records:(id)=>records(write,a,id),

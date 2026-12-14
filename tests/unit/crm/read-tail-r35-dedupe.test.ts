@@ -79,9 +79,12 @@ describe('crm read-tail r35 byte-identical read heads', () => {
 
   test('keeps bind order unchanged at every retained site', () => {
     const identities = src('identities.ts'), metric = src('metric-purchases.ts'), purchases = src('purchases.ts');
-    expect(identities).toContain('filtered?\'crm_rd_identity_accounts_filtered\':\'crm_rd_identity_accounts\',[a.companyId,a.branchId,a.userId,a.branchId,a.departmentId,a.departmentId]');
-    expect(identities).toContain('filtered?\'crm_rd_identity_contacts_filtered\':\'crm_rd_identity_contacts\',[a.companyId,a.branchId,a.userId,a.branchId,a.departmentId,a.departmentId]');
-    expect(identities).toContain('filtered?\'crm_rd_identity_guest_links_filtered\':\'crm_rd_identity_guest_links\',[a.companyId,a.branchId,a.branchId,a.branchId,a.userId,a.branchId,a.departmentId,a.departmentId]');
+    // Family-25: the mode is the leading plan value (stripped by the
+    // planner); the executed binds keep their exact order after it.
+    expect(identities).toContain('\'crm_rd_identity_accounts\',[mode,a.companyId,a.branchId,a.userId,a.branchId,a.departmentId,a.departmentId]');
+    expect(identities).toContain('\'crm_rd_identity_contacts\',[mode,a.companyId,a.branchId,a.userId,a.branchId,a.departmentId,a.departmentId]');
+    expect(identities).toContain('\'crm_rd_identity_guest_links\',[mode,a.companyId,a.branchId,a.branchId,a.branchId,a.userId,a.branchId,a.departmentId,a.departmentId]');
+    expect(identities).not.toContain('_filtered');
     expect(identities).not.toContain('.bind(contactId,a.companyId');
     expect(metric).toContain('[actor.assignmentId,actor.userId,actor.role,actor.assignmentId,actor.companyId,actor.branchId,actor.departmentId],database)');
     expect(metric).not.toContain('crmAssignmentModuleExists');

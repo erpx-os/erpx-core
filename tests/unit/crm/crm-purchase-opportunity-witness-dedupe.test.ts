@@ -52,7 +52,10 @@ describe('crm purchase opportunity witness read family', () => {
     expect(identities).not.toContain('accountOrContactLeadScopeSql');
     expect(identities).not.toContain('crmCreatorLeadScopeSql');
     expect(identities).toContain('crm_rd_identity_contacts');
-    expect(identities).toContain('crm_rd_identity_contacts_filtered');
+    // Family-25: no filtered kind is named; the mode is leading plan data
+    // and the planner selects the per-mode contacts statement.
+    expect(identities).toContain("'crm_rd_identity_contacts',[mode,");
+    expect(identities).not.toContain('_filtered');
     expect(crmCreatorLeadScopeSql('acc', 'l', 'l.contact_id=c.id', '')).toBe('(?::text IS NULL OR acc.created_by=? OR EXISTS(SELECT 1 FROM crm_leads l WHERE l.contact_id=c.id AND l.branch_id=? AND (?::text IS NULL OR l.department_id=?)))');
   });
 

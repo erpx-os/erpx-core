@@ -250,12 +250,10 @@ async fn plan_read(
             .map_err(|_| invalid())?;
         let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         let command = read_command(value)?;
-        let (sql, bind_count) = planned_statement(&command.kind).ok_or_else(invalid)?;
-        if command.values.len() != bind_count {
-            return Err(invalid());
-        }
+        let (sql, values) =
+            planned_read(&command.kind, &command.values).ok_or_else(invalid)?;
         Ok(serde_json::json!({
-            "statements": [{ "sql": sql, "values": command.values }]
+            "statements": [{ "sql": sql, "values": values }]
         }))
     }
     .await;
@@ -304,6 +302,29 @@ async fn plan_lock(
         Ok(data) => bounded(serde_json::json!({ "data": data })),
         Err(error) => error_response(error),
     }
+}
+
+/// Resolve a caller-unit read plan to the exact SQL and the values to
+/// execute. Enforcement-mode base kinds (family-25) carry the
+/// commerce-package enforcement mode as the leading plan value: the
+/// planner selects the per-mode statement and strips the mode, so the
+/// executed binds stay identical to the retired TypeScript kind
+/// selection. Every other kind keeps its exact-count value echo.
+fn planned_read(kind: &str, values: &[Value]) -> Option<(&'static str, Vec<Value>)> {
+    if crate::adapters::native_read_sql::is_enforcement_mode_kind(kind) {
+        let mode = values.first()?.as_str()?;
+        let statement =
+            crate::adapters::native_read_sql::enforcement_mode_statement(kind, mode)?;
+        if values.len() != statement.bind_count + 1 {
+            return None;
+        }
+        return Some((statement.sql, values[1..].to_vec()));
+    }
+    let (sql, bind_count) = planned_statement(kind)?;
+    if values.len() != bind_count {
+        return None;
+    }
+    Some((sql, values.to_vec()))
 }
 
 /// Resolve an allow-listed owner statement. Reads, guard conditions and
@@ -387,4 +408,85 @@ pub fn native_command_router(
             targets: cfg,
             companies: BTreeMap::new(),
         })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn binds(n: usize) -> Vec<Value> {
+        (0..n).map(|i| json!(i)).collect()
+    }
+
+    fn with_mode(mode: &str, n: usize) -> Vec<Value> {
+        let mut values = vec![json!(mode)];
+        values.extend(binds(n));
+        values
+    }
+
+    fn registered_sql(kind: &str) -> &'static str {
+        crate::adapters::native_read_sql::read_statement(kind)
+            .expect("registered kind")
+            .sql
+    }
+
+    #[test]
+    fn enforcement_mode_kinds_strip_the_leading_mode_and_select_per_mode_sql() {
+        // Family-25: one wire shape per surface — base kind plus the
+        // leading mode value — yielding the exact per-mode registered
+        // SQL with the mode stripped from the executed binds.
+        let pairs = [
+            ("crm_rd_lead_records", "crm_rd_lead_records_filtered", 7usize),
+            ("crm_rd_identity_accounts", "crm_rd_identity_accounts_filtered", 6),
+            ("crm_rd_identity_contacts", "crm_rd_identity_contacts_filtered", 6),
+            ("crm_rd_identity_guest_links", "crm_rd_identity_guest_links_filtered", 8),
+        ];
+        for (base, filtered_kind, count) in pairs {
+            let (sql, values) = planned_read(base, &with_mode("disabled", count))
+                .expect("disabled plan");
+            assert_eq!(sql, registered_sql(base), "{base} disabled bytes");
+            assert_eq!(values, binds(count), "{base} disabled binds stripped");
+            for mode in ["shadow", "enforced"] {
+                let (sql, values) = planned_read(base, &with_mode(mode, count))
+                    .expect("filtered plan");
+                assert_eq!(sql, registered_sql(filtered_kind), "{base} {mode} bytes");
+                assert_eq!(values, binds(count), "{base} {mode} binds stripped");
+            }
+            // Missing mode, non-string mode, unknown mode and wrong
+            // executed-bind counts never plan.
+            assert!(planned_read(base, &binds(count)).is_none(), "{base} no mode");
+            assert!(planned_read(base, &[]).is_none(), "{base} empty");
+            let mut numeric = vec![json!(1)];
+            numeric.extend(binds(count));
+            assert!(planned_read(base, &numeric).is_none(), "{base} numeric mode");
+            assert!(planned_read(base, &with_mode("bogus", count)).is_none(), "{base} bogus mode");
+            assert!(
+                planned_read(base, &with_mode("enforced", count - 1)).is_none(),
+                "{base} short binds"
+            );
+            assert!(
+                planned_read(base, &with_mode("enforced", count + 1)).is_none(),
+                "{base} long binds"
+            );
+        }
+    }
+
+    #[test]
+    fn non_mode_kinds_keep_the_exact_count_echo() {
+        let values = vec![json!("activity-1"), json!("company")];
+        let (sql, planned) =
+            planned_read("crm_rd_collab_notification_lead", &values).expect("legacy plan");
+        assert_eq!(sql, registered_sql("crm_rd_collab_notification_lead"));
+        assert_eq!(planned, values);
+        assert!(planned_read("crm_rd_collab_notification_lead", &values[..1]).is_none());
+        // A filtered kind planned by name keeps its exact-count echo for
+        // owner-internal consumers.
+        let filtered_values = binds(7);
+        let (sql, planned) =
+            planned_read("crm_rd_lead_records_filtered", &filtered_values).expect("direct plan");
+        assert_eq!(sql, registered_sql("crm_rd_lead_records_filtered"));
+        assert_eq!(planned, filtered_values);
+        assert!(planned_read("crm_rd_not_registered", &values).is_none());
+    }
 }

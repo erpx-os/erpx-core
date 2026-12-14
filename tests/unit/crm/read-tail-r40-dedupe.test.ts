@@ -135,8 +135,11 @@ describe('crm read-tail r40 byte-identical tail composition', () => {
 
   test('keeps every caller bind order unchanged', () => {
     const i = src('identities.ts'), l = src('leads.ts'), a = src('analytics.ts');
-    expect(i).toContain('filtered?\'crm_rd_identity_accounts_filtered\':\'crm_rd_identity_accounts\',[a.companyId,a.branchId,a.userId,a.branchId,a.departmentId,a.departmentId]');
-    expect(i).toContain('filtered?\'crm_rd_identity_guest_links_filtered\':\'crm_rd_identity_guest_links\',[a.companyId,a.branchId,a.branchId,a.branchId,a.userId,a.branchId,a.departmentId,a.departmentId]');
+    // Family-25: mode first as plan data; executed bind order unchanged.
+    expect(i).toContain('\'crm_rd_identity_accounts\',[mode,a.companyId,a.branchId,a.userId,a.branchId,a.departmentId,a.departmentId]');
+    expect(i).toContain('\'crm_rd_identity_guest_links\',[mode,a.companyId,a.branchId,a.branchId,a.branchId,a.userId,a.branchId,a.departmentId,a.departmentId]');
+    expect(i).not.toContain('_filtered');
+    expect(l).not.toContain('_filtered');
     expect(l).not.toContain('nativeCrmReadAll<{id:string;name:string}>(CRM_RD_LEAD_RECIPIENT_OWNERS,[a.companyId,a.companyId,id],write)');
     expect(l).not.toContain('nativeCrmReadAll<Row>(CRM_RD_LEAD_GUEST_CANDIDATES,[a.companyId,a.branchId,a.branchId],write)');
     expect(l).not.toContain('nativeCrmReadAll<Row>(CRM_RD_LEAD_SOURCE_FOLLOWUPS,[a.companyId,row.account_customer_id,a.branchId,a.branchId,a.departmentId,a.departmentId],write)');

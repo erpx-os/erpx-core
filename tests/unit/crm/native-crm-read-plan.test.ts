@@ -231,7 +231,16 @@ describe('native CRM caller-unit read plan', () => {
     expect(leads).not.toContain('CRM_RD_LEAD_SOURCE_ORDERS');
     expect(leads).not.toContain('CRM_RD_LEAD_SOURCE_FOLLOWUPS');
     expect(leads).toContain("'crm_rd_opportunity_lead'");
-    expect(leads).toContain("'crm_rd_lead_records_filtered'");
+    // Family-25: the enforcement mode travels as the leading plan value
+    // and the planner selects the per-mode statement; leads.ts names no
+    // filtered kind and holds no kind-selecting ternary.
+    expect(leads).toContain("'crm_rd_lead_records',[mode,");
+    expect(leads).not.toContain('_filtered');
+    const identities = src('identities.ts');
+    expect(identities).toContain("'crm_rd_identity_accounts',[mode,");
+    expect(identities).toContain("'crm_rd_identity_contacts',[mode,");
+    expect(identities).toContain("'crm_rd_identity_guest_links',[mode,");
+    expect(identities).not.toContain('_filtered');
     expect(leads).not.toContain('CRM_RD_LEAD_RECORDS');
     expect(leads).not.toContain('CRM_RD_OPPORTUNITY_LEAD');
     expect(leads).not.toContain('crmGuestLinkReservationSourceSql(');
