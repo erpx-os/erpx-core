@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43045,
+    "revision": 43049,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:10:24.666Z",
-      "expiresAt": "2026-12-14T09:40:24.666Z",
+      "heartbeatAt": "2026-12-14T09:11:59.197Z",
+      "expiresAt": "2026-12-14T09:41:59.197Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -61975,8 +61975,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:54.323Z",
-          "heartbeatAt": "2026-12-14T09:10:24.666Z",
-          "expiresAt": "2026-12-14T09:40:24.666Z",
+          "heartbeatAt": "2026-12-14T09:11:59.197Z",
+          "expiresAt": "2026-12-14T09:41:59.197Z",
           "generation": 357
         },
         "baseSha": "7356a8ecf6743fce13b9efaf40db29166c2fd4e3",
@@ -62029,8 +62029,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:04:06.368Z",
-          "heartbeatAt": "2026-12-14T09:10:24.666Z",
-          "expiresAt": "2026-12-14T09:40:24.666Z",
+          "heartbeatAt": "2026-12-14T09:11:59.197Z",
+          "expiresAt": "2026-12-14T09:41:59.197Z",
           "generation": 357
         },
         "baseSha": null,
@@ -350406,8 +350406,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:55:01.816Z",
-          "heartbeatAt": "2026-12-14T09:10:24.666Z",
-          "expiresAt": "2026-12-14T09:40:24.666Z",
+          "heartbeatAt": "2026-12-14T09:11:59.197Z",
+          "expiresAt": "2026-12-14T09:41:59.197Z",
           "generation": 357
         },
         "baseSha": null,
@@ -424463,8 +424463,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:58.833Z",
-          "heartbeatAt": "2026-12-14T09:10:24.666Z",
-          "expiresAt": "2026-12-14T09:40:24.666Z",
+          "heartbeatAt": "2026-12-14T09:11:59.197Z",
+          "expiresAt": "2026-12-14T09:41:59.197Z",
           "generation": 357
         },
         "baseSha": null,
@@ -437712,19 +437712,32 @@
           "lane:retire-crm-next-read-family-24",
           "lane:fam24-opta"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:01:24.064Z",
-          "heartbeatAt": "2026-12-14T09:10:24.666Z",
-          "expiresAt": "2026-12-14T09:40:24.666Z",
-          "generation": 357
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "546f3b4da812144f2791894bf2a9a0f7fc2ff90b",
+        "lastPushedSha": "546f3b4da812144f2791894bf2a9a0f7fc2ff90b",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/crm/server/src",
+            "result": "passed",
+            "sourceSha": "546f3b4da812144f2791894bf2a9a0f7fc2ff90b",
+            "before": 19,
+            "after": 0,
+            "residual": [],
+            "note": "crm_stmt_ ruler in leads.ts+identities.ts 19 -> 0 (Option-A route binding zero Rust). Caveats recorded: createCRMLeadInTransaction delegates over HTTP (prior calls also outside caller tx); disabled/shadow mode semantics gone on rewired entries (backend Enforced); qualify/win-pms stay fail-closed 503."
+          },
+          {
+            "command": "cargo crm_leads 14 + crm_calendar_lead_facts 3 + crm_collaboration_lead 4 + composition crm_intake 6 passed (W223)",
+            "result": "passed",
+            "sourceSha": "546f3b4da812144f2791894bf2a9a0f7fc2ff90b"
+          },
+          {
+            "command": "vitest read-tail r33/r35/r37/r40 flipped pins green (lead integration)",
+            "result": "passed",
+            "sourceSha": "546f3b4da812144f2791894bf2a9a0f7fc2ff90b"
+          }
+        ],
         "retainedLegacy": [
           {
             "path": "modules/crm/server/src/adapters/leads.ts",
@@ -437747,7 +437760,7 @@
           "nextAction": "W198 BLOCKED outside stamp: crm_stmt_=19 in leads.ts/identities.ts, no composite kind. Lead decision: Option A bind mounted routes POST /crm/leads, /crm/leads/{id}/changes, /crm/leads/{id}/opportunity/changes, /crm/identity/changes (zero Rust) + widen stamp to 5 pinned test files + parity fixes (dept source, snapshot key order, purchase double-enforcement); or Option B composite kinds beside STATEMENTS (5 Rust homes + same tests)."
         },
         "scopeRefinementRequired": false,
-        "nextAction": "W198 BLOCKED outside stamp: crm_stmt_=19 in leads.ts/identities.ts, no composite kind. Lead decision: Option A bind mounted routes POST /crm/leads, /crm/leads/{id}/changes, /crm/leads/{id}/opportunity/changes, /crm/identity/changes (zero Rust) + widen stamp to 5 pinned test files + parity fixes (dept source, snapshot key order, purchase double-enforcement); or Option B composite kinds beside STATEMENTS (5 Rust homes + same tests).",
+        "nextAction": "migrated lead r9",
         "scope": "Only the two commit bodies that sequence native write statements in TypeScript: adapters/leads.ts lines 33-61 (create, lead, and opportunity arms) and adapters/identities.ts lines 34-48 (create-account, create-contact, link-finance, link-guest, and guest-sharing arms), plus the Rust owner homes that register and execute the composite units, and the pinned dedupe suites. Excluded in the same files: leads records, evidence, and repository wiring (lines 25-32), translated wrapper and exports (lines 63-71 and 160), the fam23 work-queue transport span (import line 7 and lines 72-157), and identities workspace reads (lines 25-31) with ports wiring and exports (lines 22-33 and 51-52). No analytics-scope, args-only residue, guard-composition, transport-parser, obligation, or purchase-orchestration surface is claimed. Public barrels public/crm.ts, public/crm-identities.ts, and public/lead-handoff.ts stay out while export shapes hold.",
         "deliverables": [
           "Lead create, lead change, and opportunity change arms execute as owner-side composite units; leads.ts commit names no crm_stmt kind",
@@ -440677,8 +440690,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:49.007Z",
-          "heartbeatAt": "2026-12-14T09:10:24.666Z",
-          "expiresAt": "2026-12-14T09:40:24.666Z",
+          "heartbeatAt": "2026-12-14T09:11:59.197Z",
+          "expiresAt": "2026-12-14T09:41:59.197Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441211,8 +441224,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:49.881Z",
-          "heartbeatAt": "2026-12-14T09:10:24.666Z",
-          "expiresAt": "2026-12-14T09:40:24.666Z",
+          "heartbeatAt": "2026-12-14T09:11:59.197Z",
+          "expiresAt": "2026-12-14T09:41:59.197Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441633,8 +441646,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:10:33.859Z",
-          "heartbeatAt": "2026-12-14T09:10:33.859Z",
-          "expiresAt": "2026-12-14T09:40:33.860Z",
+          "heartbeatAt": "2026-12-14T09:11:59.197Z",
+          "expiresAt": "2026-12-14T09:41:59.197Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442118,8 +442131,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:10:35.461Z",
-          "heartbeatAt": "2026-12-14T09:10:35.461Z",
-          "expiresAt": "2026-12-14T09:40:35.461Z",
+          "heartbeatAt": "2026-12-14T09:11:59.197Z",
+          "expiresAt": "2026-12-14T09:41:59.197Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442851,8 +442864,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:52.817Z",
-          "heartbeatAt": "2026-12-14T09:10:24.666Z",
-          "expiresAt": "2026-12-14T09:40:24.666Z",
+          "heartbeatAt": "2026-12-14T09:11:59.197Z",
+          "expiresAt": "2026-12-14T09:41:59.197Z",
           "generation": 357
         },
         "baseSha": null,
@@ -443220,20 +443233,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3498,
+      "migratedPackets": 3499,
       "statusCounts": {
         "pending": 36,
-        "in_progress": 10,
+        "in_progress": 9,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3498,
+        "migrated": 3499,
         "blocked": 113,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:10:35.470Z",
+    "updatedAt": "2026-12-14T09:12:01.354Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
