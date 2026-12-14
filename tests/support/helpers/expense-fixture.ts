@@ -296,3 +296,48 @@ export async function confirmExpensePaymentNative(actor: WorkContext, draftId: s
   if (result.status < 200 || result.status >= 300 || !data) throw nativeExpenseError(result.status || 503, String(result.json?.error?.code ?? "NATIVE_EXPENSE_CONFIRM_FAILED"), String(result.json?.error?.message ?? "Native expense confirm request failed."));
   return data;
 }
+
+export type NativeExpensePostInput = { expectedVersion: number; periodId: string; entryDate: string };
+export type NativeExpenseReverseInput = NativeExpensePostInput & { reason: string };
+/** Native write receipt (`ExpenseWriteResult`): post has no journal/invoice
+ * ids and reverse reports `status: "rejected"` with `stage: "cancelled"`,
+ * unlike the retired TS adapter shapes. */
+export type NativeExpenseWriteResult = { id: string; status: string; stage?: string; version: number };
+export type NativeExpensePaymentCreateResult = { id: string; draftId: string; version: number };
+export type NativeExpensePreviewResult = { steps: unknown[]; blockers: string[] };
+
+async function nativeExpenseCommand<T>(actor: WorkContext, path: string, body: unknown, command?: string): Promise<T> {
+  const session = await nativeExpenseSession(actor);
+  const result = await nativeExpenseHttp(session.base, path, {
+    method: "POST", host: session.host, origin: `https://${session.host}`, cookie: nativeCookieString(session.jar),
+    headers: { ...session.context, ...(command ? { "idempotency-key": command } : {}) }, body, jar: session.jar,
+  });
+  const data = result.json?.data as T | undefined;
+  if (result.status < 200 || result.status >= 300 || !data) throw nativeExpenseError(result.status || 503, String(result.json?.error?.code ?? "NATIVE_EXPENSE_REQUEST_FAILED"), String(result.json?.error?.message ?? "Native expense request failed."));
+  return data;
+}
+
+/** Native PDA post (gateway pin `expenses/{id}/post`). */
+export async function postExpenseNative(actor: WorkContext, id: string, input: NativeExpensePostInput, command: string): Promise<NativeExpenseWriteResult> {
+  return nativeExpenseCommand(actor, `/api/v1/holdings/${actor.holdingSlug}/expenses/${id}/post`, input, command);
+}
+
+/** Native PDA reverse (gateway pin `expenses/{id}/reverse`). */
+export async function reverseExpenseNative(actor: WorkContext, id: string, input: NativeExpenseReverseInput, command: string): Promise<NativeExpenseWriteResult> {
+  return nativeExpenseCommand(actor, `/api/v1/holdings/${actor.holdingSlug}/expenses/${id}/reverse`, input, command);
+}
+
+/** Native PDA payment preparation (gateway pin `expenses/{id}/payments`). */
+export async function createExpensePaymentNative(actor: WorkContext, id: string, expectedVersion: number, command: string): Promise<NativeExpensePaymentCreateResult> {
+  return nativeExpenseCommand(actor, `/api/v1/holdings/${actor.holdingSlug}/expenses/${id}/payments`, { expectedVersion }, command);
+}
+
+/** Native PDA receipt revoke (gateway pin `expenses/{id}/attachments/{attachmentId}/revoke`). */
+export async function revokeExpenseAttachmentNative(actor: WorkContext, id: string, attachmentId: string, expectedVersion: number, command: string): Promise<NativeExpenseWriteResult> {
+  return nativeExpenseCommand(actor, `/api/v1/holdings/${actor.holdingSlug}/expenses/${id}/attachments/${attachmentId}/revoke`, { expectedVersion }, command);
+}
+
+/** Native PDA preview (gateway pin `expenses/preview`, no Idempotency-Key). */
+export async function previewExpenseNative(actor: WorkContext, raw: unknown): Promise<NativeExpensePreviewResult> {
+  return nativeExpenseCommand(actor, `/api/v1/holdings/${actor.holdingSlug}/expenses/preview`, raw ?? {}, undefined);
+}
