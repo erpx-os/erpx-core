@@ -12,12 +12,11 @@ import { socialProjectAudienceSql } from '@erpx/projects-server/public/project-r
 import { nativeInboxSqlFragment } from './native-inbox-statements';
 
 export async function sourceAccessSql(alias = 'p', currentAssignment?: string,viewer?:{userId:string;now:string}) {
-    const [participantsHead, participantsTail, teamHead, teamMid, teamTail, pmsTailHead, pmsTailMid, pmsTailCompany, pmsGuardHead, pmsGuardMid] = await Promise.all([nativeInboxSqlFragment('system', 'social_source_access_participants_head'), nativeInboxSqlFragment('system', 'social_source_access_participants_tail'), nativeInboxSqlFragment('system', 'social_source_access_team_head'), nativeInboxSqlFragment('system', 'social_source_access_team_mid'), nativeInboxSqlFragment('system', 'social_source_access_team_tail'), nativeInboxSqlFragment('system', 'social_source_access_pms_tail_head'), nativeInboxSqlFragment('system', 'social_source_access_pms_tail_mid'), nativeInboxSqlFragment('system', 'social_source_access_pms_tail_company'), nativeInboxSqlFragment('system', 'social_post_source_pms_guard_head'), nativeInboxSqlFragment('system', 'social_post_source_pms_guard_mid')]);
+    const [participantsHead, participantsTail, participantsArm, teamHead, teamMid, teamTail, teamArm, projectArm, pmsTailHead, pmsTailMid, pmsTailCompany, pmsGuardHead, pmsGuardMid] = await Promise.all([nativeInboxSqlFragment('system', 'social_source_access_participants_head'), nativeInboxSqlFragment('system', 'social_source_access_participants_tail'), nativeInboxSqlFragment('system', 'social_source_access_audience_participants_arm'), nativeInboxSqlFragment('system', 'social_source_access_team_head'), nativeInboxSqlFragment('system', 'social_source_access_team_mid'), nativeInboxSqlFragment('system', 'social_source_access_team_tail'), nativeInboxSqlFragment('system', 'social_source_access_audience_team_arm'), nativeInboxSqlFragment('system', 'social_source_access_audience_project_arm'), nativeInboxSqlFragment('system', 'social_source_access_pms_tail_head'), nativeInboxSqlFragment('system', 'social_source_access_pms_tail_mid'), nativeInboxSqlFragment('system', 'social_source_access_pms_tail_company'), nativeInboxSqlFragment('system', 'social_post_source_pms_guard_head'), nativeInboxSqlFragment('system', 'social_post_source_pms_guard_mid')]);
     const audience = `    ${alias}.audience_kind IS NULL OR ${alias}.audience_kind IN ('company','branch','department')
-    OR (${alias}.audience_kind='participants' AND EXISTS(${participantsHead}${alias}${participantsTail}
-    OR (${alias}.audience_kind='team' AND EXISTS(${teamHead}${alias}${teamMid}${alias}${teamTail}
-    OR (${alias}.audience_kind='project' AND EXISTS(
-      ${socialProjectAudienceSql(alias)}))
+    OR (${alias}${participantsArm}${participantsHead}${alias}${participantsTail}
+    OR (${alias}${teamArm}${teamHead}${alias}${teamMid}${alias}${teamTail}
+    OR (${alias}${projectArm}${socialProjectAudienceSql(alias)}))
 `;
     const handover = alias === 'p' ? (await nativeOperationsReadSql('operations_rd_project_social_handover_sources_readable')).sql : handoverSourcesReadableSql(alias, 'a.user_id');
     const pmsGuard = (tail: string) => `${pmsGuardHead}${alias}${pmsGuardMid}${tail})`;

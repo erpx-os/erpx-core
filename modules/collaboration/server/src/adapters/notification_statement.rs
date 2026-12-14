@@ -1725,6 +1725,8 @@ pub fn plan_values_statement(
         "social_purchase_actor_exists_head" => "EXISTS(SELECT 1 FROM social_purchase_actor WHERE ",
         "social_purchase_actor_cte_head" => "WITH social_purchase_actor AS MATERIALIZED(SELECT ",
         "social_purchase_actor_cte_close" => ") ",
+        "social_purchase_actor_cte_now_where" => " now_ms WHERE ",
+        "social_purchase_actor_cte_unselected_head" => " now_ms FROM assignments g WHERE g.user_id=? AND g.company_id=? AND (?::text IS NULL OR g.id=?) AND iam_assignment_active(g.id,",
         "work_task_social_purchase_predicate_head" => "EXISTS(SELECT 1 FROM social_task_origins origin JOIN social_posts post ON post.id=origin.post_id AND post.company_id=t.company_id WHERE origin.task_id=t.id AND ",
         // Remaining read-tail-sql.ts family (W345): workforce scope exists,
         // project-purchase source absence, PMS post-source guard, PMS source
@@ -1740,6 +1742,7 @@ pub fn plan_values_statement(
         "project_purchase_source_absent_head" => "SELECT 1 FROM (",
         "project_purchase_source_absent_join" => ") source JOIN (",
         "project_purchase_source_absent_tail" => ") social_project_source ON social_project_source.source_kind=source.kind AND social_project_source.source_id=source.id AND social_project_source.company_id=p.company_id WHERE NOT (",
+        "project_purchase_source_absent_wrap_head" => "NOT EXISTS(",
         "social_post_source_pms_guard_head" => "NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=",
         "social_post_source_pms_guard_mid" => ".id AND ps.source_kind='pms_record'",
         "social_pms_source_fact_exists_head" => "EXISTS(SELECT 1 FROM (",
@@ -1749,6 +1752,10 @@ pub fn plan_values_statement(
         "social_pms_source_fact_exists_and" => " AND ",
         "social_pms_source_fact_exists_company" => ".company_id=",
         "social_task_origin_guard_head" => "SELECT 1 FROM social_task_origins ",
+        "social_task_origin_guard_not_exists_head" => "NOT EXISTS(",
+        "social_task_origin_guard_join" => "task_read_origin\n LEFT JOIN social_posts p ON p.id=task_read_origin.post_id AND p.company_id=",
+        "social_task_origin_guard_where" => "\n WHERE task_read_origin.task_id=",
+        "social_task_origin_guard_body_head" => " AND (p.id IS NULL OR p.state<>'published'\n OR NOT EXISTS(",
         // Family-15 social source-access spans (social-source-policy.ts,
         // work-social-read-policy.ts): fixed SELECT-bearing spans split at
         // each alias, registered-rowset, external owner render and caller
@@ -1761,6 +1768,9 @@ pub fn plan_values_statement(
         "social_source_access_pms_tail_head" => "\n    AND NOT EXISTS(SELECT 1 FROM (",
         "social_source_access_pms_tail_mid" => ") pr WHERE pr.id=ps.source_id\n      AND pr.company_id=",
         "social_source_access_pms_tail_company" => ".company_id AND ",
+        "social_source_access_audience_participants_arm" => ".audience_kind='participants' AND EXISTS(",
+        "social_source_access_audience_team_arm" => ".audience_kind='team' AND EXISTS(",
+        "social_source_access_audience_project_arm" => ".audience_kind='project' AND EXISTS(\n      ",
         "social_post_source_rows" => "SELECT ps.source_kind kind,ps.source_id id FROM social_post_sources ps WHERE ps.post_id=p.id",
         "social_post_source_absent_head" => "NOT EXISTS(SELECT 1 FROM (",
         "social_post_source_absent_mid" => ") source ",

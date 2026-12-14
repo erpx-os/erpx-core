@@ -107,7 +107,7 @@ describe('Collaboration read-tail r40 call sites and protected SQL', () => {
     // Lane 149 de-exported projectOnlyReadWhere (internal-only: three call
     // sites in this adapter); the line hash below pins the de-exported bytes.
     const projectOnlyLine = readPolicy.split('\n').find(l => l.startsWith('const projectOnlyReadWhere='))!;
-    expect(sha(projectReadLine)).toBe('f27048ad713b954c72c31df18bbe09a9e3e5ad7127949e15495991e588c39c86');
+    expect(sha(projectReadLine)).toBe('7955ee3be0ae287a7d70139325ef07d5edda6b801da9b190f80af1fba8d5bb9b');
     expect(sha(projectOnlyLine)).toBe('96730f8eed8ddf5c9222e5372ca36af799ad9d80de0206e89a3a9a1dce75af26');
   });
 
@@ -165,7 +165,7 @@ describe('Collaboration read-tail r40 KPI pins', () => {
     // r44 retired the latest-message tail, absent-social-post guard and handover
     // ack join: 344 -> 341. Prior pins were refreshed only where 341 replaced 344.
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(356);
   });
 });

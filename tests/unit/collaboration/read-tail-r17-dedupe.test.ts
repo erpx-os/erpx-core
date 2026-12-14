@@ -42,9 +42,9 @@ describe('Collaboration read-tail r17 parameterized family', () => {
     expect(shared.match(/export const socialPurchaseActorExists=/g) ?? []).toHaveLength(0);
   });
 
-  test('inline EXISTS literals are gone and the read policy calls the helper four times', () => {
+  test('inline EXISTS literals are gone and the read policy calls the helper five times', () => {
     expect(readPolicy.split('socialPurchaseActorExists(').length - 1).toBe(0);
-    expect(readPolicy.split("'social_purchase_actor_exists_head'").length - 1).toBe(4);
+    expect(readPolicy.split("'social_purchase_actor_exists_head'").length - 1).toBe(5);
     expect(readPolicy).not.toContain('EXISTS(SELECT 1 FROM social_purchase_actor WHERE ');
   });
 });

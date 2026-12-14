@@ -66,8 +66,10 @@ describe('Collaboration read-tail r39 byte oracles', () => {
 describe('Collaboration read-tail r39 call sites and binds', () => {
 
   test('Rank2 all three sites pass clock/authority bodies and keep their binds', () => {
-    expect(readPolicy).toContain('prefix:`${cteHead}?::text user_id,?::text assignment_id,?::text role,?::text company_id,${clock} now_ms WHERE ${workforceHead}${current.where})${cteClose}`');
-    expect(readPolicy).toContain('prefix:`${cteHead}g.user_id,g.id assignment_id,g.role,g.company_id,${clock} now_ms FROM assignments g WHERE g.user_id=? AND g.company_id=? AND (?::text IS NULL OR g.id=?) AND iam_assignment_active(g.id,${clock}) AND iam_principal_active(g.user_id,g.company_id,${clock})${cteClose}`');
+    expect(readPolicy).toContain('prefix:`${cteHead}?::text user_id,?::text assignment_id,?::text role,?::text company_id,${clock}${nowWhere}${workforceHead}${current.where})${cteClose}`');
+    expect(readPolicy).toContain('prefix:`${cteHead}g.user_id,g.id assignment_id,g.role,g.company_id,${clock}${unselectedHead}${clock}) AND iam_principal_active(g.user_id,g.company_id,${clock})${cteClose}`');
+    expect(planSql('social_purchase_actor_cte_now_where')).toBe(' now_ms WHERE ');
+    expect(planSql('social_purchase_actor_cte_unselected_head')).toBe(' now_ms FROM assignments g WHERE g.user_id=? AND g.company_id=? AND (?::text IS NULL OR g.id=?) AND iam_assignment_active(g.id,');
     expect(readPolicy).toContain("'social_purchase_actor_cte_head'");
     expect(readPolicy).toContain('args:[actor.userId,actor.assignmentId,actor.role,actor.companyId,actor.companyId,actor.branchId,actor.departmentId,...current.args] as SqlValue[]');
     expect(readPolicy).toContain('args:[actor.userId,actor.companyId,actor.assignmentId??null,actor.assignmentId??null] as SqlValue[]');
@@ -129,7 +131,7 @@ describe('Collaboration read-tail r39 KPI pins', () => {
     // r44 retired the latest-message tail, absent-social-post guard and handover
     // ack join: 344 -> 341. Prior pins were refreshed only where 341 replaced 344.
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(360);
   });
 });

@@ -26,6 +26,16 @@ const KINDS = [
   'social_pms_source_fact_exists_and',
   'social_pms_source_fact_exists_company',
   'social_task_origin_guard_head',
+  'social_purchase_actor_cte_now_where',
+  'social_purchase_actor_cte_unselected_head',
+  'project_purchase_source_absent_wrap_head',
+  'social_task_origin_guard_not_exists_head',
+  'social_task_origin_guard_join',
+  'social_task_origin_guard_where',
+  'social_task_origin_guard_body_head',
+  'social_source_access_audience_participants_arm',
+  'social_source_access_audience_team_arm',
+  'social_source_access_audience_project_arm',
 ] as const;
 
 const lockRe = /INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|FOR\s+UPDATE|LOCK\s+TABLE|pg_advisory/i;
@@ -95,12 +105,43 @@ describe('Social purchase-actor fragments on the native planner (W329, W345)', (
     );
   });
 
+  it('fam18 task-origin guard and audience arms reproduce the retired TS literals byte for byte', () => {
+    const guard = (company: string, task: string) =>
+      planSql('social_task_origin_guard_not_exists_head') + planSql('social_task_origin_guard_head') +
+      planSql('social_task_origin_guard_join') + company + planSql('social_task_origin_guard_where') + task +
+      planSql('social_task_origin_guard_body_head') + 'PFX' + planSql('social_purchase_actor_feature_head') + 'W' + '\n AND ACC)))';
+    expect(guard('t.company_id', 't.id')).toBe(
+      `NOT EXISTS(SELECT 1 FROM social_task_origins task_read_origin\n LEFT JOIN social_posts p ON p.id=task_read_origin.post_id AND p.company_id=t.company_id\n WHERE task_read_origin.task_id=t.id AND (p.id IS NULL OR p.state<>'published'\n OR NOT EXISTS(PFXSELECT 1 FROM social_purchase_actor WHERE W\n AND ACC)))`,
+    );
+    expect(guard('?', '?')).toContain('p.company_id=?\n WHERE task_read_origin.task_id=? AND (p.id IS NULL');
+    const alias = 'p';
+    const audience =
+      `    ${alias}.audience_kind IS NULL OR ${alias}.audience_kind IN ('company','branch','department')
+    OR (${alias}${planSql('social_source_access_audience_participants_arm')}${planSql('social_source_access_participants_head')}${alias}${planSql('social_source_access_participants_tail')}
+    OR (${alias}${planSql('social_source_access_audience_team_arm')}${planSql('social_source_access_team_head')}${alias}${planSql('social_source_access_team_mid')}${alias}${planSql('social_source_access_team_tail')}
+    OR (${alias}${planSql('social_source_access_audience_project_arm')}<PROJ>))
+`;
+    expect(audience).toBe(
+      `    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')
+    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))
+    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))
+    OR (p.audience_kind='project' AND EXISTS(\n      <PROJ>))
+`,
+    );
+    expect(planSql('project_purchase_source_absent_wrap_head')).toBe('NOT EXISTS(');
+    expect(planSql('social_purchase_actor_exists_head')).toBe(
+      'EXISTS(' + planSql('social_purchase_actor_feature_head'),
+    );
+  });
+
   it('the six former read-tail-sql consumers fetch native fragments and the TS file is retired', () => {
     expect(existsSync(resolve(adapters, 'read-tail-sql.ts'))).toBe(false);
     const readPolicy = src('work-social-read-policy.ts');
     expect(readPolicy).toContain("'social_purchase_actor_exists_head'");
     expect(readPolicy).toContain("'social_purchase_actor_cte_head'");
-    expect(readPolicy).toContain("'social_purchase_actor_feature_head'");
+    expect(readPolicy).toContain("'social_purchase_actor_cte_now_where'");
+    expect(readPolicy).toContain("'social_purchase_actor_cte_unselected_head'");
+    expect(readPolicy).toContain("'project_purchase_source_absent_wrap_head'");
     expect(readPolicy).toContain("'workforce_actor_scope_exists_head'");
     expect(readPolicy).toContain("'project_purchase_source_absent_head'");
     expect(readPolicy).not.toContain('read-tail-sql');
