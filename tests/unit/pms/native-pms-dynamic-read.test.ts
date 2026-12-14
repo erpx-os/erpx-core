@@ -227,7 +227,9 @@ describe('native PMS scheduled feature fragment contract', () => {
     expect(feature).toContain('PMS_SCHEDULED_FEATURE_CONTRACT.engineeringWrap');
     expect(feature).toContain('PMS_SCHEDULED_FEATURE_CONTRACT.activeRollout');
     const bridge = await read('native-pms-read.ts');
-    expect(bridge.split('f.company_id={company}').length - 1).toBe(1);
+    expect(bridge.split('f.company_id={company}').length - 1).toBe(0);
+    expect(bridge).toContain('read-tail-fragments.json');
+    expect(bridge).toContain('contract.pmsScheduledFeatureExists');
     expect(bridge).toContain('fillScheduledFeatureFragment');
   });
 });

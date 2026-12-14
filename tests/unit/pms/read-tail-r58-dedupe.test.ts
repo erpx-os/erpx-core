@@ -56,7 +56,8 @@ describe('pms read-tail r58 document-identity FROM dedupe (family-12)', () => {
     const fin = await src('adapters/finance-record-sources.ts');
     expect(fin.split(SEGMENT).length - 1, 'finance inline segment retired').toBe(0);
     expect(fin).toContain('import { pmsDocumentIdentityFromSql } from "./pms-read-tail-r58-sql";');
-    expect(fin).toContain("invoice: `SELECT p.company_id,d.finance_id id ${pmsDocumentIdentityFromSql('invoice')}`");
+    expect(fin).toContain("invoice: `${contract.pmsInvoiceIdentityHead}${pmsDocumentIdentityFromSql('invoice')}`");
+    expect(fin).toContain('read-tail-fragments.json');
     expect(fin).toContain('export function pmsPaymentIdentityUnionSql(aliasDocumentId: boolean): string');
     const r44 = await src('adapters/pms-read-tail-r44-sql.ts');
     expect(r44.split(SEGMENT).length - 1, 'r44 inline segment retired').toBe(0);

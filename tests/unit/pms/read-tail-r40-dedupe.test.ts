@@ -165,7 +165,8 @@ describe('pms read-tail r40 receipt/change, branch-label and refund dedupe', () 
     expect(fa).toContain("activeRolloutPredicate('f')");
     expect(fa).toContain('SCHEDULED_COMPANY_EXPRESSION');
     const bridge = await src('adapters/native-pms-read.ts');
-    expect(bridge.split('EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id={company}').length - 1).toBe(1);
+    expect(bridge.split('EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id={company}').length - 1).toBe(0);
+    expect(bridge).toContain('read-tail-fragments.json');
     expect(bridge).toContain('fillScheduledFeatureFragment');
     // r40 introduces no feature-availability head or caller-SQL helper.
     expect((await tsFiles(dir)).map((file) => file.split('/').pop())).not.toContain('pms-read-tail-r40-sql.ts');
@@ -178,8 +179,8 @@ describe('pms read-tail r40 receipt/change, branch-label and refund dedupe', () 
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(9);
-    expect(bare).toBe(10);
+    expect(spaced).toBe(4);
+    expect(bare).toBe(4);
     expect(spaced).toBeLessThan(313);
   });
 });

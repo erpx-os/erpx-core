@@ -12,10 +12,12 @@
 //! join head, split at the live r60 records join, and its CRM guest render,
 //! the r49 settlement head, the r50 settled head and the r53 postings
 //! projection; the r44 and r45 interpolations stay live for the same
-//! reason. Each consumer still prepares
+//! reason. Fam18 appends the invoice identity head (before the live r58
+//! document identity), the `pms_sources` projection and the three
+//! scheduled-feature heads mirrored by `native_read_sql.rs`. Each consumer still prepares
 //! its own composed statement with its own guards and binds.
 
-/// Native-owned SQL contract for the eighteen PMS read-tail fragments.
+/// Native-owned SQL contract for the twenty-three PMS read-tail fragments.
 pub const READ_TAIL_FRAGMENTS_JSON: &str = include_str!("read-tail-fragments.json");
 
 #[derive(serde::Deserialize)]
@@ -56,6 +58,16 @@ struct ReadTailFragments {
     pms_settled_projection_head: String,
     #[serde(rename = "pmsPostingsProjection")]
     pms_postings_projection: String,
+    #[serde(rename = "pmsInvoiceIdentityHead")]
+    pms_invoice_identity_head: String,
+    #[serde(rename = "pmsSourcesProjection")]
+    pms_sources_projection: String,
+    #[serde(rename = "pmsScheduledFeatureExists")]
+    pms_scheduled_feature_exists: String,
+    #[serde(rename = "pmsScheduledFeatureEngWrap")]
+    pms_scheduled_feature_eng_wrap: String,
+    #[serde(rename = "pmsScheduledActiveRollout")]
+    pms_scheduled_active_rollout: String,
 }
 
 static FRAGMENTS: std::sync::OnceLock<ReadTailFragments> = std::sync::OnceLock::new();
@@ -155,6 +167,31 @@ pub fn pms_settled_projection_head() -> &'static str {
 /// Frozen r53 postings projection.
 pub fn pms_postings_projection() -> &'static str {
     &fragments().pms_postings_projection
+}
+
+/// Frozen invoice identity head, before the interpolated r58 document identity.
+pub fn pms_invoice_identity_head() -> &'static str {
+    &fragments().pms_invoice_identity_head
+}
+
+/// Frozen `pms_sources` owner projection.
+pub fn pms_sources_projection() -> &'static str {
+    &fragments().pms_sources_projection
+}
+
+/// Frozen scheduled-feature exists head, mirrored in `native_read_sql.rs`.
+pub fn pms_scheduled_feature_exists() -> &'static str {
+    &fragments().pms_scheduled_feature_exists
+}
+
+/// Frozen scheduled-feature engineering wrap head, mirrored in `native_read_sql.rs`.
+pub fn pms_scheduled_feature_eng_wrap() -> &'static str {
+    &fragments().pms_scheduled_feature_eng_wrap
+}
+
+/// Frozen scheduled active-rollout head, mirrored in `native_read_sql.rs`.
+pub fn pms_scheduled_active_rollout() -> &'static str {
+    &fragments().pms_scheduled_active_rollout
 }
 
 #[cfg(test)]
@@ -304,11 +341,73 @@ mod tests {
     }
 
     #[test]
-    fn contract_carries_exactly_the_eighteen_keys() {
+    fn contract_fam18_is_byte_exact_to_the_retired_typescript_literals() {
+        for (sql, hash, len, selects) in [
+            (
+                pms_invoice_identity_head(),
+                "e30a64933c70115aefa4e0fb5c31c9342297b20185585b590f5e6e146186b70e",
+                36,
+                1,
+            ),
+            (
+                pms_sources_projection(),
+                "817d698ecde6bd36e54402bad3cf8572397e7cf79327fa87d0a848830503ed83",
+                62,
+                1,
+            ),
+            (
+                pms_scheduled_feature_exists(),
+                "6c181d3e74df3843bafdf05d1daf717335b8adb31b12d00f4f46742473f3c4e1",
+                117,
+                1,
+            ),
+            (
+                pms_scheduled_feature_eng_wrap(),
+                "fc704c87ffbe7a9d9cdde15343fc98b03b1252671613980b4668af6613a168fe",
+                99,
+                2,
+            ),
+            (
+                pms_scheduled_active_rollout(),
+                "84034a3aef27a8eb6e5e7bfd062bc1c31161c92f88b056c6aa3ac081dc1fd2f1",
+                192,
+                0,
+            ),
+        ] {
+            assert_eq!(sha(sql), hash);
+            assert_eq!(sql.len(), len);
+            assert_eq!(sql.matches("SELECT ").count(), selects);
+            assert!(!sql.contains("INSERT INTO"));
+            assert!(!sql.contains("DELETE FROM"));
+            assert!(!sql.contains("FOR UPDATE"));
+            assert!(!sql.contains("FOR SHARE"));
+            assert!(!sql.contains("LOCK TABLE"));
+            assert!(!sql.contains(';'));
+        }
+        assert_eq!(
+            pms_scheduled_feature_exists(),
+            crate::adapters::native_read_sql::PMS_SCHEDULED_FEATURE_EXISTS
+        );
+        assert_eq!(
+            pms_scheduled_feature_eng_wrap(),
+            crate::adapters::native_read_sql::PMS_SCHEDULED_FEATURE_ENG_WRAP
+        );
+        assert_eq!(
+            pms_scheduled_active_rollout(),
+            crate::adapters::native_read_sql::PMS_SCHEDULED_ACTIVE_ROLLOUT
+        );
+        assert_eq!(
+            pms_invoice_identity_head(),
+            pms_payment_union_head_identity_alias()
+        );
+    }
+
+    #[test]
+    fn contract_carries_exactly_the_twenty_three_keys() {
         let value: serde_json::Value =
             serde_json::from_str(READ_TAIL_FRAGMENTS_JSON).expect("valid JSON");
         let object = value.as_object().expect("contract is an object");
-        assert_eq!(object.len(), 18);
+        assert_eq!(object.len(), 23);
         for key in [
             "pmsPropertiesProjection",
             "pmsRecordsProjection",
@@ -328,6 +427,11 @@ mod tests {
             "pmsSettlementSourceKeyHead",
             "pmsSettledProjectionHead",
             "pmsPostingsProjection",
+            "pmsInvoiceIdentityHead",
+            "pmsSourcesProjection",
+            "pmsScheduledFeatureExists",
+            "pmsScheduledFeatureEngWrap",
+            "pmsScheduledActiveRollout",
         ] {
             assert!(object.contains_key(key), "contract must carry {key}");
         }
@@ -337,11 +441,26 @@ mod tests {
     #[test]
     fn typescript_adapters_carry_no_statement_token() {
         for (file, content) in [
-            ("pms-read-tail-r20-sql.ts", include_str!("pms-read-tail-r20-sql.ts")),
-            ("pms-read-tail-r22-sql.ts", include_str!("pms-read-tail-r22-sql.ts")),
-            ("pms-read-tail-r27-sql.ts", include_str!("pms-read-tail-r27-sql.ts")),
-            ("pms-read-tail-r31-sql.ts", include_str!("pms-read-tail-r31-sql.ts")),
-            ("pms-read-tail-r39-sql.ts", include_str!("pms-read-tail-r39-sql.ts")),
+            (
+                "pms-read-tail-r20-sql.ts",
+                include_str!("pms-read-tail-r20-sql.ts"),
+            ),
+            (
+                "pms-read-tail-r22-sql.ts",
+                include_str!("pms-read-tail-r22-sql.ts"),
+            ),
+            (
+                "pms-read-tail-r27-sql.ts",
+                include_str!("pms-read-tail-r27-sql.ts"),
+            ),
+            (
+                "pms-read-tail-r31-sql.ts",
+                include_str!("pms-read-tail-r31-sql.ts"),
+            ),
+            (
+                "pms-read-tail-r39-sql.ts",
+                include_str!("pms-read-tail-r39-sql.ts"),
+            ),
         ] {
             assert!(
                 !content.contains("SELECT "),
@@ -353,11 +472,35 @@ mod tests {
             );
         }
         for (file, content) in [
-            ("pms-read-tail-r44-sql.ts", include_str!("pms-read-tail-r44-sql.ts")),
-            ("pms-read-tail-r45-sql.ts", include_str!("pms-read-tail-r45-sql.ts")),
-            ("pms-read-tail-r49-sql.ts", include_str!("pms-read-tail-r49-sql.ts")),
-            ("pms-read-tail-r50-sql.ts", include_str!("pms-read-tail-r50-sql.ts")),
-            ("pms-read-tail-r53-sql.ts", include_str!("pms-read-tail-r53-sql.ts")),
+            (
+                "pms-read-tail-r44-sql.ts",
+                include_str!("pms-read-tail-r44-sql.ts"),
+            ),
+            (
+                "pms-read-tail-r45-sql.ts",
+                include_str!("pms-read-tail-r45-sql.ts"),
+            ),
+            (
+                "pms-read-tail-r49-sql.ts",
+                include_str!("pms-read-tail-r49-sql.ts"),
+            ),
+            (
+                "pms-read-tail-r50-sql.ts",
+                include_str!("pms-read-tail-r50-sql.ts"),
+            ),
+            (
+                "pms-read-tail-r53-sql.ts",
+                include_str!("pms-read-tail-r53-sql.ts"),
+            ),
+            (
+                "finance-record-sources.ts",
+                include_str!("finance-record-sources.ts"),
+            ),
+            (
+                "hospitality-owner-projection-sources.ts",
+                include_str!("hospitality-owner-projection-sources.ts"),
+            ),
+            ("native-pms-read.ts", include_str!("native-pms-read.ts")),
         ] {
             assert!(
                 !content.contains("SELECT"),
@@ -389,6 +532,11 @@ mod tests {
             "pms_settlement_source_key_head",
             "pms_settled_projection_head",
             "pms_postings_projection",
+            "pms_invoice_identity_head",
+            "pms_sources_projection",
+            "pms_scheduled_feature_exists",
+            "pms_scheduled_feature_eng_wrap",
+            "pms_scheduled_active_rollout",
         ] {
             assert!(port.contains(name), "port must re-export {name}");
         }

@@ -4,6 +4,7 @@ import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
 import { executeNativeBatch, executeNativeRun, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import lockContract from './lock-plan-sources.json' with { type: 'json' };
+import contract from './read-tail-fragments.json' with { type: 'json' };
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 
 /**
@@ -20,7 +21,7 @@ type Holding = Readonly<{ origin: string; holdingSlug: string; holdingId: string
 type Settings = Readonly<{ privateBaseUrl: string; timeoutMs: number; holdings: readonly Holding[] }>;
 
 /** Read-kind ids shared with the Rust read registry in `native_read_sql.rs`.
- * The retired zero-bind SELECT
+ * The retired zero-bind select
  * write-context kind and the guard kinds are literalized at their sole
  * call sites; the dynamic rollout kinds stay exported because they select
  * closed SQL branches from typed flags and module lists. */
@@ -41,9 +42,9 @@ export const PMS_RD_ROLLOUT_ACTIVE = 'pms_rd_rollout_active';
  * release predicate, engineering attestation predicate) are supplied as
  * typed fill values, never rebuilt here. */
 export const PMS_SCHEDULED_FEATURE_CONTRACT = Object.freeze({
-  exists: 'EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id={company} AND f.module_id=\'{module}\' AND {active})',
-  engineeringWrap: '(SELECT ({accepted} OR {engineering}) FROM (SELECT {company}::text company_id) engineering_subject)',
-  activeRollout: '(CASE WHEN {alias}.module_id=\'legal\' THEN {alias}.rollout_state IN (\'pilot\',\'available\') AND {legal} ELSE ({alias}.rollout_state=\'pilot\' OR ({alias}.rollout_state=\'available\' AND {prod})) END)',
+  exists: contract.pmsScheduledFeatureExists,
+  engineeringWrap: contract.pmsScheduledFeatureEngWrap,
+  activeRollout: contract.pmsScheduledActiveRollout,
 });
 
 /** Fill a bundled scheduled-feature fragment in a single pass so a fill

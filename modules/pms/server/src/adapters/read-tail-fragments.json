@@ -16,5 +16,10 @@
   "crmGuestJoinSource": "SELECT guest.id,property.company_id,property.branch_id,property.id property_id FROM pms_records guest JOIN pms_properties property ON property.id=guest.property_id",
   "pmsSettlementSourceKeyHead": "SELECT e.package_id,e.company_id,e.property_id,r.id||",
   "pmsSettledProjectionHead": "SELECT e.package_id,e.company_id,e.property_id,",
-  "pmsPostingsProjection": "SELECT \"id\",\"property_id\",\"source_key\",\"record_id\",\"journal_id\",\"business_date\" FROM pms_postings"
+  "pmsPostingsProjection": "SELECT \"id\",\"property_id\",\"source_key\",\"record_id\",\"journal_id\",\"business_date\" FROM pms_postings",
+  "pmsInvoiceIdentityHead": "SELECT p.company_id,d.finance_id id ",
+  "pmsSourcesProjection": "SELECT \"property_id\",\"source_key\",\"record_id\" FROM pms_sources",
+  "pmsScheduledFeatureExists": "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id={company} AND f.module_id='{module}' AND {active})",
+  "pmsScheduledFeatureEngWrap": "(SELECT ({accepted} OR {engineering}) FROM (SELECT {company}::text company_id) engineering_subject)",
+  "pmsScheduledActiveRollout": "(CASE WHEN {alias}.module_id='legal' THEN {alias}.rollout_state IN ('pilot','available') AND {legal} ELSE ({alias}.rollout_state='pilot' OR ({alias}.rollout_state='available' AND {prod})) END)"
 }
