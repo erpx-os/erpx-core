@@ -147,7 +147,6 @@
     "./domain/transfers": "./src/domain/transfers.ts",
     "./domain/pos-initial-physical-stock-count-entry": "./src/domain/pos-initial-physical-stock-count-entry.ts",
     "./domain/transit": "./src/domain/transit.ts",
-    "./public/service-count-outbox-predicate": "./src/public/service-count-outbox-predicate.generated.ts",
     "./public/inventory-transfer-read": "./src/public/inventory-transfer-read.ts",
     "./adapters/native-transfer-list-read": "./src/adapters/native-transfer-list-read.ts",
     "./adapters/workflow-document-sources": "./src/adapters/workflow-document-sources.ts",

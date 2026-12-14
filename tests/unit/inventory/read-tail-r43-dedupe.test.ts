@@ -1,10 +1,7 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { countEvidenceRowHeadSql } from '../../../modules/inventory/server/src/adapters/read-tail-sql';
-import {
-  serviceCountOutboxQuarantine,
-} from '../../../modules/inventory/server/src/public/service-count-outbox-predicate.generated';
 
 const srcRoot = resolve(__dirname, '../../../modules/inventory/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, name), 'utf8');
@@ -68,16 +65,23 @@ describe('Inventory read-tail r43 dedupe', () => {
     expect(adapter('count-record-purchases.ts')).toContain('initialPhysicalStockCountDestinations');
   });
 
-  test('f4: the service-count marker is generated once and every predicate stays byte-identical', () => {
-    expect(serviceCountOutboxQuarantine).toBe(pub('service_count_outbox_quarantine.sql'));
-    expect(serviceCountOutboxQuarantine).toContain('_serviceInitialPhysicalStockCount');
-    const generated = pub('service-count-outbox-predicate.generated.ts');
-    expect(generated.split('const serviceCountMarkerPredicate').length - 1).toBe(1);
-    expect(generated).not.toContain('export const serviceCountMarkerPredicate');
-    expect(generated).not.toContain('serviceCountOutboxEligible');
-    expect(generated).not.toContain('serviceCountOutboxAmbiguous');
-    expect(generated).toContain('${serviceCountMarkerPredicate}');
-    expect(generated.split('${serviceCountMarkerPredicate}').length - 1).toBe(1);
+  test('f4: the service-count quarantine mirror is inlined byte-identically and the generated predicate is retired', () => {
+    const sql = pub('service_count_outbox_quarantine.sql');
+    const mirror = (path: string) => {
+      const text = readFileSync(resolve(__dirname, path), 'utf8');
+      const match = text.match(/const serviceCountOutboxQuarantine=("(?:[^"\\]|\\.)*");/);
+      expect(match).not.toBeNull();
+      expect(text).not.toContain('@erpx/inventory-server/public/service-count-outbox-predicate');
+      return JSON.parse(match![1]) as string;
+    };
+    const jobsMirror = mirror('../../../scripts/local/jobs.ts');
+    const fixtureMirror = mirror('../../../scripts/testing/fixtures/service-count-job-claim.ts');
+    expect(jobsMirror).toBe(sql);
+    expect(fixtureMirror).toBe(sql);
+    expect(jobsMirror).toContain('_serviceInitialPhysicalStockCount');
+    expect(existsSync(resolve(srcRoot, 'public/service-count-outbox-predicate.generated.ts'))).toBe(false);
+    expect(existsSync(resolve(__dirname, '../../../scripts/docs/generate-service-count-outbox-predicate.ts'))).toBe(false);
+    expect(readFileSync(resolve(srcRoot, '../package.json'), 'utf8')).not.toContain('service-count-outbox-predicate');
     const rustOutbox = pub('service_count_outbox.rs');
     expect(rustOutbox).toContain('include_str!("service_count_outbox_eligible.sql")');
     expect(rustOutbox).toContain('include_str!("service_count_outbox_ambiguous.sql")');
@@ -120,7 +124,9 @@ describe('Inventory read-tail r43 dedupe', () => {
     // r42 ended at 331. Family A folds the five evidence-row heads into one
     // helper (331 -> 327: five inline SELECT tokens removed, one kept). Family
     // B generates the service-count marker once (327 -> 325: two inline SELECT
-    // tokens removed, none added to the generated exports). Locks, count
+    // tokens removed, none added to the generated exports). Fam9 inlines the
+    // service-count quarantine mirror in jobs.ts + fixture, deletes the
+    // generated predicate (-4 SELECT tokens) and its generator. Locks, count
     // sources/adapters, native transport and r11-r42 helpers stay untouched.
     expect(total).toBeLessThanOrEqual(321);
     expect(total).toBeLessThan(331);
