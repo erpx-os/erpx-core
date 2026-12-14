@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41238,
+    "revision": 41242,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T02:10:16.814Z",
-      "expiresAt": "2026-12-14T02:40:16.814Z",
+      "heartbeatAt": "2026-12-14T02:15:20.708Z",
+      "expiresAt": "2026-12-14T02:45:20.708Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52314,8 +52314,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-14T02:10:16.814Z",
-          "expiresAt": "2026-12-14T02:40:16.814Z",
+          "heartbeatAt": "2026-12-14T02:15:20.708Z",
+          "expiresAt": "2026-12-14T02:45:20.708Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289763,8 +289763,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T02:10:16.814Z",
-          "expiresAt": "2026-12-14T02:40:16.814Z",
+          "heartbeatAt": "2026-12-14T02:15:20.708Z",
+          "expiresAt": "2026-12-14T02:45:20.708Z",
           "generation": 356
         },
         "baseSha": null,
@@ -425008,25 +425008,71 @@
       {
         "goalId": "G4",
         "owner": "people-payroll",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.people-payroll.roster-notification-scope-sql",
           "retire.people-payroll.pp-read-tail-fragments-sql"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:41:59.474Z",
-          "heartbeatAt": "2026-12-14T02:10:16.814Z",
-          "expiresAt": "2026-12-14T02:40:16.814Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "47854a968e5cef22c36972bd6a805cef64f1b2da",
+        "implementedCommit": "e9d297f1957b60e4543107a5f1fd8aa8c55a4e0e",
+        "lastPushedSha": "e9d297f1957b60e4543107a5f1fd8aa8c55a4e0e",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/people-payroll/server/src",
+            "result": "passed",
+            "sourceSha": "e9d297f1957b60e4543107a5f1fd8aa8c55a4e0e",
+            "before": 34,
+            "after": 14,
+            "residual": [
+              {
+                "path": "modules/people-payroll/server/src/adapters/organization-channel-member-projection.ts",
+                "writes": 2,
+                "removalTaskId": "retire.people_payroll.next-read-family-2",
+                "removalCondition": "Family B remainder after Family C froze record-purchase scopes (R8W843); bound to successor people-payroll read family."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/technology-provisioning-projection.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.next-read-family-2",
+                "removalCondition": "Family B remainder after Family C froze record-purchase scopes (R8W843); bound to successor people-payroll read family."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.next-read-family-2",
+                "removalCondition": "Family B remainder after Family C froze record-purchase scopes (R8W843); bound to successor people-payroll read family."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-payment-cancellation-sources.ts",
+                "writes": 9,
+                "removalTaskId": "retire.people_payroll.next-read-family-2",
+                "removalCondition": "Family B remainder after Family C froze record-purchase scopes (R8W843); bound to successor people-payroll read family."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.next-read-family-2",
+                "removalCondition": "Family B remainder after Family C froze record-purchase scopes (R8W843); bound to successor people-payroll read family."
+              }
+            ],
+            "note": "Split ruler 34->14 (R8W843): record/expense/workforce purchase scopes to 3 Rust-owned JSON contracts (27 keys), byte-identical oracle matrix. Residual 14 = Family B files."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit (r72 oracle + r24 lead rerun; packet 41 files)",
+            "result": "passed",
+            "sourceSha": "e9d297f1957b60e4543107a5f1fd8aa8c55a4e0e",
+            "note": "Lead reran r72+r24 green (10 tests) via sanctioned runner after catalogue registration. Packet: failure set byte-identical to base (17 pre-existing files), no new failures."
+          },
+          {
+            "command": "cargo test -p erpx-people-payroll-server --lib",
+            "result": "passed",
+            "sourceSha": "e9d297f1957b60e4543107a5f1fd8aa8c55a4e0e",
+            "note": "719 passed, 1 pre-existing failure in assistant_quota_sql (literal absent at HEAD, untouched file). New record_purchase_* tests pass (worker packet)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -425088,7 +425134,7 @@
         "resources": [
           "owner:people-payroll"
         ],
-        "nextAction": "R8W591 census at bc3e0a99e44: 20 true SELECTs in record-purchases.ts x12, expense-record-purchases.ts x5 and workforce-record-purchases.ts x3 (local authority/source fragment builders returning where/sql plus args, spliced by callers). Claim after roster-notification-scope and pp-read-tail-fragments drafts land: workforce-record-purchases consumes rosterNotificationReadScope, record-purchases consumes PP_RD24_TARGET_ID_SQL and expenseSourceReadScope. Parameterised fragments need guard kinds or caller-posted binds; record_purchase kind names exist x3 in HEAD native_read_sql.rs, byte-check at claim. Keep exported scope shapes; re-derive counts at claim HEAD."
+        "nextAction": "Migrated at e9d297f1957b60e4543107a5f1fd8aa8c55a4e0e; Family B residual 14 bound to successor family."
       },
       {
         "goalId": "G4",
@@ -426189,8 +426235,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:34.972Z",
-          "heartbeatAt": "2026-12-14T02:10:16.814Z",
-          "expiresAt": "2026-12-14T02:40:16.814Z",
+          "heartbeatAt": "2026-12-14T02:15:20.708Z",
+          "expiresAt": "2026-12-14T02:45:20.708Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426224,8 +426270,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:36.450Z",
-          "heartbeatAt": "2026-12-14T02:10:16.814Z",
-          "expiresAt": "2026-12-14T02:40:16.814Z",
+          "heartbeatAt": "2026-12-14T02:15:20.708Z",
+          "expiresAt": "2026-12-14T02:45:20.708Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426908,8 +426954,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:51:24.011Z",
-          "heartbeatAt": "2026-12-14T02:10:16.814Z",
-          "expiresAt": "2026-12-14T02:40:16.814Z",
+          "heartbeatAt": "2026-12-14T02:15:20.708Z",
+          "expiresAt": "2026-12-14T02:45:20.708Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428126,20 +428172,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3505,
-      "migratedPackets": 3292,
+      "migratedPackets": 3293,
       "statusCounts": {
         "pending": 62,
-        "in_progress": 6,
+        "in_progress": 5,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3292,
+        "migrated": 3293,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:15:06.073Z",
+    "updatedAt": "2026-12-14T02:16:43.678Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
