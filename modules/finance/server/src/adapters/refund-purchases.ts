@@ -62,7 +62,7 @@ export async function withServiceRefundCashPreparation<Result>(actor:WorkContext
  if(!await serviceRefundCashOwnerShape(owner,actor,id))return withRefundPurchasedCommand(actor,{type:"obligation",id},command,run);
  if(!isTransactionalSqlDatabase(owner))throw new ApiError(503,"TRANSACTION_REQUIRED","Service refund cash preparation requires the original Holding transaction.");
  try{return await owner.transaction(async database=>{
-  // All source table leases precede the first native snapshot/advisory SELECT.
+  // All source table leases precede the first native snapshot/advisory read.
   // The closed writer option takes instruction SRE directly, without upgrade.
   await executeWithNativeEffects(database,[...await financeSourceDocumentReadLeases(database,actor.companyId,false,undefined,true),...serviceRefundCashSourceReadLocks(database),
    ...(await nativeFinanceLock('finance_lock_parties_payments_share', [], database)),

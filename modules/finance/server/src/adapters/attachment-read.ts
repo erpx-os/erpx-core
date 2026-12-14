@@ -33,7 +33,7 @@ export async function withFinanceAttachmentContentRead<Result extends {object:St
  type Outcome={kind:'read';result:Result}|{kind:'denied';error:unknown};
  const outcome=await owner.transaction(async(database):Promise<Outcome>=>{
   // Strong package/source fence excludes normal enabled writers before their
-  // Company advisory lock. No SELECT or owner snapshot precedes these leases.
+  // Company advisory lock. No owner read or snapshot precedes these leases.
   await lockPackageSettlementSources(database);
   await executeWithNativeEffects(database,[...(await (serviceSelected?serviceInitialStockJournalReadSourceLocks(database,actor.companyId):(manufacturingSelected||posSelected)?manufacturingInitialStockJournalReadSourceLocks(database,actor.companyId):financeAttachmentReadSourceLocks(database,actor.companyId))),attachmentPrivateReadSourceLocks(database),...privateFileDenialAuthoritySourceLocks(database)],{db:database,companyId:actor.companyId});
   await lockQueuedCommandAuthority(database);await lockScheduledFeatureSources(database);await database.batch(companyPurchaseReadLocks(database,actor.companyId).slice(1));

@@ -7,8 +7,8 @@ import { nativeLane2Config } from '../native-lane-2/client';
 /**
  * Strict transport for the native Finance chart-list read.
  *
- * The owner executes `SELECT * FROM finance_charts WHERE company_id=? ORDER BY
- * name` and returns every column of every row. This module authors no SQL,
+ * The owner executes the finance_charts chart-list read ordered by name and
+ * returns every column of every row. This module authors no SQL,
  * accepts no predicate, shapes no payload and has no TypeScript fallback: a
  * missing configuration, a changed WorkContext or a malformed reply throws.
  */

@@ -5,7 +5,7 @@ import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http'
 /**
  * Strict transport for the native Finance reference-option reads (lane 4).
  *
- * The axum owner executes the three SELECTs and projects the rows; this client
+ * The axum owner executes the three reads and projects the rows; this client
  * emits no SQL, accepts no SQL from a caller and offers no TypeScript fallback.
  * Every registered Holding carries its own origin, Host, identity and optional
  * Company binding. The target is selected only from the caller's WorkContext

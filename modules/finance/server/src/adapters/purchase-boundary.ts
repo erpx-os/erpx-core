@@ -103,7 +103,7 @@ export async function withFinancePurchasedCommand<Result>(actor: WorkContext, co
       if (!ownedTransaction && command.operation === "finance.payment.create") {
         await transaction.batch([companyPurchaseReadLocks(transaction, actor.companyId)[0], ...(await nativeFinanceLock('finance_lock_payments_rowx', [], transaction))]);
       }
-      // Chart/account writers must wait before the Company advisory SELECT.
+      // Chart/account writers must wait before the Company advisory read.
       // Commerce takes its reference SHARE leases before that same advisory;
       // taking the writer lease afterwards would invert the two lock orders.
       if (command.sharedConfiguration && ["finance.chart.create", "finance.account.create", "finance.account.import", "finance.account.active", "finance.account.inactive"].includes(command.operation)) {

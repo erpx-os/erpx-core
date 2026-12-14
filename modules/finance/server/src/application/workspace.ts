@@ -85,7 +85,7 @@ async function closeWorkspace(actor: WorkContext) {
   await ports.ready(actor);
   const periods = await ports.periods(actor);
   // The native period-close readiness owns the company-wide manufacturing count.
-  // One authoritative read covers every period; no TypeScript SELECT remains.
+  // One authoritative read covers every period; no TypeScript statement remains.
   const readiness = periods.length ? await ports.closeReadiness(actor, String(periods[0]!.id)) : null;
   return Promise.all(periods.map(async(period): Promise<ClosePeriodRow> => {
     const reconciliation=await ports.reconciliation(actor,period);
