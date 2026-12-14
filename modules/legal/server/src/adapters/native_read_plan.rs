@@ -1605,6 +1605,11 @@ pub fn legal_guard_plan_sql(kind: &str) -> Option<&'static str> {
     legal_guards().get(kind).map(String::as_str)
 }
 
+/// Positional bind count of one allow-listed caller-unit guard kind.
+pub fn legal_guard_plan_bind_count(kind: &str) -> Option<usize> {
+    legal_guard_plan_sql(kind).map(|sql| sql.matches('?').count())
+}
+
 fn valid_read_value(value: &Value) -> bool {
     match value {
         Value::Null => true,
@@ -1622,11 +1627,72 @@ pub struct LegalReadStatement {
     pub values: Vec<Value>,
 }
 
+/// One planned owner guard. `sql` is the exact condition the retired
+/// TypeScript literal bound and `values` is the positional payload in bind order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LegalGuardStatement {
+    pub sql: String,
+    pub values: Vec<Value>,
+}
+
 fn invalid() -> BusinessError {
     BusinessError::invalid(
         "LEGAL_READ_PLAN_INVALID",
         "Use one bounded native Legal read plan.",
     )
+}
+
+/// Whether stored SQL matches any TypeScript WRITE pattern (insert-into,
+/// delete-from, update-set, lock-table, for-update/share, pg_advisory;
+/// case-insensitive, mirroring `statement` in `native-legal-read.ts`).
+fn is_write_sql(sql: &str) -> bool {
+    let normalized: String = sql
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    if normalized.contains("pg_advisory") {
+        return true;
+    }
+    let words: Vec<&str> = normalized.split_whitespace().collect();
+    for pair in words.windows(2) {
+        if (pair[0] == "insert" && pair[1] == "into")
+            || (pair[0] == "delete" && pair[1] == "from")
+            || (pair[0] == "lock" && pair[1] == "table")
+            || (pair[0] == "for" && (pair[1] == "update" || pair[1] == "share"))
+        {
+            return true;
+        }
+    }
+    words
+        .windows(3)
+        .any(|w| w[0] == "update" && w[2].starts_with("set"))
+}
+
+/// Plan one registered Legal guard through the guard branch only, mirroring
+/// the TypeScript `planned(GUARDS, ...)` rule: unknown kind, over-length or
+/// WRITE-matching stored SQL, a bind-count mismatch, and any bind failing
+/// `valid_read_value` fail closed. Read and write kinds never resolve here.
+pub fn plan_legal_guard(
+    kind: &str,
+    values: &[Value],
+) -> Result<LegalGuardStatement, BusinessError> {
+    let sql = legal_guard_plan_sql(kind).ok_or_else(invalid)?;
+    if sql.len() > 20_000 || is_write_sql(sql) {
+        return Err(invalid());
+    }
+    if values.len() != sql.matches('?').count() || !values.iter().all(valid_read_value) {
+        return Err(invalid());
+    }
+    Ok(LegalGuardStatement {
+        sql: sql.to_owned(),
+        values: values.to_vec(),
+    })
 }
 
 /// Engineering-context kinds planned from a validated scheduled fragment
@@ -3481,6 +3547,132 @@ mod tests {
             .is_err()
         );
         assert!(legal_guard_plan_sql("legal_guard_unknown").is_none());
+    }
+
+    #[test]
+    fn guard_planner_plans_all_kinds_and_fails_closed() {
+        // Seed proof: JSON key sets equal the Rust kind arrays and the three
+        // registries stay pairwise disjoint.
+        let guard_keys: std::collections::BTreeSet<&str> =
+            legal_guards().keys().map(String::as_str).collect();
+        let guard_array: std::collections::BTreeSet<&str> =
+            LEGAL_GUARD_KINDS.iter().copied().collect();
+        assert_eq!(guard_keys, guard_array);
+        let read_keys: std::collections::BTreeSet<&str> =
+            legal_reads().keys().map(String::as_str).collect();
+        assert_eq!(
+            read_keys,
+            LEGAL_RD_KINDS
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+        );
+        let write_keys: std::collections::BTreeSet<&str> =
+            legal_writes().keys().map(String::as_str).collect();
+        assert_eq!(
+            write_keys,
+            LEGAL_WRITE_KINDS
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+        );
+        assert!(guard_keys.is_disjoint(&read_keys));
+        assert!(guard_keys.is_disjoint(&write_keys));
+        assert!(read_keys.is_disjoint(&write_keys));
+
+        // Every kind plans with synthesized binds at its stored ? count, the
+        // returned sql is byte-identical, and the bind-count helper agrees.
+        let mut histogram: std::collections::BTreeMap<usize, usize> =
+            std::collections::BTreeMap::new();
+        for kind in LEGAL_GUARD_KINDS {
+            let sql = legal_guard_plan_sql(kind).unwrap_or_else(|| panic!("{kind}"));
+            assert!(sql.len() <= 20_000, "{kind}");
+            assert!(!is_write_sql(sql), "{kind}");
+            let binds = sql.matches('?').count();
+            assert_eq!(legal_guard_plan_bind_count(kind), Some(binds), "{kind}");
+            *histogram.entry(binds).or_insert(0) += 1;
+            let synthesized: Vec<Value> = (0..binds).map(|i| json!(format!("id-{i}"))).collect();
+            let planned = plan_legal_guard(kind, &synthesized).unwrap_or_else(|_| panic!("{kind}"));
+            assert_eq!(planned.sql, sql, "{kind}");
+            assert_eq!(planned.values, synthesized, "{kind}");
+        }
+        assert_eq!(
+            histogram,
+            std::collections::BTreeMap::from([
+                (1, 7),
+                (2, 12),
+                (3, 7),
+                (4, 3),
+                (6, 2),
+                (8, 1),
+                (9, 2),
+                (10, 1),
+                (11, 1),
+            ])
+        );
+        assert_eq!(
+            legal_guard_plan_bind_count(LEGAL_GUARD_ATTACHMENT_PURCHASE_SOURCE),
+            Some(11)
+        );
+        // Null binds pass, mirroring bindsOk.
+        let nulls = vec![Value::Null; 3];
+        assert!(plan_legal_guard(LEGAL_GUARD_LAW_SOURCE_CURRENT, &nulls).is_ok());
+
+        // Unknown kind, read kind, and write kind never resolve as guards.
+        assert!(plan_legal_guard("legal_guard_unknown", &[]).is_err());
+        assert!(plan_legal_guard(LEGAL_RD_PORTAL_ITEM, &values(json!(["x"]))).is_err());
+        assert!(plan_legal_guard(LEGAL_WRITE_LAW_REVIEW_UPDATE, &values(json!(["x"]))).is_err());
+        assert!(legal_guard_plan_bind_count("legal_guard_unknown").is_none());
+
+        // Bind-count mismatches fail closed (one short, one over).
+        assert!(
+            plan_legal_guard(LEGAL_GUARD_LAW_SOURCE_CURRENT, &values(json!(["a", "b"]))).is_err()
+        );
+        assert!(
+            plan_legal_guard(
+                LEGAL_GUARD_LAW_SOURCE_CURRENT,
+                &values(json!(["a", "b", "c", "d"]))
+            )
+            .is_err()
+        );
+
+        // Each invalid bind class fails closed in the first slot.
+        for bad in [
+            json!(""),
+            json!("x".repeat(201)),
+            json!(-1),
+            json!(1.5),
+            json!(true),
+            json!(["x"]),
+            json!({"x": 1}),
+        ] {
+            let mut binds = values(json!(["a", "b", "c"]));
+            binds[0] = bad;
+            assert!(
+                plan_legal_guard(LEGAL_GUARD_LAW_SOURCE_CURRENT, &binds).is_err(),
+                "{binds:?}"
+            );
+        }
+        // Boundary binds pass: 200-char string and zero.
+        let mut binds = values(json!(["a", "b", "c"]));
+        binds[0] = json!("x".repeat(200));
+        assert!(plan_legal_guard(LEGAL_GUARD_LAW_SOURCE_CURRENT, &binds).is_ok());
+        binds[0] = json!(0);
+        assert!(plan_legal_guard(LEGAL_GUARD_LAW_SOURCE_CURRENT, &binds).is_ok());
+
+        // The WRITE-pattern mirror fires on each pattern class.
+        for write in [
+            "INSERT INTO t VALUES (?)",
+            "insert into t values (?)",
+            "DELETE FROM t WHERE id=?",
+            "UPDATE t SET x=?",
+            "LOCK TABLE t",
+            "SELECT 1 FROM t FOR UPDATE",
+            "SELECT 1 FROM t FOR SHARE",
+            "SELECT pg_advisory_lock(?)",
+        ] {
+            assert!(is_write_sql(write), "{write}");
+        }
     }
 
     #[test]
