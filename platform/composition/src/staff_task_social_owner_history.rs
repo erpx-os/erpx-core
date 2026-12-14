@@ -97,7 +97,8 @@ struct SourceFacts {
     exists: bool,
     /// Included per TS `workSocialNativePostPredicate`
     /// (work-social-source.ts line 15) and the Rust classifier: a project
-    /// row, a project task row, or a PMS row in this Company.
+    /// row, a project task row joined to an existing same-Company project
+    /// row, or a PMS row in this Company.
     included: bool,
     task_project_id: Option<String>,
     task_has_template: bool,
@@ -259,7 +260,42 @@ pub async fn staff_task_social_owner_history_allows(
     let project_enforced = modes.projects == PackageEnforcementMode::Enforced;
     let pms_enforced = modes.pms == PackageEnforcementMode::Enforced;
     if !work_enforced && !project_enforced && !pms_enforced {
-        // TS line 57: every owner disabled reads TRUE with no actor scope.
+        // TS line 57: no owner enforced reads TRUE with no actor scope.
+        // Line 58 still records the shadow purchase read for a shadow
+        // owner before that return, so emit the shadow events here too.
+        if modes.work == PackageEnforcementMode::Shadow {
+            accesses(
+                connection,
+                &company,
+                catalogue,
+                &["work.social", "work.actions", "work.advanced-routines"],
+                modes.work,
+                now,
+            )
+            .await?;
+        }
+        if modes.projects == PackageEnforcementMode::Shadow {
+            accesses(
+                connection,
+                &company,
+                catalogue,
+                &["projects.wbs", "projects.tasks"],
+                modes.projects,
+                now,
+            )
+            .await?;
+        }
+        if modes.pms == PackageEnforcementMode::Shadow {
+            accesses(
+                connection,
+                &company,
+                catalogue,
+                PMS_CAPABILITIES,
+                modes.pms,
+                now,
+            )
+            .await?;
+        }
         return Ok(true);
     }
     require_selected_actor_current(connection, current, now.get()).await?;
@@ -333,8 +369,23 @@ pub async fn staff_task_social_owner_history_allows(
                         .await?
                 {
                     facts.exists = true;
-                    facts.included = task.project_id.is_some();
-                    facts.task_project_id = task.project_id;
+                    facts.task_project_id = task.project_id.clone();
+                    // TS included arm joins the task to its same-Company
+                    // project purchase source; a dangling project_id is
+                    // not included and cannot use the owner fallback.
+                    facts.included = match &task.project_id {
+                        Some(project_id) => {
+                            erpx_projects_server::public::staff_facts::staff_project(
+                                connection,
+                                company.as_str(),
+                                project_id,
+                            )
+                            .await
+                            .map_err(Error::from)?
+                            .is_some()
+                        }
+                        None => false,
+                    };
                     facts.task_has_template = task.template_id.is_some();
                     facts.task_preview_participant = task.preview_participant;
                 }
