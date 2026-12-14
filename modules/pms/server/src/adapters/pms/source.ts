@@ -14,6 +14,7 @@ import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-comma
 import {pmsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import { purchasedCapabilityPredicate } from "@erpx/commercial-server/public/purchased-capability-sql";
 import { nativePmsReadFirst } from "../native-pms-read";
+import contract from "../read-tail-fragments.json" with { type: "json" };
 export { pmsSourceLink } from "@erpx/pms-server/domain/source";
 function application(db: SqlDatabase) {
     return createPmsSourceApplication({ clock: { now: () => Date.now() }, error: (status, code, message) => new ApiError(status, code, message), repository: { source: async (actor, id) => {
@@ -36,7 +37,7 @@ export function pmsSourceRecipients(db: SqlDatabase, actor: WorkContext) { retur
  * denied branch carries `denied: true` beside its sentinel sql; structured
  * consumers gate on the flag instead of sniffing the sql text. */
 export async function readablePmsSourceIds(actor: StaffActor) {
-    if (!hasPermission(actor, "pms.read") || actor.departmentId) return { sql: "SELECT NULL::text id WHERE FALSE", bindings: [] as unknown[], enforced: false, denied: true };
+    if (!hasPermission(actor, "pms.read") || actor.departmentId) return { sql: contract.pmsDeniedSourceSql, bindings: [] as unknown[], enforced: false, denied: true };
     const can = (permission: string) => hasPermission(actor, permission);
     const room = can("pms.housekeeping") || can("pms.inspect") || can("pms.maintenance");
     const stay = can("pms.frontdesk") || can("pms.reservations") || can("pms.cashier");
@@ -50,7 +51,7 @@ export async function readablePmsSourceIds(actor: StaffActor) {
     const purchase = enforced ? purchasedCapabilityPredicate('pr.company_id', 'pms.front-desk', 'history', 'purchase_clock.observed_at') : 'TRUE';
     const assignment = actor.assignmentId || null;
     const readable = pmsSourceReadableSql("pr", "recipient.user_id", "?::text").replace("pa.id=?::text", "(?::text IS NULL OR pa.id=?::text)");
-    return { sql: `${clock}SELECT pr.id ${PMS_RECIPIENT_FROM_SQL}${join} WHERE pr.company_id=? AND ${purchase}
+    return { sql: `${clock}${contract.pmsSourceIdsHead}${PMS_RECIPIENT_FROM_SQL}${join} WHERE pr.company_id=? AND ${purchase}
       AND (?::text IS NULL OR pr.branch_id=?) AND ((?=1 AND pr.kind IN ('room','task','block')) OR (?=1 AND pr.kind IN ('stay','reservation')) OR (?=1 AND pr.kind='guest_account') OR (pr.kind IN ('refund','correction') AND (CASE ? WHEN 1 THEN TRUE WHEN 2 THEN pr.data->>'requestedBy'=recipient.user_id ELSE FALSE END)) OR (pr.kind='transfer' AND (CASE ? WHEN 1 THEN TRUE WHEN 2 THEN pr.data->>'recordedBy'=recipient.user_id ELSE FALSE END)) OR (pr.kind='shift' AND (CASE ? WHEN 1 THEN TRUE WHEN 2 THEN pr.data->>'userId'=recipient.user_id ELSE FALSE END)) OR (?=1 AND pr.kind='night'))
       AND ${readable}`,
       bindings: [actor.userId, actor.companyId, actor.branchId, actor.branchId, room ? 1 : 0, stay ? 1 : 0, guest ? 1 : 0, refundMode, transferMode, shiftMode, night ? 1 : 0, assignment, assignment],

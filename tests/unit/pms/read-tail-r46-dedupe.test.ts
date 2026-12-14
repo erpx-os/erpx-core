@@ -94,8 +94,8 @@ describe('pms read-tail r46 retirement after the native point-read cut', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(4);
-    expect(bare).toBe(4);
+    expect(spaced).toBe(0);
+    expect(bare).toBe(0);
     expect(spaced).toBeLessThan(220);
   });
 });

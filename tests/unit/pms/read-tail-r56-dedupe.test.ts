@@ -86,8 +86,8 @@ describe('pms read-tail r56 retirement after the hotelMetrics native cut', () =>
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(4);
-    expect(bare).toBe(4);
+    expect(spaced).toBe(0);
+    expect(bare).toBe(0);
     expect(spaced).toBeLessThan(243);
     expect(bare).toBeLessThan(245);
   });

@@ -192,8 +192,8 @@ describe('pms read-tail r47 native read retirement', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(4);
-    expect(bare).toBe(4);
+    expect(spaced).toBe(0);
+    expect(bare).toBe(0);
     expect(spaced).toBeLessThan(283);
     expect(bare).toBeLessThan(285);
   });

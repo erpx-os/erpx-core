@@ -14,10 +14,14 @@
 //! projection; the r44 and r45 interpolations stay live for the same
 //! reason. Fam18 appends the invoice identity head (before the live r58
 //! document identity), the `pms_sources` projection and the three
-//! scheduled-feature heads mirrored by `native_read_sql.rs`. Each consumer still prepares
-//! its own composed statement with its own guards and binds.
+//! scheduled-feature heads mirrored by `native_read_sql.rs`. Fam17
+//! appends the denied source sentinel, the readable-ids head (after the
+//! live clock interpolation) and the transfer and correction arms of
+//! `pmsSourcesSql`, whose record-property join call stays live. Each
+//! consumer still prepares its own composed statement with its own
+//! guards and binds.
 
-/// Native-owned SQL contract for the twenty-three PMS read-tail fragments.
+/// Native-owned SQL contract for the twenty-seven PMS read-tail fragments.
 pub const READ_TAIL_FRAGMENTS_JSON: &str = include_str!("read-tail-fragments.json");
 
 #[derive(serde::Deserialize)]
@@ -68,6 +72,14 @@ struct ReadTailFragments {
     pms_scheduled_feature_eng_wrap: String,
     #[serde(rename = "pmsScheduledActiveRollout")]
     pms_scheduled_active_rollout: String,
+    #[serde(rename = "pmsDeniedSourceSql")]
+    pms_denied_source_sql: String,
+    #[serde(rename = "pmsSourceIdsHead")]
+    pms_source_ids_head: String,
+    #[serde(rename = "pmsSourcesTransferArm")]
+    pms_sources_transfer_arm: String,
+    #[serde(rename = "pmsSourcesCorrectionArm")]
+    pms_sources_correction_arm: String,
 }
 
 static FRAGMENTS: std::sync::OnceLock<ReadTailFragments> = std::sync::OnceLock::new();
@@ -192,6 +204,26 @@ pub fn pms_scheduled_feature_eng_wrap() -> &'static str {
 /// Frozen scheduled active-rollout head, mirrored in `native_read_sql.rs`.
 pub fn pms_scheduled_active_rollout() -> &'static str {
     &fragments().pms_scheduled_active_rollout
+}
+
+/// Frozen denied source sentinel sql beside the structured denied flag.
+pub fn pms_denied_source_sql() -> &'static str {
+    &fragments().pms_denied_source_sql
+}
+
+/// Frozen readable-ids head, after the live clock interpolation.
+pub fn pms_source_ids_head() -> &'static str {
+    &fragments().pms_source_ids_head
+}
+
+/// Frozen transfer arm of the shared sources union.
+pub fn pms_sources_transfer_arm() -> &'static str {
+    &fragments().pms_sources_transfer_arm
+}
+
+/// Frozen correction arm of the shared sources union.
+pub fn pms_sources_correction_arm() -> &'static str {
+    &fragments().pms_sources_correction_arm
 }
 
 #[cfg(test)]
@@ -403,11 +435,54 @@ mod tests {
     }
 
     #[test]
-    fn contract_carries_exactly_the_twenty_three_keys() {
+    fn contract_fam17_is_byte_exact_to_the_retired_typescript_literals() {
+        for (sql, hash, len, selects) in [
+            (
+                pms_denied_source_sql(),
+                "bc32bafc497951614c7a714cee3058ab9a8c9021f9e9b61defdab9641ddb57f2",
+                32,
+                1,
+            ),
+            (
+                pms_source_ids_head(),
+                "4cf4638f905280c26fbf9271b3d8e668c12b275797dee40e448be540eb605fe4",
+                13,
+                1,
+            ),
+            (
+                pms_sources_transfer_arm(),
+                "891707bad0aa98a8f7124d60c12f49c894bae9e2e67e7d4faba4786c245c5139",
+                331,
+                1,
+            ),
+            (
+                pms_sources_correction_arm(),
+                "53c30b68f60abd71c2ac675ebe210e004658600463436e534bf0bbfb5fb231ba",
+                337,
+                1,
+            ),
+        ] {
+            assert_eq!(sha(sql), hash);
+            assert_eq!(sql.len(), len);
+            assert_eq!(sql.matches("SELECT ").count(), selects);
+            assert!(!sql.contains("INSERT INTO"));
+            assert!(!sql.contains("DELETE FROM"));
+            assert!(!sql.contains("FOR UPDATE"));
+            assert!(!sql.contains("FOR SHARE"));
+            assert!(!sql.contains("LOCK TABLE"));
+            assert!(!sql.contains(';'));
+        }
+        assert!(pms_sources_transfer_arm().contains("UNION ALL\n  SELECT"));
+        assert!(pms_sources_correction_arm().contains("UNION ALL\n  SELECT"));
+        assert!(pms_denied_source_sql().contains("WHERE FALSE"));
+    }
+
+    #[test]
+    fn contract_carries_exactly_the_twenty_seven_keys() {
         let value: serde_json::Value =
             serde_json::from_str(READ_TAIL_FRAGMENTS_JSON).expect("valid JSON");
         let object = value.as_object().expect("contract is an object");
-        assert_eq!(object.len(), 23);
+        assert_eq!(object.len(), 27);
         for key in [
             "pmsPropertiesProjection",
             "pmsRecordsProjection",
@@ -432,6 +507,10 @@ mod tests {
             "pmsScheduledFeatureExists",
             "pmsScheduledFeatureEngWrap",
             "pmsScheduledActiveRollout",
+            "pmsDeniedSourceSql",
+            "pmsSourceIdsHead",
+            "pmsSourcesTransferArm",
+            "pmsSourcesCorrectionArm",
         ] {
             assert!(object.contains_key(key), "contract must carry {key}");
         }
@@ -501,6 +580,8 @@ mod tests {
                 include_str!("hospitality-owner-projection-sources.ts"),
             ),
             ("native-pms-read.ts", include_str!("native-pms-read.ts")),
+            ("pms/source.ts", include_str!("pms/source.ts")),
+            ("pms/source-query.ts", include_str!("pms/source-query.ts")),
         ] {
             assert!(
                 !content.contains("SELECT"),
@@ -537,6 +618,10 @@ mod tests {
             "pms_scheduled_feature_exists",
             "pms_scheduled_feature_eng_wrap",
             "pms_scheduled_active_rollout",
+            "pms_denied_source_sql",
+            "pms_source_ids_head",
+            "pms_sources_transfer_arm",
+            "pms_sources_correction_arm",
         ] {
             assert!(port.contains(name), "port must re-export {name}");
         }

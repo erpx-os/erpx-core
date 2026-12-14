@@ -21,5 +21,9 @@
   "pmsSourcesProjection": "SELECT \"property_id\",\"source_key\",\"record_id\" FROM pms_sources",
   "pmsScheduledFeatureExists": "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id={company} AND f.module_id='{module}' AND {active})",
   "pmsScheduledFeatureEngWrap": "(SELECT ({accepted} OR {engineering}) FROM (SELECT {company}::text company_id) engineering_subject)",
-  "pmsScheduledActiveRollout": "(CASE WHEN {alias}.module_id='legal' THEN {alias}.rollout_state IN ('pilot','available') AND {legal} ELSE ({alias}.rollout_state='pilot' OR ({alias}.rollout_state='available' AND {prod})) END)"
+  "pmsScheduledActiveRollout": "(CASE WHEN {alias}.module_id='legal' THEN {alias}.rollout_state IN ('pilot','available') AND {legal} ELSE ({alias}.rollout_state='pilot' OR ({alias}.rollout_state='available' AND {prod})) END)",
+  "pmsDeniedSourceSql": "SELECT NULL::text id WHERE FALSE",
+  "pmsSourceIdsHead": "SELECT pr.id ",
+  "pmsSourcesTransferArm": "\n  UNION ALL\n  SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,\n    'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id",
+  "pmsSourcesCorrectionArm": "\n  UNION ALL\n  SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,\n    'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date\n  FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id"
 }

@@ -108,8 +108,8 @@ describe('pms guest-account projection head retirement', () => {
       spaced += count(text, 'SELECT ');
       bare += count(text, 'SELECT');
     }
-    expect(spaced).toBe(4);
-    expect(bare).toBe(4);
+    expect(spaced).toBe(0);
+    expect(bare).toBe(0);
     expect(spaced).toBeLessThan(244);
     expect(bare).toBeLessThan(246);
   });

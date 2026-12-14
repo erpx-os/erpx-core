@@ -155,8 +155,8 @@ describe('pms read-tail r49 settlement source head dedupe', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(4);
-    expect(bare).toBe(4);
+    expect(spaced).toBe(0);
+    expect(bare).toBe(0);
     expect(spaced).toBeLessThan(258);
     expect(bare).toBeLessThan(260);
   });
