@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41364,
+    "revision": 41368,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -429153,22 +429153,46 @@
       {
         "goalId": "G4",
         "owner": "agent",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:40:50.003Z",
-          "heartbeatAt": "2026-12-14T02:42:47.471Z",
-          "expiresAt": "2026-12-14T03:12:47.471Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "6fa0907b3498eee801023c1ce6daf7c7b2fd5adc",
+        "lastPushedSha": "6fa0907b3498eee801023c1ce6daf7c7b2fd5adc",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/agent/server/src",
+            "result": "passed",
+            "sourceSha": "6fa0907b3498eee801023c1ce6daf7c7b2fd5adc",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Verify-only flat zero (R8W1015 census at 59156bd1, scope diff empty to stamp HEAD): split/word/substring SELECT 0, executeCommand 0 code calls (1 comment token), true literals 0, 49 TS files/3623 lines."
+          },
+          {
+            "command": "TS_SQL_EXECUTION_AUDIT modules/agent/server/src tests/unit/agent",
+            "result": "passed",
+            "sourceSha": "6fa0907b3498eee801023c1ce6daf7c7b2fd5adc",
+            "note": "Audit exits 0 TS_SQL_EXECUTION_AUDIT:0 (R8W1015); oracle scope 184 word hits all witness/mock/negative/KPI/name classified, 0 executed."
+          },
+          {
+            "command": "retirement:ts-statements modules/agent/server/src",
+            "result": "passed",
+            "sourceSha": "6fa0907b3498eee801023c1ce6daf7c7b2fd5adc",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Verify-only flat zero (R8W1015 census at 59156bd1, scope diff empty to stamp HEAD): split/word/substring SELECT 0, executeCommand 0 code calls (1 comment token), true literals 0, 49 TS files/3623 lines."
+          },
+          {
+            "command": "TS_SQL_EXECUTION_AUDIT modules/agent/server/src tests/unit/agent",
+            "result": "passed",
+            "sourceSha": "6fa0907b3498eee801023c1ce6daf7c7b2fd5adc",
+            "note": "Audit exits 0 TS_SQL_EXECUTION_AUDIT:0 (R8W1015); oracle scope 184 word hits all witness/mock/negative/KPI/name classified, 0 executed."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -429183,7 +429207,7 @@
         "resources": [
           "owner:agent"
         ],
-        "nextAction": "R8W951 prep census at HEAD cb36d082ab0444a8ce88daf3b132f7e5a32c370c (committed blobs; ledger revision 41341 at that HEAD): union SELECT|INSERT|UPDATE|DELETE uppercase word occurrences = 0 in 0 of 49 TS files (3623 lines, 123 files under modules/agent/server/src); split SELECT 0, INSERT 0, UPDATE 0, DELETE 0; uppercase substring union also 0; case-insensitive word union = 7 in 3 files (SELECT 0, INSERT 0, UPDATE 6, DELETE 1), all non-SQL (createHash().update() x6 at adapters/native-agent-lock.ts:64 and adapters/native-read-plan.ts:45; delete operator x1 at application/governance.ts:40); case-insensitive substring SELECT 34, INSERT 8, UPDATE 25, DELETE 2 (identifiers only, excluded by the word ruler); executeCommand = 1 occurrence in 1 file, comment only at adapters/native-agent-commit.ts:62, code calls 0; true executed TS SQL literals = 0; strict audit TS_SQL_EXECUTION_AUDIT:0. Census shared columns identical to the R8W622, R8W810 and R8W840 bounds. Ledger at that HEAD: retire.agent.next-read-family-1 migrated, retire.agent.next-read-family-2 migrated (zero-delta stamp landed at ce75d0336d), this family-3 row absent and the next free number, no dependents on family-1 or family-2. No per-file split is warranted at this bound. Stamp task: re-derive the union census at claim HEAD from committed blobs, confirm uppercase union 0, true union 0 and executeCommand code calls 0, then record the retirement:ts-statements check 0->0 with sourceSha=implementedCommit. If the re-derive finds any true literal or executeCommand code call, split per file before editing and refine scope. Held outside the literal ruler: Rust-owned statement-text plan channels (native-read-plan.ts sql field and shape guard at lines 15 and 83-90, native-agent-lock.ts executeNativePlan on statement.sql at lines 110-118, native-owner-write.ts prepared noop placeholder at line 150) and the executeCommand comment token at native-agent-commit.ts:62 carry no TS literal and no code call and need no deletion budgeted here. Packet: .scratch/dev/lanes/R8W951/REPORT.md."
+        "nextAction": "closed verify-only flat zero"
       },
       {
         "goalId": "G4",
@@ -429522,6 +429546,51 @@
           "Named project suites stay green with lock byte oracles unchanged (native-lane-27, projects-lock-share-exclusive-final, read-tail-r19 pins flipped to the planned lock); census over modules/projects/server/src at the fam4 claim HEAD re-derived after fam3 reads split 0 before and after, TS json imports 1 to 0, sync lock producer sites 3 to 0, executeCommand 0, residual []."
         ],
         "nextAction": "Add-payload drafted in R8W956 (no pending or migrated retire.projects.next-read-family-4 row exists to refine: fam1 migrated index 2381, fam2 in_progress index 3976 gen 356 held by muse-lead, fam3 pending index 3977 scope-refinement-required depending on fam2; ledger revision 41341 at census pin cb36d082ab0444a8ce88daf3b132f7e5a32c370c, 4025 tasks, projects rows unchanged at close HEAD e0a98d2ffa9ee67743a7c5eac89f9ba91821a1f8 rev 41356). Census at pin over modules/projects/server/src/**/*.ts (census.py and census.json beside REPORT.md in this lane): 77 files, 3258 lines, split SELECT-space 0, word 2 comment-only, wordCI 5 prose, executeCommand 0, true executed 0; WT (fam2 frozen dirty) 74 files, split 0, word 1. Beyond fam3 scope (10 TS-reachable SELECT tokens: purchaseSourceHead 1, selectBody 1, recordNativeIdentity 1, recordRelevantExists 1, nativeSources 6) the owner carries 17 Rust-only JSON SELECT tokens and one TS contract import: lock-plan-sources.json (2 entries, 0 SELECT) at native-projects-read.ts:8, read only by nativeProjectLockStatement (:142-151 pin, :151 WT) for the three sync producers people-evaluation-facts.ts:9 (exclusive, array), social-purchase-sources.ts:13 (share) and :17 (exclusive), zero binds each. Six cross-owner consumers await them inline from async functions: people-payroll performance-purchases.ts:29, collaboration work-package-obligations.ts:18, work-social-purchases.ts:62, social-attachment-read.ts:27, operations task-attachment-purchases.ts:132, task-attachment-read.ts:40. Rust successor already landed: native_lock_sql.rs share :33-36, exclusive :38-40, LOCKS :50-58, lock_statement :79-84, byte cases :138-142; purchases.ts:93 already awaits the planned exclusive lock at the pin. Lead stamps claim and baseSha only after fam2 and fam3 land (shared native-projects-read.ts serializes; native_lock_sql.rs is disjoint), re-censuses at base, decides held items H1-H6 in the R8W956 packet (cross-owner widening vs separate consumer tasks, lock JSON delete vs Rust-only retain, descriptor alternative, canonical_read_heads.rs test-only flip), then applies refine-ready.json from this packet. Zero-guard fallback if the sync shape is held: sole path tests/unit/projects/** with a census-lock suite naming the lock bridge as sole residual (see REPORT.md)."
+      },
+      {
+        "goalId": "G4",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [
+          "retire.finance.next-read-family-14"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.finance.next-read-family-15",
+        "owner": "finance",
+        "title": "Finance S4/S5 remainder to native kinds (commerce parties, CRM customer fragment, prose sweep)",
+        "allowedPaths": [
+          "modules/finance/server/src/adapters/commerce-page-sources.ts",
+          "modules/finance/server/src/adapters/crm-purchase-sources.ts",
+          "modules/finance/server/src/adapters/native_finance_read_sql.rs",
+          "modules/finance/server/src/public/crm-purchase-sources.ts",
+          "modules/commerce/server/src/adapters/commerce-pages.ts",
+          "modules/commerce/server/src/adapters/commerce.ts",
+          "modules/finance/server/src/adapters/attachment-read.ts",
+          "modules/finance/server/src/adapters/service-no-charge-sources.ts",
+          "modules/finance/server/src/adapters/native-lane-6/client.ts",
+          "modules/finance/server/src/adapters/native-lane-4/client.ts",
+          "modules/finance/server/src/adapters/purchase-boundary.ts",
+          "modules/finance/server/src/adapters/refund-purchases.ts",
+          "modules/finance/server/src/application/workspace.ts",
+          "tests/unit/finance/**",
+          "tests/unit/sales/native-followup-source.test.ts"
+        ],
+        "resources": [
+          "owner:finance",
+          "owner:commerce",
+          "owner:sales"
+        ],
+        "nextAction": "Stamp-ready ADD payload from R8W981 at HEAD e0a98d2ffa9ee67743a7c5eac89f9ba91821a1f8 (ledger read read-only at revision 41356, 4030 tasks, moving during prep; retire.finance.next-read-family-15 absent, 0 rows and no dependsOn holders; fam1 unsuffixed plus fam2-fam13 migrated, fam14 pending). Sequence: retire.finance.read-tail-fragments-sql pending first (29 split: 28 true plus prose at document-purchases.ts:331), then retire.finance.next-read-family-14 pending on it (11 true in financeNotificationReadScope), then this family depends on fam14, since all three stamp native_finance_read_sql.rs and the finance pin suites under owner:finance. Census at HEAD over modules/finance/server/src/**/*.ts from committed blobs: 532 files, 28400 lines, split ruler (SELECT plus space) 46, word ruler 48, substring ruler 49, executeCommand 0; true executed 41, prose splits 5. Sequenced remainder for this family is split 6: S4 commerce-page-sources.ts:2 (1 true), S5 crm-purchase-sources.ts:6 (1 true), plus 4 prose splits (attachment-read.ts:36, service-no-charge-sources.ts:9, native-lane-6/client.ts:10, application/workspace.ts:88); word-only prose at purchase-boundary.ts:106 and refund-purchases.ts:65 and substring-only prose at native-lane-4/client.ts:8 join the reword sweep. S4: add kind finance_rd_commerce_parties_paged (bind_count 3) byte-equal to the parties text SELECT *,name AS page_key FROM finance_parties WHERE company_id=? AND kind IN ('customer','supplier') AND person_id IS NULL AND (?::text='' OR kind=?) with binds [companyId, partyKind, partyKind] (sha256 6e295e60190d4deba88ea61a8015ea5ea2d5bb1763b56c263d15db5872d7ac3e); RD_COMMERCE_ACTIVE_PARTIES at native_finance_read_sql.rs:6610 is a near miss (1 bind, ORDER BY name, no page_key or kind guard) and is not reused. Convert commerce-page-sources parties to an async planner over nativeFinanceReadStatement (bridge unchanged), await it at commerce-pages.ts:121 and map values to args for readListPage at :140; remove the dead commerce.ts:27 import and the zero-consumer orderPartyJoin. S5: add kind finance_rd_crm_customer_sources (bind_count 0) byte-equal to SELECT id,company_id,kind,status FROM finance_parties (sha256 20d0e6b81248ddaea658c41a30c3e61e27f40cb2cf8ecc51d78e40a14504c4c2); no production splice remains (crm purchases.ts imports only crmFinanceSourceReadLocks), so delete the TS fragment and its public barrel re-export and repoint tests/unit/sales/native-followup-source.test.ts:9,21 to the Rust registry text, keeping witness hashes 2d0c5dc88dae443e46e4b69f93030841ca94280049b76d57c81cd641f20b3b2f and afaf9a042df4f14a3e32856ac47f269bc9f76a99a8398d417ca9e34f6a1a305f. Registry READS.len() 1110 to 1112, pub const count 1332 to 1334. Stamp arithmetic sequenced after fragments and fam14: split 6 to 0, word 8 to 0, substring 9 to 0, true 2 to 0 (assuming fragments rewords the document-purchases.ts:331 prose; otherwise the floor is 1). Direct at HEAD for reference: split 46 to 40, word 48 to 40, substring 49 to 40. Pins at HEAD: 39 toBe(46) in 19 finance suites and 29 registry pins on 1110 in the plan suite; re-derive at claim HEAD (sequenced census pins read 6 before this family and 0 after). Rebind umbrella retire.finance.next-sql-residual (stale bound 79) to 0 when this family lands. Guards at claim: three rulers over modules/finance/server/src/**/*.ts before and after, cargo test -p erpx-finance-server --lib, finance plan and pin suites plus sales followup-source suite then the full tests/unit/finance set, bun run typecheck, bun run structure:check. Worker edits only stamped paths; no composition, register, ledger or Git writes."
       }
     ],
     "migrationProgress": {
@@ -429530,21 +429599,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3522,
-      "migratedPackets": 3304,
+      "totalPackets": 3523,
+      "migratedPackets": 3305,
       "statusCounts": {
-        "pending": 56,
-        "in_progress": 17,
+        "pending": 57,
+        "in_progress": 16,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3304,
+        "migrated": 3305,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:43:38.495Z",
+    "updatedAt": "2026-12-14T02:45:37.188Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
