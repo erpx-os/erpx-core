@@ -8,9 +8,10 @@ import type { SqlDatabase, SqlStatement } from "@erpx/platform-runtime-server/pu
  *
  * The allow-listed kind selects one fixed source lease from
  * `customer-authority-lock-plan-sources.json`, the sole lease-text
- * contract. The statement is prepared for the caller's
- * already-open unit, so the lease still covers the caller's transaction. This
- * bridge accepts no caller SQL and has no TypeScript fallback.
+ * contract, also bound into Rust. The statement is prepared for the
+ * caller's already-open unit, so the lease still covers the caller's
+ * transaction. This bridge accepts no caller SQL and has no TypeScript
+ * fallback.
  */
 export const CA_LOCK_COMPANY_PACKAGE_GRANTS = "customer_authority_lock_company_package_grants";
 export const CA_LOCK_PORTAL_SOURCES = "customer_authority_lock_portal_sources";

@@ -380,11 +380,10 @@ pub const FRAGMENTS: &[ReadFragment] = &[
 
 /// The support source lease stays independent of every data-read plan: it is
 /// never bound, never planned as a read and never executed by the read port.
-pub const LOCK_SUPPORT_SOURCES: &str = concat!(
-    "LOCK TABLE customer_portal_support_responses,",
-    "customer_portal_support_acknowledgements,",
-    "customer_portal_support_closures IN SHARE ROW EXCLUSIVE MODE"
-);
+/// Its sole text authority is the lock-plan JSON contract, derived here
+/// through the native lock-plan resolver module.
+pub const LOCK_SUPPORT_SOURCES: &str =
+    crate::adapters::native_lock_plan::CA_LOCK_PORTAL_SUPPORT_SOURCES_SQL;
 pub const LOCKS: &[ReadLock] = &[ReadLock {
     name: "portal-support.source-lease",
     sql: LOCK_SUPPORT_SOURCES,

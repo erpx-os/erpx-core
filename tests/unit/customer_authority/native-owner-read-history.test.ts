@@ -453,6 +453,36 @@ describe('customer authority portal native read port cutover', () => {
     expect(access).toContain('nativePortalReadFirst');
     expect(access).not.toContain('.prepare(');
   });
+
+  it('executes the sole JSON leases on the caller unit with the Rust-bound contract', async () => {
+    const leases = {
+      [CA_LOCK_COMPANY_PACKAGE_GRANTS]: 'LOCK TABLE company_package_grants IN SHARE ROW EXCLUSIVE MODE',
+      [CA_LOCK_PORTAL_SOURCES]: 'LOCK TABLE customer_access_bindings,customer_access_events,customer_access_identities,customer_access_reads IN SHARE ROW EXCLUSIVE MODE',
+      [CA_LOCK_PORTAL_SUPPORT_SOURCES]: 'LOCK TABLE customer_portal_support_responses,customer_portal_support_acknowledgements,customer_portal_support_closures IN SHARE ROW EXCLUSIVE MODE',
+      [CA_LOCK_COMMAND_LEDGER]: 'LOCK TABLE command_receipts,audit_events,outbox_events IN SHARE MODE',
+    };
+    const seen: string[] = [];
+    const db = {
+      prepare: (sql: string) => ({
+        bind: (...values: unknown[]) => {
+          expect(values).toEqual([]);
+          seen.push(sql);
+          return {};
+        },
+      }),
+    };
+    for (const kind of Object.keys(leases)) nativeCustomerAuthorityLock(db as never, kind);
+    expect(seen).toEqual(Object.values(leases));
+    expect(() => nativeCustomerAuthorityLock(db as never, 'customer_authority_lock_unknown')).toThrow('CUSTOMER_AUTHORITY_LOCK_PLAN_INVALID');
+    const contract = JSON.parse(await readFile(new URL('../../../modules/customer-authority/server/src/adapters/customer-authority-lock-plan-sources.json', import.meta.url), 'utf8')) as Record<string, string>;
+    expect(contract).toEqual(leases);
+    const rust = await readFile(new URL('../../../modules/customer-authority/server/src/adapters/native_lock_plan.rs', import.meta.url), 'utf8');
+    expect(rust).toContain('include_str!("customer-authority-lock-plan-sources.json")');
+    expect(rust).toContain('ca_lock_plan_sql');
+    expect(rust).toContain('ca_lock_plan_bind_count');
+    const bridge = await readFile(new URL('../../../modules/customer-authority/server/src/adapters/native-lock-plan.ts', import.meta.url), 'utf8');
+    expect(bridge).toContain('also bound into Rust');
+  });
 });
 
 describe('customer authority access-sources native read cutover', () => {

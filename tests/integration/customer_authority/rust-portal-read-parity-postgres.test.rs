@@ -10,8 +10,8 @@
 //! adapters. The execution test then runs every plan with its ordered binds
 //! on ONE freshly opened transaction over the same fixture rows, including an
 //! uncommitted write. Nothing commits. The support source lease stays
-//! independent and is never bound/executed; its sole SQL authority is
-//! `native_lock_plan.rs`.
+//! independent and is never bound/executed; its sole SQL authority is the
+//! lock-plan JSON contract bound into Rust by `native_lock_plan.rs`.
 #![allow(dead_code)]
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
@@ -40,6 +40,9 @@ const RUST_COMMANDS: &str = include_str!(
 );
 const RUST_LOCK_PLAN: &str =
     include_str!("../../../modules/customer-authority/server/src/adapters/native_lock_plan.rs");
+const RUST_LOCK_PLAN_JSON: &str = include_str!(
+    "../../../modules/customer-authority/server/src/adapters/customer-authority-lock-plan-sources.json"
+);
 
 /// Compare SQL after collapsing all whitespace runs, so TypeScript template
 /// newlines and indentation do not change token identity.
@@ -114,8 +117,8 @@ fn native_plans_are_retired_from_typescript_and_bind_in_rust() {
 
 /// Dynamic shells and the support source lease are owner-owned text but are
 /// never data-read plans: the native resolver rejects every one of them. The
-/// lease's sole executable authority is the native lock plan; the TypeScript
-/// shells that once rendered these fragments are retired.
+/// lease's sole SQL authority is the lock-plan JSON contract bound into
+/// Rust; the TypeScript shells that once rendered these fragments are retired.
 #[test]
 fn fragments_and_source_leases_stay_unbindable_and_lock_matches_native_lock_plan() {
     assert_eq!(plans::fragments().count(), 7);
@@ -154,10 +157,16 @@ fn fragments_and_source_leases_stay_unbindable_and_lock_matches_native_lock_plan
     assert_eq!(plans::LOCKS.len(), 1);
     for entry in plans::LOCKS {
         assert!(
-            norm(RUST_LOCK_PLAN).contains(&norm(entry.sql)),
-            "{}: lease SQL must match native_lock_plan.rs",
+            norm(RUST_LOCK_PLAN_JSON).contains(&norm(entry.sql)),
+            "{}: lease SQL must match the lock-plan JSON contract",
             entry.name
         );
+        assert!(
+            RUST_LOCK_PLAN.contains("include_str!(\"customer-authority-lock-plan-sources.json\")"),
+            "{}: native_lock_plan.rs must bind the JSON contract",
+            entry.name
+        );
+        assert!(RUST_LOCK_PLAN.contains("ca_lock_plan_sql"), "{}", entry.name);
         assert!(entry.sql.contains("LOCK TABLE"), "{}", entry.name);
         assert!(plans::plan(entry.name).is_none(), "{}", entry.name);
         assert!(pg_sql(entry.name).is_none(), "{}", entry.name);
