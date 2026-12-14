@@ -204,12 +204,14 @@ export async function nativeIdentityWrite(
       },
       config.timeoutMs,
     );
-  } catch {
-    throw new ApiError(
+  } catch (cause) {
+    const unavailable = new ApiError(
       503,
       'IDENTITY_OWNER_WRITE_UNAVAILABLE',
       'The native identity owner-write service is unavailable.',
     );
+    (unavailable as Error).cause = cause;
+    throw unavailable;
   }
   const payload = (await response.json().catch(() => null)) as
     | {

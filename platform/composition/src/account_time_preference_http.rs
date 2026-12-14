@@ -353,6 +353,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityWriteBackend for IdentityOwnerWri
             let actor = write_actor(request.headers);
             let scope = company.clone();
             let control = self.control.clone();
+            let error_kind = kind.clone();
             let outcome = PgUnitOfWork::new(control)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let scope = scope.clone();
@@ -376,11 +377,19 @@ impl<C: Clock + Send + Sync + 'static> IdentityWriteBackend for IdentityOwnerWri
                 .await
                 .map_err(|error| match error {
                     PgTransactionError::Business(error) => error,
-                    PgTransactionError::Persistence(_) => BusinessError::new(
-                        FailureKind::Unavailable,
-                        "IDENTITY_OWNER_WRITE_UNAVAILABLE",
-                        "The identity owner-write service is unavailable.",
-                    ),
+                    PgTransactionError::Persistence(error) => {
+                        tracing::warn!(
+                            code = error.code,
+                            sql_state = error.sql_state(),
+                            kind = %error_kind,
+                            "identity owner-write persistence failed"
+                        );
+                        BusinessError::new(
+                            FailureKind::Unavailable,
+                            "IDENTITY_OWNER_WRITE_UNAVAILABLE",
+                            "The identity owner-write service is unavailable.",
+                        )
+                    }
                 })?;
             Ok(outcome)
         })
