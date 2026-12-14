@@ -13,6 +13,7 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::{AssignmentId, CommandKey, CompanyId, HoldingId, UserId};
 use serde_json::{Value, json};
+use sqlx::Row as _;
 
 fn actor(user: &str, permissions: &[&str]) -> LegalAuxiliaryActor {
     LegalAuxiliaryActor {
