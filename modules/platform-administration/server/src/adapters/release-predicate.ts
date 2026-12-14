@@ -46,15 +46,15 @@ function selectOneFromWhereSql(from: string, where: string, gap = ' ') {
   return fillReadHead(platformReadHeads.selectOneFromWhere, { from, gap, where });
 }
 
-/** The parameterized EXISTS SELECT-head shared by the release-configuration
+/** The parameterized EXISTS select-head shared by the release-configuration
  * guard and the PMS rollout feature-release guard. It composes the shared
- * SELECT-1 head; the rendered SQL stays byte-identical for every caller. */
+ * select-1 head; the rendered SQL stays byte-identical for every caller. */
 export function releaseTableExistsSql(from: string, where: string, gap = ' ') {
   return `EXISTS(${selectOneFromWhereSql(from, where, gap)})`;
 }
 
 /** The derived-source EXISTS row head shared by the reviews authority guard and
- * the required-permission gate. It composes the same SELECT-1 head with a
+ * the required-permission gate. It composes the same select-1 head with a
  * derived FROM expression; every rendering stays byte-identical. */
 export function derivedSourceExistsSql(source: string, alias: string, predicate: string) {
   return selectOneFromWhereSql(`(${source}) ${alias}`, predicate);
