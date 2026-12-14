@@ -248,6 +248,9 @@ describe('native POS cash command transport',()=>{
     'refund.request','refund.approve','refund.reject',
     'settings.operations','settings.schedules','settings.service_policy','accounting.approve','table.create',
     'settings.save','accounting.prepare','register.save','catalog.save',
+    'settlement.refresh','settlement.map_external','settlement.match',
+    'exception.attach_provider','exception.retry',
+    'sale.charge_to_room','room_charge_reversal.request','room_charge_reversal.approve_pos','room_charge_reversal.reject_pos',
   ]);
   expect(nativePosCommandCapability('shift.open')).toEqual({capability:'pos.shifts',purpose:'new-work'});
   expect(nativePosCommandCapability('shift.close')).toEqual({capability:'pos.shifts',purpose:'settle-existing'});
@@ -277,6 +280,11 @@ describe('native POS cash command transport',()=>{
   expect(nativePosWorkflowOperation('settings.service_policy')).toBe(true);
   expect(nativePosWorkflowOperation('sale.guests')).toBe(true);
   expect(nativePosCommandCapability('settings.service_policy')).toEqual({capability:'pos.sales',purpose:'new-work'});
+  for(const operation of ['settlement.refresh','settlement.map_external','settlement.match','exception.attach_provider','exception.retry','sale.charge_to_room','room_charge_reversal.approve_pos','room_charge_reversal.reject_pos'])
+    expect(nativePosCommandCapability(operation)).toEqual({capability:'pos.sales',purpose:'settle-existing'});
+  expect(nativePosCommandCapability('room_charge_reversal.request')).toEqual({capability:'pos.sales',purpose:'new-work'});
+  expect(nativePosCommandCapability('sale.reverse_room_charge')).toBeUndefined();
+  expect(nativePosCommandCapability('room_charge_reversal.approve_pms')).toBeUndefined();
   const previous=process.env.ERPX_NATIVE_POS_CASH_CONFIG;
   delete process.env.ERPX_NATIVE_POS_CASH_CONFIG;
   expect(nativePosCommandAvailable()).toBe(false);
@@ -440,5 +448,97 @@ it('requires exact queued provider acknowledgements and current Company configur
    const malformed=createNativePosCashClient(nativePosCashConfiguration(config()),vi.fn().mockResolvedValue(ok({data:bad,context})));
    await expect(malformed.command(incoming(),actor,operation,'provider-payment-001',raw)).rejects.toMatchObject({code:'NATIVE_POS_CASH_RESPONSE_INVALID'});
   }
+ }
+});
+
+it('routes Company-area settlement and exception commands only with Finance approval duties',async()=>{
+ const companyActor={...actor,branchId:null,scope:{kind:'holding'} as const,assignmentScope:'holding',iam:{permissions:['finance.approve']}};
+ const companyContext={...context,branchId:null,branchSlug:null,assignmentScopeKind:'holding',permissions:['finance.approve']};
+ const cases:[string,Record<string,unknown>,Record<string,unknown>][]=[
+  ['settlement.refresh',{expectedVersion:3,accountingDate:'2026-12-14',reason:'Sync balance'},{...receipt,queued:true,operation:'settlement.refresh'}],
+  ['settlement.map_external',{id:'settlement-1',expectedVersion:2,journalId:'journal-1',reason:'Map manual journal'},{id:'settlement-1'}],
+  ['settlement.match',{id:'settlement-1',expectedVersion:2,bankTransactionId:'bank-1',bankVersion:4,reason:'Confirm payout bank'},{id:'settlement-1'}],
+  ['exception.attach_provider',{id:'job-1',providerId:'cs_test123',accountingDate:'2026-12-14',reason:'Bind checkout'},{id:'job-1'}],
+  ['exception.retry',{id:'job-1',accountingDate:'2026-12-14',reason:'Retry provider check'},{id:'job-1'}],
+ ];
+ for(const [operation,input,data] of cases){
+  const transport=vi.fn().mockResolvedValue(ok({data,context:companyContext}));
+  const client=createNativePosCashClient(nativePosCashConfiguration(config()),transport);
+  const raw=JSON.stringify(input);
+  expect(await client.command(incoming(),companyActor,operation,'settlement-exception-01',raw)).toEqual(data);
+  expect(transport.mock.calls[0][1].pathname).toBe(`/api/v1/holdings/acme/pos/commands/${operation}`);
+  expect(transport.mock.calls[0][3]).toBe(raw);
+ }
+ const denied=vi.fn();
+ const deniedClient=createNativePosCashClient(nativePosCashConfiguration(config()),denied);
+ await expect(deniedClient.command(incoming(),{...companyActor,iam:{permissions:['pos.sell']}},'settlement.match','settlement-exception-01','{"id":"settlement-1","expectedVersion":2,"bankTransactionId":"bank-1","bankVersion":4,"reason":"Confirm payout bank"}')).rejects.toMatchObject({code:'POS_PERMISSION_REQUIRED',status:403});
+ await expect(deniedClient.command(incoming(),{...companyActor,iam:{permissions:['pos.sell']}},'exception.retry','settlement-exception-01','{"id":"job-1","accountingDate":"2026-12-14","reason":"Retry provider check"}')).rejects.toMatchObject({code:'POS_PERMISSION_REQUIRED',status:403});
+ expect(denied).not.toHaveBeenCalled();
+ const branchFinance={...actor,iam:{permissions:['finance.approve']}};
+ for(const operation of ['settlement.refresh','settlement.map_external','settlement.match','exception.attach_provider','exception.retry'])
+  await expect(deniedClient.command(incoming(),branchFinance,operation,'settlement-exception-01','{}')).rejects.toMatchObject({code:'POS_COMPANY_SETTINGS',status:403});
+ expect(denied).not.toHaveBeenCalled();
+ const approver={...companyActor,iam:{permissions:['pos.approve']}};
+ const approverContext={...companyContext,permissions:['pos.approve']};
+ const retryTransport=vi.fn().mockResolvedValue(ok({data:{id:'job-1'},context:approverContext}));
+ await expect(createNativePosCashClient(nativePosCashConfiguration(config()),retryTransport).command(incoming(),approver,'exception.retry','settlement-exception-01','{"id":"job-1","accountingDate":"2026-12-14","reason":"Retry provider check"}')).resolves.toEqual({id:'job-1'});
+});
+
+it('refuses mismatched settlement and exception acknowledgements',async()=>{
+ const companyActor={...actor,branchId:null,scope:{kind:'holding'} as const,assignmentScope:'holding',iam:{permissions:['finance.approve']}};
+ const companyContext={...context,branchId:null,branchSlug:null,assignmentScopeKind:'holding',permissions:['finance.approve']};
+ const cases:[string,Record<string,unknown>,Record<string,unknown>][]=[
+  ['settlement.refresh',{expectedVersion:3,accountingDate:'2026-12-14',reason:'Sync balance'},{id:'not-a-uuid',queued:true,operation:'settlement.refresh'}],
+  ['settlement.refresh',{expectedVersion:3,accountingDate:'2026-12-14',reason:'Sync balance'},{...receipt,operation:'connection.create'}],
+  ['settlement.refresh',{expectedVersion:3,accountingDate:'2026-12-14',reason:'Sync balance'},{...receipt,queued:true,operation:'settlement.refresh',version:4}],
+  ['settlement.map_external',{id:'settlement-1',expectedVersion:2,journalId:'journal-1',reason:'Map manual journal'},{id:'settlement-2'}],
+  ['settlement.match',{id:'settlement-1',expectedVersion:2,bankTransactionId:'bank-1',bankVersion:4,reason:'Confirm payout bank'},{id:'settlement-1',version:3}],
+  ['exception.attach_provider',{id:'job-1',providerId:'cs_test123',accountingDate:'2026-12-14',reason:'Bind checkout'},{id:'job-2'}],
+  ['exception.retry',{id:'job-1',accountingDate:'2026-12-14',reason:'Retry provider check'},{id:'job-1',queued:true,operation:'exception.retry'}],
+ ];
+ for(const [operation,input,data] of cases){
+  const client=createNativePosCashClient(nativePosCashConfiguration(config()),vi.fn(async()=>ok({data,context:companyContext})));
+  await expect(client.command(incoming(),companyActor,operation,'settlement-exception-02',JSON.stringify(input))).rejects.toMatchObject({code:'NATIVE_POS_CASH_RESPONSE_INVALID'});
+ }
+});
+
+it('routes POS room-charge commands with exact sale, property and review acknowledgements',async()=>{
+ const chargedInput={id:'sale-1',expectedVersion:2,propertyId:'property-1',stayId:'stay-1',expectedPropertyVersion:5};
+ const charged={id:'sale-1',state:'completed',tender:'room_charge',propertyId:'property-1',stayId:'stay-1',guestAccountEntryId:'entry-1'};
+ const chargeTransport=vi.fn().mockResolvedValue(ok({data:charged,context}));
+ const chargeClient=createNativePosCashClient(nativePosCashConfiguration(config()),chargeTransport);
+ expect(await chargeClient.command(incoming(),actor,'sale.charge_to_room','room-charge-command-01',JSON.stringify(chargedInput))).toEqual(charged);
+ expect(chargeTransport.mock.calls[0][1].pathname).toBe('/api/v1/holdings/acme/pos/commands/sale.charge_to_room');
+ const requestInput={id:'sale-1',expectedVersion:3,propertyId:'property-1',expectedPropertyVersion:5,reason:'Guest dispute',restockLineIds:[]};
+ const requested={id:receipt.id,version:1,saleId:'sale-1',state:'requested'};
+ const requestClient=createNativePosCashClient(nativePosCashConfiguration(config()),vi.fn(async()=>ok({data:requested,context})));
+ expect(await requestClient.command(incoming(),actor,'room_charge_reversal.request','room-charge-command-02',JSON.stringify(requestInput))).toEqual(requested);
+ const approver={...actor,iam:{permissions:['pos.approve']}};
+ const approverContext={...context,permissions:['pos.approve']};
+ const reviewInput={id:'reversal-1',expectedVersion:1,reason:'Verified on bill'};
+ for(const [operation,data] of [['room_charge_reversal.approve_pos',{id:'reversal-1',version:2,saleId:'sale-1',state:'pos_approved'}],['room_charge_reversal.reject_pos',{id:'reversal-1',version:2,saleId:'sale-1',state:'rejected'}]] as [string,Record<string,unknown>][]){
+  const client=createNativePosCashClient(nativePosCashConfiguration(config()),vi.fn(async()=>ok({data,context:approverContext})));
+  expect(await client.command(incoming(),approver,operation,'room-charge-command-03',JSON.stringify(reviewInput))).toEqual(data);
+ }
+ const denied=vi.fn();
+ const deniedClient=createNativePosCashClient(nativePosCashConfiguration(config()),denied);
+ await expect(deniedClient.command(incoming(),actor,'room_charge_reversal.approve_pos','room-charge-command-04',JSON.stringify(reviewInput))).rejects.toMatchObject({code:'POS_PERMISSION_REQUIRED',status:403});
+ await expect(deniedClient.command(incoming(),actor,'sale.reverse_room_charge','room-charge-command-04',JSON.stringify(chargedInput))).rejects.toMatchObject({code:'NATIVE_POS_CASH_REQUEST_INVALID'});
+ await expect(deniedClient.command(incoming(),actor,'room_charge_reversal.approve_pms','room-charge-command-04',JSON.stringify(reviewInput))).rejects.toMatchObject({code:'NATIVE_POS_CASH_REQUEST_INVALID'});
+ expect(denied).not.toHaveBeenCalled();
+ const badCases:[string,Record<string,unknown>,Record<string,unknown>,NativePosCashActor,unknown][]=[
+  ['sale.charge_to_room',chargedInput,{...charged,propertyId:'other-property'},actor,context],
+  ['sale.charge_to_room',chargedInput,{...charged,state:'open'},actor,context],
+  ['sale.charge_to_room',chargedInput,{...charged,version:3},actor,context],
+  ['room_charge_reversal.request',requestInput,{...requested,version:2},actor,context],
+  ['room_charge_reversal.request',requestInput,{...requested,id:'not-a-workspace-uuid'},actor,context],
+  ['room_charge_reversal.request',requestInput,{...requested,saleId:'sale-2'},actor,context],
+  ['room_charge_reversal.approve_pos',reviewInput,{id:'reversal-1',version:2,saleId:'sale-1',state:'rejected'},approver,approverContext],
+  ['room_charge_reversal.reject_pos',reviewInput,{id:'reversal-1',version:3,saleId:'sale-1',state:'rejected'},approver,approverContext],
+ ];
+ for(const [operation,input,data,a,ctx] of badCases){
+  const client=createNativePosCashClient(nativePosCashConfiguration(config()),vi.fn(async()=>ok({data,context:ctx})));
+  const key=operation==='sale.charge_to_room'?'room-charge-command-05':'room-charge-command-06';
+  await expect(client.command(incoming(),a,operation,key,JSON.stringify(input))).rejects.toMatchObject({code:'NATIVE_POS_CASH_RESPONSE_INVALID'});
  }
 });

@@ -37,7 +37,7 @@ export type NativePosCashBody = Readonly<{
 }>;
 
 export type NativePosCashReceipt = Readonly<{ id: string }>;
-export type NativePosCommandReceipt = Readonly<{ id: string; version?: number; state?: 'queued'|'preparing'|'ready'|'delivered'|'prepared'|'approved'|'completed'|'succeeded'|'cancelled'; saleId?:string; invoiceId?:string|null; bankTransactionId?:string; queued?:true; operation?:string }>;
+export type NativePosCommandReceipt = Readonly<{ id: string; version?: number; state?: 'queued'|'preparing'|'ready'|'delivered'|'prepared'|'approved'|'completed'|'succeeded'|'cancelled'|'requested'|'pos_approved'|'rejected'; saleId?:string; invoiceId?:string|null; bankTransactionId?:string; queued?:true; operation?:string; tender?:string; propertyId?:string; stayId?:string; guestAccountEntryId?:string }>;
 
 /** Closed native command set. Operations outside this set remain on the
  * retained TypeScript POS application until their public ports exist. */
@@ -52,6 +52,9 @@ export const NATIVE_POS_COMMANDS = new Set([
   'refund.request', 'refund.approve', 'refund.reject',
   'settings.operations', 'settings.schedules', 'settings.service_policy', 'accounting.approve', 'table.create',
   'settings.save','accounting.prepare','register.save','catalog.save',
+  'settlement.refresh','settlement.map_external','settlement.match',
+  'exception.attach_provider','exception.retry',
+  'sale.charge_to_room','room_charge_reversal.request','room_charge_reversal.approve_pos','room_charge_reversal.reject_pos',
 ]);
 /** Day-close commands are served by the dedicated native axum day router. */
 export const NATIVE_POS_DAY_COMMANDS = new Set(['day.prepare', 'day.confirm']);
@@ -85,6 +88,8 @@ export function nativePosCommandCapability(operation: string): {
   if (operation.startsWith('refund.')) return { capability: 'pos.refunds', purpose: 'settle-existing' };
   if (operation.startsWith('kitchen.') && operation !== 'kitchen.send') return { capability: 'pos.sales', purpose: 'settle-existing' };
   if (operation === 'sale.cancel' || operation === 'sale.complete' || operation === 'sale.approve_discount')
+    return { capability: 'pos.sales', purpose: 'settle-existing' };
+  if (operation.startsWith('settlement.') || operation.startsWith('exception.') || operation === 'sale.charge_to_room' || operation === 'room_charge_reversal.approve_pos' || operation === 'room_charge_reversal.reject_pos')
     return { capability: 'pos.sales', purpose: 'settle-existing' };
   return { capability: 'pos.sales', purpose: 'new-work' };
 }
@@ -615,12 +620,29 @@ function commandReceipt(operation: string, value: unknown, input:unknown, compan
     return failure('NATIVE_POS_CASH_RESPONSE_INVALID');
   const invalid=()=>failure('NATIVE_POS_CASH_RESPONSE_INVALID');
   const text=(value:unknown):value is string=>typeof value==='string'&&value.length>0&&value.length<=200;
-  if (['connection.create','connection.refresh','payment.retry','payment.cancel'].includes(operation)) {
-    const connection = operation.startsWith('connection.');
+  if (['connection.create','connection.refresh','payment.retry','payment.cancel','settlement.refresh'].includes(operation)) {
+    const connection = operation.startsWith('connection.')||operation==='settlement.refresh';
     if (!exact(value, connection ? ['id','queued','operation'] : ['id','version','queued','operation']) ||
       value.queued !== true || value.operation !== operation ||
       (connection ? !uuidPattern.test(value.id) : value.id !== input.id || !integer(input.expectedVersion,1) || value.version !== input.expectedVersion + 1)) return invalid();
     return connection ? {id:value.id,queued:true,operation} : {id:value.id,version:Number(value.version),queued:true,operation};
+  }
+  if (['settlement.map_external','settlement.match','exception.attach_provider','exception.retry'].includes(operation)) {
+    if (!exact(value,['id']) || value.id !== input.id) return invalid();
+    return {id:value.id};
+  }
+  if (operation==='room_charge_reversal.request') {
+    if (!exact(value,['id','version','saleId','state']) || !uuidPattern.test(value.id) || value.version!==1 || value.saleId!==input.id || value.state!=='requested') return invalid();
+    return {id:value.id,version:1,saleId:String(value.saleId),state:'requested'};
+  }
+  if (operation==='room_charge_reversal.approve_pos'||operation==='room_charge_reversal.reject_pos') {
+    const state = operation==='room_charge_reversal.approve_pos'?'pos_approved':'rejected';
+    if (!exact(value,['id','version','saleId','state']) || value.id!==input.id || !integer(input.expectedVersion,1) || value.version!==input.expectedVersion+1 || !text(value.saleId) || value.state!==state) return invalid();
+    return {id:value.id,version:Number(value.version),saleId:String(value.saleId),state:state as NativePosCommandReceipt['state']};
+  }
+  if (operation==='sale.charge_to_room') {
+    if (!exact(value,['id','state','tender','propertyId','stayId','guestAccountEntryId']) || value.id!==input.id || value.state!=='completed' || value.tender!=='room_charge' || value.propertyId!==input.propertyId || value.stayId!==input.stayId || !text(value.guestAccountEntryId)) return invalid();
+    return {id:value.id,state:'completed',tender:'room_charge',propertyId:String(value.propertyId),stayId:String(value.stayId),guestAccountEntryId:String(value.guestAccountEntryId)};
   }
   const kitchenStates:Record<string,string>={'kitchen.send':'queued','kitchen.start':'preparing','kitchen.ready':'ready','kitchen.deliver':'delivered','kitchen.cancel':'cancelled'};
   const extra:Record<string,string[]>={
@@ -731,16 +753,19 @@ export function createNativePosCashClient(
       !keyPattern.test(key)
     )
       return failure('NATIVE_POS_CASH_REQUEST_INVALID');
-    const permission = ['kitchen.start','kitchen.ready','kitchen.cancel'].includes(operation)?'pos.kitchen':['settings.save','accounting.prepare','settings.service_policy'].includes(operation)?'pos.accounting.prepare':operation==='accounting.approve'?'pos.accounting.approve':operation==='payment.verify_transfer'?'finance.approve':['settings.operations','settings.schedules', 'table.create','register.save','catalog.save'].includes(operation)
+    const permission = ['kitchen.start','kitchen.ready','kitchen.cancel'].includes(operation)?'pos.kitchen':['settings.save','accounting.prepare','settings.service_policy'].includes(operation)?'pos.accounting.prepare':operation==='accounting.approve'?'pos.accounting.approve':operation==='payment.verify_transfer'||operation.startsWith('settlement.')||operation==='exception.attach_provider'?'finance.approve':['settings.operations','settings.schedules', 'table.create','register.save','catalog.save'].includes(operation)
       ? 'pos.configure'
-      : ['shift.review', 'cash.approve', 'refund.approve', 'refund.reject', 'sale.approve_discount'].includes(operation)
+      : ['shift.review', 'cash.approve', 'refund.approve', 'refund.reject', 'sale.approve_discount', 'room_charge_reversal.approve_pos', 'room_charge_reversal.reject_pos'].includes(operation)
         ? 'pos.approve'
         : 'pos.sell';
     if (operation==='kitchen.cancel' && !(actor.iam.permissions ?? []).includes('pos.approve')) return failure('POS_PERMISSION_REQUIRED',403,'Kitchen cancellation requires approval access.');
     const permitted = operation.startsWith('connection.')
       ? ['pos.payments.configure','finance.approve'].some(duty => actor.iam!.permissions.includes(duty))
-      : actor.iam.permissions.includes(permission);
+      : operation==='exception.retry'
+        ? ['pos.approve','finance.approve'].some(duty => actor.iam!.permissions.includes(duty))
+        : actor.iam.permissions.includes(permission);
     if (operation.startsWith('connection.') && actor.branchId) return failure('POS_COMPANY_SETTINGS',403,'Connect Stripe from the Company area.');
+    if ((operation.startsWith('settlement.')||operation.startsWith('exception.')) && actor.branchId) return failure('POS_COMPANY_SETTINGS',403,'Reconcile Stripe records from the Company area.');
     if (!permitted)
       return failure(
         'POS_PERMISSION_REQUIRED',
