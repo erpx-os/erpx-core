@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41280,
+    "revision": 41283,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -423090,24 +423090,142 @@
       {
         "goalId": "G4",
         "owner": "finance",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.finance.supplier-payment-correction-sql"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:18:18.612Z",
-          "heartbeatAt": "2026-12-14T02:29:22.314Z",
-          "expiresAt": "2026-12-14T02:59:22.314Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "71a5e4a092ffe02ba58975d4e6580915969e971e",
+        "implementedCommit": "e85edf7bb8b918afd3918986784c4342446f379e",
+        "lastPushedSha": "e85edf7bb8b918afd3918986784c4342446f379e",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/finance/server/src",
+            "result": "passed",
+            "sourceSha": "e85edf7bb8b918afd3918986784c4342446f379e",
+            "before": 58,
+            "after": 46,
+            "residual": [
+              {
+                "path": "modules/finance/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Bound to finance read-tail fragments family (39 true occurrences); serialize after workspace landing, re-derive from registry 1110/split 46."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/calendar-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Bound to finance read-tail fragments family (39 true occurrences); serialize after workspace landing, re-derive from registry 1110/split 46."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/commerce-page-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family-14",
+                "removalCondition": "S4/S5 held: consumers outside stamped paths (commerce composer / CRM+sales oracles); follow-on claim after owner widening per R8W915."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family-14",
+                "removalCondition": "S4/S5 held: consumers outside stamped paths (commerce composer / CRM+sales oracles); follow-on claim after owner widening per R8W915."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/document-purchases.ts",
+                "writes": 21,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Bound to finance read-tail fragments family (39 true occurrences); serialize after workspace landing, re-derive from registry 1110/split 46."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r19-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Bound to finance read-tail fragments family (39 true occurrences); serialize after workspace landing, re-derive from registry 1110/split 46."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r22-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Bound to finance read-tail fragments family (39 true occurrences); serialize after workspace landing, re-derive from registry 1110/split 46."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r23-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Bound to finance read-tail fragments family (39 true occurrences); serialize after workspace landing, re-derive from registry 1110/split 46."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r43-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Bound to finance read-tail fragments family (39 true occurrences); serialize after workspace landing, re-derive from registry 1110/split 46."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r44-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Bound to finance read-tail fragments family (39 true occurrences); serialize after workspace landing, re-derive from registry 1110/split 46."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r50-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Bound to finance read-tail fragments family (39 true occurrences); serialize after workspace landing, re-derive from registry 1110/split 46."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/group-purchase-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Bound to finance read-tail fragments family (39 true occurrences); serialize after workspace landing, re-derive from registry 1110/split 46."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/native-lane-6/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Bound to finance read-tail fragments family (39 true occurrences); serialize after workspace landing, re-derive from registry 1110/split 46."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-completion-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Bound to finance read-tail fragments family (39 true occurrences); serialize after workspace landing, re-derive from registry 1110/split 46."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-receipt-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Bound to finance read-tail fragments family (39 true occurrences); serialize after workspace landing, re-derive from registry 1110/split 46."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/service-no-charge-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Bound to finance read-tail fragments family (39 true occurrences); serialize after workspace landing, re-derive from registry 1110/split 46."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/supplier-payment-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Bound to finance read-tail fragments family (39 true occurrences); serialize after workspace landing, re-derive from registry 1110/split 46."
+              },
+              {
+                "path": "modules/finance/server/src/application/workspace.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.read-tail-fragments-sql",
+                "removalCondition": "Bound to finance read-tail fragments family (39 true occurrences); serialize after workspace landing, re-derive from registry 1110/split 46."
+              }
+            ],
+            "note": "S1-S3 to 3 new Rust kinds + fam18 generated predicate retired (R8W915); split 58->46, true 53->41. Residual: read-tail family 39 true + S4/S5 held consumers."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit (19 stamped finance suites)",
+            "result": "passed",
+            "sourceSha": "e85edf7bb8b918afd3918986784c4342446f379e",
+            "note": "336 tests packet; lead reran native-finance-read-plan green. Cargo finance lib 749 passed (packet)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -423152,7 +423270,12 @@
           "owner:collaboration",
           "owner:operations"
         ],
-        "nextAction": "Refined by prep R8W805 (census.py in that lane; ledger executionPlan sourceHead 4516ca047dc6f149594d1f0ed5be46680600dbcf, revision 41153, 4016 tasks; lead pins baseSha at claim). Entry verified: retire.finance.workspace-queries-sql index 3919, status pending, scopeRefinementRequired was true, dependsOn retire.finance.supplier-payment-correction-sql (migrated 9bdfc76d74), resources owner:finance/owner:collaboration/owner:operations. This row is the next pending finance task after the read-tail-fragments row (index 3918, families 14-16; fam16 packet R8W750); draft ids retire.finance.next-read-family-14..18 are not stamped (families end at -13 migrated, index 2408). Census modules/finance/server/src/**/*.ts: 533 files, 58 split in 21 files, 60 word in 23 files, 53 true (5 split comments, 2 word-only comments). Task share 14 true = family-17 (6) + family-18 (8). Family-17 first landing: finance-collections.ts 3 (line 73 invoice list sha256 54c31262 bind4, line 82 case list x2 sha256 7ffe9b59 bind3 with inner EXISTS), finance-workspace.ts 1 (lines 56-58 payment-records template, clauses built lines 51-54, scope line 59), commerce-page-sources.ts 1 (line 2 parties sha256 6e295e60 bind3), crm-purchase-sources.ts 1 (line 6 fragment sha256 20d0e6b8 bind0). Five new collision-free kinds: finance_rd_collection_invoices_paged (4), finance_rd_collection_cases_paged (3), finance_rd_workspace_payment_records_paged (guarded, 6 binds [companyId, searchOrEmpty, pattern, pattern, statusOrEmpty, statusOrEmpty]), finance_rd_commerce_parties_paged (3), finance_rd_crm_customer_sources (0 fragment); serve via nativeFinanceReadStatement into readListPage/parties plan with byte-identical scope/cursor/descending/limit; collections nativeFinanceReadFirst count stays 8 (native-finance-read-plan.test.ts:3008); registry 1329 pub const and READS.len() 1107 at native_finance_read_sql.rs:17491 become 1112 (1111 if the CRM fragment kind is sequenced later), 28 plan pins move together; census pins expect(total).toBe(58) x39 in 19 finance suites move to the claim-HEAD total minus landed delta (52 after family-17 alone against the current tree). Consumer edits outside the paths above need lead resources at stamp: modules/commerce/server/src/adapters/commerce-pages.ts:121 await the parties plan and commerce.ts:27 dead import removal with orderPartyJoin (zero consumers today) under owner:commerce; CRM fragment sequencing (option a same-claim purchases.ts splices or option b delete the sync literal at retire.crm.next-read-family-18 closure) plus tests/unit/sales/native-followup-source.test.ts repoint when the sync export changes. Family-18 second landing: add finance to the retired set in scripts/docs/generate-field-outbox-predicates.ts:3, delete field-outbox-predicate.generated.ts (8 on line 2, 3008 bytes) and its package.json:516 export, inline the owner field_outbox_quarantine.sql text verbatim in scripts/local/jobs.ts under financeCustomerOutbox (sole importer jobs.ts:2, composition line 37 unchanged), no new kind; open decisions: operations sibling copy in-claim or follow-on, and generator realignment for collaboration/field-service. removalCondition: finance-collections.ts, finance-workspace.ts, commerce-page-sources.ts and crm-purchase-sources.ts carry zero SELECT-space occurrences, each former statement served by its paged/fragment kind above with unchanged result shape, scopes and cursor semantics for commerce and CRM consumers; the generated field-outbox file and its export are deleted and scripts/local/jobs.ts carries the verbatim owner predicate; finance split total falls by exactly 6 after the family-17 landing and by exactly 8 more after family-18 (58 to 44 against the prep tree, re-derived at claim HEAD). Serialize on native_finance_read_sql.rs and native-finance-read-plan.test.ts against families 14-16; never reintroduce the counted substring in comments or strings of edited TS. Re-derive census, hashes and registry length at claim HEAD before editing."
+        "nextAction": "Migrated (partial S4/S5 held) at e85edf7bb8b918afd3918986784c4342446f379e; residual bound read-tail-fragments + fam14.",
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "goalId": "G4",
@@ -428421,20 +428544,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3507,
-      "migratedPackets": 3298,
+      "migratedPackets": 3299,
       "statusCounts": {
         "pending": 56,
-        "in_progress": 8,
+        "in_progress": 7,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3298,
+        "migrated": 3299,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:29:43.626Z",
+    "updatedAt": "2026-12-14T02:30:16.719Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
