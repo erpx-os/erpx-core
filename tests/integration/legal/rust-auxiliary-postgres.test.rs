@@ -1949,3 +1949,218 @@ async fn ai_history_matches_retired_select_and_enforces_authority() {
     })
     .await;
 }
+
+/// The catch-all slice reads: approval view, grouped features, register
+/// export, evidence bundle, hold preview and executed copies, each behind
+/// its retained permission and visibility scope.
+#[tokio::test]
+async fn catchall_reads_keep_permissions_scope_and_audits() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        seed(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO legal_case_events(id,item_id,category,title,owner_id,state,data,created_by,updated_by,updated_at) \
+             VALUES('feature-one','matter-open','case_event','Hearing deed','user-one','planned','{\"eventType\":\"hearing\"}','user-one','user-one',1000); \
+             INSERT INTO legal_links(source_id,target_id,relation) VALUES('matter-open','rule-law','evidence'); \
+             INSERT INTO approval_instances(id,company_id,record_type,record_id,phase,cycle,requester_user_id,state,current_step,version,created_at,updated_at) \
+             VALUES('approval-one','company-a','legal','matter-open','request',1,'user-one','pending',1,1,1000,1000); \
+             INSERT INTO approval_steps(id,instance_id,ordinal,approver_user_id,authority,state) \
+             VALUES('step-one','approval-one',1,'user-two','named','pending'); \
+             INSERT INTO approval_decisions(id,instance_id,step_id,action,actor_user_id,reason,reviewed_version,command_id,created_at) \
+             VALUES('decision-one','approval-one','step-one','approve','user-two','Reviewed',1,'command-one',1000); \
+             INSERT INTO legal_approvals(item_id,cycle,document_id,document_hash,signers,reviewer_id,decision,created_at) \
+             VALUES('matter-open',1,'doc-review','approvedhash','[]'::jsonb,'user-two','approved',1000); \
+             INSERT INTO legal_executed_copies(id,item_id,document_id,approved_cycle,approved_document_id,approved_hash,executed_hash,metadata,state,imported_by,imported_at,version) \
+             VALUES('copy-one','matter-open','doc-archive',1,'doc-review','approvedhash','executedhash','{\"signed\":true}','pending_review','user-two',1000,1); \
+             INSERT INTO legal_executed_reviews(id,executed_copy_id,item_version,decision,checks,reason,reviewer_id,created_at) \
+             VALUES('copy-review-one','copy-one',1,'changes_required','{\"contentMatches\":true}','Check pages','user-one',1001); \
+             INSERT INTO legal_envelopes(id,item_id,document_id,document_hash,approved_version,state,consent,expires_at,created_by,created_at) \
+             VALUES('envelope-one','matter-open','doc-review','approvedhash',1,'sent','recorded',2000,'user-one',1000); \
+             INSERT INTO legal_signers(envelope_id,user_id,ordinal,state) VALUES('envelope-one','user-two',1,'pending');",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+
+        let export_actor = actor(
+            "user-one",
+            "legal_manager",
+            &["legal.read", "legal.export", "legal.hold"],
+        );
+
+        // Features: groups follow the item kind; search filters count+rows.
+        let features = read(
+            &pool,
+            manager(),
+            LegalAuxiliaryRead::FeatureDetail {
+                item_id: "matter-open".into(),
+                category: None,
+                page: None,
+                search: String::new(),
+            },
+        )
+        .await
+        .unwrap();
+        let categories: Vec<&str> = features
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|group| group["category"].as_str().unwrap())
+            .collect();
+        assert_eq!(categories, vec!["case_event", "schedule", "custody"]);
+        assert_eq!(features[0]["total"], 1);
+        assert_eq!(features[0]["rows"][0]["title"], "Hearing deed");
+        assert_eq!(features[0]["rows"][0]["data"]["eventType"], "hearing");
+        let filtered = read(
+            &pool,
+            manager(),
+            LegalAuxiliaryRead::FeatureDetail {
+                item_id: "matter-open".into(),
+                category: Some("case_event".into()),
+                page: Some("1".into()),
+                search: "nomatch".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(filtered[0]["total"], 0);
+        assert_eq!(filtered[0]["rows"].as_array().unwrap().len(), 0);
+
+        // Register export: visible matter rows only, audited per row, and
+        // the general read permission alone never admits it.
+        let exported = read(
+            &pool,
+            export_actor.clone(),
+            LegalAuxiliaryRead::RegisterExport {
+                kind: "matter".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(exported.as_array().unwrap().len(), 3);
+        assert_eq!(exported[0]["data"], json!({}));
+        let audits: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM legal_access_events WHERE action='register.export'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(audits, 3);
+        let denied = read(
+            &pool,
+            manager(),
+            LegalAuxiliaryRead::RegisterExport {
+                kind: "matter".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code(denied), "PERMISSION_REQUIRED");
+        let bad_kind = read(
+            &pool,
+            export_actor.clone(),
+            LegalAuxiliaryRead::RegisterExport {
+                kind: "nope".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code(bad_kind), "LEGAL_REQUEST_INVALID");
+
+        // Evidence: full bundle under legal.export with its own audit row.
+        let evidence = read(
+            &pool,
+            export_actor.clone(),
+            LegalAuxiliaryRead::EvidenceBundle {
+                item_id: "matter-open".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(evidence["recordId"], "matter-open");
+        assert_eq!(evidence["exportedBy"], "user-one");
+        assert_eq!(evidence["exportedAt"], "2026-11-10T17:00:00.000Z");
+        assert_eq!(evidence["documents"].as_array().unwrap().len(), 1);
+        assert_eq!(evidence["envelopes"][0]["signer_state"], "pending");
+        assert_eq!(evidence["executedCopies"][0]["reviews"][0]["decision"], "changes_required");
+        let evidence_audits: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM legal_access_events WHERE action='evidence.export'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(evidence_audits, 1);
+
+        // Hold preview follows evidence links inside the visible scope.
+        let hold = read(
+            &pool,
+            export_actor.clone(),
+            LegalAuxiliaryRead::HoldPreview {
+                item_id: "matter-open".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let held: Vec<&str> = hold
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert!(held.contains(&"matter-open") && held.contains(&"rule-law"), "{held:?}");
+        assert!(!held.contains(&"contract-secret"));
+
+        // Approval view: current instance, steps and decision history.
+        let approval = read(
+            &pool,
+            manager(),
+            LegalAuxiliaryRead::Approval {
+                item_id: "matter-open".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(approval["instance"]["id"], "approval-one");
+        assert_eq!(approval["steps"].as_array().unwrap().len(), 1);
+        assert_eq!(approval["history"][0]["action"], "approve");
+        let no_approval = read(
+            &pool,
+            manager(),
+            LegalAuxiliaryRead::Approval {
+                item_id: "matter-archive".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(no_approval["instance"], Value::Null);
+        assert_eq!(no_approval["steps"].as_array().unwrap().len(), 0);
+
+        // Executed copies: parsed metadata/checks; confidential items stay
+        // hidden from non-members even inside the same Company.
+        let copies = read(
+            &pool,
+            manager(),
+            LegalAuxiliaryRead::ExecutedCopies {
+                item_id: "matter-open".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(copies.as_array().unwrap().len(), 1);
+        assert_eq!(copies[0]["metadata"]["signed"], true);
+        assert_eq!(copies[0]["reviews"][0]["checks"]["contentMatches"], true);
+        assert_eq!(copies[0]["document_name"], "evidence.txt");
+        let outsider = actor("user-two", "legal_manager", &["legal.read"]);
+        let hidden = read(
+            &pool,
+            outsider,
+            LegalAuxiliaryRead::ExecutedCopies {
+                item_id: "contract-secret".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code(hidden), "NOT_FOUND");
+    })
+    .await;
+}

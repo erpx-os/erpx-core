@@ -463,6 +463,140 @@ impl<'c> PgLegalAuxiliaryReads<'c> {
         Ok(())
     }
 
+    async fn require_item_kind(
+        &mut self,
+        actor: &LegalAuxiliaryActor,
+        item_id: &str,
+    ) -> Result<String, LegalAuxiliaryError> {
+        let sql = format!(
+            "SELECT {alias}.kind FROM legal_items {alias} WHERE {alias}.id=$5 AND {}",
+            visibility_for(actor, "i"),
+            alias = "i"
+        );
+        let kind = sqlx::query_scalar::<_, String>(AssertSqlSafe(sql))
+            .bind(actor.company_id.as_str())
+            .bind(actor.branch_id.as_ref().map(|value| value.as_str()))
+            .bind(actor.department_id.as_ref().map(|value| value.as_str()))
+            .bind(actor.user_id.as_str())
+            .bind(item_id)
+            .fetch_optional(&mut *self.connection)
+            .await?;
+        kind.ok_or_else(not_found)
+    }
+
+    /// The retained non-read item access gate: visible first, then the
+    /// Company must be enabled or Legal stays read-only.
+    async fn require_access(
+        &mut self,
+        actor: &LegalAuxiliaryActor,
+        item_id: &str,
+    ) -> Result<(), LegalAuxiliaryError> {
+        self.require_item(actor, item_id).await?;
+        let enabled = sqlx::query_scalar::<_, bool>(
+            "SELECT enabled FROM legal_settings WHERE company_id=$1 AND enabled=true",
+        )
+        .bind(actor.company_id.as_str())
+        .fetch_optional(&mut *self.connection)
+        .await?
+        .unwrap_or(false);
+        if !enabled {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "LEGAL_DISABLED",
+                "Legal is read-only until enabled for this Company.",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    async fn insert_access_event(
+        &mut self,
+        actor: &LegalAuxiliaryActor,
+        item_id: &str,
+        action: &str,
+        now: i64,
+    ) -> Result<(), LegalAuxiliaryError> {
+        sqlx::query(
+            "INSERT INTO legal_access_events(id,item_id,document_id,actor_id,action,created_at) \
+             VALUES(gen_random_uuid()::text,$1,NULL,$2,$3,$4)",
+        )
+        .bind(item_id)
+        .bind(actor.user_id.as_str())
+        .bind(action)
+        .bind(now)
+        .execute(&mut *self.connection)
+        .await?;
+        Ok(())
+    }
+
+    async fn item_rows(
+        &mut self,
+        sql: &str,
+        item_id: &str,
+    ) -> Result<Vec<Value>, LegalAuxiliaryError> {
+        let rows = sqlx::query(AssertSqlSafe(sql))
+            .bind(item_id)
+            .fetch_all(&mut *self.connection)
+            .await?;
+        rows.into_iter()
+            .map(|row| Ok(row.try_get::<Value, _>("x")?))
+            .collect()
+    }
+
+    /// Executed copies with reviews, presented exactly as the retained
+    /// application mapped them: copy fields plus parsed metadata and each
+    /// review with parsed checks. Visibility is the caller's `require_item`.
+    async fn executed_copies_rows(
+        &mut self,
+        item_id: &str,
+    ) -> Result<Vec<Value>, LegalAuxiliaryError> {
+        let mut copies = self
+            .item_rows(
+                "SELECT to_jsonb(x) x FROM (SELECT e.id,e.item_id,e.document_id, \
+                 e.approved_cycle::bigint approved_cycle,e.approved_document_id, \
+                 e.approved_hash,e.executed_hash,e.metadata,e.state,e.imported_by, \
+                 e.imported_at,e.reviewed_by,e.reviewed_at,e.version::bigint version, \
+                 d.name document_name,d.version::bigint document_version \
+                 FROM legal_executed_copies e JOIN legal_documents d ON d.id=e.document_id \
+                 WHERE e.item_id=$1 ORDER BY e.imported_at DESC,e.id) x",
+                item_id,
+            )
+            .await?;
+        for copy in &mut copies {
+            let Some(copy_id) = copy.get("id").and_then(Value::as_str).map(str::to_owned) else {
+                continue;
+            };
+            let mut reviews = self
+                .item_rows(
+                    "SELECT to_jsonb(r) x FROM (SELECT r.id,r.executed_copy_id, \
+                     r.item_version::bigint item_version,r.decision,r.checks,r.reason, \
+                     r.reviewer_id,r.created_at FROM legal_executed_reviews r \
+                     WHERE r.executed_copy_id=$1 ORDER BY r.created_at,r.id) r",
+                    &copy_id,
+                )
+                .await?;
+            for review in &mut reviews {
+                if let Some(object) = review.as_object_mut() {
+                    if let Some(Value::String(checks)) = object.get("checks").cloned() {
+                        if let Ok(parsed) = serde_json::from_str::<Value>(&checks) {
+                            object.insert("checks".to_owned(), parsed);
+                        }
+                    }
+                }
+            }
+            if let Some(object) = copy.as_object_mut() {
+                if let Some(Value::String(metadata)) = object.get("metadata").cloned() {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&metadata) {
+                        object.insert("metadata".to_owned(), parsed);
+                    }
+                }
+                object.insert("reviews".to_owned(), Value::Array(reviews));
+            }
+        }
+        Ok(copies)
+    }
+
     async fn rows(
         &mut self,
         sql: &str,
@@ -1715,6 +1849,301 @@ impl LegalAuxiliaryReadPorts for PgLegalAuxiliaryReads<'_> {
             .map(|row| row.try_get::<Value, _>("x"))
             .collect::<Result<Vec<_>, _>>()?;
             Ok(Value::Array(rows))
+        })
+    }
+
+    fn approval<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        item_id: &'a str,
+    ) -> LegalAuxiliaryFuture<'a, Value> {
+        Box::pin(async move {
+            self.ready().await?;
+            self.require_item(actor, item_id).await?;
+            let instance = sqlx::query(
+                "SELECT to_jsonb(a) x FROM approval_instances a \
+                 WHERE a.record_type='legal' AND a.record_id=$1 AND a.company_id=$2 \
+                 ORDER BY a.insertion_order DESC LIMIT 1",
+            )
+            .bind(item_id)
+            .bind(actor.company_id.as_str())
+            .fetch_optional(&mut *self.connection)
+            .await?
+            .map(|row| row.try_get::<Value, _>("x"))
+            .transpose()?;
+            let instance_id = instance
+                .as_ref()
+                .and_then(|value| value.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let steps = match &instance_id {
+                Some(id) => {
+                    self.item_rows(
+                        "SELECT to_jsonb(s) x FROM (SELECT * FROM approval_steps \
+                         WHERE instance_id=$1 ORDER BY ordinal) s",
+                        id,
+                    )
+                    .await?
+                }
+                None => Vec::new(),
+            };
+            let history = sqlx::query(
+                "SELECT to_jsonb(d) x FROM approval_decisions d \
+                 JOIN approval_instances i ON i.id=d.instance_id \
+                 WHERE i.record_type='legal' AND i.record_id=$1 AND i.company_id=$2 \
+                 ORDER BY d.insertion_order",
+            )
+            .bind(item_id)
+            .bind(actor.company_id.as_str())
+            .fetch_all(&mut *self.connection)
+            .await?
+            .into_iter()
+            .map(|row| row.try_get::<Value, _>("x"))
+            .collect::<Result<Vec<_>, _>>()?;
+            Ok(json!({
+                "instance": instance.unwrap_or(Value::Null),
+                "steps": steps,
+                "history": history,
+            }))
+        })
+    }
+
+    fn feature_detail<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        query: &'a LegalFeatureQuery,
+    ) -> LegalAuxiliaryFuture<'a, Value> {
+        Box::pin(async move {
+            self.ready().await?;
+            let kind = self.require_item_kind(actor, &query.item_id).await?;
+            let offset = (query.page - 1) * FEATURE_PAGE_SIZE;
+            let mut groups = Vec::new();
+            for (category, table) in feature_groups(&kind, query.category.as_deref()) {
+                let total = sqlx::query_scalar::<_, i64>(AssertSqlSafe(format!(
+                    "SELECT count(*) FROM {table} \
+                     WHERE item_id=$1 AND ($2='' OR strpos(lower(title||' '||data::text),lower($3))>0)"
+                )))
+                .bind(&query.item_id)
+                .bind(&query.search)
+                .bind(&query.search)
+                .fetch_one(&mut *self.connection)
+                .await?;
+                let mut rows = sqlx::query(AssertSqlSafe(format!(
+                    "SELECT to_jsonb(f) x FROM {table} f \
+                     WHERE f.item_id=$1 AND ($2='' OR strpos(lower(f.title||' '||f.data::text),lower($3))>0) \
+                     ORDER BY f.updated_at DESC,f.id LIMIT $4 OFFSET $5"
+                )))
+                .bind(&query.item_id)
+                .bind(&query.search)
+                .bind(&query.search)
+                .bind(FEATURE_PAGE_SIZE)
+                .bind(offset)
+                .fetch_all(&mut *self.connection)
+                .await?
+                .into_iter()
+                .map(|row| row.try_get::<Value, _>("x"))
+                .collect::<Result<Vec<_>, _>>()?;
+                for row in &mut rows {
+                    if let Some(object) = row.as_object_mut() {
+                        if let Some(Value::String(data)) = object.get("data").cloned() {
+                            if let Ok(parsed) = serde_json::from_str::<Value>(&data) {
+                                object.insert("data".to_owned(), parsed);
+                            }
+                        }
+                    }
+                }
+                groups.push(json!({
+                    "category": category,
+                    "page": query.page,
+                    "total": total,
+                    "rows": rows,
+                }));
+            }
+            Ok(Value::Array(groups))
+        })
+    }
+
+    fn register_export<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        kind: &'a str,
+        now: i64,
+    ) -> LegalAuxiliaryFuture<'a, Value> {
+        Box::pin(async move {
+            self.ready().await?;
+            let table = register_table(kind).ok_or_else(|| {
+                LegalAuxiliaryError::from(BusinessError::new(
+                    FailureKind::InvalidInput,
+                    "LEGAL_REQUEST_INVALID",
+                    "Choose a current Legal register.",
+                ))
+            })?;
+            let sql = format!(
+                "SELECT (to_jsonb(i)||jsonb_build_object('data',t.data)) x \
+                 FROM legal_items i JOIN {table} t ON t.item_id=i.id \
+                 WHERE {} AND i.kind=$5 ORDER BY i.id LIMIT {}",
+                self.visibility(actor),
+                EXPORT_ROW_MAX + 1
+            );
+            let rows = sqlx::query(AssertSqlSafe(sql))
+                .bind(actor.company_id.as_str())
+                .bind(actor.branch_id.as_ref().map(|value| value.as_str()))
+                .bind(actor.department_id.as_ref().map(|value| value.as_str()))
+                .bind(actor.user_id.as_str())
+                .bind(kind)
+                .fetch_all(&mut *self.connection)
+                .await?
+                .into_iter()
+                .map(|row| row.try_get::<Value, _>("x"))
+                .collect::<Result<Vec<_>, _>>()?;
+            if rows.len() > EXPORT_ROW_MAX {
+                return Err(BusinessError::new(
+                    FailureKind::InvalidInput,
+                    "LEGAL_INVALID",
+                    "Export is limited to 10,000 records. Use a narrower organization scope.",
+                )
+                .into());
+            }
+            for row in &rows {
+                if let Some(id) = row.get("id").and_then(Value::as_str) {
+                    self.insert_access_event(actor, id, "register.export", now)
+                        .await?;
+                }
+            }
+            Ok(Value::Array(rows))
+        })
+    }
+
+    fn evidence_bundle<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        item_id: &'a str,
+        now: i64,
+    ) -> LegalAuxiliaryFuture<'a, Value> {
+        Box::pin(async move {
+            self.ready().await?;
+            self.require_access(actor, item_id).await?;
+            let envelopes = self
+                .item_rows(
+                    "SELECT jsonb_build_object('id',e.id,'item_id',e.item_id, \
+                     'document_id',e.document_id,'document_hash',e.document_hash, \
+                     'approved_version',e.approved_version,'state',e.state, \
+                     'consent',e.consent,'expires_at',e.expires_at, \
+                     'created_by',e.created_by,'created_at',e.created_at, \
+                     'user_id',s.user_id,'ordinal',s.ordinal, \
+                     'signer_state',s.state,'signed_at',s.signed_at, \
+                     'evidence',s.evidence) x \
+                     FROM legal_envelopes e JOIN legal_signers s ON s.envelope_id=e.id \
+                     WHERE e.item_id=$1 ORDER BY e.created_at,s.ordinal",
+                    item_id,
+                )
+                .await?;
+            let documents = self
+                .item_rows(
+                    "SELECT to_jsonb(x) x FROM (SELECT id,version,name,checksum,bytes, \
+                     media_type,locked,created_at FROM legal_documents \
+                     WHERE item_id=$1 ORDER BY version) x",
+                    item_id,
+                )
+                .await?;
+            let events = self
+                .item_rows(
+                    "SELECT to_jsonb(e) x FROM (SELECT * FROM legal_events \
+                     WHERE item_id=$1 ORDER BY created_at,id) e",
+                    item_id,
+                )
+                .await?;
+            let accesses = self
+                .item_rows(
+                    &format!(
+                        "SELECT to_jsonb(a) x FROM (SELECT * FROM legal_access_events \
+                         WHERE item_id=$1 ORDER BY created_at,id LIMIT {}) a",
+                        EXPORT_ROW_MAX + 1
+                    ),
+                    item_id,
+                )
+                .await?;
+            if accesses.len() > EXPORT_ROW_MAX {
+                return Err(BusinessError::new(
+                    FailureKind::InvalidInput,
+                    "LEGAL_INVALID",
+                    "Access history exceeds the export limit.",
+                )
+                .into());
+            }
+            self.insert_access_event(actor, item_id, "evidence.export", now)
+                .await?;
+            let workflow_history = self
+                .item_rows(
+                    "SELECT to_jsonb(h) x FROM (SELECT * FROM legal_feature_history \
+                     WHERE item_id=$1 ORDER BY created_at,id) h",
+                    item_id,
+                )
+                .await?;
+            let retention = self
+                .item_rows(
+                    "SELECT to_jsonb(x) x FROM (SELECT id,state,manifest,requested_by, \
+                     approved_by,approved_at,completed_at FROM legal_destructions \
+                     WHERE item_id=$1 ORDER BY created_at) x",
+                    item_id,
+                )
+                .await?;
+            let executed = self.executed_copies_rows(item_id).await?;
+            Ok(json!({
+                "recordId": item_id,
+                "workflowHistory": workflow_history,
+                "retention": retention,
+                "documents": documents,
+                "executedCopies": executed,
+                "envelopes": envelopes,
+                "events": events,
+                "accesses": accesses,
+                "exportedAt": iso8601_from_millis(now),
+                "exportedBy": actor.user_id.as_str(),
+            }))
+        })
+    }
+
+    fn hold_preview<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        item_id: &'a str,
+    ) -> LegalAuxiliaryFuture<'a, Value> {
+        Box::pin(async move {
+            self.ready().await?;
+            self.require_access(actor, item_id).await?;
+            let sql = format!(
+                "WITH RECURSIVE linked(id) AS (SELECT $5::text UNION \
+                 SELECT l.target_id FROM linked t JOIN legal_links l ON l.source_id=t.id \
+                 WHERE l.relation IN ('evidence','derived','amends','obligation')) \
+                 SELECT to_jsonb(x) x FROM (SELECT i.id,i.title FROM linked t \
+                 JOIN legal_items i ON i.id=t.id WHERE {}) x",
+                self.visibility(actor)
+            );
+            let rows = sqlx::query(AssertSqlSafe(sql))
+                .bind(actor.company_id.as_str())
+                .bind(actor.branch_id.as_ref().map(|value| value.as_str()))
+                .bind(actor.department_id.as_ref().map(|value| value.as_str()))
+                .bind(actor.user_id.as_str())
+                .bind(item_id)
+                .fetch_all(&mut *self.connection)
+                .await?
+                .into_iter()
+                .map(|row| row.try_get::<Value, _>("x"))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Value::Array(rows))
+        })
+    }
+
+    fn executed_copies<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        item_id: &'a str,
+    ) -> LegalAuxiliaryFuture<'a, Value> {
+        Box::pin(async move {
+            self.ready().await?;
+            self.require_item(actor, item_id).await?;
+            Ok(Value::Array(self.executed_copies_rows(item_id).await?))
         })
     }
 }

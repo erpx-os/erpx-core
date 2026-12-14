@@ -360,8 +360,11 @@ pub fn legal_auxiliary_router(
 }
 
 /// The exact action set this router does not serve. Kept next to the router so
-/// a mount cannot accidentally select an unported read.
-pub const UNPORTED_READS: [&str; 4] = ["features", "export", "evidence", "hold-preview"];
+/// a mount cannot accidentally select an unported read. The former four
+/// (`features`, `export`, `evidence`, `hold-preview`) plus `approval` and
+/// `items/{id}/executed-copies` are ported in this slice; only the binary
+/// submission/document downloads stay with their existing owners.
+pub const UNPORTED_READS: [&str; 0] = [];
 
 #[cfg(test)]
 mod tests {
@@ -442,12 +445,40 @@ mod tests {
                 "",
                 "acme",
                 &headers("acme.example"),
-                "features/item-one",
+                "unknown/item-one",
                 LegalAuxiliaryQueryWire::default(),
             )
             .await;
         assert_eq!(response.into_parts().0.status, StatusCode::NOT_FOUND);
         assert!(backend.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn catchall_ported_reads_reach_the_backend() {
+        let (service, backend) = service();
+        for (path, operation) in [
+            ("approval/item-one", "legal.approval.read"),
+            ("features/item-one", "legal.feature-detail.read"),
+            ("export/contract", "legal.register-export.read"),
+            ("evidence/item-one", "legal.evidence.read"),
+            ("hold-preview/item-one", "legal.hold-preview.read"),
+            (
+                "items/item-one/executed-copies",
+                "legal.executed-copies.read",
+            ),
+        ] {
+            let response = service
+                .read(
+                    "",
+                    "acme",
+                    &headers("acme.example"),
+                    path,
+                    LegalAuxiliaryQueryWire::default(),
+                )
+                .await;
+            assert_eq!(response.into_parts().0.status, StatusCode::OK, "{path}");
+            assert_eq!(backend.0.lock().unwrap().last().unwrap(), operation);
+        }
     }
 
     #[tokio::test]
@@ -541,7 +572,7 @@ mod tests {
     #[tokio::test]
     async fn people_read_reaches_the_backend_and_is_ported() {
         assert!(!UNPORTED_READS.contains(&"people"));
-        assert_eq!(UNPORTED_READS.len(), 4);
+        assert_eq!(UNPORTED_READS.len(), 0);
         let (service, backend) = service();
         let wire = LegalAuxiliaryQueryWire {
             purpose: Some("reviewer".into()),
@@ -565,7 +596,7 @@ mod tests {
     #[tokio::test]
     async fn runtime_health_read_reaches_the_backend_and_is_ported() {
         assert!(!UNPORTED_READS.contains(&"runtime-health"));
-        assert_eq!(UNPORTED_READS.len(), 4);
+        assert_eq!(UNPORTED_READS.len(), 0);
         let (service, backend) = service();
         let response = service
             .read(
@@ -589,7 +620,7 @@ mod tests {
     #[tokio::test]
     async fn release_acceptance_read_reaches_the_backend_and_is_ported() {
         assert!(!UNPORTED_READS.contains(&"release-acceptance"));
-        assert_eq!(UNPORTED_READS.len(), 4);
+        assert_eq!(UNPORTED_READS.len(), 0);
         let (service, backend) = service();
         let response = service
             .read(

@@ -180,6 +180,206 @@ pub enum LegalAuxiliaryRead {
         /// actor JSON or a query parameter.
         authority: Option<AiHistoryAuthority>,
     },
+    /// Current Workflow approval view for one item: instance, route steps
+    /// and decision history. The raw transport id stays unvalidated here;
+    /// the application applies `parse_identifier` before any port call.
+    Approval {
+        item_id: String,
+    },
+    /// Grouped feature-workflow rows for one item. Raw transport values stay
+    /// unvalidated here; `parse_feature_query` applies the retained bounds.
+    FeatureDetail {
+        item_id: String,
+        category: Option<String>,
+        page: Option<String>,
+        search: String,
+    },
+    /// Register export for one Legal kind. The kind is validated against
+    /// `LEGAL_REGISTER_TABLES` before any port call; a request value never
+    /// selects a relation directly.
+    RegisterExport {
+        kind: String,
+    },
+    /// Evidence bundle for one item under `legal.export`.
+    EvidenceBundle {
+        item_id: String,
+    },
+    /// Recursive linked-record hold preview under `legal.hold`.
+    HoldPreview {
+        item_id: String,
+    },
+    /// Executed signed copies and their reviews for one item.
+    ExecutedCopies {
+        item_id: String,
+    },
+}
+
+/// Register kind to its compile-owned fact table, exactly as the retained
+/// access contract mapped them. No request value selects a relation outside
+/// this list.
+pub const LEGAL_REGISTER_TABLES: [(&str, &str); 12] = [
+    ("request", "legal_requests"),
+    ("matter", "legal_matters"),
+    ("contract", "legal_contracts"),
+    ("obligation", "legal_obligations"),
+    ("compliance", "legal_compliance"),
+    ("license", "legal_licenses"),
+    ("corporate", "legal_corporate"),
+    ("ip", "legal_ip_assets"),
+    ("privacy", "legal_privacy"),
+    ("counsel", "legal_counsel"),
+    ("template", "legal_templates"),
+    ("rule", "legal_rules"),
+];
+
+/// Fact table for one register kind, or `None` for an unknown kind.
+pub fn register_table(kind: &str) -> Option<&'static str> {
+    LEGAL_REGISTER_TABLES
+        .iter()
+        .find(|(name, _)| *name == kind)
+        .map(|(_, table)| *table)
+}
+
+/// Feature category, its compile-owned table and the Legal kinds it applies
+/// to, exactly as the retained feature specs defined them.
+pub const FEATURE_SPECS: [(&str, &str, &[&str]); 10] = [
+    ("case_event", "legal_case_events", &["matter"]),
+    (
+        "compliance_action",
+        "legal_compliance_actions",
+        &["compliance"],
+    ),
+    ("privacy_case", "legal_privacy_cases", &["privacy"]),
+    (
+        "corporate_action",
+        "legal_corporate_actions",
+        &["corporate", "license"],
+    ),
+    ("ip_action", "legal_ip_actions", &["ip"]),
+    ("counsel_entry", "legal_counsel_entries", &["counsel"]),
+    (
+        "schedule",
+        "legal_obligation_schedule",
+        &["contract", "obligation", "license", "ip", "matter"],
+    ),
+    (
+        "custody",
+        "legal_custody_events",
+        &[
+            "request",
+            "matter",
+            "contract",
+            "compliance",
+            "privacy",
+            "corporate",
+            "license",
+            "ip",
+            "counsel",
+            "obligation",
+        ],
+    ),
+    (
+        "policy_ack",
+        "legal_policy_acknowledgements",
+        &["compliance", "privacy", "corporate"],
+    ),
+    ("intake", "legal_intake_questions", &["request"]),
+];
+
+/// Maximum feature-detail page and search length, as in the retained read.
+pub const FEATURE_PAGE_MAX: i64 = 10_000;
+pub const FEATURE_SEARCH_MAX: usize = 200;
+/// Rows per feature group page, as in the retained read.
+pub const FEATURE_PAGE_SIZE: i64 = 50;
+/// Maximum register-export and evidence access-history rows, as retained.
+pub const EXPORT_ROW_MAX: usize = 10_000;
+
+/// One validated feature-detail query. Bounds mirror the retained zod
+/// schema: category is one of the feature kinds when present, page defaults
+/// to 1 within 1..=10000 and search is at most 200 characters.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LegalFeatureQuery {
+    pub item_id: String,
+    pub category: Option<String>,
+    pub page: i64,
+    pub search: String,
+}
+
+pub fn parse_feature_query(
+    item_id: &str,
+    category: Option<&str>,
+    page: Option<&str>,
+    search: &str,
+) -> Result<LegalFeatureQuery, BusinessError> {
+    let item_id = parse_identifier(item_id)?;
+    if let Some(category) = category {
+        if !FEATURE_SPECS.iter().any(|(name, _, _)| *name == category) {
+            return Err(invalid(
+                "LEGAL_REQUEST_INVALID",
+                "Choose a current Legal feature category.",
+            ));
+        }
+    }
+    let page = match page {
+        None => 1,
+        Some(raw) => {
+            let page: i64 = raw.parse().map_err(|_| {
+                invalid(
+                    "LEGAL_REQUEST_INVALID",
+                    "Choose a current Legal feature page.",
+                )
+            })?;
+            if !(1..=FEATURE_PAGE_MAX).contains(&page) {
+                return Err(invalid(
+                    "LEGAL_REQUEST_INVALID",
+                    "Choose a current Legal feature page.",
+                ));
+            }
+            page
+        }
+    };
+    if search.len() > FEATURE_SEARCH_MAX {
+        return Err(invalid(
+            "LEGAL_REQUEST_INVALID",
+            "Use a search term of at most 200 characters.",
+        ));
+    }
+    Ok(LegalFeatureQuery {
+        item_id,
+        category: category.map(str::to_owned),
+        page,
+        search: search.to_owned(),
+    })
+}
+
+/// Feature groups applicable to one item kind, optionally narrowed to one
+/// category, in retained spec order.
+pub fn feature_groups(
+    item_kind: &str,
+    category: Option<&str>,
+) -> Vec<(&'static str, &'static str)> {
+    FEATURE_SPECS
+        .iter()
+        .filter(|(name, _, kinds)| {
+            kinds.contains(&item_kind) && category.is_none_or(|value| value == *name)
+        })
+        .map(|(name, table, _)| (*name, *table))
+        .collect()
+}
+
+/// UTC ISO-8601 text for one millisecond instant, in the retained
+/// `Date.toISOString()` shape (millisecond precision, `Z` suffix).
+pub fn iso8601_from_millis(now_millis: i64) -> String {
+    let days = now_millis.div_euclid(86_400_000);
+    let millis = now_millis.rem_euclid(86_400_000);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        millis / 3_600_000,
+        millis / 60_000 % 60,
+        millis / 1_000 % 60,
+        millis % 1_000
+    )
 }
 
 /// Package-enforcement mode for the owner-derived AI-history purchase check.
@@ -475,6 +675,12 @@ impl LegalAuxiliaryRead {
             Self::SavedViews => "legal.views.read",
             Self::People { .. } => "legal.people.read",
             Self::AiHistory { .. } => "legal.ai-history.read",
+            Self::Approval { .. } => "legal.approval.read",
+            Self::FeatureDetail { .. } => "legal.feature-detail.read",
+            Self::RegisterExport { .. } => "legal.register-export.read",
+            Self::EvidenceBundle { .. } => "legal.evidence.read",
+            Self::HoldPreview { .. } => "legal.hold-preview.read",
+            Self::ExecutedCopies { .. } => "legal.executed-copies.read",
         }
     }
 }
@@ -485,6 +691,10 @@ pub const READ_PERMISSION: &str = "legal.read";
 /// AI history is its own authority, not the general auxiliary read permission.
 pub const AI_HISTORY_PERMISSION: &str = "legal.ai";
 pub const TRUST_VIEW_PERMISSION: &str = "legal.manage";
+/// The retained register-export and evidence branches require exactly this.
+pub const EXPORT_PERMISSION: &str = "legal.export";
+/// The retained hold-preview branch requires exactly this via item access.
+pub const HOLD_PERMISSION: &str = "legal.hold";
 /// The retained runtime-health branch requires exactly `legal.manage`.
 pub const RUNTIME_HEALTH_PERMISSION: &str = "legal.manage";
 pub const RETENTION_POLICY_PERMISSION: &str = "legal.manage";
@@ -636,6 +846,9 @@ pub fn authorize_read(
             LegalAuxiliaryRead::Trust => TRUST_VIEW_PERMISSION,
             LegalAuxiliaryRead::RuntimeHealth => RUNTIME_HEALTH_PERMISSION,
             LegalAuxiliaryRead::AiHistory { .. } => AI_HISTORY_PERMISSION,
+            LegalAuxiliaryRead::RegisterExport { .. }
+            | LegalAuxiliaryRead::EvidenceBundle { .. } => EXPORT_PERMISSION,
+            LegalAuxiliaryRead::HoldPreview { .. } => HOLD_PERMISSION,
             _ => READ_PERMISSION,
         };
         if !actor.can(permission) {
@@ -1275,5 +1488,106 @@ mod tests {
                 "Company setup needs current independent acceptance.",
             ]
         );
+    }
+
+    #[test]
+    fn register_tables_cover_every_legal_kind_once() {
+        assert_eq!(LEGAL_REGISTER_TABLES.len(), 12);
+        for (kind, table) in LEGAL_REGISTER_TABLES {
+            assert_eq!(register_table(kind), Some(table));
+            assert!(table.starts_with("legal_"));
+        }
+        assert_eq!(register_table("unknown"), None);
+        assert_eq!(register_table(""), None);
+    }
+
+    #[test]
+    fn feature_groups_match_item_kind_and_optional_category() {
+        let matter: Vec<&str> = feature_groups("matter", None)
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(matter, vec!["case_event", "schedule", "custody"]);
+        assert_eq!(
+            feature_groups("matter", Some("schedule")),
+            vec![("schedule", "legal_obligation_schedule")]
+        );
+        assert!(feature_groups("matter", Some("intake")).is_empty());
+        assert!(feature_groups("template", None).is_empty());
+        assert_eq!(FEATURE_SPECS.len(), 10);
+    }
+
+    #[test]
+    fn feature_query_applies_retained_bounds() {
+        let query = parse_feature_query("item-one", None, None, "").unwrap();
+        assert_eq!(query.page, 1);
+        let query =
+            parse_feature_query("item-one", Some("custody"), Some("10000"), &"x".repeat(200))
+                .unwrap();
+        assert_eq!(query.page, 10_000);
+        for page in ["0", "10001", "1.5", "abc", ""] {
+            assert!(
+                parse_feature_query("item-one", None, Some(page), "").is_err(),
+                "{page}"
+            );
+        }
+        assert!(parse_feature_query("item-one", Some("nope"), None, "").is_err());
+        assert!(parse_feature_query("item-one", None, None, &"x".repeat(201)).is_err());
+        assert!(parse_feature_query("", None, None, "").is_err());
+    }
+
+    #[test]
+    fn catchall_reads_carry_retained_permissions_and_operations() {
+        let export = LegalAuxiliaryRead::RegisterExport {
+            kind: "contract".into(),
+        };
+        assert!(authorize_read(&actor("legal_manager", &["legal.export"]), &export).is_ok());
+        assert!(authorize_read(&actor("legal_manager", &[READ_PERMISSION]), &export).is_err());
+        assert_eq!(export.operation(), "legal.register-export.read");
+        let hold = LegalAuxiliaryRead::HoldPreview {
+            item_id: "item-one".into(),
+        };
+        assert!(authorize_read(&actor("legal_manager", &["legal.hold"]), &hold).is_ok());
+        assert!(authorize_read(&actor("legal_manager", &["legal.export"]), &hold).is_err());
+        assert_eq!(hold.operation(), "legal.hold-preview.read");
+        for read in [
+            LegalAuxiliaryRead::Approval {
+                item_id: "i".into(),
+            },
+            LegalAuxiliaryRead::FeatureDetail {
+                item_id: "i".into(),
+                category: None,
+                page: None,
+                search: String::new(),
+            },
+            LegalAuxiliaryRead::ExecutedCopies {
+                item_id: "i".into(),
+            },
+        ] {
+            assert!(
+                authorize_read(&actor("legal_manager", &[READ_PERMISSION]), &read).is_ok(),
+                "{}",
+                read.operation()
+            );
+        }
+        let evidence = LegalAuxiliaryRead::EvidenceBundle {
+            item_id: "i".into(),
+        };
+        assert_eq!(evidence.operation(), "legal.evidence.read");
+        assert!(authorize_read(&actor("legal_manager", &["legal.export"]), &evidence).is_ok());
+    }
+
+    #[test]
+    fn iso8601_matches_date_to_isostring_shape() {
+        assert_eq!(iso8601_from_millis(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(
+            iso8601_from_millis(1_794_330_000_000),
+            "2026-11-10T17:00:00.000Z"
+        );
+        assert_eq!(
+            iso8601_from_millis(1_794_330_000_123),
+            "2026-11-10T17:00:00.123Z"
+        );
+        assert_eq!(iso8601_from_millis(-1), "1969-12-31T23:59:59.999Z");
     }
 }

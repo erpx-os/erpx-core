@@ -5,11 +5,12 @@
 //! Account session, selected Company/branch/department and the serializable
 //! Holding transaction; this module never opens its own.
 use crate::domain::auxiliary::{
-    AiHistoryAuthority, LegalAuxiliaryActor, LegalAuxiliaryRead, LegalPeopleQuery,
-    authorize_ai_history, authorize_read, bangkok_date, parse_as_of, parse_identifier,
-    parse_people_query,
+    AiHistoryAuthority, LegalAuxiliaryActor, LegalAuxiliaryRead, LegalFeatureQuery,
+    LegalPeopleQuery, authorize_ai_history, authorize_read, bangkok_date, parse_as_of,
+    parse_feature_query, parse_identifier, parse_people_query, register_table,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+use erpx_platform_shared_server::public::FailureKind;
 use erpx_platform_shared_server::public::{BusinessError, Clock};
 use serde_json::Value;
 use std::{future::Future, pin::Pin};
@@ -103,6 +104,38 @@ pub trait LegalAuxiliaryReadPorts {
         // `Some` is the validated composition witness; `None` asks the owner
         // adapter to derive purchase/enabled facts in its own transaction.
         authority: Option<&'a AiHistoryAuthority>,
+    ) -> LegalAuxiliaryFuture<'a, Value>;
+    fn approval<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        item_id: &'a str,
+    ) -> LegalAuxiliaryFuture<'a, Value>;
+    fn feature_detail<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        query: &'a LegalFeatureQuery,
+    ) -> LegalAuxiliaryFuture<'a, Value>;
+    fn register_export<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        kind: &'a str,
+        now: i64,
+    ) -> LegalAuxiliaryFuture<'a, Value>;
+    fn evidence_bundle<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        item_id: &'a str,
+        now: i64,
+    ) -> LegalAuxiliaryFuture<'a, Value>;
+    fn hold_preview<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        item_id: &'a str,
+    ) -> LegalAuxiliaryFuture<'a, Value>;
+    fn executed_copies<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        item_id: &'a str,
     ) -> LegalAuxiliaryFuture<'a, Value>;
 }
 
@@ -202,6 +235,45 @@ pub async fn read_auxiliary<P: LegalAuxiliaryReadPorts>(
                 .map(|authority| authorize_ai_history(Some(authority)))
                 .transpose()?;
             ports.ai_history(actor, &item_id, authority.as_ref()).await
+        }
+        LegalAuxiliaryRead::Approval { item_id } => {
+            let item_id = parse_identifier(&item_id)?;
+            ports.approval(actor, &item_id).await
+        }
+        LegalAuxiliaryRead::FeatureDetail {
+            item_id,
+            category,
+            page,
+            search,
+        } => {
+            let query =
+                parse_feature_query(&item_id, category.as_deref(), page.as_deref(), &search)?;
+            ports.feature_detail(actor, &query).await
+        }
+        LegalAuxiliaryRead::RegisterExport { kind } => {
+            if register_table(&kind).is_none() {
+                return Err(BusinessError::new(
+                    FailureKind::InvalidInput,
+                    "LEGAL_REQUEST_INVALID",
+                    "Choose a current Legal register.",
+                )
+                .into());
+            }
+            ports.register_export(actor, &kind, clock.now().get()).await
+        }
+        LegalAuxiliaryRead::EvidenceBundle { item_id } => {
+            let item_id = parse_identifier(&item_id)?;
+            ports
+                .evidence_bundle(actor, &item_id, clock.now().get())
+                .await
+        }
+        LegalAuxiliaryRead::HoldPreview { item_id } => {
+            let item_id = parse_identifier(&item_id)?;
+            ports.hold_preview(actor, &item_id).await
+        }
+        LegalAuxiliaryRead::ExecutedCopies { item_id } => {
+            let item_id = parse_identifier(&item_id)?;
+            ports.executed_copies(actor, &item_id).await
         }
     }
 }
@@ -328,6 +400,27 @@ pub fn parse_auxiliary_path(
             // The owner adapter derives the witness in its own transaction.
             authority: None,
         },
+        [one, id] if one == "approval" => LegalAuxiliaryRead::Approval {
+            item_id: id.clone(),
+        },
+        [one, id] if one == "features" => LegalAuxiliaryRead::FeatureDetail {
+            item_id: id.clone(),
+            category: get("category"),
+            page: get("page"),
+            search: get("search").unwrap_or_default(),
+        },
+        [one, kind] if one == "export" => LegalAuxiliaryRead::RegisterExport { kind: kind.clone() },
+        [one, id] if one == "evidence" => LegalAuxiliaryRead::EvidenceBundle {
+            item_id: id.clone(),
+        },
+        [one, id] if one == "hold-preview" => LegalAuxiliaryRead::HoldPreview {
+            item_id: id.clone(),
+        },
+        [one, id, two] if one == "items" && two == "executed-copies" => {
+            LegalAuxiliaryRead::ExecutedCopies {
+                item_id: id.clone(),
+            }
+        }
         _ => return None,
     })
 }
@@ -496,6 +589,70 @@ mod tests {
                 assert!(authority.company_enabled && authority.item_purchased_history);
             }
             self.calls.push("ai_history");
+            self.seen.push(item_id.to_owned());
+            Box::pin(async { Ok(serde_json::json!([])) })
+        }
+        fn approval<'a>(
+            &'a mut self,
+            _: &'a LegalAuxiliaryActor,
+            item_id: &'a str,
+        ) -> LegalAuxiliaryFuture<'a, Value> {
+            self.calls.push("approval");
+            self.seen.push(item_id.to_owned());
+            Box::pin(async {
+                Ok(serde_json::json!({"instance": null, "steps": [], "history": []}))
+            })
+        }
+        fn feature_detail<'a>(
+            &'a mut self,
+            _: &'a LegalAuxiliaryActor,
+            query: &'a LegalFeatureQuery,
+        ) -> LegalAuxiliaryFuture<'a, Value> {
+            self.calls.push("feature_detail");
+            self.seen.push(format!(
+                "{}|{}|{}|{}",
+                query.item_id,
+                query.category.as_deref().unwrap_or(""),
+                query.page,
+                query.search
+            ));
+            Box::pin(async { Ok(serde_json::json!([])) })
+        }
+        fn register_export<'a>(
+            &'a mut self,
+            _: &'a LegalAuxiliaryActor,
+            kind: &'a str,
+            now: i64,
+        ) -> LegalAuxiliaryFuture<'a, Value> {
+            self.calls.push("register_export");
+            self.seen.push(format!("{kind}|{now}"));
+            Box::pin(async { Ok(serde_json::json!([])) })
+        }
+        fn evidence_bundle<'a>(
+            &'a mut self,
+            _: &'a LegalAuxiliaryActor,
+            item_id: &'a str,
+            now: i64,
+        ) -> LegalAuxiliaryFuture<'a, Value> {
+            self.calls.push("evidence_bundle");
+            self.seen.push(format!("{item_id}|{now}"));
+            Box::pin(async { Ok(serde_json::json!({})) })
+        }
+        fn hold_preview<'a>(
+            &'a mut self,
+            _: &'a LegalAuxiliaryActor,
+            item_id: &'a str,
+        ) -> LegalAuxiliaryFuture<'a, Value> {
+            self.calls.push("hold_preview");
+            self.seen.push(item_id.to_owned());
+            Box::pin(async { Ok(serde_json::json!([])) })
+        }
+        fn executed_copies<'a>(
+            &'a mut self,
+            _: &'a LegalAuxiliaryActor,
+            item_id: &'a str,
+        ) -> LegalAuxiliaryFuture<'a, Value> {
+            self.calls.push("executed_copies");
             self.seen.push(item_id.to_owned());
             Box::pin(async { Ok(serde_json::json!([])) })
         }
@@ -1025,5 +1182,158 @@ mod tests {
             Some("RELEASE_REVIEW_AUTHORITY_REQUIRED")
         );
         assert!(scoped.calls.is_empty());
+    }
+
+    #[test]
+    fn catchall_paths_parse_to_the_ported_reads() {
+        let get = |path: &[&str], query: &[(&str, &str)]| {
+            parse_auxiliary_path(
+                &path
+                    .iter()
+                    .map(|value| (*value).to_owned())
+                    .collect::<Vec<_>>(),
+                &query
+                    .iter()
+                    .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            get(&["approval", "item-one"], &[]),
+            Some(LegalAuxiliaryRead::Approval {
+                item_id: "item-one".into()
+            })
+        );
+        assert_eq!(
+            get(
+                &["features", "item-one"],
+                &[("category", "custody"), ("page", "2"), ("search", "deed")]
+            ),
+            Some(LegalAuxiliaryRead::FeatureDetail {
+                item_id: "item-one".into(),
+                category: Some("custody".into()),
+                page: Some("2".into()),
+                search: "deed".into(),
+            })
+        );
+        assert_eq!(
+            get(&["export", "contract"], &[]),
+            Some(LegalAuxiliaryRead::RegisterExport {
+                kind: "contract".into()
+            })
+        );
+        assert_eq!(
+            get(&["evidence", "item-one"], &[]),
+            Some(LegalAuxiliaryRead::EvidenceBundle {
+                item_id: "item-one".into()
+            })
+        );
+        assert_eq!(
+            get(&["hold-preview", "item-one"], &[]),
+            Some(LegalAuxiliaryRead::HoldPreview {
+                item_id: "item-one".into()
+            })
+        );
+        assert_eq!(
+            get(&["items", "item-one", "executed-copies"], &[]),
+            Some(LegalAuxiliaryRead::ExecutedCopies {
+                item_id: "item-one".into()
+            })
+        );
+        assert_eq!(get(&["items", "item-one", "copies"], &[]), None);
+        assert_eq!(get(&["features"], &[]), None);
+        assert_eq!(get(&["export"], &[]), None);
+    }
+
+    #[tokio::test]
+    async fn catchall_dispatch_applies_permissions_before_the_port() {
+        // Register export requires legal.export, not the general read.
+        let mut denied = ports();
+        let failure = read_auxiliary(
+            &mut denied,
+            &actor(&["legal.read"]),
+            LegalAuxiliaryRead::RegisterExport {
+                kind: "contract".into(),
+            },
+            &Fixed(7),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business_code(&failure), Some("PERMISSION_REQUIRED"));
+        assert!(denied.calls.is_empty());
+        // An unknown register kind never reaches the port.
+        let mut invalid = ports();
+        let failure = read_auxiliary(
+            &mut invalid,
+            &actor(&["legal.export"]),
+            LegalAuxiliaryRead::RegisterExport {
+                kind: "nope".into(),
+            },
+            &Fixed(7),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business_code(&failure), Some("LEGAL_REQUEST_INVALID"));
+        assert!(invalid.calls.is_empty());
+        // Feature bounds are validated before the port.
+        let mut bad_page = ports();
+        let failure = read_auxiliary(
+            &mut bad_page,
+            &actor(&["legal.read"]),
+            LegalAuxiliaryRead::FeatureDetail {
+                item_id: "item-one".into(),
+                category: None,
+                page: Some("0".into()),
+                search: String::new(),
+            },
+            &Fixed(7),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business_code(&failure), Some("LEGAL_REQUEST_INVALID"));
+        assert!(bad_page.calls.is_empty());
+        // Valid feature, evidence, hold, approval and executed reads dispatch.
+        let mut ok = ports();
+        let manager = actor(&["legal.read", "legal.export", "legal.hold"]);
+        for read in [
+            LegalAuxiliaryRead::FeatureDetail {
+                item_id: "item-one".into(),
+                category: Some("custody".into()),
+                page: Some("2".into()),
+                search: "deed".into(),
+            },
+            LegalAuxiliaryRead::RegisterExport {
+                kind: "contract".into(),
+            },
+            LegalAuxiliaryRead::EvidenceBundle {
+                item_id: "item-one".into(),
+            },
+            LegalAuxiliaryRead::HoldPreview {
+                item_id: "item-one".into(),
+            },
+            LegalAuxiliaryRead::Approval {
+                item_id: "item-one".into(),
+            },
+            LegalAuxiliaryRead::ExecutedCopies {
+                item_id: "item-one".into(),
+            },
+        ] {
+            read_auxiliary(&mut ok, &manager, read, &Fixed(7))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            ok.calls,
+            vec![
+                "feature_detail",
+                "register_export",
+                "evidence_bundle",
+                "hold_preview",
+                "approval",
+                "executed_copies"
+            ]
+        );
+        assert_eq!(ok.seen[0], "item-one|custody|2|deed");
+        assert_eq!(ok.seen[1], "contract|7");
     }
 }
