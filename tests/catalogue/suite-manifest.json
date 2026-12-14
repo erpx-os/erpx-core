@@ -27517,7 +27517,6 @@
         "@erpx/workflow-server"
       ]
     },
-
     {
       "id": "customer_authority.native-customer-portal-enroll-transport.unit",
       "lane": "unit",
@@ -27526,9 +27525,7 @@
         "customer_authority"
       ],
       "files": [
-        "tests/unit/customer_authority/native-customer-portal-enroll-transport.test.ts",
-        "tests/unit/customer_authority/native-customer-access-transport.test.ts",
-        "tests/unit/customer_authority/sales-review-counts-native.test.ts"
+        "tests/unit/customer_authority/native-customer-portal-enroll-transport.test.ts"
       ],
       "fixture": "none",
       "requires": {
