@@ -1,13 +1,12 @@
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { nativeMetricSources } from '@erpx/platform-runtime-server/public/executive/native-reads';
-import { executeNativeAll } from '@erpx/platform-runtime-server/public/native-plan';
 import "server-only";
 import { type Breakdown, type Filters, type MetricId } from "@erpx/platform-shared-ui/lib/executive/canvas";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 import { specs } from '@erpx/platform-runtime-server/public/executive/metric-projection-contract';
 import type { MetricSnapshot, RawMetricRow } from '@erpx/platform-runtime-server/public/executive/metric-projection-contract';
-import {nativeProcurementReadPlan} from './native-procurement-read';
+import {nativeProcurementReadAllPlanned} from './native-procurement-read';
 export async function readExecutiveMetricProjection(sourceDb: SqlDatabase, a: WorkContext, id: MetricId, f: Filters, breakdown: Breakdown): Promise<MetricSnapshot> {
     const spec = specs[id];
     let values: unknown[] = [], kind = '';
@@ -18,8 +17,8 @@ export async function readExecutiveMetricProjection(sourceDb: SqlDatabase, a: Wo
     }
     let plannedValues = values, raw: RawMetricRow[];
     if (kind) {
-        const planned = await nativeProcurementReadPlan(kind, values);
-        raw = (await executeNativeAll<RawMetricRow>(sourceDb, planned)).results;
+        const planned = await nativeProcurementReadAllPlanned<RawMetricRow>(kind, values, sourceDb);
+        raw = planned.result.results;
         plannedValues = [...planned.values];
     } else {
         // Fail closed: the executive dispatcher routes only

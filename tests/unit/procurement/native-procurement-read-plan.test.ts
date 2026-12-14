@@ -6,6 +6,7 @@ vi.mock('next/headers', () => ({
 }));
 import {
   nativeProcurementReadAll,
+  nativeProcurementReadAllPlanned,
   nativeProcurementReadFirst,
   nativeProcurementReadPlan,
   nativeProcurementWriteStatement,
@@ -1098,6 +1099,9 @@ describe('native Procurement caller-unit read plan', () => {
     const source = readFileSync(new URL('../../../modules/procurement/server/src/adapters/executive-metric-projections.ts', import.meta.url), 'utf8');
     expect(source).not.toContain("label,count(*)::text value FROM procurement_bill_matches latest");
     expect(source).not.toContain('prepare(sql)');
+    expect(source).not.toContain('executeNativeAll');
+    expect(source).not.toContain('nativeProcurementReadPlan(');
+    expect(source).toContain('nativeProcurementReadAllPlanned');
     expect(source).toContain("'PROCUREMENT_NATIVE_READ_UNAVAILABLE'");
     const scoped = (n: number) => Array.from({ length: n }, (_, i) => `v${i}`);
     const reads = [
@@ -1120,6 +1124,27 @@ describe('native Procurement caller-unit read plan', () => {
       expect(body.kind).toBe(kind);
       expect(body.values).toEqual([...values]);
       expect(JSON.stringify(body)).not.toContain('SELECT');
+    }
+  });
+
+  it('returns rows plus owner-planned binds for the four invoice-match metric kinds', async () => {
+    const scoped = (n: number) => Array.from({ length: n }, (_, i) => `v${i}`);
+    const reads = [
+      'procurement_rd_exec_metric_invoice_match_exceptions_default',
+      'procurement_rd_exec_metric_invoice_match_exceptions_month',
+      'procurement_rd_exec_metric_invoice_match_exceptions_status',
+      'procurement_rd_exec_metric_invoice_match_exceptions_branch',
+    ] as const;
+    for (const kind of reads) {
+      const values = scoped(8);
+      const plannedValues = values.map((v) => `planned-${v}`);
+      stubFetch({ data: { statements: [{ sql: planned[kind], values: [...plannedValues] }] } });
+      const { db, prepared, bound } = fakeDb([{ label: 'row-1', value: '3' }]);
+      const { result, values: returned } = await nativeProcurementReadAllPlanned<{ label: string; value: string }>(kind, [...values], db as never);
+      expect(result.results).toEqual([{ label: 'row-1', value: '3' }]);
+      expect(returned).toEqual(plannedValues);
+      expect(prepared).toEqual([planned[kind]]);
+      expect(bound).toEqual([plannedValues]);
     }
   });
 

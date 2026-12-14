@@ -129,6 +129,21 @@ export async function nativeProcurementLock(
   return nativeStatement(db, await planStatement('lock-plan', kind, values));
 }
 
+/** Plan an owner read in Rust, run it on the caller's open unit, and return
+ * the executed result plus the owner-planned binds. Callers that attribute
+ * the planned binds (executive metric sources) read them from the return
+ * instead of planning twice. Pure read: the kind picks the SQL; only
+ * routing-scoped values cross the wire. */
+export async function nativeProcurementReadAllPlanned<T>(
+  kind: string,
+  values: readonly unknown[],
+  db: SqlDatabase,
+): Promise<{ result: SqlResult<T>; values: unknown[] }> {
+  const planned = await nativeProcurementReadPlan(kind, values);
+  const results = await executeNativeBatch<T>(db, [planned]);
+  return { result: results[0] ?? { results: [], success: true, meta: { changes: 0, duration: 0 } }, values: planned.values };
+}
+
 /** Plan an owner read in Rust and run it on the caller's open unit. Pure read:
  * the kind selects the SQL; only routing-scoped values cross the wire. */
 export async function nativeProcurementReadAll<T>(
@@ -136,9 +151,7 @@ export async function nativeProcurementReadAll<T>(
   values: readonly unknown[],
   db: SqlDatabase,
 ): Promise<SqlResult<T>> {
-  const planned = await nativeProcurementReadPlan(kind, values);
-  const results = await executeNativeBatch<T>(db, [planned]);
-  return results[0] ?? { results: [], success: true, meta: { changes: 0, duration: 0 } };
+  return (await nativeProcurementReadAllPlanned<T>(kind, values, db)).result;
 }
 
 /** Run a single-row owner read and return its first row (or null). */
