@@ -13,7 +13,7 @@ export function isInventoryAttachmentReadTarget(target:string):target is Invento
 export async function inventoryAttachmentReadSourceLocks(database:SqlDatabase){
  const receipts=await nativeInventoryLock('inventory_lock_count_source_receipts',[],database);
  const inventory=await nativeInventoryLock('inventory_lock_attachment_read_sources',[],database);
- return [...receipts,inventoryAttachmentCommerceSourceLocks(database),...qualityPurchaseSourceReadLocks(database),...inventory,inventoryAttachmentFinanceSourceLocks(database)];}
+ return [...receipts,inventoryAttachmentCommerceSourceLocks(database),...await qualityPurchaseSourceReadLocks(database),...inventory,inventoryAttachmentFinanceSourceLocks(database)];}
 type Native={image:string;warehouse_ids:string[];product_ids:string[];lot_ids:string[];journal_ids:(string|null)[];receipt_id:string|null;quality_hold_id?:string|null};
 const imageKind=(target:InventoryAttachmentReadTarget)=>target==='stock_count'||target==='inventory_stock_count'?'inventory_rd_attachment_image_stock_count':target==='landed_cost'?'inventory_rd_attachment_image_landed_cost':target==='inventory_lot'?'inventory_rd_attachment_image_lot':target==='inventory_transit'?'inventory_rd_attachment_image_transit':'inventory_rd_attachment_image_transfer';
 /** Fixed owner image for one attachment source target. */

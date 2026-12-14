@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40892,
+    "revision": 40940,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T00:45:33.617Z",
-      "expiresAt": "2026-12-14T01:15:33.618Z",
+      "heartbeatAt": "2026-12-14T00:49:55.515Z",
+      "expiresAt": "2026-12-14T01:19:55.515Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52293,8 +52293,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-14T00:45:33.617Z",
-          "expiresAt": "2026-12-14T01:15:33.618Z",
+          "heartbeatAt": "2026-12-14T00:49:55.515Z",
+          "expiresAt": "2026-12-14T01:19:55.515Z",
           "generation": 356
         },
         "baseSha": null,
@@ -259276,8 +259276,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-14T00:45:33.617Z",
-          "expiresAt": "2026-12-14T01:15:33.618Z",
+          "heartbeatAt": "2026-12-14T00:49:55.515Z",
+          "expiresAt": "2026-12-14T01:19:55.515Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289533,8 +289533,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T00:45:33.617Z",
-          "expiresAt": "2026-12-14T01:15:33.618Z",
+          "heartbeatAt": "2026-12-14T00:49:55.515Z",
+          "expiresAt": "2026-12-14T01:19:55.515Z",
           "generation": 356
         },
         "baseSha": null,
@@ -421030,8 +421030,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-14T00:45:33.617Z",
-          "expiresAt": "2026-12-14T01:15:33.618Z",
+          "heartbeatAt": "2026-12-14T00:49:55.515Z",
+          "expiresAt": "2026-12-14T01:19:55.515Z",
           "generation": 356
         },
         "baseSha": null,
@@ -422477,8 +422477,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T23:55:39.722Z",
-          "heartbeatAt": "2026-12-14T00:45:33.617Z",
-          "expiresAt": "2026-12-14T01:15:33.618Z",
+          "heartbeatAt": "2026-12-14T00:49:55.515Z",
+          "expiresAt": "2026-12-14T01:19:55.515Z",
           "generation": 356
         },
         "baseSha": null,
@@ -422873,8 +422873,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:42:14.849Z",
-          "heartbeatAt": "2026-12-14T00:45:33.617Z",
-          "expiresAt": "2026-12-14T01:15:33.618Z",
+          "heartbeatAt": "2026-12-14T00:49:55.515Z",
+          "expiresAt": "2026-12-14T01:19:55.515Z",
           "generation": 356
         },
         "baseSha": null,
@@ -422944,8 +422944,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:42:16.181Z",
-          "heartbeatAt": "2026-12-14T00:45:33.617Z",
-          "expiresAt": "2026-12-14T01:15:33.618Z",
+          "heartbeatAt": "2026-12-14T00:49:55.515Z",
+          "expiresAt": "2026-12-14T01:19:55.515Z",
           "generation": 356
         },
         "baseSha": null,
@@ -422981,8 +422981,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:42:13.593Z",
-          "heartbeatAt": "2026-12-14T00:45:33.617Z",
-          "expiresAt": "2026-12-14T01:15:33.618Z",
+          "heartbeatAt": "2026-12-14T00:49:55.515Z",
+          "expiresAt": "2026-12-14T01:19:55.515Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423054,8 +423054,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:42:00.800Z",
-          "heartbeatAt": "2026-12-14T00:45:33.617Z",
-          "expiresAt": "2026-12-14T01:15:33.618Z",
+          "heartbeatAt": "2026-12-14T00:49:55.515Z",
+          "expiresAt": "2026-12-14T01:19:55.515Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423213,8 +423213,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:42:17.527Z",
-          "heartbeatAt": "2026-12-14T00:45:33.617Z",
-          "expiresAt": "2026-12-14T01:15:33.618Z",
+          "heartbeatAt": "2026-12-14T00:49:55.515Z",
+          "expiresAt": "2026-12-14T01:19:55.515Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423280,22 +423280,54 @@
       {
         "goalId": "G4",
         "owner": "platform_administration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T00:41:58.688Z",
-          "heartbeatAt": "2026-12-14T00:45:33.617Z",
-          "expiresAt": "2026-12-14T01:15:33.618Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "e08defca85ae54c4a028a8027f25896cb47367f7",
+        "implementedCommit": "4685d14f9643203567461b3d2c1f438cc1026265",
+        "lastPushedSha": "4685d14f9643203567461b3d2c1f438cc1026265",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts (splicer touched suites, 39 passed)",
+            "result": "passed",
+            "sourceSha": "fc38014c7d1892faad011d40f42851bbcb313872"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "fc38014c7d1892faad011d40f42851bbcb313872"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "fc38014c7d1892faad011d40f42851bbcb313872"
+          },
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts (splicer touched suites, 39 passed)",
+            "result": "passed",
+            "sourceSha": "4685d14f9643203567461b3d2c1f438cc1026265"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "4685d14f9643203567461b3d2c1f438cc1026265"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "4685d14f9643203567461b3d2c1f438cc1026265"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/platform-administration/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "4685d14f9643203567461b3d2c1f438cc1026265",
+            "before": 0,
+            "after": 0,
+            "residual": []
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -423309,27 +423341,59 @@
         "resources": [
           "owner:platform_administration"
         ],
-        "nextAction": "Async-ify releaseCurrencyPredicate finance_charts splice (W587 held item 2) + await callers + pins."
+        "nextAction": "Migrated Train R8-177"
       },
       {
         "goalId": "G4",
         "owner": "ecommerce",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T00:41:59.307Z",
-          "heartbeatAt": "2026-12-14T00:45:33.617Z",
-          "expiresAt": "2026-12-14T01:15:33.618Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "4685d14f9643203567461b3d2c1f438cc1026265",
+        "implementedCommit": "fc38014c7d1892faad011d40f42851bbcb313872",
+        "lastPushedSha": "fc38014c7d1892faad011d40f42851bbcb313872",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts (splicer touched suites, 39 passed)",
+            "result": "passed",
+            "sourceSha": "fc38014c7d1892faad011d40f42851bbcb313872"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "fc38014c7d1892faad011d40f42851bbcb313872"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "fc38014c7d1892faad011d40f42851bbcb313872"
+          },
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts (splicer touched suites, 39 passed)",
+            "result": "passed",
+            "sourceSha": "fc38014c7d1892faad011d40f42851bbcb313872"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "fc38014c7d1892faad011d40f42851bbcb313872"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "fc38014c7d1892faad011d40f42851bbcb313872"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/ecommerce/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "fc38014c7d1892faad011d40f42851bbcb313872",
+            "before": 0,
+            "after": 0,
+            "residual": []
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -423343,7 +423407,7 @@
         "resources": [
           "owner:ecommerce"
         ],
-        "nextAction": "Async-ify finance_parties splice in package-obligations.ts:21 (W587 held item 2) + await callers + pins."
+        "nextAction": "Migrated Train R8-177"
       },
       {
         "goalId": "G4",
@@ -423356,8 +423420,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:42:12.354Z",
-          "heartbeatAt": "2026-12-14T00:45:33.617Z",
-          "expiresAt": "2026-12-14T01:15:33.618Z",
+          "heartbeatAt": "2026-12-14T00:49:55.515Z",
+          "expiresAt": "2026-12-14T01:19:55.515Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423378,6 +423442,1008 @@
           "owner:workflow"
         ],
         "nextAction": "Async-ify top-level finance projection splice in flow-planning-ports.ts (W587 held item 2): lazy/async init so import fires no native plan; await through callers; update workflow pins."
+      },
+      {
+        "goalId": "G4",
+        "owner": "sales",
+        "status": "pending",
+        "dependsOn": [
+          "retire.sales.plan-calendar-facts",
+          "retire.sales.plan-followup-history",
+          "retire.sales.plan-package-settlement"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.sales.next-read-family-11",
+        "title": "sales next read family 11: caller-unit plan reads to read-execute (calendar, followup history, package settlement)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/sales/server/src/adapters/calendar-customer-followups-facts.ts",
+          "modules/sales/server/src/adapters/followups.ts",
+          "modules/sales/server/src/adapters/package-obligations.ts",
+          "modules/sales/server/src/adapters/native-sales-read.ts",
+          "modules/sales/server/src/adapters/native_lane_30/read_execute.rs",
+          "modules/sales/server/src/adapters/native_sales_read_sql.rs",
+          "tests/unit/sales/native-sales-read-literals.test.ts",
+          "tests/unit/sales/native-sales-read-execute.test.ts",
+          "tests/unit/sales/native-followup-recipients.test.ts",
+          "tests/unit/sales/native-package-settlement.test.ts"
+        ],
+        "resources": [
+          "owner:sales"
+        ],
+        "nextAction": "Draft from R8W589 census at HEAD bc3e0a99e448d98f8287c15e3c446b2be59d0c76 (TS SELECT split/word/true = 0/0/0 over 51 files; this family carries no TS SELECT literals). After retire.sales.plan-calendar-facts, retire.sales.plan-followup-history and retire.sales.plan-package-settlement land their preconditions, move 7 plan-only kinds from nativeSalesReadAll caller-unit plan transport to nativeSalesReadRows read-execute: calendar x3 at calendar-customer-followups-facts.ts:19, sales_rd_followup_recipients at followups.ts:35 and sales_rd_followup_events at followups.ts:46, package settlement x2 at package-obligations.ts:26. Add the 7 kinds to READ_EXECUTE_KINDS (41 to 48 of 56 READS), flip pins in the allowed tests, and keep the census check at before 0 / after 0 / residual []. Re-derive counts, pins and caller-unit visibility at claim HEAD. Held note: retire.sales.next-read-family-5..9 are held generics over the same glob; lead may merge this draft into one of them, renumber it, or stamp it as the sequenced successor instead of a new id."
+      },
+      {
+        "goalId": "G4",
+        "owner": "sales",
+        "status": "pending",
+        "dependsOn": [
+          "retire.sales.next-read-family-11"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.sales.next-read-family-12",
+        "title": "sales next read family 12: followup source-scope fragments and composition-only kinds",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/sales/server/src/adapters/followup-purchases.ts",
+          "modules/sales/server/src/adapters/native-sales-read.ts",
+          "modules/sales/server/src/adapters/native_sales_read_sql.rs",
+          "modules/sales/server/src/adapters/native_lane_30/read_execute.rs",
+          "modules/collaboration/server/src/adapters/inbox.ts",
+          "modules/collaboration/server/src/adapters/staff-notifications.ts",
+          "platform/composition/src/records.rs",
+          "tests/unit/sales/native-purchase-projection.test.ts",
+          "tests/unit/sales/native-sql-fragments.test.ts"
+        ],
+        "resources": [
+          "owner:sales",
+          "owner:collaboration"
+        ],
+        "nextAction": "Draft from R8W589 census at HEAD bc3e0a99e448d98f8287c15e3c446b2be59d0c76 (TS SELECT split/word/true = 0/0/0 over 51 files; this family carries no TS SELECT literals). followupSourceReadScope at followup-purchases.ts:47 plans 6 sales_rd_followup_source_scope_* fragment kinds via nativeSalesPlan and returns a .sql clause spliced by collaboration callers at inbox.ts:168 and staff-notifications.ts:133,137 (records variant has no production caller at HEAD). Two further plan-only registry kinds have no production TS caller: sales_rd_pricing_items_by_list (pricing.ts uses the sales_rd_pricing_items_by_list_products execute kind) and sales_rd_followup_guard (Rust caller platform/composition/src/records.rs:1166). Worker proves per consumer that a whole execute kind replaces the fragment, or retains fragment transport as classified permanent with pins; do not add fragment kinds to READ_EXECUTE_KINDS without a caller-unit transport design. Re-derive consumers at claim HEAD (the collaboration consumer files enter scope only if lead confirms owner:collaboration). Keep census at before 0 / after 0 / residual []."
+      },
+      {
+        "goalId": "G4",
+        "owner": "sales",
+        "status": "pending",
+        "dependsOn": [
+          "retire.sales.next-read-family-11"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.sales.next-read-family-13",
+        "title": "sales next read family 13: zero-SELECT closure and synchronous guard/lock JSON contracts",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/sales/server/src/adapters/native-sales-read.ts",
+          "modules/sales/server/src/adapters/sales-guard-plans.json",
+          "modules/sales/server/src/adapters/sales-lock-plans.json",
+          "modules/sales/server/src/adapters/native_sales_guard_sql.rs",
+          "modules/sales/server/src/adapters/native_lock_sql.rs",
+          "modules/sales/server/src/adapters/commerce-facts.ts",
+          "modules/sales/server/src/adapters/commerce-owner-sources.ts",
+          "modules/sales/server/src/adapters/package-obligations.ts",
+          "tests/unit/sales/native-sales-read-literals.test.ts",
+          "tests/unit/sales/native-sales-read.test.ts"
+        ],
+        "resources": [
+          "owner:sales"
+        ],
+        "nextAction": "Draft from R8W589 census at HEAD bc3e0a99e448d98f8287c15e3c446b2be59d0c76. Zero-SELECT closure: pin the 51-file TS census (split/word/true = 0/0/0, residual []) in the existing native-sales-read-literals test, no new suite. Held residuals beside the .ts glob: sales-guard-plans.json carries 1 SELECT (sales_guard_price_list_active EXISTS fragment) consumed synchronously via contract() in nativeSalesGuard (native-sales-read.ts) by commerce-facts.ts:14, with a Rust twin at native_sales_guard_sql.rs:46; sales-lock-plans.json carries 0 SELECT via nativeSalesLockContract (commerce-owner-sources.ts:7) and nativeSalesLock (package-obligations.ts:10). nativeSalesReadFirst has 0 production TS callers at HEAD (test callers only at native-sales-read.test.ts:134,150,169). Lead decides at insert or claim: delete nativeSalesReadFirst with its tests, retain the guard JSON contract as classified permanent synchronous transport, or split an async-conversion follow-on id. Re-derive all counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "support",
+        "status": "pending",
+        "dependsOn": [
+          "retire.support.next-read-family-7"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.support.next-read-family-8",
+        "title": "support bridge bind-oracle retirement (TS arity mirrors)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/support/server/src/adapters/native-support-read.ts",
+          "tests/unit/support/native-support-read-literalized-kinds.test.ts",
+          "tests/unit/support/read-tail-r33-dedupe.test.ts"
+        ],
+        "resources": [
+          "owner:support"
+        ],
+        "nextAction": "R8W592 census at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: support TS SELECT literals are 0 on the split ruler, the word ruler, and the true-executed estimate across all 79 files, so no SELECT-bearing family remains and no SELECT draft is proposed. This draft covers the sole remaining countable owner-local cluster, which is an oracle class rather than a SELECT class: the TS arity mirrors in native-support-read.ts (BIND_COUNTS 69 entries = 63 literal keys + 6 computed keys, LOCK_BIND_COUNTS 8, GUARD_BIND_COUNTS 5; 82 total, every resolved kind present in the HEAD Rust registries). The Rust plan routes already re-validate arity; the worker deletes the three TS tables and the pre-flight arity branches in plan(), maps Rust 4xx rejections through the existing error passthrough, and repins the literalized-kinds and r33 pins. Held for the lead decision at stamp time: the TS tables fail fast before any round trip (fam4 precedent: a missing guard mirror 422ed every TS call), so scopeRefinementRequired is true and the lead may decline or keep a generated count source instead. Depends on fam7 closeout first; re-derive counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "operations",
+        "status": "pending",
+        "dependsOn": [
+          "retire.finance.workspace-queries-sql"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.operations.field-outbox-predicate-sql",
+        "title": "Retire operations generated field-outbox predicate SQL",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/operations/server/src/public/field-outbox-predicate.generated.ts",
+          "scripts/docs/generate-field-outbox-predicates.ts",
+          "scripts/local/jobs.ts"
+        ],
+        "resources": [
+          "owner:operations",
+          "owner:finance",
+          "owner:collaboration"
+        ],
+        "nextAction": "R8W595 census at bc3e0a99e4: 2 true SELECTs on line 2 of public/field-outbox-predicate.generated.ts (two EXISTS(SELECT 1 FROM ...) quarantine branches), generated verbatim from owner field_outbox_quarantine.sql by scripts/docs/generate-field-outbox-predicates.ts and consumed by scripts/local/jobs.ts (operationsOutbox in the line 37 composition). No field_outbox kind exists in native_operations_read_sql.rs at HEAD, so a native kind is needed. Repoint the generator instead of hand-editing the generated file; coordinate the single generator change with retire.finance.workspace-queries-sql, which claims the generator and the finance copy (8 SELECTs on line 2) and already resources owner:operations and owner:collaboration for the sibling copies (collaboration predicates carry 4 SELECTs). Lead confirms the resource set at stamp time. Re-derive at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "operations",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.operations.handover-access-fragments-sql",
+        "title": "Retire operations handover access predicate SQL (policy, approver, delegation)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/operations/server/src/adapters/handover-policy.ts",
+          "modules/operations/server/src/adapters/task-approver-access-source.ts",
+          "modules/operations/server/src/adapters/task-delegation-source.ts",
+          "modules/operations/server/src/public/handover-policy.ts",
+          "modules/collaboration/server/src/adapters/social-source-policy.ts",
+          "modules/operations/server/src/adapters/native_operations_read_sql.rs",
+          "modules/operations/server/src/adapters/native_operations_plan_sql.rs",
+          "modules/operations/server/src/adapters/native-operations-plan.ts",
+          "tests/unit/operations/operations-services.test.ts",
+          "tests/unit/operations/read-tail-r47-dedupe.test.ts",
+          "tests/unit/operations/read-tail-r48-dedupe.test.ts"
+        ],
+        "resources": [
+          "owner:operations",
+          "owner:collaboration"
+        ],
+        "nextAction": "R8W595 census at bc3e0a99e4: 3 true SELECTs in the handover access chain (handover-policy.ts line 25; task-approver-access-source.ts line 7 approverJsonExistsSql; task-delegation-source.ts line 14 operationsActiveDelegationSql). Sole production consumer at HEAD is collaboration social-source-policy.ts line 22 via the operations public re-export, where alias p already uses native kind operations_rd_project_social_handover_sources_readable. Reuse candidates at HEAD: SQL_PUBLISH_HANDOVER_ACCESSIBLE in native_operations_read_sql.rs (const at line 458) embeds the ht delegation and start/completion approver EXISTS shapes, and fixed plan fragment kinds operations_fragment_task_start_approver, operations_fragment_task_completion_approver and operations_fragment_executive_delegation_window exist in native-operations-plan.ts. Byte-check alias, user-expression, clock-expression and pad-separator parameterization at claim; default new fragment kinds or a consumer cutover to the handover-accessible kind shape. Held nuance: migrate.operations.handover-publish owns the publish command purchase boundary; lead confirms at stamp time that this read predicate chain sits outside that held scope before claim. Re-derive at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "operations",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.operations.staff-cohort-reads-sql",
+        "title": "Retire operations staff-select and cohort head SQL",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/operations/server/src/adapters/staff-policy.ts",
+          "modules/operations/server/src/adapters/read-tail-r58-sources.ts",
+          "modules/operations/server/src/adapters/executive-task-cohort.ts",
+          "modules/operations/server/src/public/staff-policy.ts",
+          "modules/people-payroll/server/src/adapters/roster-notification-purchases.ts",
+          "modules/operations/server/src/adapters/native_operations_read_sql.rs",
+          "modules/operations/server/src/adapters/native_operations_plan_sql.rs",
+          "tests/unit/operations/operations-services.test.ts",
+          "tests/unit/operations/read-tail-r58-dedupe.test.ts",
+          "tests/unit/operations/read-tail-r59-dedupe.test.ts"
+        ],
+        "resources": [
+          "owner:operations",
+          "owner:people-payroll"
+        ],
+        "nextAction": "R8W595 census at bc3e0a99e4: 2 true SELECTs (staff-policy.ts line 25 staffSelect behind activeStaffSelect; read-tail-r58-sources.ts line 12 OPERATIONS_PROJECTION_FROM_SOURCE head renderer). Consumers at HEAD: people-payroll roster-notification-purchases.ts line 14 splices activeStaffSelect as a CTE body with placeholder replacement, and operations executive-task-cohort.ts line 22 renders the r58 head inside operationsOverdueAlertSql. Reuse candidates: operations_rd_staff_people and operations_rd_roster_staff_people kinds exist in native_operations_read_sql.rs (lines 389-410); byte-check the people-payroll and organization projection expansion plus the assignments EXISTS against the TS statement at claim before deleting the literal. The r58 head is parameterized by whole projection and source strings, so plan per-consumer whole kinds (the cohort already uses nativeOperationsFragment kinds for its delegation and approver pieces) and delete the renderer last. Re-derive at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "operations",
+        "status": "in_progress",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T00:46:22.891Z",
+          "heartbeatAt": "2026-12-14T00:49:55.515Z",
+          "expiresAt": "2026-12-14T01:19:55.515Z",
+          "generation": 356
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.operations.workforce-scope-fragments-sql",
+        "title": "Retire operations workforce actor-scope fragment SQL",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/operations/server/src/adapters/workforce-actor-scope-source.ts",
+          "modules/operations/server/src/adapters/record-purchases.ts",
+          "modules/operations/server/src/adapters/work-task-purchases.ts",
+          "modules/operations/server/src/adapters/native_operations_plan_sql.rs",
+          "modules/operations/server/src/adapters/native_operations_read_sql.rs",
+          "modules/operations/server/src/adapters/native-operations-plan.ts",
+          "modules/operations/server/src/adapters/native-operations-read.ts",
+          "tests/unit/operations/operations-services.test.ts",
+          "tests/unit/operations/read-tail-r11b-native.test.ts",
+          "tests/unit/operations/read-tail-r54-dedupe.test.ts",
+          "tests/unit/operations/read-tail-r55-dedupe.test.ts"
+        ],
+        "resources": [
+          "owner:operations"
+        ],
+        "nextAction": "R8W595 census at bc3e0a99e4: 5 true SELECTs in workforce-actor-scope-source.ts (lines 12, 14, 68, 72, 77), all parameterized fragments spliced by record-purchases.ts (lines 32, 55, 98) and work-task-purchases.ts (line 24). Existing in-file native guard kinds (lines 49-63) cover existence checks, not these spliced fragments; native-operations-plan.ts fragment kinds via nativeOperationsFragment are the delivery precedent. Add operations_fragment_* kinds for the bound-input and clock-probe shapes or cut both composers to whole native kinds after byte checks at claim; keep exported fragment shapes for the two composers until they cut over. One render of operationsActorScopeInputExists executes 2 SELECT tokens (line 72 plus the line 14 fragment) and one clock-probe render executes 2 (line 77 plus the line 68 input render). Re-derive counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "commerce",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.commerce.next-read-family-21",
+        "title": "Retire commerce finance-record source SQL (finance-record + finance-sales)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/commerce/server/src/adapters/finance-record-sources.ts",
+          "modules/commerce/server/src/adapters/finance-sales-sources.ts",
+          "modules/commerce/server/src/public/finance-record-sources.ts",
+          "modules/commerce/server/src/public/finance-sales-sources.ts",
+          "tests/unit/commerce/**"
+        ],
+        "resources": [
+          "owner:commerce"
+        ],
+        "nextAction": "R8W596 census at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: finance-record-sources.ts 19 SELECT occ / 15 lines (7 builder literals inside sources(kind): invoice :11, returns :12, refund :13, settledPayment :14-17, journal :20-25 with 5 UNION SELECT branches, supplierBatchHead :27, supplierBatch :28; rendered as commerceFinanceRecordSources sales+purchase) + finance-sales-sources.ts 1 occ (invoiceScope :4 composing the dedupe FROM tail). Family target 20->0 occ. Held fam-2 already delta'd this file (29->27 at its census): lead may fold this slice into fam-2 on narrowing instead of adding -21. Owner guards at census HEAD: ts-sql-execution-audit TS_SQL_EXECUTION_AUDIT:0, KPI commerce 217 tsFiles/0 executeCommand call sites. Worker records per-family checks.json before/after with sourceSha=implementedCommit. Held commerce families (next-read-family, -2..-11, -13..-15, -20) hold the whole-tree glob modules/commerce/server/src/**; this draft names files only and is disjoint from sibling drafts -21..-26. Lead narrows/releases held tasks before claim and narrows the shared tests/unit/commerce/** glob to the pinning suites at claim."
+      },
+      {
+        "goalId": "G4",
+        "owner": "commerce",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.commerce.next-read-family-22",
+        "title": "Retire commerce dedupe canonical SQL texts (projection + guarded)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/commerce/server/src/adapters/projection-source-dedupe-sql.ts",
+          "modules/commerce/server/src/adapters/guarded-source-dedupe-sql.ts",
+          "tests/unit/commerce/**"
+        ],
+        "resources": [
+          "owner:commerce"
+        ],
+        "nextAction": "R8W596 census at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: projection-source-dedupe-sql.ts 7 occ (fulfillmentsHead builder :4 + COMMERCE_ORDERS/PRODUCTS/RETURNS/SETTINGS/WAREHOUSES/FULFILLMENT_LINES_SQL :6-11) + guarded-source-dedupe-sql.ts 1 occ (commerceReturnsPointSql :7). Family target 8->0 occ. Canonical texts composed by finance-owned-snapshot/projection/sales/posting sources; byte-pinned by tests/support/final-root-projection-oracle.ts and commerce r30/r31 dedupe suites (outside this draft test glob: lead adds at claim). Sequence native mirrors before text removal. Owner guards at census HEAD: ts-sql-execution-audit TS_SQL_EXECUTION_AUDIT:0, KPI commerce 217 tsFiles/0 executeCommand call sites. Worker records per-family checks.json before/after with sourceSha=implementedCommit. Held commerce families (next-read-family, -2..-11, -13..-15, -20) hold the whole-tree glob modules/commerce/server/src/**; this draft names files only and is disjoint from sibling drafts -21..-26. Lead narrows/releases held tasks before claim and narrows the shared tests/unit/commerce/** glob to the pinning suites at claim."
+      },
+      {
+        "goalId": "G4",
+        "owner": "commerce",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.commerce.next-read-family-23",
+        "title": "Retire commerce purchase-source SQL (quality, landed-cost, crm)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/commerce/server/src/adapters/quality-purchase-sources.ts",
+          "modules/commerce/server/src/adapters/landed-cost-purchase-sources.ts",
+          "modules/commerce/server/src/adapters/crm-purchase-sources.ts",
+          "modules/commerce/server/src/public/quality-purchase-sources.ts",
+          "modules/commerce/server/src/public/landed-cost-purchase-sources.ts",
+          "modules/commerce/server/src/public/crm-purchase-sources.ts",
+          "tests/unit/commerce/**"
+        ],
+        "resources": [
+          "owner:commerce"
+        ],
+        "nextAction": "R8W596 census at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: quality-purchase-sources.ts 5 occ (receiptOrigins :10, untrackedReturnOrigins :20-21, trackedReturnOrigins :22-23; 3 builders) + landed-cost-purchase-sources.ts 4 occ (commerceLandedCostReceiptSources :6-9, 1 statement) + crm-purchase-sources.ts 1 occ (crmCommerceOrderSources :6). Family target 10->0 occ. Owner guards at census HEAD: ts-sql-execution-audit TS_SQL_EXECUTION_AUDIT:0, KPI commerce 217 tsFiles/0 executeCommand call sites. Worker records per-family checks.json before/after with sourceSha=implementedCommit. Held commerce families (next-read-family, -2..-11, -13..-15, -20) hold the whole-tree glob modules/commerce/server/src/**; this draft names files only and is disjoint from sibling drafts -21..-26. Lead narrows/releases held tasks before claim and narrows the shared tests/unit/commerce/** glob to the pinning suites at claim."
+      },
+      {
+        "goalId": "G4",
+        "owner": "commerce",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.commerce.next-read-family-24",
+        "title": "Retire commerce record/entrypoint read fragments (record-purchases, entrypoint-facts)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/commerce/server/src/adapters/record-purchases.ts",
+          "modules/commerce/server/src/adapters/entrypoint-facts.ts",
+          "modules/commerce/server/src/public/record-purchases.ts",
+          "modules/commerce/server/src/public/entrypoint-facts.ts",
+          "tests/unit/commerce/**"
+        ],
+        "resources": [
+          "owner:commerce"
+        ],
+        "nextAction": "R8W596 census at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: record-purchases.ts 3 occ (visible :42 and relevant :43 predicate fragments, composed EXISTS/WITH forms) + entrypoint-facts.ts 3 occ (settings/warehouses/products on :4; file doc states no statement is prepared or executed on the retained database argument and native-lane-13 owns the queries). Family target 6->0 occ. Owner guards at census HEAD: ts-sql-execution-audit TS_SQL_EXECUTION_AUDIT:0, KPI commerce 217 tsFiles/0 executeCommand call sites. Worker records per-family checks.json before/after with sourceSha=implementedCommit. Held commerce families (next-read-family, -2..-11, -13..-15, -20) hold the whole-tree glob modules/commerce/server/src/**; this draft names files only and is disjoint from sibling drafts -21..-26. Lead narrows/releases held tasks before claim and narrows the shared tests/unit/commerce/** glob to the pinning suites at claim."
+      },
+      {
+        "goalId": "G4",
+        "owner": "commerce",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.commerce.next-read-family-25",
+        "title": "Retire commerce projection/posting proof SQL singles (5 files)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/commerce/server/src/adapters/hospitality-owner-projection-sources.ts",
+          "modules/commerce/server/src/adapters/platform-owner-projection-sources.ts",
+          "modules/commerce/server/src/adapters/manufacturing-existing-posting-proof.ts",
+          "modules/commerce/server/src/adapters/sales-goods-posting-sources.ts",
+          "modules/commerce/server/src/adapters/service-parts-posting-proof.ts",
+          "modules/commerce/server/src/public/hospitality-owner-projection-sources.ts",
+          "modules/commerce/server/src/public/platform-owner-projection-sources.ts",
+          "modules/commerce/server/src/public/manufacturing-existing-posting-proof.ts",
+          "modules/commerce/server/src/public/sales-goods-posting-sources.ts",
+          "modules/commerce/server/src/public/service-parts-posting-proof.ts",
+          "tests/unit/commerce/**"
+        ],
+        "resources": [
+          "owner:commerce"
+        ],
+        "nextAction": "R8W596 census at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: five single-occ files: hospitality-owner-projection-sources.ts (commerce_fulfillment_evidence :11), platform-owner-projection-sources.ts (commerce_order_lines :14), manufacturing-existing-posting-proof.ts (manufacturingPostingSetupReceiptRows :6), sales-goods-posting-sources.ts (:2, composes COMMERCE_SALES_FULFILLMENT_FROM_SQL), service-parts-posting-proof.ts (servicePartsPostingSourceRows :5). Family target 5->0 occ. Owner guards at census HEAD: ts-sql-execution-audit TS_SQL_EXECUTION_AUDIT:0, KPI commerce 217 tsFiles/0 executeCommand call sites. Worker records per-family checks.json before/after with sourceSha=implementedCommit. Held commerce families (next-read-family, -2..-11, -13..-15, -20) hold the whole-tree glob modules/commerce/server/src/**; this draft names files only and is disjoint from sibling drafts -21..-26. Lead narrows/releases held tasks before claim and narrows the shared tests/unit/commerce/** glob to the pinning suites at claim."
+      },
+      {
+        "goalId": "G4",
+        "owner": "commerce",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.commerce.next-read-family-26",
+        "title": "Retire commerce native bridge engineering fragments (native-commerce-read)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/commerce/server/src/adapters/native-commerce-read.ts",
+          "tests/unit/commerce/**"
+        ],
+        "resources": [
+          "owner:commerce"
+        ],
+        "nextAction": "R8W596 census at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: native-commerce-read.ts 3 code occ (existsHead :54, engPrefix :55, engTail :56 fragment fields assembled into the engineering scheduled-form wrap) + 2 doc occ (:88-89 prose describing the same wrap). Family target code 3->0 occ (doc lines rewritten with the code). No public mirror file exists for this adapter. Owner guards at census HEAD: ts-sql-execution-audit TS_SQL_EXECUTION_AUDIT:0, KPI commerce 217 tsFiles/0 executeCommand call sites. Worker records per-family checks.json before/after with sourceSha=implementedCommit. Held commerce families (next-read-family, -2..-11, -13..-15, -20) hold the whole-tree glob modules/commerce/server/src/**; this draft names files only and is disjoint from sibling drafts -21..-26. Lead narrows/releases held tasks before claim and narrows the shared tests/unit/commerce/** glob to the pinning suites at claim."
+      },
+      {
+        "goalId": "G4",
+        "owner": "pos",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.pos.next-read-family-8",
+        "title": "Retire POS core settlement and finance/platform record fragment SQL (next-read family 8)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/pos/server/src/adapters/package-obligations.ts",
+          "modules/pos/server/src/adapters/finance-record-sources.ts",
+          "modules/pos/server/src/adapters/finance-bank-cash-source.ts",
+          "modules/pos/server/src/adapters/platform-owner-projection-sources.ts",
+          "modules/pos/server/src/adapters/records-source-facts.ts",
+          "modules/pos/server/src/adapters/owner-projection-fragments.json",
+          "modules/pos/server/src/adapters/owner_projection_fragments.rs",
+          "modules/pos/server/src/adapters/obligation_reads.rs",
+          "modules/pos/server/src/public/package-obligations.ts",
+          "modules/pos/server/src/public/finance-record-sources.ts",
+          "modules/pos/server/src/public/finance-bank-cash-source.ts",
+          "modules/pos/server/src/public/platform-owner-projection-sources.ts",
+          "modules/pos/server/src/public/records-source-facts.ts",
+          "modules/finance/server/src/adapters/document-purchases.ts",
+          "modules/inventory/server/src/adapters/pos-package-obligations.ts",
+          "tests/unit/pos/owner-projection-fragments-native.test.ts",
+          "tests/unit/pos/read-tail-r45-dedupe.test.ts",
+          "tests/unit/pos/read-tail-r48-finance-payment-source.test.ts",
+          "tests/unit/pos/read-tail-r49-head-renderer-retirement.test.ts",
+          "tests/unit/pos/record-source-ids-native.test.ts"
+        ],
+        "resources": [
+          "owner:pos",
+          "owner:finance",
+          "owner:inventory"
+        ],
+        "nextAction": "Decomposes the pos read tail left after retire.pos.next-read-family-7 (migrated): at HEAD bc3e0a99e448 the .ts SELECT census is split 2 / word 3 / true-executed 0 (all comment mentions), so the remaining executed read SQL is the 289-occurrence owner-projection-fragments.json contract imported by six pos adapters. This draft takes 11 keys / 12 SELECT occurrences: packageSettlementPostings/Payments/Settings/Reservations (4), platformPosSettings (1), financeRecordInvoice/Journal/PaymentHead/PaymentSource (5 occurrences), financeBankPosCashAvailable NOT EXISTS fragment (1), recordSourceIdsDenied sentinel (1). Cut each consumer to a native owner port or row bridge (finance document-purchases posFinanceRecordSources; inventory pos-package-obligations settlement reader; platform projection maps keep exported shape), then delete the keys from the JSON and the Rust struct. Held: financeBankPosCashAvailableSql had no non-test production consumer by symbol grep at census HEAD and financeRecordPaymentHead had no .ts consumer, so those two keys may delete with no new SQL; recordSourceIdsDenied may delete once every executor honours the structured denied flag (support ticket-source-read-policy already gates on pos.denied at census HEAD). Re-derive all counts and consumers at claim HEAD before editing."
+      },
+      {
+        "goalId": "G4",
+        "owner": "pos",
+        "status": "pending",
+        "dependsOn": [
+          "retire.pos.next-read-family-8"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.pos.next-read-family-9",
+        "title": "Retire POS restaurant addon settlement source SQL (next-read family 9)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/pos/server/src/adapters/addon-package-obligations.ts",
+          "modules/pos/server/src/adapters/native-pos-obligation-statement.ts",
+          "modules/pos/server/src/adapters/owner-projection-fragments.json",
+          "modules/pos/server/src/adapters/owner_projection_fragments.rs",
+          "modules/pos/server/src/adapters/obligation_reads.rs",
+          "modules/pos/server/src/public/addon-package-obligations.ts",
+          "modules/inventory/server/src/adapters/hospitality-addon-package-obligations.ts",
+          "tests/unit/pos/owner-projection-fragments-native.test.ts",
+          "tests/unit/pos/read-tail-r47-addon-dedupe.test.ts"
+        ],
+        "resources": [
+          "owner:pos",
+          "owner:inventory"
+        ],
+        "nextAction": "Next-read family after retire.pos.next-read-family-8: at HEAD bc3e0a99e448 the addonRestaurant* keys of owner-projection-fragments.json carry 98 SELECT occurrences in 7 keys (SalesSource 3, PaymentsSource 4, FulfillmentsSource 3, ReservationsSource 4, StockMovesSource 4, RequiredPostingsSource 31, PostingsSource 49), returned as SQL text by posAddonPackageSettlementSources('pos-restaurant') in adapters/addon-package-obligations.ts and pinned against obligation_reads::settlement_sources. Cut the remaining text-embedding consumers to the native obligation row bridge (native-pos-obligation-statement.ts) with per-consumer whole-kind equivalence, then delete the 7 JSON keys and Rust struct fields. Held: inventory hospitality-addon-package-obligations.ts imports the symbol without calling it in the census-HEAD body (dead import per the pos adapter doc) - confirm at claim and drop the import instead of porting a consumer. Sequenced after family 8 because both edit the same JSON contract, Rust struct, and fragment test pins; re-derive at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "field_service",
+        "status": "in_progress",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T00:46:25.323Z",
+          "heartbeatAt": "2026-12-14T00:49:55.515Z",
+          "expiresAt": "2026-12-14T01:19:55.515Z",
+          "generation": 356
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.field_service.next-read-family-1",
+        "title": "Confirm or inline field-service native JSON/SQL data files (next-read family 1)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/field-service/server/src/adapters/finance-lineage-sources.json",
+          "modules/field-service/server/src/adapters/record-probe-sources.json",
+          "modules/field-service/server/src/public/field_outbox_eligible.sql",
+          "modules/field-service/server/src/public/field_outbox_quarantine.sql",
+          "modules/field-service/server/src/adapters/finance_lineage.rs",
+          "modules/field-service/server/src/adapters/record_probe.rs",
+          "modules/field-service/server/src/public/field_outbox.rs",
+          "tests/unit/field_service/**"
+        ],
+        "resources": [
+          "owner:field_service"
+        ],
+        "nextAction": "Census at HEAD bc3e0a99e448d98f8287c15e3c446b2be59d0c76 (R8W604): modules/field-service/server/src holds 0 .ts files (95 files: 91 rs, 2 json, 2 sql), so TS split/word/true-executed SELECT all read 0 and there is no TS literal or assembled remainder to retire; server package.json exports are already {}. Sole SELECT-bearing data under src/ sits outside the TS ruler: finance-lineage-sources.json split 23 (5 keys, lines 2-5), record-probe-sources.json split 6 (2 probe keys, 3 tokens each), field_outbox_eligible.sql split 2 (lines 3 and 5), field_outbox_quarantine.sql 0; each file is include_str!-bound into Rust (finance_lineage.rs:353, record_probe.rs:12, field_outbox.rs:5-6) and pinned by tests/unit/field_service suites. Lead picks at stamp: retain the four data files as native renderer data and close flat 0->0 with no edit (read-tail-r6/r7/r9 precedent), or inline the statements into the Rust consts, delete the data files, and repin the tests. A closing ruler that counts imported JSON/SQL would read 31 while the TS ruler reads 0. Re-derive counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "work_projection",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.work_projection.next-read-family-2",
+        "title": "work_projection next read family 2 (zero-residual union guard)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/work-projection/server/src/**",
+          "tests/unit/work_projection/**"
+        ],
+        "resources": [
+          "owner:work_projection"
+        ],
+        "nextAction": "R8W605 census at HEAD 5b9e0c3bef81d8952181c159e45c20dc724d82db (work-projection TS byte-identical since bc3e0a99e448d98f8287c15e3c446b2be59d0c76): union word counts SELECT|INSERT|UPDATE|DELETE case-insensitive = 34 occurrences in 15 of 177 TS files (SELECT 19, INSERT 0, UPDATE 7, DELETE 8); uppercase word and uppercase split rulers = 0; true executed SQL literals = 0 after reading every hit at HEAD (English sentences 6, createHash().update() 6, Map.delete() 8, select identifiers and ports 10, transport mode 'select' 2, comments 2). No per-file split is warranted at this bound. Stamp task: re-derive at claim HEAD (worktree .rs WIP from another lane held out; census committed blobs only), confirm uppercase union 0 and true union 0, then record the retirement:ts-statements check 0->0 with sourceSha=implementedCommit. If the re-derive finds any true literal, split per file before editing and refine scope. Held outside the literal ruler: Rust-owned sql text passthrough in native-work-plan.ts and the list-page caller fragment channel; lead decides whether a separate descriptor family is wanted. Packet: .scratch/dev/lanes/R8W605/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "owner": "people-payroll",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.people-payroll.pp-read-tail-fragments-sql",
+        "title": "Retire pp-read-tail canonical fragment SQL (people-payroll)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r24-sources.ts",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r36-sources.ts",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r42-sources.ts",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r44-sources.ts",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r45-sources.ts",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-round2b-sources.ts",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-round2c-sources.ts",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-round2d-sources.ts",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-round4-sources.ts",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-round5-sources.ts",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-round9-sources.ts",
+          "modules/people-payroll/server/src/adapters/native_read_sql.rs",
+          "modules/people-payroll/server/src/adapters/native_guard_sql.rs",
+          "tests/unit/people_payroll/**",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r15-sources.json",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r16-sources.json",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r18-sources.json",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r19-sources.json",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r20-sources.json",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r21-sources.json",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r22-sources.json",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r28-sources.json",
+          "modules/people-payroll/server/src/adapters/pp-read-tail-r32-sources.json"
+        ],
+        "resources": [
+          "owner:people-payroll"
+        ],
+        "nextAction": "R8W591 census at bc3e0a99e44: 15 true SELECTs in 11 pp-read-tail source files (r24 x1, r36 x2, r42 x1, r44 x3, r45 x2, round2b/2c/2d/4/5/9 x1 each). Follow the r15/r16/r18/r19/r20/r21/r22/r28/r32 precedent: move exact bytes to Rust-owned pp-read-tail-*-sources.json contracts with byte-pin unit tests, keeping builder exports and shapes for consumers (record-purchases, identity-snapshot-sources, workflow-final-owner-projections, r25/r33). Re-derive counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "people-payroll",
+        "status": "pending",
+        "dependsOn": [
+          "retire.people-payroll.roster-notification-scope-sql",
+          "retire.people-payroll.pp-read-tail-fragments-sql"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.people-payroll.record-purchase-scopes-sql",
+        "title": "Retire record purchase authority and source scope SQL (people-payroll)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/people-payroll/server/src/adapters/record-purchases.ts",
+          "modules/people-payroll/server/src/adapters/workforce-record-purchases.ts",
+          "modules/people-payroll/server/src/adapters/expense-record-purchases.ts",
+          "modules/people-payroll/server/src/adapters/native_guard_sql.rs",
+          "modules/people-payroll/server/src/adapters/native_read_sql.rs",
+          "tests/unit/people_payroll/**"
+        ],
+        "resources": [
+          "owner:people-payroll"
+        ],
+        "nextAction": "R8W591 census at bc3e0a99e44: 20 true SELECTs in record-purchases.ts x12, expense-record-purchases.ts x5 and workforce-record-purchases.ts x3 (local authority/source fragment builders returning where/sql plus args, spliced by callers). Claim after roster-notification-scope and pp-read-tail-fragments drafts land: workforce-record-purchases consumes rosterNotificationReadScope, record-purchases consumes PP_RD24_TARGET_ID_SQL and expenseSourceReadScope. Parameterised fragments need guard kinds or caller-posted binds; record_purchase kind names exist x3 in HEAD native_read_sql.rs, byte-check at claim. Keep exported scope shapes; re-derive counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "pos",
+        "status": "pending",
+        "dependsOn": [
+          "retire.pos.next-read-family-9"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.pos.next-read-family-10",
+        "title": "Retire POS hotel addon settlement source SQL (next-read family 10)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/pos/server/src/adapters/addon-package-obligations.ts",
+          "modules/pos/server/src/adapters/native-pos-obligation-statement.ts",
+          "modules/pos/server/src/adapters/owner-projection-fragments.json",
+          "modules/pos/server/src/adapters/owner_projection_fragments.rs",
+          "modules/pos/server/src/adapters/obligation_reads.rs",
+          "modules/pos/server/src/public/addon-package-obligations.ts",
+          "modules/pms/server/src/adapters/addon-package-obligations.ts",
+          "modules/inventory/server/src/adapters/hospitality-addon-package-obligations.ts",
+          "tests/unit/pos/owner-projection-fragments-native.test.ts",
+          "tests/unit/pos/read-tail-r47-addon-dedupe.test.ts"
+        ],
+        "resources": [
+          "owner:pos",
+          "owner:pms",
+          "owner:inventory"
+        ],
+        "nextAction": "Next-read family after retire.pos.next-read-family-9: at HEAD bc3e0a99e448 the addonHotel* keys of owner-projection-fragments.json carry 179 SELECT occurrences in 7 keys (SalesSource 6, PaymentsSource 7, FulfillmentsSource 6, ReservationsSource 7, StockMovesSource 7, RequiredPostingsSource 55, PostingsSource 91), returned as SQL text by posAddonPackageSettlementSources('pos-hotel-charge'). The PMS addon embeds the hotel sales text in its own settlement reader (modules/pms/server/src/adapters/addon-package-obligations.ts sourceSql JOIN), so this family is held on a PMS owner-side settlement source port landing first (per the pos adapter doc and obligation_reads.rs header); then cut PMS (and any re-derived inventory consumer) to native ports and delete the 7 JSON keys and Rust struct fields. Sequenced after family 9 because both edit the same JSON contract, Rust struct, and fragment test pins; re-derive at claim HEAD and confirm multi-owner resources (pos+pms+inventory) or split the PMS port first."
+      },
+      {
+        "goalId": "G4",
+        "owner": "maintenance",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.maintenance.next-read-family-2",
+        "title": "maintenance planned-statement bridge and caller-unit consumers",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/maintenance/server/src/adapters/native-maintenance-plan.ts",
+          "modules/maintenance/server/src/adapters/work.ts",
+          "modules/maintenance/server/src/adapters/calendar-maintenance-facts.ts",
+          "modules/maintenance/server/src/adapters/attachment-read-sources.ts",
+          "modules/maintenance/server/src/adapters/package-obligations.ts",
+          "modules/maintenance/server/src/adapters/finance-record-sources.ts",
+          "modules/maintenance/server/src/adapters/executive-metric-projections.ts",
+          "modules/maintenance/server/src/adapters/asset-settlement-refs.ts",
+          "modules/maintenance/server/src/adapters/purchase-sources.ts",
+          "modules/maintenance/server/src/adapters/attachments-service-facts.ts",
+          "tests/unit/maintenance/**"
+        ],
+        "resources": [
+          "owner:maintenance"
+        ],
+        "nextAction": "Census R8W603 at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 0 SELECT literals on split, word and substring rulers across all 30 maintenance TS files (1319 lines); true executed 0 (TS_SQL_EXECUTION_AUDIT:0). This family covers the native planned-statement bridge and its 9 consumer files: native-maintenance-plan.ts registers 38 kinds in BIND_COUNTS and exports 7 functions (ReadAll, ReadFirst, Plan, Lock, LockEffect, Guard, Write); consumers hold 17 call sites excluding imports and name all 38 kinds, and every kind is present in HEAD Rust native_read_sql.rs. Six exec-metric kinds form the held-maintenance metric set (open and enforced by branch, department and default). Retire per consumer only after the caller cuts to a composition-owned native unit, keeping exported shapes; stamp as flat 0-to-0 on retirement:ts-statements for modules/maintenance/server/src with call-site and kind deltas recorded. Lead narrows the held read-tail-r17 whole-scope paths before claiming and re-derives counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "maintenance",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.maintenance.next-read-family-3",
+        "title": "maintenance owner-route transports and descriptor delegators",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/maintenance/server/src/adapters/native-org-nodes.ts",
+          "modules/maintenance/server/src/adapters/native-preventive-read.ts",
+          "modules/maintenance/server/src/adapters/native-lane-36/client.ts",
+          "modules/maintenance/server/src/adapters/attachments-operational-facts.ts",
+          "modules/maintenance/server/src/adapters/attachments-policy-facts.ts",
+          "tests/unit/maintenance/**"
+        ],
+        "resources": [
+          "owner:maintenance"
+        ],
+        "nextAction": "Census R8W603 at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 0 SELECT literals on every ruler in these 5 files (true executed 0, TS_SQL_EXECUTION_AUDIT:0). Owner-route HTTP transports: native-org-nodes.ts (87 lines, org-nodes route, sole case-insensitive word hits are its local tally-helper name at lines 47 and 57), native-preventive-read.ts (253 lines, plans list/detail/work exports at lines 214, 227, 236), native-lane-36/client.ts (226 lines, descriptor export at line 217), plus the operational and policy fact delegators with 1 descriptor call each. Matching Rust routes/modules are present at HEAD (http.rs plans and org-nodes mounts; native_lane_36 and native_org_nodes modules). adapters/work.ts nodes() in family-2 is the org-nodes consumer: sequence that one-line consumer change with family-2. Stamp as flat 0-to-0 on retirement:ts-statements; re-derive counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "maintenance",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.maintenance.next-read-family-4",
+        "title": "maintenance workspace composition and public barrels",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/maintenance/server/src/application/work.ts",
+          "modules/maintenance/server/src/domain/work.ts",
+          "modules/maintenance/server/src/public/asset-maintenance.ts",
+          "modules/maintenance/server/src/public/asset-settlement-refs.ts",
+          "modules/maintenance/server/src/public/attachment-read-sources.ts",
+          "modules/maintenance/server/src/public/attachments-operational-facts.ts",
+          "modules/maintenance/server/src/public/attachments-policy-facts.ts",
+          "modules/maintenance/server/src/public/attachments-service-facts.ts",
+          "modules/maintenance/server/src/public/calendar-maintenance-facts.ts",
+          "modules/maintenance/server/src/public/executive-metric-projections.ts",
+          "modules/maintenance/server/src/public/finance-record-sources.ts",
+          "modules/maintenance/server/src/public/maintenance-preventive.ts",
+          "modules/maintenance/server/src/public/native-preventive-read.ts",
+          "modules/maintenance/server/src/public/package-obligations.ts",
+          "modules/maintenance/server/src/public/purchase-sources.ts",
+          "tests/unit/maintenance/**"
+        ],
+        "resources": [
+          "owner:maintenance"
+        ],
+        "nextAction": "Census R8W603 at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 0 SELECT literals on every ruler in these 15 files (true executed 0). application/work.ts (41 lines) shapes workspace, detail, downtime-evidence and work rows over the MaintenanceRepository port; domain/work.ts (3 lines) holds the row types; the 13 public files are one-line barrels except native-preventive-read.ts (9 lines). No bridge or transport calls sit in this family. Retire only when Rust projections own the workspace/detail/work shaping and the barrels delete with it; the substance depends on the family-2 repository-binding cutover in adapters/work.ts, so the lead may add that dependsOn at claim. Stamp as flat 0-to-0 on retirement:ts-statements; re-derive counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "learning",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.learning.next-read-family-2",
+        "title": "learning next read family 2 (record-purchases source-scope fragment)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/learning/server/src/adapters/record-purchases.ts",
+          "modules/learning/server/src/adapters/learning-read-sql.ts",
+          "modules/learning/server/src/adapters/record_scope.rs",
+          "modules/learning/server/src/adapters/learning_native_sources.rs",
+          "modules/learning/server/src/public/record-purchases.ts",
+          "modules/collaboration/server/src/adapters/inbox.ts",
+          "modules/collaboration/server/src/adapters/staff-notifications.ts",
+          "tests/unit/learning/**",
+          "tests/unit/collaboration/**"
+        ],
+        "resources": [
+          "owner:learning",
+          "owner:collaboration"
+        ],
+        "nextAction": "Next-read family 2 of R8W602 learning census at bc3e0a99e448: TS SELECT split/word/true all 0 (35 files); this family is the one TS-assembled executed fragment: adapters/record-purchases.ts visible() builds EXISTS(clockedSourceCte + nativeSourceProbe + actorScopeExistsProbe + purchasedCapabilityPredicate x4 + scheduledFeaturePredicate) and learningSourceReadScope returns it as {where,args} to collaboration inbox and staff-notifications consumers (6 files by symbol grep at HEAD). adapters/learning-read-sql.ts (40 lines, 3 helpers, sole production importer record-purchases.ts) fills templates from learning-native-sources.json (4 keys, 11 stored SELECT occurrences; rendered nativeSourceProbe is 8 per the Rust test in learning_native_sources.rs). Rust adapters/record_scope.rs already ports the records branch (learning_source_read_scope, 9 binds) with caller-computed history bools and scheduled segment; staff/inbox branches stay in TS per its module doc. Default plan: extend/wire the Rust scope for staff/inbox (composition wiring is lead-owned), cut the two collaboration consumers, then delete the fragment assembly and learning-read-sql.ts, keeping the exported scope shape; filterLearningWork in the same record-purchases.ts file stays until its native work read cuts over and must be preserved verbatim by any partial edit. Held: commercial, identity and pms predicate fragments (packageClockSql, assignmentReadSql, purchasedCapabilityPredicate, scheduledFeaturePredicate) follow the record_scope.rs input contract; lead confirms resources at stamp time. Re-derive counts and consumers at claim HEAD before editing."
+      },
+      {
+        "goalId": "G4",
+        "owner": "learning",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.learning.next-read-family-3",
+        "title": "learning next read family 3 (caller-unit native plan bridge delegations)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/learning/server/src/adapters/native-learning-plan.ts",
+          "modules/learning/server/src/adapters/attachment-purchases.ts",
+          "modules/learning/server/src/adapters/attachment-read.ts",
+          "modules/learning/server/src/adapters/attachments-sensitive-facts.ts",
+          "modules/learning/server/src/adapters/benefit-source-facts.ts",
+          "modules/learning/server/src/adapters/metric-purchases.ts",
+          "modules/learning/server/src/adapters/package-obligations.ts",
+          "modules/learning/server/src/adapters/people-evaluation-facts.ts",
+          "modules/learning/server/src/adapters/purchases.ts",
+          "modules/learning/server/src/adapters/evaluation-source-policy.ts",
+          "modules/learning/server/src/domain/purchase-controls.ts",
+          "modules/learning/server/src/public/attachment-purchases.ts",
+          "modules/learning/server/src/public/attachment-read.ts",
+          "modules/learning/server/src/public/attachments-sensitive-facts.ts",
+          "modules/learning/server/src/public/benefit-source-facts.ts",
+          "modules/learning/server/src/public/evaluation-source-policy.ts",
+          "modules/learning/server/src/public/package-obligations.ts",
+          "modules/learning/server/src/public/people-evaluation-facts.ts",
+          "modules/learning/server/src/public/purchases.ts",
+          "tests/unit/learning/**"
+        ],
+        "resources": [
+          "owner:learning"
+        ],
+        "nextAction": "Next-read family 3 of R8W602 learning census at bc3e0a99e448: 0 SELECT literals on split and word rulers in all 35 learning TS files (true executed literal 0); this family tracks the caller-unit delegations through adapters/native-learning-plan.ts: 21 nativeLearningReadFirst/ReadAll/Guard/Lock/Write invocation sites (excl. imports and definitions) across 9 adapters, plus the 6 bridge definitions in native-learning-plan.ts. All 62 full kind literals referenced from learning TS exist in learning-plan-sources.json (103 keys, 864 stored SELECT occurrences; the same file is bound into Rust by native_plan_sql.rs include_str! and stays with the Rust registry, held out of the TS census). The bridge validator reconstructs SELECT tokens from a split definition (native-learning-plan.ts:89, 8 interpolations at lines 102, 153, 155, 161, 168) and people-evaluation-facts.ts:42 rebuilds one prefix; those strings only identity-validate the scheduled segment that plannedRead splices into the JSON-template statement, and nativeLearningPlan has no production caller at HEAD. Retire per consumer only after its caller cuts to a composition-owned native unit and the TS wrapper and barrel delete; keep exported shapes (SensitiveAttachmentLearningFacts, peopleEvaluationLearningFacts, learningPurchaseControls). Re-derive counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "learning",
+        "status": "pending",
+        "dependsOn": [
+          "retire.learning.next-read-family-3"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.learning.next-read-family-4",
+        "title": "learning next read family 4 (owner-route transports and composition helpers)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/learning/server/src/public/native-learning.ts",
+          "modules/learning/server/src/adapters/native-lane-31/client.ts",
+          "modules/learning/server/src/adapters/executive-evidence-sources.ts",
+          "modules/learning/server/src/adapters/executive-metric-projections.ts",
+          "modules/learning/server/src/adapters/learning.ts",
+          "modules/learning/server/src/adapters/benefit-continuation.ts",
+          "modules/learning/server/src/application/learning.ts",
+          "modules/learning/server/src/domain/learning.ts",
+          "modules/learning/server/src/domain/benefit-continuation.ts",
+          "modules/learning/server/src/public/executive-evidence-sources.ts",
+          "modules/learning/server/src/public/executive-metric-projections.ts",
+          "modules/learning/server/src/public/learning.ts",
+          "modules/learning/server/src/public/benefit-continuation.ts",
+          "tests/unit/learning/**"
+        ],
+        "resources": [
+          "owner:learning"
+        ],
+        "nextAction": "Next-read family 4 of R8W602 learning census at bc3e0a99e448: 0 SELECT literals (split, word and true rulers all 0); this family tracks the HTTP transports that emit no SQL and the pure composition over them: public/native-learning.ts (1453 lines, createNativeLearningClient), adapters/native-lane-31/client.ts (354 lines, evidence search and row transports), executive-evidence-sources.ts and executive-metric-projections.ts over them, adapters/learning.ts evidence and work delegations, benefit-continuation navigation through the benefits purchase reader, and the application/domain work helpers (7 transport call or definition sites excl. imports). Retire only after composition/runtime calls the mounted axum owner directly and every TS caller cuts over; fail-closed codes and exported shapes must be preserved. Depends on retire.learning.next-read-family-3 because executive-evidence-sources calls learningMetricSource and adapters/learning.ts calls requireLearningPurchasedRead from the family-3 purchases adapter. Held: benefit-continuation reads through the benefits-owned purchase reader and may stay as navigation policy; lead decides at stamp time. Re-derive counts at claim HEAD."
       }
     ],
     "migrationProgress": {
@@ -423386,21 +424452,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3424,
-      "migratedPackets": 3248,
+      "totalPackets": 3451,
+      "migratedPackets": 3250,
       "statusCounts": {
-        "pending": 17,
+        "pending": 42,
         "in_progress": 13,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3248,
+        "migrated": 3250,
         "blocked": 143,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T00:45:33.626Z",
+    "updatedAt": "2026-12-14T00:49:57.673Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",

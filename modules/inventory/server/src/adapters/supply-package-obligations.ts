@@ -11,7 +11,7 @@ type Input={companyId:string;packageId:string;packageVersion:number;moduleId:str
 const sources=new WeakMap<SqlDatabase,string>();
 export async function lockSupplyInventoryPackageObligationSources(owner:PostgresDatabase,lock:PackageSettlementSourceLock){
  const {database,companyId}=packageSettlementSource(owner,lock);
- await database.batch(qualityPurchaseSourceReadLocks(database));
+ await database.batch(await qualityPurchaseSourceReadLocks(database));
  await database.batch(recordAttachmentVersionSourceReadLocks(database));
  await database.batch(await nativeInventoryLock('inventory_lock_supply_package_obligations',[],database));
  sources.set(database,companyId);

@@ -49,7 +49,7 @@ export async function countAttachmentSourceReadLocks(database:SqlDatabase,scopes
  const service=scopes.some(scope=>scope.serviceWitness)?await serviceInitialPhysicalStockSourceLeases(database):[];
  const pos=scopes.some(scope=>scope.posWitness)?await posInitialPhysicalStockSourceLeases(database):[];
  const manufacturing=scopes.some(scope=>scope.manufacturingWitness)?await manufacturingInitialPhysicalStockSourceLeases(database):[];
- return [...(scopes.some(scope=>scope.serviceWitness)?[...packageGrants,...service]:[]),...(scopes.some(scope=>scope.posWitness)?[...packageGrants,...pos]:[]),...(scopes.some(scope=>scope.manufacturingWitness)?[...packageGrants,...manufacturing]:[]),...locks.map(items=>items[0]),...qualityPurchaseSourceReadLocks(database),...locks.flatMap(items=>items.slice(1))];
+ return [...(scopes.some(scope=>scope.serviceWitness)?[...packageGrants,...service]:[]),...(scopes.some(scope=>scope.posWitness)?[...packageGrants,...pos]:[]),...(scopes.some(scope=>scope.manufacturingWitness)?[...packageGrants,...manufacturing]:[]),...locks.map(items=>items[0]),...await qualityPurchaseSourceReadLocks(database),...locks.flatMap(items=>items.slice(1))];
 }
 export async function countAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly CountAttachmentPurchase[]){
  const mode=await commercePackageEnforcementMode();if(!scopes.length||mode==="disabled"&&!scopes.some(scope=>scope.initialWitness||scope.manufacturingWitness||scope.posWitness||scope.serviceWitness))return undefined;

@@ -108,7 +108,7 @@ export async function withCountPurchasedCommand<Result>(owner:SqlDatabase,actor:
  if(!isTransactionalSqlDatabase(owner))throw new ApiError(503,"COUNT_TRANSACTION_REQUIRED","Stock counts require the owned Holding transaction.");
  try{return await owner.transaction(async database=>{
   const purchaseLocks=companyPurchaseReadLocks(database,actor.companyId);
-  await database.batch(command.existing?[purchaseLocks[0],...qualityPurchaseSourceReadLocks(database),...purchaseLocks.slice(1)]:purchaseLocks);
+  await database.batch(command.existing?[purchaseLocks[0],...(await qualityPurchaseSourceReadLocks(database)),...purchaseLocks.slice(1)]:purchaseLocks);
   const replay=await purchaseReplayExists(database,command.key,command.operation,command.id,actor.userId,actor.companyId);
   const before=command.existing||replay?await source(database,actor,command.id):null;
   const flow=command.flowStep?await countStatus(database,command.id,actor.companyId):null;
