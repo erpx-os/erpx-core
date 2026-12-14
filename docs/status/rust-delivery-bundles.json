@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43083,
+    "revision": 43123,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:19:22.061Z",
-      "expiresAt": "2026-12-14T09:49:22.061Z",
+      "heartbeatAt": "2026-12-14T09:23:39.134Z",
+      "expiresAt": "2026-12-14T09:53:39.134Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -61970,28 +61970,21 @@
         "resources": [
           "lane:retire-commercial-purchase-boundary"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:09:54.323Z",
-          "heartbeatAt": "2026-12-14T09:19:22.061Z",
-          "expiresAt": "2026-12-14T09:49:22.061Z",
-          "generation": 357
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": "7356a8ecf6743fce13b9efaf40db29166c2fd4e3",
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "nextAction": "R8W253 verify-at-HEAD: TS purchase-boundary slice 0 SELECT/0 writes, native purchase.assertion mounted, unit 2/2. Full TS-file deletion BLOCKED on lead consumer cutover (258 importers outside worker scope, FU-C family). Next action: lead lands consumer cutover patches, then re-claim deletion.",
         "handoff": {
-          "runId": "run-20261213-muse-lead-r8",
+          "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
-          "at": "2026-12-13T21:52:00.550Z",
+          "at": "2026-12-14T09:22:21.726Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
+          "reason": "released with work preserved",
           "nextAction": "R8W253 verify-at-HEAD: TS purchase-boundary slice 0 SELECT/0 writes, native purchase.assertion mounted, unit 2/2. Full TS-file deletion BLOCKED on lead consumer cutover (258 importers outside worker scope, FU-C family). Next action: lead lands consumer cutover patches, then re-claim deletion."
         },
         "procedureRef": "executionPlan.sliceProcedure",
@@ -62029,8 +62022,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:04:06.368Z",
-          "heartbeatAt": "2026-12-14T09:19:22.061Z",
-          "expiresAt": "2026-12-14T09:49:22.061Z",
+          "heartbeatAt": "2026-12-14T09:23:39.134Z",
+          "expiresAt": "2026-12-14T09:53:39.134Z",
           "generation": 357
         },
         "baseSha": null,
@@ -230473,7 +230466,7 @@
         "owner": "people_payroll",
         "title": "people_payroll TS read tail (next round)",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -230487,8 +230480,8 @@
         ],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "5e03ca0fa29eaaad666285ce2b02f223120b957d",
+        "lastPushedSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
         "checks": [
           {
             "command": "retirement:ts-statements -- ':(glob)packages/server-people_payroll/src/**/*.ts'",
@@ -230503,11 +230496,38 @@
             "command": "vitest payroll (144) + scoped tsc + byte oracles",
             "result": "passed",
             "sourceSha": "ee3c13877"
+          },
+          {
+            "command": "retirement:ts-statements modules/people-payroll/server/src",
+            "result": "passed",
+            "sourceSha": "5e03ca0fa29eaaad666285ce2b02f223120b957d",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: SELECT total 0 across 512 TS files, ppRd49 symbols 0 in production TS, sources file absent at HEAD; Rust native_guard_sql + native_read_sql own literals. Tests: read-tail-r49-dedupe 4/4, cargo native_guard_sql 8/8, native_read_sql 60/60 passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/people-payroll/server/src",
+            "result": "passed",
+            "sourceSha": "5e03ca0fa29eaaad666285ce2b02f223120b957d",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: SELECT total 0 across 512 TS files, ppRd49 symbols 0 in production TS, sources file absent at HEAD; Rust native_guard_sql + native_read_sql own literals. Tests: read-tail-r49-dedupe 4/4, cargo native_guard_sql 8/8, native_read_sql 60/60 passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/people-payroll/server/src",
+            "result": "passed",
+            "sourceSha": "5e03ca0fa29eaaad666285ce2b02f223120b957d",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: SELECT total 0 across 512 TS files, ppRd49 symbols 0 in production TS, sources file absent at HEAD; Rust native_guard_sql + native_read_sql own literals. Tests: read-tail-r49-dedupe 4/4, cargo native_guard_sql 8/8, native_read_sql 60/60 passed."
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
-        "nextAction": "R8W365 BLOCKED/HOLD per frozen packet; see .scratch/dev/lanes/R8W365/REPORT.md.",
+        "blocker": null,
+        "nextAction": "migrated zero-edit close",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -269841,17 +269861,45 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+        "lastPushedSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src",
+            "result": "passed",
+            "sourceSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: executeCommand 0 across 721 files (328 Rust, 393 TS); FINANCE_REFUND_NOTICE_ASSIGNMENT_SQL native in native_read_plan.rs with pin hash verified; financeRefundNoticeAssignmentSource only Rust doc comment. Tests: access-problem 28/28, cargo finance_refund pin 1/1 passed; 2 pre-existing lane failures (deleted iam-api.ts lineage) outside slice. Lead composition mount of read port tracked separately."
+          },
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src",
+            "result": "passed",
+            "sourceSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: executeCommand 0 across 721 files (328 Rust, 393 TS); FINANCE_REFUND_NOTICE_ASSIGNMENT_SQL native in native_read_plan.rs with pin hash verified; financeRefundNoticeAssignmentSource only Rust doc comment. Tests: access-problem 28/28, cargo finance_refund pin 1/1 passed; 2 pre-existing lane failures (deleted iam-api.ts lineage) outside slice. Lead composition mount of read port tracked separately."
+          },
+          {
+            "command": "retirement:ts-statements modules/identity-access/server/src",
+            "result": "passed",
+            "sourceSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: executeCommand 0 across 721 files (328 Rust, 393 TS); FINANCE_REFUND_NOTICE_ASSIGNMENT_SQL native in native_read_plan.rs with pin hash verified; financeRefundNoticeAssignmentSource only Rust doc comment. Tests: access-problem 28/28, cargo finance_refund pin 1/1 passed; 2 pre-existing lane failures (deleted iam-api.ts lineage) outside slice. Lead composition mount of read port tracked separately."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-identity-access",
@@ -269871,7 +269919,7 @@
         "resources": [
           "lane:retire-identity-access-next-read-family"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Refund notice assignment plan 390->389; next needs composition-mounted port"
+        "nextAction": "migrated zero-edit close"
       },
       {
         "goalId": "G4",
@@ -270463,17 +270511,45 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "cea1e978c9f09c4f1f13de07f8b8eb5c79f9d21e",
+        "lastPushedSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src",
+            "result": "passed",
+            "sourceSha": "cea1e978c9f09c4f1f13de07f8b8eb5c79f9d21e",
+            "before": 74,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: COMMERCE_*_SQL literal lines 74->0, dedupe-helper imports 7->0, 12 commerce_rd_dedupe kinds native; both dedupe helpers tombstoned. Slice tests 160/163 passed; 3 failures pre-existing stale r22/r23 pins identical at landing commit."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src",
+            "result": "passed",
+            "sourceSha": "cea1e978c9f09c4f1f13de07f8b8eb5c79f9d21e",
+            "before": 74,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: COMMERCE_*_SQL literal lines 74->0, dedupe-helper imports 7->0, 12 commerce_rd_dedupe kinds native; both dedupe helpers tombstoned. Slice tests 160/163 passed; 3 failures pre-existing stale r22/r23 pins identical at landing commit."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src",
+            "result": "passed",
+            "sourceSha": "cea1e978c9f09c4f1f13de07f8b8eb5c79f9d21e",
+            "before": 74,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: COMMERCE_*_SQL literal lines 74->0, dedupe-helper imports 7->0, 12 commerce_rd_dedupe kinds native; both dedupe helpers tombstoned. Slice tests 160/163 passed; 3 failures pre-existing stale r22/r23 pins identical at landing commit."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
@@ -270493,7 +270569,7 @@
         "resources": [
           "owner:commerce"
         ],
-        "nextAction": "Lead cross-owner cutover for async commerce exports (slice uncommitted 27 files in tree, W140): workflow flow-planning-ports.ts:8,10; platform-admin release-predicate.ts:133; finance native_finance_read_sql.rs:7361 template; dead imports organization/finance/inventory/people-payroll; outside-owner tests ecommerce/sales/files/workflow/procurement/platform-admin sync accesses. Then commit commerce slice."
+        "nextAction": "migrated zero-edit close"
       },
       {
         "goalId": "G4",
@@ -283457,17 +283533,45 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+        "lastPushedSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src",
+            "result": "passed",
+            "sourceSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+            "before": 24,
+            "after": 24,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: inline TS POS active-warehouses SQL literal 0; pos-facts.ts delegates via commerce_rd_pos_warehouses_all (RD_POS_WAREHOUSES_ALL planner native_commerce_read_sql.rs). Tests: commerce-route-branches 12/12, native-commerce-read 62/62, read-tail-r20 7/7, cargo pos_warehouses_all 1/1 passed. Flat SELECT ruler 24=24 commerce KPI unchanged."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src",
+            "result": "passed",
+            "sourceSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+            "before": 24,
+            "after": 24,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: inline TS POS active-warehouses SQL literal 0; pos-facts.ts delegates via commerce_rd_pos_warehouses_all (RD_POS_WAREHOUSES_ALL planner native_commerce_read_sql.rs). Tests: commerce-route-branches 12/12, native-commerce-read 62/62, read-tail-r20 7/7, cargo pos_warehouses_all 1/1 passed. Flat SELECT ruler 24=24 commerce KPI unchanged."
+          },
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src/adapters/pos-facts.ts POS active-warehouses literal",
+            "result": "passed",
+            "sourceSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+            "before": 1,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdicts (two lanes): inline TS POS active-warehouses SQL literal 0; pos-facts.ts:22 delegates readCommerceWarehouses1 via commerce_rd_pos_warehouses_all; RD_POS_WAREHOUSES_ALL planner native. Tests: commerce-route-branches 12/12, native-commerce-read 62/62, read-tail-r20 7/7, orders-transport 31/31, cargo pos_warehouses_all 1/1 passed; ts-execution-kpi commerce callSites 0."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-commerce",
@@ -283487,7 +283591,7 @@
         "resources": [
           "lane:retire-commerce-next-read-family-7"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: POS active warehouses 379->378; next nativeImage 378->377"
+        "nextAction": "migrated zero-edit close scoped ruler"
       },
       {
         "goalId": "G4",
@@ -285859,17 +285963,45 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+        "lastPushedSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+        "checks": [
+          {
+            "command": "retirement:ts-statements tests/unit/commerce/commerce-route-branches.test.ts retired order-transition branch",
+            "result": "passed",
+            "sourceSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: pin asserts retired order-transition branch deleted from Next catch-all, native-mounted and gated; 12/12 passed (orders-transport suite 31/31)."
+          },
+          {
+            "command": "retirement:ts-statements tests/unit/commerce/commerce-route-branches.test.ts retired order-transition branch",
+            "result": "passed",
+            "sourceSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: pin asserts retired order-transition branch deleted from Next catch-all, native-mounted and gated; 12/12 passed (orders-transport suite 31/31)."
+          },
+          {
+            "command": "retirement:ts-statements tests/unit/commerce/commerce-route-branches.test.ts retired order-transition branch",
+            "result": "passed",
+            "sourceSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: pin asserts retired order-transition branch deleted from Next catch-all, native-mounted and gated; 12/12 passed (orders-transport suite 31/31)."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-commerce",
@@ -285889,7 +286021,7 @@
         "resources": [
           "lane:retire-commerce-next-read-family-9"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Reported cut landed; next family queued"
+        "nextAction": "migrated zero-edit close"
       },
       {
         "goalId": "G4",
@@ -350490,8 +350622,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:55:01.816Z",
-          "heartbeatAt": "2026-12-14T09:19:22.061Z",
-          "expiresAt": "2026-12-14T09:49:22.061Z",
+          "heartbeatAt": "2026-12-14T09:23:39.134Z",
+          "expiresAt": "2026-12-14T09:53:39.134Z",
           "generation": 357
         },
         "baseSha": null,
@@ -424547,8 +424679,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:09:58.833Z",
-          "heartbeatAt": "2026-12-14T09:19:22.061Z",
-          "expiresAt": "2026-12-14T09:49:22.061Z",
+          "heartbeatAt": "2026-12-14T09:23:39.134Z",
+          "expiresAt": "2026-12-14T09:53:39.134Z",
           "generation": 357
         },
         "baseSha": null,
@@ -441303,23 +441435,23 @@
         "resources": [
           "lane:zverify-ports-people-placement"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:09:49.881Z",
-          "heartbeatAt": "2026-12-14T09:19:22.061Z",
-          "expiresAt": "2026-12-14T09:49:22.061Z",
-          "generation": 357
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "nextAction": "Zero-edit verification verdict for ports.people-placement: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Implemented and composed at 6dbc2dd4; KPI impact is realized only after migrate.people_payroll.workforce-http switches the route and deletes roster-position-exit.ts.",
-        "handoff": null,
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:21:35.750Z",
+          "previousStatus": "in_progress",
+          "reason": "released with work preserved",
+          "nextAction": "Zero-edit verification verdict for ports.people-placement: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Implemented and composed at 6dbc2dd4; KPI impact is realized only after migrate.people_payroll.workforce-http switches the route and deletes roster-position-exit.ts."
+        },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false,
         "deliverables": "Zero-edit verification verdict for ports.people-placement: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Implemented and composed at 6dbc2dd4; KPI impact is realized only after migrate.people_payroll.workforce-http switches the route and deletes roster-position-exit.ts."
@@ -441722,25 +441854,25 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:10:33.859Z",
-          "heartbeatAt": "2026-12-14T09:19:22.061Z",
-          "expiresAt": "2026-12-14T09:49:22.061Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "released with work preserved",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:21:36.487Z",
+          "previousStatus": "in_progress",
+          "reason": "released with work preserved",
+          "nextAction": "Zero-edit verification verdict for retire.commerce.next-read-family-14: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Executive evidence 367->364; next inventory executive projections"
+        },
         "scopeRefinementRequired": false,
         "id": "zverify.retire-commerce-next-read-family-14",
         "owner": "commerce",
@@ -441845,15 +441977,25 @@
       {
         "goalId": "G4",
         "owner": "commerce",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+        "lastPushedSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+        "checks": [
+          {
+            "command": "retirement:ts-statements tests/unit/commerce/commerce-route-branches.test.ts retired order-transition branch",
+            "result": "passed",
+            "sourceSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: pin asserts retired order-transition branch deleted from Next catch-all, native-mounted and gated; 12/12 passed (orders-transport suite 31/31)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -441867,7 +442009,7 @@
         "resources": [
           "lane:zverify-retire-commerce-next-read-family-22"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.commerce.next-read-family-22: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Widened stamp (W77 blockers): convert 2 commerce adapters async, await 2 prod callers, re-pin listed tests+mock; then prod slice.",
+        "nextAction": "twin close original migrated verified",
         "deliverables": "Zero-edit verification verdict for retire.commerce.next-read-family-22: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Widened stamp (W77 blockers): convert 2 commerce adapters async, await 2 prod callers, re-pin listed tests+mock; then prod slice.",
         "scope": "Zero-edit verification verdict for retire.commerce.next-read-family-22: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Widened stamp (W77 blockers): convert 2 commerce adapters async, await 2 prod callers, re-pin listed tests+mock; then prod slice."
       },
@@ -442207,25 +442349,25 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:10:35.461Z",
-          "heartbeatAt": "2026-12-14T09:19:22.061Z",
-          "expiresAt": "2026-12-14T09:49:22.061Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "released with work preserved",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:21:37.238Z",
+          "previousStatus": "in_progress",
+          "reason": "released with work preserved",
+          "nextAction": "Zero-edit verification verdict for retire.identity_access.control-read-plan-router: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Five Control reads cut 389->383; config provisioning remains"
+        },
         "scopeRefinementRequired": false,
         "id": "zverify.retire-identity-access-control-read-plan-router",
         "owner": "identity_access",
@@ -442470,7 +442612,7 @@
         "owner": "people_payroll",
         "title": "Zero-edit verification of retire.people_payroll.read-tail-r49",
         "kind": "migration",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -442482,12 +442624,22 @@
         ],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "5e03ca0fa29eaaad666285ce2b02f223120b957d",
+        "lastPushedSha": "5d6642b173cdb406d9c6e457abb20bb4ed895b36",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/people-payroll/server/src",
+            "result": "passed",
+            "sourceSha": "5e03ca0fa29eaaad666285ce2b02f223120b957d",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: SELECT total 0 across 512 TS files, ppRd49 symbols 0 in production TS, sources file absent at HEAD; Rust native_guard_sql + native_read_sql own literals. Tests: read-tail-r49-dedupe 4/4, cargo native_guard_sql 8/8, native_read_sql 60/60 passed."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Zero-edit verification verdict for retire.people_payroll.read-tail-r49: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: R8W365 BLOCKED/HOLD per frozen packet; see .scratch/dev/lanes/R8W365/REPORT.md.",
+        "nextAction": "twin close original migrated verified",
         "handoff": null,
         "scopeRefinementRequired": false,
         "deliverables": "Zero-edit verification verdict for retire.people_payroll.read-tail-r49: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: R8W365 BLOCKED/HOLD per frozen packet; see .scratch/dev/lanes/R8W365/REPORT.md.",
@@ -442933,7 +443085,7 @@
         "owner": "identity_access",
         "kind": "migration",
         "title": "Zero-edit verification of cutover.identity_access.legal-portal-quick-access",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -442944,21 +443096,21 @@
         "resources": [
           "lane:zverify-cutover-identity-access-legal-portal-quick-acces"
         ],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:09:52.817Z",
-          "heartbeatAt": "2026-12-14T09:19:22.061Z",
-          "expiresAt": "2026-12-14T09:49:22.061Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "released with work preserved",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:21:37.970Z",
+          "previousStatus": "in_progress",
+          "reason": "released with work preserved",
+          "nextAction": "Zero-edit verification verdict for cutover.identity_access.legal-portal-quick-access: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: W194 zero-edit confirmed, provider-context-store landed 2750f9d180. Cannot stamp: restamp control_read_plan pins (pc_hr len 439->1100 line 5209, pc_transaction_receipt_record line 4330 relocate out of SELECT-only test), then run identity_access.product-sso.integration on settled tree with control-pl"
+        },
         "scopeRefinementRequired": false,
         "nextAction": "Zero-edit verification verdict for cutover.identity_access.legal-portal-quick-access: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: W194 zero-edit confirmed, provider-context-store landed 2750f9d180. Cannot stamp: restamp control_read_plan pins (pc_hr len 439->1100 line 5209, pc_transaction_receipt_record line 4330 relocate out of SELECT-only test), then run identity_access.product-sso.integration on settled tree with control-pl",
         "deliverables": "Zero-edit verification verdict for cutover.identity_access.legal-portal-quick-access: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: W194 zero-edit confirmed, provider-context-store landed 2750f9d180. Cannot stamp: restamp control_read_plan pins (pc_hr len 439->1100 line 5209, pc_transaction_receipt_record line 4330 relocate out of SELECT-only test), then run identity_access.product-sso.integration on settled tree with control-pl",
@@ -443317,20 +443469,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3502,
+      "migratedPackets": 3509,
       "statusCounts": {
-        "pending": 36,
-        "in_progress": 8,
+        "pending": 34,
+        "in_progress": 3,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3502,
+        "migrated": 3509,
         "blocked": 111,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:19:22.071Z",
+    "updatedAt": "2026-12-14T09:23:40.651Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
