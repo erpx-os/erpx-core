@@ -6,6 +6,7 @@ pub(crate) mod native_command;
 pub(crate) mod executive_access;
 pub(crate) mod executive_connections;
 pub(crate) mod executive_evidence;
+pub(crate) mod executive_mcp;
 pub(crate) mod executive_generation;
 pub(crate) mod feature_predicate;
 

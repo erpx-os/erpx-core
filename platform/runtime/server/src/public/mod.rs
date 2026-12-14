@@ -27,6 +27,7 @@ pub mod module_contracts;
 pub mod executive_access;
 pub mod executive_connections;
 pub mod executive_evidence;
+pub mod executive_mcp;
 pub mod executive_generation;
 pub mod executive_reads;
 

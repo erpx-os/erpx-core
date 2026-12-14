@@ -1,5 +1,6 @@
 pub(crate) mod executive_connections;
 pub(crate) mod executive_evidence;
+pub(crate) mod executive_mcp;
 pub(crate) mod inspection;
 pub(crate) mod native_command;
 

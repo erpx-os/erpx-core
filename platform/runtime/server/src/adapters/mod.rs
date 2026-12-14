@@ -17,6 +17,7 @@ pub(crate) mod executive_connections_http;
 pub(crate) mod executive_connections_postgres;
 pub(crate) mod executive_evidence_http;
 pub(crate) mod executive_evidence_postgres;
+pub(crate) mod executive_mcp;
 pub(crate) mod executive_generation_postgres;
 pub(crate) mod executive_reads;
 pub(crate) mod executive_reads_http;
