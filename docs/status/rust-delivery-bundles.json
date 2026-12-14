@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41730,
+    "revision": 41740,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T03:48:15.553Z",
-      "expiresAt": "2026-12-14T04:18:15.553Z",
+      "heartbeatAt": "2026-12-14T03:51:48.292Z",
+      "expiresAt": "2026-12-14T04:21:48.292Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -251307,8 +251307,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:27:37.883Z",
-          "heartbeatAt": "2026-12-14T03:48:15.553Z",
-          "expiresAt": "2026-12-14T04:18:15.553Z",
+          "heartbeatAt": "2026-12-14T03:51:48.292Z",
+          "expiresAt": "2026-12-14T04:21:48.292Z",
           "generation": 356
         },
         "baseSha": null,
@@ -291050,8 +291050,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T03:48:15.553Z",
-          "expiresAt": "2026-12-14T04:18:15.553Z",
+          "heartbeatAt": "2026-12-14T03:51:48.292Z",
+          "expiresAt": "2026-12-14T04:21:48.292Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428947,8 +428947,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:36.450Z",
-          "heartbeatAt": "2026-12-14T03:48:15.553Z",
-          "expiresAt": "2026-12-14T04:18:15.553Z",
+          "heartbeatAt": "2026-12-14T03:51:48.292Z",
+          "expiresAt": "2026-12-14T04:21:48.292Z",
           "generation": 356
         },
         "baseSha": null,
@@ -432998,24 +432998,45 @@
       {
         "goalId": "G4",
         "owner": "collaboration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.collaboration.next-read-family-19"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T03:43:41.338Z",
-          "heartbeatAt": "2026-12-14T03:48:15.553Z",
-          "expiresAt": "2026-12-14T04:18:15.553Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "6d8484669ba4ed2539e284b126aa502d9dacf10d",
+        "lastPushedSha": "6d8484669ba4ed2539e284b126aa502d9dacf10d",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "6d8484669ba4ed2539e284b126aa502d9dacf10d",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Fam20 (W1182): two new Rust notification segment kinds + pin; three-kind fetch with two-span splice in messaging-attachment-purchases.ts (splice/literal tail 0 after); guard-only pins for social-home/native-social-text. Seven-site suite SIGABRT pre-existing identical before/after (W1036); guard 1 + social-home 2 failures pre-existing baseline, unchanged."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "6d8484669ba4ed2539e284b126aa502d9dacf10d",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Fam20 (W1182): two new Rust notification segment kinds + pin; three-kind fetch with two-span splice in messaging-attachment-purchases.ts (splice/literal tail 0 after); guard-only pins for social-home/native-social-text. Seven-site suite SIGABRT pre-existing identical before/after (W1036); guard 1 + social-home 2 failures pre-existing baseline, unchanged."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "6d8484669ba4ed2539e284b126aa502d9dacf10d",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Fam20 (W1182): two new Rust notification segment kinds + pin; three-kind fetch with two-span splice in messaging-attachment-purchases.ts (splice/literal tail 0 after); guard-only pins for social-home/native-social-text. Seven-site suite SIGABRT pre-existing identical before/after (W1036); guard 1 + social-home 2 failures pre-existing baseline, unchanged."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -433037,7 +433058,7 @@
         "resources": [
           "owner:collaboration"
         ],
-        "nextAction": "Refine-ready for retire.collaboration.next-read-family-20 (pending, unclaimed, scopeRefinementRequired true at prep read; this payload clears it). Base R8W1099 plus census re-derived at HEAD bc8e3da5d0166c9e8044fb8ae2587ad0f10edffc (ledger revision 41557, 4063 tasks at final read, moving under lead writes; dependsOn retire.collaboration.next-read-family-19 migrated at 6a594452fc35c710abfb87d4f003db5ab5e97d9a). The owner:collaboration hold that gated R8W1099 has released: retire.crm.next-read-family-19 reads migrated with no claim at the final read and no active claim holds owner:collaboration; recheck claims at stamp time. Lead sequence: confirm the two grain decisions carried from R8W1099 (segment kinds behind the unchanged guard call, and a fam20-owned AND and close pair beside the workforce head following the fam19 precedent of registering its own AND kind), repair or remove the stale include at notification_statement.rs line 2066 (its JSON does not exist at HEAD) so the cargo lib target baselines cleanly, supersede or repoint the non-active broad collaboration grants and the exact listings of messaging-attachment-purchases.ts and social-home.ts under recovery.noop-sql-20261116, of notification_statement.rs under retire.collaboration.native-inbox-read and cutover.customer_authority.ssr-workspace, and of collaboration-services.test.ts under integrate.pos.main-owner-transport so no second active grant covers this surface, rerun the lane census at the claim base, refine with this payload, claim, and pin baseSha. Worker shape (fam19 pattern): byte-identity probe before any source edit (old literals versus new-kind splices, kept outside the repo); baseline every roster suite and cargo before editing and record failures verbatim (fam19 found two pre-existing guard-suite failures; re-baseline rather than assume green); fetch the three workforce kinds in one awaited line, splice only the two literal spans, keep exported names, bind order and renders byte-identical; repin the two exact template expectations (roster messaging-attachment suite and seven-site attach expectation) to the workforceAnd and workforceClose splices; add the two source guards (social-home in the guard suite, native-social-text in collaboration-services) with no edit to either adapter; one new in-crate pin test beside the fam19 pin. Checks with actual results and sourceSha: cargo test -p erpx-collaboration-server (expect the fam19 count plus one pin, 762, if the lib target compiles at the claim base); vitest over the five roster suites (baseline versus after, failures named; seven-site filterSql shape drift recorded as baseline drift, not fixed inside the stamp); bun scripts/testing/ts-sql-execution-audit.ts exit 0; retirement:ts-statements over modules/collaboration/server/src staying 0; grep guard over the three fam20 TS files (splice and literal tail 1 to 0 in messaging-attachment-purchases.ts, zero fragment fetches in the two guard-only files). No composition, register, catalogue or public-shim edits by the worker. Fam21 seam: notification_statement.rs, native-work-social-guard-read.test.ts and native-seven-site-reads.test.ts serialize through the dependsOn chain; social-agent.ts stays untouched for fam21.",
+        "nextAction": "fam20 landed (W1182); collab owner split stays 0",
         "scope": "Residual beyond retire.collaboration.next-read-family-19 (migrated at 6a594452fc35c710abfb87d4f003db5ab5e97d9a; its twelve segment kinds and the reused social_purchase_actor_cte_now_where kind sit in notification_statement.rs with the fam19 pin test beside them). Census re-derived at HEAD bc8e3da5d0166c9e8044fb8ae2587ad0f10edffc over modules/collaboration/server/src/**/*.ts (320 files; identical ruler splits to the R8W1099 census at c780890c5d: SELECT, WHERE, DELETE, UPDATE, FROM, JOIN, EXISTS, UNION ALL, MATERIALIZED and executeCommand all read 0 tree-wide, INSERT reads 7 in doc comments outside the families, nativeInboxSqlFragment( reads 83 split fam18 47, fam19 35, fam20 1, remainder 0). Grain is the fam18 and fam19 grain, segment kinds behind unchanged exported names and shapes with byte-identical rendered text and unchanged bind order: (1) messaging-attachment-purchases.ts (32 lines) is the one code edit: line 28 fetches workforceHead via workforce_actor_scope_exists_head and the dense guards lambda at line 29 splices the scheduled-feature render, a literal AND segment, workforceHead, the identity-access current.where render and a literal closing paren; register messaging_attachment_workforce_and (value: space, AND, space) and messaging_attachment_workforce_close (value: closing paren) beside the workforce head kind in notification_statement.rs with no existing kind text changed, fetch all three kinds in one awaited line at line 28, and replace only the two literal spans in the line 29 template so the rendered predicate stays byte-identical. (2) social-home.ts (266 lines) and native-social-text.ts (41 lines) are guard-only: zero fragment calls and zero literal AND glue at HEAD, pass-throughs of fam18 helpers only (sourceAccessSql and workSocialReadScope fields), so neither file is edited and the roster guard suites pin them clean. Excluded on evidence: social-agent.ts scheduledReply composition (fam21 takes it), notification-chunks.ts planner joins, social-source.ts consumer pass-through, inbox.ts and staff-notifications.ts renders stamped by the crm series, and the nativeInboxSqlFragment bridge itself, which stays unedited. Removal condition: no literal splice glue remains in messaging-attachment-purchases.ts (grep guard over the line 29 template: the AND splice and the literal closing-paren tail both read 0), the two guard-only files carry no fragment fetch and no literal AND glue, every render is byte-identical with bind order unchanged for the messaging_attachment_guard predicate, and retirement:ts-statements for modules/collaboration/server/src/**/*.ts stays at 0.",
         "deliverables": [
           "notification_statement.rs registers messaging_attachment_workforce_and and messaging_attachment_workforce_close beside the workforce head kind with a new in-crate pin (fam20_segment_kinds_render_the_retired_glue_byte_for_byte) for the exact segment bytes and the composed shape; no existing kind text changes.",
@@ -433107,8 +433128,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:43:39.975Z",
-          "heartbeatAt": "2026-12-14T03:48:15.553Z",
-          "expiresAt": "2026-12-14T04:18:15.553Z",
+          "heartbeatAt": "2026-12-14T03:51:48.292Z",
+          "expiresAt": "2026-12-14T04:21:48.292Z",
           "generation": 356
         },
         "baseSha": null,
@@ -433347,8 +433368,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:43:42.677Z",
-          "heartbeatAt": "2026-12-14T03:48:15.553Z",
-          "expiresAt": "2026-12-14T04:18:15.553Z",
+          "heartbeatAt": "2026-12-14T03:51:48.292Z",
+          "expiresAt": "2026-12-14T04:21:48.292Z",
           "generation": 356
         },
         "baseSha": null,
@@ -433659,8 +433680,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:43:43.418Z",
-          "heartbeatAt": "2026-12-14T03:48:15.553Z",
-          "expiresAt": "2026-12-14T04:18:15.553Z",
+          "heartbeatAt": "2026-12-14T03:51:48.292Z",
+          "expiresAt": "2026-12-14T04:21:48.292Z",
           "generation": 356
         },
         "baseSha": null,
@@ -434422,24 +434443,45 @@
       {
         "goalId": "G4",
         "owner": "legal",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.legal.next-read-family-25"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T03:44:05.158Z",
-          "heartbeatAt": "2026-12-14T03:48:15.553Z",
-          "expiresAt": "2026-12-14T04:18:15.553Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "6d8484669ba4ed2539e284b126aa502d9dacf10d",
+        "lastPushedSha": "6d8484669ba4ed2539e284b126aa502d9dacf10d",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/legal/server/src",
+            "result": "passed",
+            "sourceSha": "6d8484669ba4ed2539e284b126aa502d9dacf10d",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Fam26 verify-only closeout (W1190): zero edits; TS rulers 0/0/0 and write rulers 0/0/0 over 167 files at census head 8dcc8440ec, re-verified 0 split / 0 word at 6d8484669b; 18 fam25 contracts at zero TS importers/test mentioners; conditional planner axis held for fam27 (no ledger row yet; add payload R8W1179)."
+          },
+          {
+            "command": "retirement:ts-statements modules/legal/server/src",
+            "result": "passed",
+            "sourceSha": "6d8484669ba4ed2539e284b126aa502d9dacf10d",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Fam26 verify-only closeout (W1190): zero edits; TS rulers 0/0/0 and write rulers 0/0/0 over 167 files at census head 8dcc8440ec, re-verified 0 split / 0 word at 6d8484669b; 18 fam25 contracts at zero TS importers/test mentioners; conditional planner axis held for fam27 (no ledger row yet; add payload R8W1179)."
+          },
+          {
+            "command": "retirement:ts-statements modules/legal/server/src",
+            "result": "passed",
+            "sourceSha": "6d8484669ba4ed2539e284b126aa502d9dacf10d",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Fam26 verify-only closeout (W1190): zero edits; TS rulers 0/0/0 and write rulers 0/0/0 over 167 files at census head 8dcc8440ec, re-verified 0 split / 0 word at 6d8484669b; 18 fam25 contracts at zero TS importers/test mentioners; conditional planner axis held for fam27 (no ledger row yet; add payload R8W1179)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -434454,7 +434496,7 @@
         "resources": [
           "owner:legal"
         ],
-        "nextAction": "Add payload drafted by R8W1148 (prep only; evidence .scratch/dev/lanes/R8W1148/census.py, census.json, build_payloads.py, REPORT.md). No row with this id exists at census HEAD c780890c5d8fadd9f0aa14094cf5d6c06cd540c5 (HEAD ledger revision 41501, 4055 tasks; fam25 present false, fam27 present false; lead re-reads counts and claims at stamp). Claim only after retire.legal.next-read-family-25 is terminal, never in parallel on owner:legal. Held lead choice at stamp: keep dependsOn fam25 as drafted here and let the straggler rule name the fam27 planner axis, or repoint dependsOn at retire.legal.next-read-family-27 if the guard must run truly last; do not run this guard in parallel with fam27 on shared consumers legal/access.ts, legal/service.ts and legal/runtime-gate.ts. At claim re-derive the full census (TS rulers, 28-contract importer and Rust includer lists, planner importer and mention lists, pin suites) because the tree will differ after fam24 and fam25. Removal condition: guard proof recorded with closing census check before 0, after 0, residual [] on the axes this family owns, and any live planner or seven-consumer import site recorded by name as fam27 scope rather than absorbed silently.",
+        "nextAction": "fam26 verify-only closeout (W1190); planner axis moves to fam27",
         "scope": "Zero-guard family after fam25: no literal scope and no test-only contract scope remains if fam23, fam24 and fam25 land as scoped, so this family verifies zeros instead of cutting a slice. Census at HEAD c780890c5d8fadd9f0aa14094cf5d6c06cd540c5 over modules/legal/server/src/**/*.ts reads split 0, word 0, true 0 in 0 hit files across 167 TS files and 8311 lines, write-side INSERT INTO 0, DELETE FROM 0, UPDATE-set 0, the sole .prepare( hit is ports.provider.prepare() at application/documents.ts:231, the sole executeCommand hit is a doc comment at adapters/native-legal-command.ts:215, and audit substring reads 14 hits in 7 files (writer and audit retirement stay with the held rows). Executed SQL text at census lives in 28 JSON contracts under modules/legal/server/src/adapters (planner group 3 files and 613 keys, seven-consumer group 7 files and 28 keys, test-only group 18 files and 41 keys), every one already bound into Rust by an include. Guard axes, each re-derived at claim HEAD: TS split, word and true rulers 0/0/0; zero TypeScript *-sources.json import sites for the 18 fam25 contracts and zero test references to them; no pin suite still expecting total 3. Conditional axis: planner and import-site zero (planner file 684 lines at census with 37 source importers plus 1 importing test, 11 TypeScript JSON import sites in total) is owned by the fam27 deletion family banked in R8W1012, not by fam25; this guard asserts that axis only if fam27 has landed by claim time, otherwise the claim records it as the named straggler for fam27 and does not absorb it silently. Straggler rule: any live import, caller, mention or pin found at claim splits into its own family or enters scope only by explicit expansion with a per-contract Rust keep-versus-embed record. Out of scope: writer and audit retirement, held rows retire.legal.next-read-family-18, retire.legal.next-read-family-20, retire.legal.residual and retire.legal.remaining-misc-sites, deletion of remaining non-SQL TypeScript files, and the 84 apps planner-path lines (lead sweep).",
         "deliverables": [
           "Guard proof re-derived at claim HEAD and recorded at closeout: TS split, word and true rulers 0/0/0 over modules/legal/server/src/**/*.ts (before 0, after 0, residual []); write-side INSERT INTO, DELETE FROM and UPDATE-set rulers 0/0/0",
@@ -434462,7 +434504,12 @@
           "Pin check recorded: no suite under tests/unit/legal still expects census total 3 (17 pin suites at census, swept by fam25) and package-obligations-native shape pins 144 and 216 unchanged",
           "Planner axis conditional proof: if fam27 has landed, no importer, caller or mention-only reference to native-legal-read under modules/legal/server/src or tests/unit/legal and zero TypeScript *-sources.json import sites against the 11 census sites; if fam27 has not landed, the live planner surface (684 lines, 37 importers plus 1 importing test at census) is recorded by name as fam27 straggler scope and this family closes on the axes it owns",
           "Suites run at closeout: cargo test -p erpx-legal-server --lib native_read_plan on the default target directory, the 22 fam25 union suites (legal.application.unit, legal.read-tail-r25-dedupe.unit, legal.read-tail-r29-dedupe.unit, legal.read-tail-r31-dedupe.unit, legal.read-tail-r33-ordered-history-dedupe.unit (file read-tail-r33-ordered-history-dedupe.test.ts rides suite legal.ai-evaluation.unit in the manifest), legal.read-tail-r38-dedupe.unit, legal.read-tail-r39-dedupe.unit, legal.read-tail-r42-dedupe.unit, legal.read-tail-r44-dedupe.unit, legal.read-tail-r46-dedupe.unit, legal.read-tail-r47-dedupe.unit, legal.read-tail-r48-dedupe.unit, legal.read-tail-r49-dedupe.unit, legal.read-tail-r56-dedupe.unit, legal.read-tail-r58-dedupe.unit, legal.read-tail-r63-dedupe.unit, legal.read-tail-r64-dedupe.unit, legal.read-tail-r65-dedupe.unit, legal.read-tail-r66-dedupe.unit, legal.read-tail-r67-dedupe.unit, legal.read-tail-r68-dedupe.unit, legal.read-tail-r69-disposed-document-dedupe.unit), package compat suite legal.package-obligations-native.unit, and bun scripts/testing/rust-migration-work.ts validate"
-        ]
+        ],
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "id": "retire.support.next-read-family-11",
@@ -434470,25 +434517,46 @@
         "owner": "support",
         "kind": "migration",
         "title": "support bridge transport classified retention (terminal trio pin and producer inventory)",
-        "status": "in_progress",
+        "status": "migrated",
         "scopeRefinementRequired": false,
         "dependsOn": [
           "retire.support.next-read-family-10"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T03:43:44.155Z",
-          "heartbeatAt": "2026-12-14T03:48:15.553Z",
-          "expiresAt": "2026-12-14T04:18:15.553Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "d1d3165b222edd80cdb2570823d16157f9bca7a7",
+        "lastPushedSha": "d1d3165b222edd80cdb2570823d16157f9bca7a7",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/support/server/src",
+            "result": "passed",
+            "sourceSha": "d1d3165b222edd80cdb2570823d16157f9bca7a7",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Fam11 (W1195): doc classification E1/E2 + terminal pin E3, comment-only bridge diffs (27+/1- across 3 files); split/word/substring 0; command-commit 9/9, guard-context 10/10, cargo erpx-support-server 201/201, audit 0. Service-team sole failure pre-existing line 754, outside fam11."
+          },
+          {
+            "command": "retirement:ts-statements modules/support/server/src",
+            "result": "passed",
+            "sourceSha": "d1d3165b222edd80cdb2570823d16157f9bca7a7",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Fam11 (W1195): doc classification E1/E2 + terminal pin E3, comment-only bridge diffs (27+/1- across 3 files); split/word/substring 0; command-commit 9/9, guard-context 10/10, cargo erpx-support-server 201/201, audit 0. Service-team sole failure pre-existing line 754, outside fam11."
+          },
+          {
+            "command": "retirement:ts-statements modules/support/server/src",
+            "result": "passed",
+            "sourceSha": "d1d3165b222edd80cdb2570823d16157f9bca7a7",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Fam11 (W1195): doc classification E1/E2 + terminal pin E3, comment-only bridge diffs (27+/1- across 3 files); split/word/substring 0; command-commit 9/9, guard-context 10/10, cargo erpx-support-server 201/201, audit 0. Service-team sole failure pre-existing line 754, outside fam11."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -434508,7 +434576,12 @@
           "Bridge behavior, public barrel, metrics consumer, user messages, and port identifiers stay byte-identical apart from the two doc classification texts; the guard-context suite is verify-only in this slice.",
           "Census rulers over modules/support/server/src stay split 0, word 0, substring 0 with strict audit TS_SQL_EXECUTION_AUDIT:0; named support suites and cargo erpx-support-server lib pass at claim HEAD."
         ],
-        "nextAction": "Lead adds retire.support.next-read-family-11 from add-payload.json in this packet (23 keys, dependsOn fam10), applies refine-ready.json from this packet to clear scopeRefinementRequired with paths and resources present, then claims owner:support only after retire.support.next-read-family-10 stamps migrated. Worker re-derives every anchor at the claim base, lands the two doc classifications plus the one pin case in the stamped paths, and stops to hand back if fam10 landed texts differ from the working-tree quotes in this packet, if a new ReadPlan or GuardPlan consumer appears, or if the commercial boundary objects gain a brand or statement-text property. Packet: .scratch/dev/lanes/R8W1170/REPORT.md; census: census.json beside it (census.py). Census base bc8e3da5d0166c9e8044fb8ae2587ad0f10edffc; ledger revision 41557 at that blob and 41560 in the working tree at prep read, 4063 tasks in both (concurrent trains move the revision; lead re-reads at stamp)."
+        "nextAction": "fam11 landed (W1195)",
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       }
     ],
     "migrationProgress": {
@@ -434518,20 +434591,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3553,
-      "migratedPackets": 3375,
+      "migratedPackets": 3378,
       "statusCounts": {
         "pending": 57,
-        "in_progress": 9,
+        "in_progress": 6,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3375,
+        "migrated": 3378,
         "blocked": 109,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T03:50:14.525Z",
+    "updatedAt": "2026-12-14T03:52:06.957Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
