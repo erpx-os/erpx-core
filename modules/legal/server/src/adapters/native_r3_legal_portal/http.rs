@@ -4,9 +4,12 @@
 //! `router_with_detail` additionally mounts the detail read and
 //! `router_with_actions` mounts download, command and upload when their
 //! complete port sets are supplied (Files bytes/staging, transactional
-//! stores and identifiers stay composition-supplied). The verified actor
-//! and Holding binding arrive from composition; this router never resolves
-//! a cookie, mints a session or falls back to TypeScript.
+//! stores and identifiers stay composition-supplied).
+//! `continue_router` mounts the enrollment-continuation recheck
+//! (`GET .../{holdingSlug}/continue?share=`) behind the same verified
+//! authority and a composition-supplied recheck source. The verified
+//! actor and Holding binding arrive from composition; this router never
+//! resolves a cookie, mints a session or falls back to TypeScript.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -19,19 +22,22 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use erpx_platform_runtime_server::public::http_support::body::Body;
 
 use super::application::{
-    PortalAuthority, PortalCommandRequest, PortalCommandStore, PortalDetailAudit,
-    PortalDetailRequest, PortalDetailSource, PortalDownloadAudit, PortalDownloadRequest,
-    PortalDownloadSource, PortalFileBytes, PortalIdentifiers, PortalPreferences,
+    PortalAuthority, PortalCommandRequest, PortalCommandStore, PortalContinueRequest,
+    PortalContinueSource, PortalDetailAudit, PortalDetailRequest, PortalDetailSource,
+    PortalDownloadAudit, PortalDownloadRequest, PortalDownloadSource, PortalEnrollAccess,
+    PortalEnrollAccount, PortalEnrollAttempt, PortalEnrollEmail, PortalEnrollOutcome,
+    PortalEnrollRequest, PortalFileBytes, PortalIdentifiers, PortalPreferences,
     PortalPurchasePorts, PortalReadRequest, PortalSaveRequest, PortalSnapshotRequest,
     PortalSnapshotSource, PortalSource, PortalUploadRecoverySource, PortalUploadRequest,
     PortalUploadStage, PortalUploadStore, UnavailablePortalPurchasePorts, portal_command,
-    portal_detail, portal_download, portal_list, portal_quick_access_get, portal_quick_access_post,
-    portal_snapshot, portal_upload, portal_upload_recovery,
+    portal_context_check, portal_continue, portal_detail, portal_download, portal_enroll,
+    portal_list, portal_quick_access_get, portal_quick_access_post, portal_snapshot, portal_upload,
+    portal_upload_recovery,
 };
 use super::domain::{
-    BODY_LIMIT, COMMAND_BODY_LIMIT, PortalDetailWire, PortalShareWire, PortalSnapshotWire,
-    QuickAccessPreferenceWire, UPLOAD_BODY_LIMIT, UPLOAD_RECOVERY_HEADER, UPLOAD_RECOVERY_VALUE,
-    valid_predicate, valid_slug,
+    BODY_LIMIT, COMMAND_BODY_LIMIT, ENROLL_BODY_LIMIT, PortalDetailWire, PortalShareWire,
+    PortalSnapshotWire, QuickAccessPreferenceWire, UPLOAD_BODY_LIMIT, UPLOAD_RECOVERY_HEADER,
+    UPLOAD_RECOVERY_VALUE, encode_uri_component, valid_predicate, valid_slug,
 };
 
 const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
@@ -340,20 +346,7 @@ fn portal_unavailable() -> BusinessError {
 
 /// JS `encodeURIComponent` equivalent for the download filename.
 fn encode_filename(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        let plain = byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if plain {
-            encoded.push(byte as char);
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    encoded
+    encode_uri_component(value)
 }
 
 /// `decodeURIComponent` equivalent for the upload name header; malformed
@@ -572,6 +565,378 @@ async fn upload(
         Ok(value) => private_json(serde_json::json!({"data": value})),
         Err(error) => error_response(error),
     }
+}
+
+fn unknown_resource() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "NOT_FOUND",
+        "Unknown portal resource.",
+    )
+}
+
+fn unknown_action() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Unknown portal action.")
+}
+
+/// The catch-all continuation for unmatched portal sub-paths
+/// (`/api/legal-portal/{holdingSlug}/{...path}` beyond the mounted
+/// continuations): GET resolves the portal context then refuses with
+/// "Unknown portal resource."; POST checks origin and command key, resolves
+/// the context, then refuses with "Unknown portal action." — the retired
+/// route's exact order. Non-portal paths keep the plain NOT_FOUND envelope.
+async fn unknown_portal(State(state): State<Arc<StateData>>, request: Request) -> Response {
+    let method = request.method().as_str().to_owned();
+    let headers = request.headers().clone();
+    let path = request.uri().path().to_owned();
+    let segments: Vec<String> = path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(decode_name)
+        .collect();
+    let portal = segments.len() >= 4
+        && segments[0] == "api"
+        && segments[1] == "legal-portal"
+        && segments[2] != "enroll";
+    if !portal {
+        return error_response(missing());
+    }
+    let slug = segments[2].clone();
+    let checked: Result<(), BusinessError> = async {
+        let (host, entry) = target(&state, &headers, &slug)?;
+        match method.as_str() {
+            "GET" => {
+                portal_context_check(
+                    state.authority.as_ref(),
+                    &PortalReadRequest {
+                        host: &host,
+                        holding_slug: &slug,
+                        headers: &headers,
+                    },
+                )
+                .await
+            }
+            "POST" => {
+                if unique_header(&headers, header::ORIGIN)? != Some(entry.origin.as_str()) {
+                    return Err(origin_forbidden());
+                }
+                unique_header(&headers, KEY_HEADER.clone())?
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(key_required)?;
+                portal_context_check(
+                    state.authority.as_ref(),
+                    &PortalReadRequest {
+                        host: &host,
+                        holding_slug: &slug,
+                        headers: &headers,
+                    },
+                )
+                .await
+            }
+            _ => Err(missing()),
+        }
+    }
+    .await;
+    match checked {
+        Ok(()) => error_response(if method == "POST" {
+            unknown_action()
+        } else {
+            unknown_resource()
+        }),
+        Err(error) => error_response(error),
+    }
+}
+
+/// Composition-resolved enroll configuration: `configuredProductOrigin(
+/// 'account')` and the mount's `requestPublicOrigin`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PortalEnrollConfig {
+    pub account_origin: Option<String>,
+    pub public_origin: String,
+}
+
+/// The complete enroll port set; the route is installed only with all four.
+pub struct PortalEnrollPorts {
+    pub access: Arc<dyn PortalEnrollAccess>,
+    pub attempt: Arc<dyn PortalEnrollAttempt>,
+    pub account: Arc<dyn PortalEnrollAccount>,
+    pub email: Arc<dyn PortalEnrollEmail>,
+}
+
+struct EnrollState {
+    account_origin: Option<String>,
+    account_host: Option<String>,
+    public_origin: String,
+    ports: PortalEnrollPorts,
+}
+
+fn direct_error(status: StatusCode, code: &'static str, message: &'static str) -> Response {
+    (
+        status,
+        Json(serde_json::json!({"error":{"code":code,"message":message}})),
+    )
+        .into_response()
+}
+
+fn account_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "LEGAL_ENROLLMENT_ACCOUNT_REQUIRED",
+        "Continue invitation enrollment on ERPX Account.",
+    )
+}
+
+async fn enroll(State(state): State<Arc<EnrollState>>, request: Request) -> Response {
+    let headers = request.headers().clone();
+    let host = match unique_header(&headers, header::HOST) {
+        Ok(host) => host,
+        Err(error) => return error_response(error),
+    };
+    if let Some(account_origin) = &state.account_origin {
+        if state.public_origin != *account_origin || host != state.account_host.as_deref() {
+            return error_response(account_required());
+        }
+    }
+    match unique_header(&headers, header::ORIGIN) {
+        Ok(Some(origin)) if origin == state.public_origin => {}
+        Ok(_) => return error_response(origin_forbidden()),
+        Err(error) => return error_response(error),
+    }
+    let bytes = match to_bytes(request.into_body(), ENROLL_BODY_LIMIT + 1).await {
+        Ok(bytes) if bytes.len() <= ENROLL_BODY_LIMIT => bytes,
+        _ => {
+            return direct_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "BODY_TOO_LARGE",
+                "Request exceeds 16 KB.",
+            );
+        }
+    };
+    // The retired route let a JSON syntax error fall through to the generic
+    // 500 mapping; schema failures are the application's 422.
+    if serde_json::from_slice::<serde_json::Value>(&bytes).is_err() {
+        return direct_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "The request could not be completed.",
+        );
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0);
+    let result = portal_enroll(
+        state.ports.access.as_ref(),
+        state.ports.attempt.as_ref(),
+        state.ports.account.as_ref(),
+        state.ports.email.as_ref(),
+        PortalEnrollRequest {
+            body: &bytes,
+            public_origin: &state.public_origin,
+            account_origin: state.account_origin.as_deref(),
+        },
+        now_ms,
+    )
+    .await;
+    match result {
+        Ok(PortalEnrollOutcome::Enrolled) => {
+            private_json(serde_json::json!({"data":{"enrolled":true}}))
+        }
+        Ok(PortalEnrollOutcome::RateLimited) => direct_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "INVITATION_RATE_LIMIT",
+            "Try again later or use the verification email already sent.",
+        ),
+        Ok(PortalEnrollOutcome::AccountRejected { status, body }) => {
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+            let mut response = (status, Body::from(body)).into_response();
+            let headers = response.headers_mut();
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            );
+            response
+        }
+        Err(error) => error_response(error),
+    }
+}
+
+fn enroll_origin_host(origin: &str) -> Option<String> {
+    let (scheme, rest) = origin.split_once("://")?;
+    if scheme.is_empty()
+        || rest.is_empty()
+        || rest.contains('/')
+        || rest.contains('@')
+        || rest.chars().any(|c| c.is_whitespace() || (c as u32) < 0x20)
+    {
+        return None;
+    }
+    Some(rest.to_owned())
+}
+
+/// `POST /api/legal-portal/enroll`: the bounded account-host enrollment
+/// ingress. Composition supplies the verified invite access, the attempt
+/// counter, the account enrollment call and the sensitive email send; this
+/// router never verifies a token or sends mail itself.
+pub fn enroll_router(
+    config: PortalEnrollConfig,
+    ports: PortalEnrollPorts,
+) -> Result<Router, BusinessError> {
+    let config_invalid = || {
+        invalid(
+            "LEGAL_PORTAL_CONFIG_INVALID",
+            "Use exact distinct registered portal targets.",
+        )
+    };
+    if config.public_origin.is_empty()
+        || config
+            .public_origin
+            .chars()
+            .any(|c| c.is_whitespace() || (c as u32) < 0x20)
+    {
+        return Err(config_invalid());
+    }
+    let account_host = match &config.account_origin {
+        Some(origin) => Some(enroll_origin_host(origin).ok_or_else(config_invalid)?),
+        None => None,
+    };
+    Ok(Router::new()
+        .route("/api/legal-portal/enroll", post(enroll))
+        .with_state(Arc::new(EnrollState {
+            account_origin: config.account_origin,
+            account_host,
+            public_origin: config.public_origin,
+            ports,
+        })))
+}
+
+struct ContinueState {
+    targets: BTreeMap<(String, String), Entry>,
+    authority: Arc<dyn PortalAuthority>,
+    source: Arc<dyn PortalContinueSource>,
+}
+
+fn continue_target<'a>(
+    state: &'a ContinueState,
+    headers: &HeaderMap,
+    slug: &str,
+) -> Result<(String, &'a Entry), BusinessError> {
+    let host = unique_header(headers, header::HOST)?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(missing)?;
+    let entry = state
+        .targets
+        .get(&(host.to_owned(), slug.to_owned()))
+        .ok_or_else(missing)?;
+    Ok((host.to_owned(), entry))
+}
+
+/// The bridge's `?share=` read (`searchParams.get("share")`): the first
+/// value wins; absent is `None`. The wave-4 bridge forwards the share
+/// `encodeURIComponent`-encoded, so percent decoding is the exact inverse.
+fn continue_share(query: Option<&str>) -> Option<String> {
+    let query = query?;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if decode_name(key) == "share" {
+            return Some(decode_name(value));
+        }
+    }
+    None
+}
+
+/// `GET /api/legal-portal/{holdingSlug}/continue?share=`: the native
+/// enrollment-continuation recheck behind the wave-4 product bridge.
+/// The bridge answers its exact order — missing or empty `share` is the
+/// 422 `INVALID_INVITATION_RETURN` before the Holding lookup — then the
+/// authority verify and owner recheck run in `portal_continue`; the
+/// success reply is the shape-pinned `{"data":{"target":…}}` envelope
+/// the bridge turns into its 303.
+async fn enrollment_continue(
+    State(state): State<Arc<ContinueState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let share = continue_share(request.uri().query());
+    let result: Result<String, BusinessError> = async {
+        let share_id = share
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| invalid("INVALID_INVITATION_RETURN", "Invalid invitation return."))?;
+        let (host, _) = continue_target(&state, &headers, &slug)?;
+        portal_continue(
+            state.authority.as_ref(),
+            state.source.as_ref(),
+            PortalContinueRequest {
+                host: &host,
+                holding_slug: &slug,
+                headers: &headers,
+                share_id: Some(share_id),
+            },
+        )
+        .await
+    }
+    .await;
+    match result {
+        Ok(target) => private_json(serde_json::json!({"data":{"target":target}})),
+        Err(error) => error_response(error),
+    }
+}
+
+/// `GET /api/legal-portal/{holdingSlug}/continue`: the bounded
+/// enrollment-continuation recheck ingress. Composition supplies the
+/// verified authority (the same instance the portal router holds) and
+/// the recheck source (`PgPortalEnrollmentRecheck` over the per-Holding
+/// pools with its selected purchase predicate); the literal `continue`
+/// segment wins over the detail `{share_id}` segment in the merged
+/// router. Targets are validated exactly like `router`.
+pub fn continue_router(
+    targets: Vec<PortalTarget>,
+    authority: Arc<dyn PortalAuthority>,
+    source: Arc<dyn PortalContinueSource>,
+) -> Result<Router, BusinessError> {
+    let mut configured = BTreeMap::new();
+    for target in targets {
+        if target.host.is_empty()
+            || target.origin.is_empty()
+            || target.context_key.is_empty()
+            || !valid_slug(&target.holding_slug)
+            || configured
+                .insert(
+                    (target.host, target.holding_slug),
+                    Entry {
+                        origin: target.origin,
+                    },
+                )
+                .is_some()
+        {
+            return Err(invalid(
+                "LEGAL_PORTAL_CONFIG_INVALID",
+                "Use exact distinct registered portal targets.",
+            ));
+        }
+    }
+    if configured.is_empty() {
+        return Err(invalid(
+            "LEGAL_PORTAL_CONFIG_INVALID",
+            "Use exact distinct registered portal targets.",
+        ));
+    }
+    Ok(Router::new()
+        .route(
+            "/api/legal-portal/{holding_slug}/continue",
+            get(enrollment_continue),
+        )
+        .with_state(Arc::new(ContinueState {
+            targets: configured,
+            authority,
+            source,
+        })))
 }
 
 /// Ports for the download/command/upload continuations. Each route is
@@ -886,6 +1251,7 @@ fn build(
             post(upload),
         );
     }
+    router = router.fallback(unknown_portal);
     router.with_state(Arc::new(StateData {
         targets: configured,
         predicate: Arc::from(predicate),
@@ -2037,5 +2403,571 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    struct EnrollAccess;
+    impl PortalEnrollAccess for EnrollAccess {
+        fn access<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> PortalFuture<'a, super::super::application::PortalEnrollInvite> {
+            Box::pin(async move {
+                Ok(super::super::application::PortalEnrollInvite {
+                    slug: "acme".into(),
+                    share_id: "share-1".into(),
+                    email: "invited@example.test".into(),
+                    email_configured: true,
+                })
+            })
+        }
+    }
+
+    struct EnrollAttempt(Option<i64>);
+    impl PortalEnrollAttempt for EnrollAttempt {
+        fn attempt<'a>(
+            &'a self,
+            _: &'a str,
+            _: i64,
+            _: i64,
+            _: i64,
+        ) -> PortalFuture<'a, Option<i64>> {
+            Box::pin(async move { Ok(self.0) })
+        }
+    }
+
+    struct EnrollAccount(super::super::application::PortalEnrollAccountOutcome);
+    impl PortalEnrollAccount for EnrollAccount {
+        fn create<'a>(
+            &'a self,
+            _: super::super::application::PortalEnrollAccountInput<'a>,
+        ) -> PortalFuture<'a, super::super::application::PortalEnrollAccountOutcome> {
+            Box::pin(async move { Ok(self.0.clone()) })
+        }
+    }
+
+    struct EnrollEmail;
+    impl PortalEnrollEmail for EnrollEmail {
+        fn send<'a>(
+            &'a self,
+            _: &'a super::super::application::PortalEnrollEmailInput<'a>,
+        ) -> PortalFuture<'a, ()> {
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    fn created_outcome() -> super::super::application::PortalEnrollAccountOutcome {
+        super::super::application::PortalEnrollAccountOutcome::Created {
+            verification_token: "verify-token".into(),
+            callback_url: "/legal-portal/continue?holding=acme&share=share-1".into(),
+        }
+    }
+
+    fn enroll_state(
+        account_origin: Option<&str>,
+        attempts: Option<i64>,
+        outcome: super::super::application::PortalEnrollAccountOutcome,
+    ) -> Arc<EnrollState> {
+        Arc::new(EnrollState {
+            account_origin: account_origin.map(ToOwned::to_owned),
+            account_host: account_origin.and_then(enroll_origin_host),
+            public_origin: account_origin
+                .unwrap_or("https://account.example.test")
+                .to_owned(),
+            ports: PortalEnrollPorts {
+                access: Arc::new(EnrollAccess),
+                attempt: Arc::new(EnrollAttempt(attempts)),
+                account: Arc::new(EnrollAccount(outcome)),
+                email: Arc::new(EnrollEmail),
+            },
+        })
+    }
+
+    fn enroll_request(host: &str, origin: Option<&str>, body: &[u8]) -> Request {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/api/legal-portal/enroll")
+            .header(header::HOST, host);
+        if let Some(origin) = origin {
+            builder = builder.header(header::ORIGIN, origin);
+        }
+        builder.body(Body::from(body.to_vec())).expect("request")
+    }
+
+    const ENROLL_BODY: &[u8] =
+        br#"{"token":"signed.token.value","name":"Invited Reader","password":"correct-password-1"}"#;
+
+    async fn body_json(response: Response) -> serde_json::Value {
+        let body = to_bytes(response.into_body(), 16_384).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn enroll_http_mirrors_the_retired_route() {
+        let account = Some("https://account.example.test");
+        let ok = enroll(
+            State(enroll_state(account, Some(1), created_outcome())),
+            enroll_request(
+                "account.example.test",
+                Some("https://account.example.test"),
+                ENROLL_BODY,
+            ),
+        )
+        .await;
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(
+            ok.headers().get(header::CACHE_CONTROL).unwrap(),
+            "private, no-store"
+        );
+        let ok = enroll(
+            State(enroll_state(account, Some(1), created_outcome())),
+            enroll_request(
+                "account.example.test",
+                Some("https://account.example.test"),
+                ENROLL_BODY,
+            ),
+        )
+        .await;
+        assert_eq!(
+            body_json(ok).await,
+            serde_json::json!({"data":{"enrolled":true}})
+        );
+        // Wrong host under a configured account origin refuses first.
+        let wrong_host = enroll(
+            State(enroll_state(account, Some(1), created_outcome())),
+            enroll_request(
+                "legal.example.test",
+                Some("https://account.example.test"),
+                ENROLL_BODY,
+            ),
+        )
+        .await;
+        assert_eq!(wrong_host.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            body_json(wrong_host).await,
+            serde_json::json!({"error":{"code":"LEGAL_ENROLLMENT_ACCOUNT_REQUIRED","message":"Continue invitation enrollment on ERPX Account."}})
+        );
+        // Origin header mismatch refuses next.
+        let wrong_origin = enroll(
+            State(enroll_state(account, Some(1), created_outcome())),
+            enroll_request(
+                "account.example.test",
+                Some("https://evil.test"),
+                ENROLL_BODY,
+            ),
+        )
+        .await;
+        assert_eq!(wrong_origin.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            body_json(wrong_origin).await["error"]["code"],
+            "ORIGIN_FORBIDDEN"
+        );
+        // Oversized body and broken JSON keep their retired statuses.
+        let oversized = enroll(
+            State(enroll_state(account, Some(1), created_outcome())),
+            enroll_request(
+                "account.example.test",
+                Some("https://account.example.test"),
+                &vec![b'x'; 16_001],
+            ),
+        )
+        .await;
+        assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            body_json(oversized).await["error"]["code"],
+            "BODY_TOO_LARGE"
+        );
+        let broken = enroll(
+            State(enroll_state(account, Some(1), created_outcome())),
+            enroll_request(
+                "account.example.test",
+                Some("https://account.example.test"),
+                b"{broken",
+            ),
+        )
+        .await;
+        assert_eq!(broken.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body_json(broken).await["error"]["code"], "INTERNAL_ERROR");
+        // Rate limit and account rejection pass through with their statuses.
+        let limited = enroll(
+            State(enroll_state(account, Some(4), created_outcome())),
+            enroll_request(
+                "account.example.test",
+                Some("https://account.example.test"),
+                ENROLL_BODY,
+            ),
+        )
+        .await;
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            body_json(limited).await["error"]["code"],
+            "INVITATION_RATE_LIMIT"
+        );
+        let rejected = enroll(
+            State(enroll_state(
+                account,
+                Some(1),
+                super::super::application::PortalEnrollAccountOutcome::Rejected {
+                    status: 409,
+                    body: "{\"error\":{\"code\":\"TAKEN\"}}".into(),
+                },
+            )),
+            enroll_request(
+                "account.example.test",
+                Some("https://account.example.test"),
+                ENROLL_BODY,
+            ),
+        )
+        .await;
+        assert_eq!(rejected.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            rejected.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+        let body = to_bytes(rejected.into_body(), 4096).await.unwrap();
+        assert_eq!(body.as_ref(), b"{\"error\":{\"code\":\"TAKEN\"}}");
+    }
+
+    #[test]
+    fn enroll_router_configuration_is_fail_closed() {
+        let ports = || PortalEnrollPorts {
+            access: Arc::new(EnrollAccess),
+            attempt: Arc::new(EnrollAttempt(Some(1))),
+            account: Arc::new(EnrollAccount(created_outcome())),
+            email: Arc::new(EnrollEmail),
+        };
+        assert!(
+            enroll_router(
+                PortalEnrollConfig {
+                    account_origin: Some("https://account.example.test".into()),
+                    public_origin: "https://account.example.test".into(),
+                },
+                ports(),
+            )
+            .is_ok()
+        );
+        for config in [
+            PortalEnrollConfig {
+                account_origin: None,
+                public_origin: String::new(),
+            },
+            PortalEnrollConfig {
+                account_origin: Some("account.example.test".into()),
+                public_origin: "https://account.example.test".into(),
+            },
+            PortalEnrollConfig {
+                account_origin: Some("https://account.example.test/path".into()),
+                public_origin: "https://account.example.test".into(),
+            },
+        ] {
+            assert_eq!(
+                enroll_router(config, ports()).unwrap_err().code,
+                "LEGAL_PORTAL_CONFIG_INVALID"
+            );
+        }
+    }
+
+    fn unknown_request(method: &str, uri: &str, origin: Option<&str>, key: bool) -> Request {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "legal.example.test");
+        if let Some(origin) = origin {
+            builder = builder.header(header::ORIGIN, origin);
+        }
+        if key {
+            builder = builder.header(KEY_HEADER.clone(), "cmd-1");
+        }
+        builder.body(Body::empty()).expect("request")
+    }
+
+    #[tokio::test]
+    async fn unknown_portal_paths_mirror_the_retired_catch_all() {
+        let shared = state(Arc::new(Preferences::default()));
+        let get = unknown_portal(
+            State(shared.clone()),
+            unknown_request("GET", "/api/legal-portal/acme/foo/bar", None, false),
+        )
+        .await;
+        assert_eq!(get.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            body_json(get).await,
+            serde_json::json!({"error":{"code":"NOT_FOUND","message":"Unknown portal resource."}})
+        );
+        let post = unknown_portal(
+            State(shared.clone()),
+            unknown_request(
+                "POST",
+                "/api/legal-portal/acme/foo",
+                Some("https://legal.example.test"),
+                true,
+            ),
+        )
+        .await;
+        assert_eq!(post.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            body_json(post).await,
+            serde_json::json!({"error":{"code":"NOT_FOUND","message":"Unknown portal action."}})
+        );
+        // POST without the command key refuses before the context resolves.
+        let keyless = unknown_portal(
+            State(shared.clone()),
+            unknown_request(
+                "POST",
+                "/api/legal-portal/acme/foo",
+                Some("https://legal.example.test"),
+                false,
+            ),
+        )
+        .await;
+        assert_eq!(keyless.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            body_json(keyless).await["error"]["code"],
+            "COMMAND_KEY_REQUIRED"
+        );
+        // Unregistered holding and non-portal paths keep the plain 404.
+        let foreign = unknown_portal(
+            State(shared.clone()),
+            unknown_request("GET", "/api/legal-portal/other/foo", None, false),
+        )
+        .await;
+        assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            body_json(foreign).await,
+            serde_json::json!({"error":{"code":"NOT_FOUND","message":"Not found."}})
+        );
+        let other = unknown_portal(
+            State(shared),
+            unknown_request("GET", "/api/other/foo/bar", None, false),
+        )
+        .await;
+        assert_eq!(other.status(), StatusCode::NOT_FOUND);
+        assert_eq!(body_json(other).await["error"]["message"], "Not found.");
+    }
+
+    #[derive(Default)]
+    struct ContinueStub {
+        found: bool,
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl PortalContinueSource for ContinueStub {
+        fn recheck<'a>(
+            &'a self,
+            _: &'a PortalActor,
+            _: &'a str,
+            share_id: &'a str,
+        ) -> PortalFuture<'a, Option<String>> {
+            self.seen.lock().unwrap().push(share_id.to_owned());
+            let found = self.found.then(|| share_id.to_owned());
+            Box::pin(async move { Ok(found) })
+        }
+    }
+
+    fn continue_state(found: bool) -> (Arc<ContinueState>, Arc<ContinueStub>) {
+        let stub = Arc::new(ContinueStub {
+            found,
+            seen: Mutex::new(Vec::new()),
+        });
+        let source: Arc<dyn PortalContinueSource> = stub.clone();
+        (
+            Arc::new(ContinueState {
+                targets: BTreeMap::from([(
+                    ("legal.example.test".to_owned(), "acme".to_owned()),
+                    Entry {
+                        origin: "https://legal.example.test".to_owned(),
+                    },
+                )]),
+                authority: Arc::new(Authority),
+                source,
+            }),
+            stub,
+        )
+    }
+
+    fn continue_request(uri: &str) -> Request {
+        Request::builder()
+            .method("GET")
+            .uri(uri)
+            .header(header::HOST, "legal.example.test")
+            .body(Body::empty())
+            .expect("request")
+    }
+
+    #[tokio::test]
+    async fn enrollment_continue_http_mirrors_the_bridge() {
+        let (state, stub) = continue_state(true);
+        let ok = enrollment_continue(
+            State(state.clone()),
+            Path("acme".to_owned()),
+            continue_request("/api/legal-portal/acme/continue?share=share-1"),
+        )
+        .await;
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(
+            ok.headers().get(header::CACHE_CONTROL).unwrap(),
+            "private, no-store"
+        );
+        assert_eq!(
+            body_json(ok).await,
+            serde_json::json!({"data":{"target":"/legal-portal/acme?share=share-1"}})
+        );
+        // Missing or empty share is the retired bridge 422.
+        for uri in [
+            "/api/legal-portal/acme/continue",
+            "/api/legal-portal/acme/continue?share=",
+            "/api/legal-portal/acme/continue?other=x",
+        ] {
+            let refused = enrollment_continue(
+                State(state.clone()),
+                Path("acme".to_owned()),
+                continue_request(uri),
+            )
+            .await;
+            assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+            assert_eq!(
+                body_json(refused).await,
+                serde_json::json!({"error":{"code":"INVALID_INVITATION_RETURN","message":"Invalid invitation return."}})
+            );
+        }
+        // The 422 precedes the Holding lookup, exactly like the bridge;
+        // an unknown Holding with a share keeps the plain 404.
+        let foreign = enrollment_continue(
+            State(state.clone()),
+            Path("other".to_owned()),
+            continue_request("/api/legal-portal/other/continue"),
+        )
+        .await;
+        assert_eq!(foreign.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let foreign = enrollment_continue(
+            State(state.clone()),
+            Path("other".to_owned()),
+            continue_request("/api/legal-portal/other/continue?share=share-1"),
+        )
+        .await;
+        assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            body_json(foreign).await,
+            serde_json::json!({"error":{"code":"NOT_FOUND","message":"Not found."}})
+        );
+        // First `share` wins (`searchParams.get`), and the value is
+        // percent-decoded before the owner recheck.
+        let decoded = enrollment_continue(
+            State(state.clone()),
+            Path("acme".to_owned()),
+            continue_request("/api/legal-portal/acme/continue?share=a%20b&share=second"),
+        )
+        .await;
+        assert_eq!(
+            body_json(decoded).await,
+            serde_json::json!({"data":{"target":"/legal-portal/acme?share=a+b"}})
+        );
+        assert_eq!(stub.seen.lock().unwrap().as_slice(), ["share-1", "a b"]);
+        // A gone share is the retired owner 404.
+        let (gone_state, _) = continue_state(false);
+        let gone = enrollment_continue(
+            State(gone_state),
+            Path("acme".to_owned()),
+            continue_request("/api/legal-portal/acme/continue?share=gone"),
+        )
+        .await;
+        assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            body_json(gone).await,
+            serde_json::json!({"error":{"code":"LEGAL_SHARE_UNAVAILABLE","message":"This share expired or is unavailable."}})
+        );
+    }
+
+    fn portal_target() -> PortalTarget {
+        PortalTarget {
+            host: "legal.example.test".into(),
+            origin: "https://legal.example.test".into(),
+            holding_slug: "acme".into(),
+            context_key: "holding-1".into(),
+        }
+    }
+
+    #[test]
+    fn continue_router_configuration_is_fail_closed() {
+        let source = || -> Arc<dyn PortalContinueSource> {
+            Arc::new(ContinueStub {
+                found: true,
+                seen: Mutex::new(Vec::new()),
+            })
+        };
+        assert!(continue_router(vec![portal_target()], Arc::new(Authority), source(),).is_ok());
+        for targets in [
+            Vec::new(),
+            vec![portal_target(), portal_target()],
+            vec![PortalTarget {
+                holding_slug: "Acme".into(),
+                ..portal_target()
+            }],
+            vec![PortalTarget {
+                host: String::new(),
+                ..portal_target()
+            }],
+            vec![PortalTarget {
+                origin: String::new(),
+                ..portal_target()
+            }],
+            vec![PortalTarget {
+                context_key: String::new(),
+                ..portal_target()
+            }],
+        ] {
+            assert_eq!(
+                continue_router(targets, Arc::new(Authority), source())
+                    .unwrap_err()
+                    .code,
+                "LEGAL_PORTAL_CONFIG_INVALID"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn continue_literal_wins_over_detail_share_id_when_merged() {
+        use tower::ServiceExt as _;
+        let pref: Arc<dyn PortalPreferences> = Arc::new(Preferences::default());
+        let targets = || vec![portal_target()];
+        let merged = router_with_detail(
+            targets(),
+            "TRUE",
+            Arc::new(Authority),
+            Arc::new(Source),
+            pref,
+            Arc::new(DetailSource),
+            Arc::new(Audit::default()),
+        )
+        .unwrap()
+        .merge(
+            continue_router(
+                targets(),
+                Arc::new(Authority),
+                Arc::new(ContinueStub {
+                    found: true,
+                    seen: Mutex::new(Vec::new()),
+                }),
+            )
+            .unwrap(),
+        );
+        let continued = merged
+            .clone()
+            .oneshot(continue_request(
+                "/api/legal-portal/acme/continue?share=share-1",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(continued.status(), StatusCode::OK);
+        assert_eq!(
+            body_json(continued).await,
+            serde_json::json!({"data":{"target":"/legal-portal/acme?share=share-1"}})
+        );
+        // The detail read still owns every other share id.
+        let detail = merged
+            .oneshot(continue_request("/api/legal-portal/acme/s1"))
+            .await
+            .unwrap();
+        assert_eq!(detail.status(), StatusCode::OK);
+        assert_eq!(body_json(detail).await["data"]["shareId"], "s1");
     }
 }

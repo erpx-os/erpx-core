@@ -13,16 +13,18 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sha2::{Digest, Sha256};
 
 use super::domain::{
-    BODY_LIMIT, COMMAND_BODY_LIMIT, MAX_BILLING_MINUTES, MAX_BILLING_TEXT_UNITS,
-    MAX_COMMAND_BODY_UNITS, MAX_UPLOAD_NAME_UNITS, PORTAL_COMPANY_EXPR, PORTAL_ITEM_ALIAS,
-    PORTAL_PURCHASE_CLOCK_EXPR, PortalDetailWire, PortalDocumentWire, PortalEnforcementMode,
+    BODY_LIMIT, COMMAND_BODY_LIMIT, ENROLL_ATTEMPT_WINDOW_MS, ENROLL_BODY_LIMIT,
+    ENROLL_MAX_ATTEMPTS, MAX_BILLING_MINUTES, MAX_BILLING_TEXT_UNITS, MAX_COMMAND_BODY_UNITS,
+    MAX_UPLOAD_NAME_UNITS, PORTAL_COMPANY_EXPR, PORTAL_ITEM_ALIAS, PORTAL_PURCHASE_CLOCK_EXPR,
+    PortalDetailWire, PortalDocumentWire, PortalEnforcementMode, PortalEnrollBody,
     PortalPurchaseFragments, PortalRecoveryStageWire, PortalShareFactsWire, PortalShareFullWire,
     PortalShareWire, PortalSnapshotUnitWire, PortalSnapshotWire, PortalUploadAppliedWire,
     PortalUploadNotAppliedEnvelope, PortalUploadNotAppliedWire, PortalUploadRecoveryWire,
     QUICK_ACCESS_SURFACE, QuickAccessBody, QuickAccessPreferenceWire, UPLOAD_BODY_LIMIT,
-    command_scope, portal_purchase_predicate_for, stage_proves_not_applied,
-    upload_fingerprint_input, valid_body, valid_key, valid_predicate, valid_share_id, valid_slug,
-    valid_upload_media, valid_uuid,
+    command_scope, encode_uri_component, legal_enroll_continuation, portal_continue_target,
+    portal_purchase_predicate_for, stage_proves_not_applied, upload_fingerprint_input, valid_body,
+    valid_enroll_body, valid_key, valid_predicate, valid_share_id, valid_slug, valid_upload_media,
+    valid_uuid,
 };
 
 pub type PortalFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -536,6 +538,76 @@ pub async fn portal_snapshot<
     })
 }
 
+/// The continuation recheck read (`legalEnrollmentContinuation`): the
+/// verified central account against the retained original share,
+/// dispatched on the verified Holding (`context_key`). Composition
+/// supplies the Postgres owner (`PgPortalEnrollmentRecheck` with the
+/// purchase predicate it selects); `Some` is the source share row id,
+/// `None` is the retired missing-source outcome.
+pub trait PortalContinueSource: Send + Sync {
+    fn recheck<'a>(
+        &'a self,
+        actor: &'a PortalActor,
+        context_key: &'a str,
+        share_id: &'a str,
+    ) -> PortalFuture<'a, Option<String>>;
+}
+
+/// The unmounted continuation source: every recheck fails closed.
+pub struct UnavailablePortalContinueSource;
+
+impl PortalContinueSource for UnavailablePortalContinueSource {
+    fn recheck<'a>(
+        &'a self,
+        _: &'a PortalActor,
+        _: &'a str,
+        _: &'a str,
+    ) -> PortalFuture<'a, Option<String>> {
+        Box::pin(async move { Err(unavailable()) })
+    }
+}
+
+pub struct PortalContinueRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    /// The `?share=` selection; `None` (absent) and `Some("")` both
+    /// refuse with the retired 422 before any authority work.
+    pub share_id: Option<&'a str>,
+}
+
+/// `GET /api/legal-portal/{holdingSlug}/continue?share=`: the retired
+/// product bridge's recheck (`legalEnrollmentContinuation`) without its
+/// redirect shell — the bridge turns the returned target into its 303.
+/// Share presence is judged first (the bridge's 422 precedes its native
+/// call), then `portalContext` verification, then the owner recheck;
+/// a missing source is the retired 404 `LEGAL_SHARE_UNAVAILABLE`. This
+/// navigation neither accepts an invitation nor records consent.
+pub async fn portal_continue<A: PortalAuthority + ?Sized, S: PortalContinueSource + ?Sized>(
+    authority: &A,
+    source: &S,
+    request: PortalContinueRequest<'_>,
+) -> Result<String, BusinessError> {
+    let share_id = request
+        .share_id
+        .filter(|share_id| !share_id.is_empty())
+        .ok_or_else(|| invalid("INVALID_INVITATION_RETURN", "Invalid invitation return."))?;
+    let verified = verified(
+        authority,
+        &PortalReadRequest {
+            host: request.host,
+            holding_slug: request.holding_slug,
+            headers: request.headers,
+        },
+    )
+    .await?;
+    let source_id = source
+        .recheck(&verified.actor, &verified.context_key, share_id)
+        .await?
+        .ok_or_else(share_unavailable)?;
+    Ok(portal_continue_target(request.holding_slug, &source_id))
+}
+
 async fn verified<A: PortalAuthority + ?Sized>(
     authority: &A,
     request: &PortalReadRequest<'_>,
@@ -558,6 +630,17 @@ async fn verified<A: PortalAuthority + ?Sized>(
         return Err(unavailable());
     }
     Ok(verified)
+}
+
+/// `portalContext(slug)` for the unknown-resource/action continuations:
+/// session verification and the Holding binding check only; the caller
+/// answers its own 404 after this passes, exactly like the retired route.
+pub async fn portal_context_check<A: PortalAuthority + ?Sized>(
+    authority: &A,
+    request: &PortalReadRequest<'_>,
+) -> Result<(), BusinessError> {
+    verified(authority, request).await?;
+    Ok(())
 }
 
 /// The retired Zod schema requires both keys, allows `pinnedIds: null` and
@@ -1722,6 +1805,238 @@ async fn portal_upload_recovery_with_predicate<
         ));
     }
     Ok(result)
+}
+
+/// Facts from `enrollmentAccess(token)`: the verified invite's slug, share
+/// id and recipient email, plus whether the verification-email environment
+/// (`RESEND_API_KEY` and `RESEND_FROM`, both non-empty) is configured. The
+/// access port maps token/share failures to the retired 404
+/// `LEGAL_INVITATION_UNAVAILABLE` errors itself.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PortalEnrollInvite {
+    pub slug: String,
+    pub share_id: String,
+    pub email: String,
+    pub email_configured: bool,
+}
+
+pub trait PortalEnrollAccess: Send + Sync {
+    fn access<'a>(&'a self, token: &'a str) -> PortalFuture<'a, PortalEnrollInvite>;
+}
+
+/// `appLegalEnrollmentAttempt(write, shareId, now, now-3600000, now-3600000)`
+/// through its native owner write: `Some(attempts)` is the upserted count,
+/// `None` is the retired missing-row outcome (both refuse above the cap).
+pub trait PortalEnrollAttempt: Send + Sync {
+    fn attempt<'a>(
+        &'a self,
+        share_id: &'a str,
+        at_ms: i64,
+        previous_window_ms: i64,
+        previous_attempts_ms: i64,
+    ) -> PortalFuture<'a, Option<i64>>;
+}
+
+pub struct PortalEnrollAccountInput<'a> {
+    pub token: &'a str,
+    pub name: &'a str,
+    pub password: &'a str,
+    pub continuation: &'a str,
+}
+
+/// The account enrollment reply (`nativeAccountHttp` to
+/// `/api/v1/account/legal-enrollment`): created carries the verification
+/// token and callback; a non-200 reply passes its status and body through
+/// unchanged; `InvalidReply` is a 200 without both string fields.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PortalEnrollAccountOutcome {
+    Created {
+        verification_token: String,
+        callback_url: String,
+    },
+    InvalidReply,
+    Rejected {
+        status: u16,
+        body: String,
+    },
+}
+
+pub trait PortalEnrollAccount: Send + Sync {
+    fn create<'a>(
+        &'a self,
+        input: PortalEnrollAccountInput<'a>,
+    ) -> PortalFuture<'a, PortalEnrollAccountOutcome>;
+}
+
+/// `sendBetaEmail(..., {sensitive: true})`: the sensitive-body encryption
+/// and delivery reservation stay behind this port.
+pub struct PortalEnrollEmailInput<'a> {
+    pub to: &'a str,
+    pub subject: &'a str,
+    pub text: &'a str,
+    pub delivery_key: &'a str,
+}
+
+pub trait PortalEnrollEmail: Send + Sync {
+    fn send<'a>(&'a self, input: &'a PortalEnrollEmailInput<'a>) -> PortalFuture<'a, ()>;
+}
+
+pub struct UnavailablePortalEnrollAccess;
+pub struct UnavailablePortalEnrollAttempt;
+pub struct UnavailablePortalEnrollAccount;
+pub struct UnavailablePortalEnrollEmail;
+
+impl PortalEnrollAccess for UnavailablePortalEnrollAccess {
+    fn access<'a>(&'a self, _: &'a str) -> PortalFuture<'a, PortalEnrollInvite> {
+        Box::pin(async move { Err(unavailable()) })
+    }
+}
+
+impl PortalEnrollAttempt for UnavailablePortalEnrollAttempt {
+    fn attempt<'a>(&'a self, _: &'a str, _: i64, _: i64, _: i64) -> PortalFuture<'a, Option<i64>> {
+        Box::pin(async move { Err(unavailable()) })
+    }
+}
+
+impl PortalEnrollAccount for UnavailablePortalEnrollAccount {
+    fn create<'a>(
+        &'a self,
+        _: PortalEnrollAccountInput<'a>,
+    ) -> PortalFuture<'a, PortalEnrollAccountOutcome> {
+        Box::pin(async move { Err(unavailable()) })
+    }
+}
+
+impl PortalEnrollEmail for UnavailablePortalEnrollEmail {
+    fn send<'a>(&'a self, _: &'a PortalEnrollEmailInput<'a>) -> PortalFuture<'a, ()> {
+        Box::pin(async move { Err(unavailable()) })
+    }
+}
+
+pub struct PortalEnrollRequest<'a> {
+    pub body: &'a [u8],
+    /// The `requestPublicOrigin` for this mount (composition-resolved).
+    pub public_origin: &'a str,
+    /// `configuredProductOrigin('account')` when configured.
+    pub account_origin: Option<&'a str>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PortalEnrollOutcome {
+    Enrolled,
+    RateLimited,
+    AccountRejected { status: u16, body: String },
+}
+
+fn invalid_enroll() -> BusinessError {
+    invalid("VALIDATION_FAILED", "Invalid input.")
+}
+
+fn parse_enroll_body(bytes: &[u8]) -> Result<PortalEnrollBody, BusinessError> {
+    serde_json::from_slice(bytes).map_err(|_| invalid_enroll())
+}
+
+fn utf16_prefix(value: &str, max: usize) -> String {
+    String::from_utf16_lossy(&value.encode_utf16().take(max).collect::<Vec<u16>>())
+}
+
+/// `POST /api/legal-portal/enroll` (the retired account-product route):
+/// bounded strict body, verified invite, email configuration, hourly
+/// attempt cap, closed continuation, account enrollment, then the
+/// sensitive verification email. Origin checks live in the HTTP layer.
+pub async fn portal_enroll<A, T, C, E>(
+    access: &A,
+    attempt: &T,
+    account: &C,
+    email: &E,
+    request: PortalEnrollRequest<'_>,
+    now_ms: i64,
+) -> Result<PortalEnrollOutcome, BusinessError>
+where
+    A: PortalEnrollAccess + ?Sized,
+    T: PortalEnrollAttempt + ?Sized,
+    C: PortalEnrollAccount + ?Sized,
+    E: PortalEnrollEmail + ?Sized,
+{
+    if request.body.len() > ENROLL_BODY_LIMIT {
+        return Err(invalid("BODY_TOO_LARGE", "Request exceeds 16 KB."));
+    }
+    let body = parse_enroll_body(request.body)?;
+    if !valid_enroll_body(&body) {
+        return Err(invalid_enroll());
+    }
+    let name = body.name.trim().to_owned();
+    let invite = access.access(&body.token).await?;
+    if !invite.email_configured {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "EMAIL_NOT_CONFIGURED",
+            "Invitation account verification is not configured.",
+        ));
+    }
+    let window = now_ms - ENROLL_ATTEMPT_WINDOW_MS;
+    let attempts = attempt
+        .attempt(&invite.share_id, now_ms, window, window)
+        .await?;
+    if attempts.is_none_or(|count| count > ENROLL_MAX_ATTEMPTS) {
+        return Ok(PortalEnrollOutcome::RateLimited);
+    }
+    let continuation = legal_enroll_continuation(&invite.slug, &invite.share_id);
+    if request.account_origin.is_some() && continuation.is_none() {
+        return Err(BusinessError::new(
+            FailureKind::NotFound,
+            "LEGAL_INVITATION_UNAVAILABLE",
+            "The original invitation return is unavailable.",
+        ));
+    }
+    let continuation = continuation
+        .unwrap_or_else(|| format!("/legal-portal/{}", encode_uri_component(&invite.slug)));
+    let outcome = account
+        .create(PortalEnrollAccountInput {
+            token: &body.token,
+            name: &name,
+            password: &body.password,
+            continuation: &continuation,
+        })
+        .await?;
+    match outcome {
+        PortalEnrollAccountOutcome::InvalidReply => Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "LEGAL_ENROLLMENT_UNAVAILABLE",
+            "The Legal invitation is unavailable.",
+        )),
+        PortalEnrollAccountOutcome::Rejected { status, body } => {
+            Ok(PortalEnrollOutcome::AccountRejected { status, body })
+        }
+        PortalEnrollAccountOutcome::Created {
+            verification_token,
+            callback_url,
+        } => {
+            let verification_url = format!(
+                "{}/api/auth/verify-email?token={}&callbackURL={}",
+                request.account_origin.unwrap_or("null"),
+                encode_uri_component(&verification_token),
+                encode_uri_component(&callback_url),
+            );
+            let text = format!(
+                "Verify your ERPX email\n\n{verification_url}\n\nIf you did not request this, you can ignore this email."
+            );
+            let delivery_key = format!(
+                "legal-enrollment-{}-{}",
+                invite.share_id,
+                utf16_prefix(&verification_token, 16)
+            );
+            email
+                .send(&PortalEnrollEmailInput {
+                    to: &invite.email,
+                    subject: "Verify your ERPX email",
+                    text: &text,
+                    delivery_key: &delivery_key,
+                })
+                .await?;
+            Ok(PortalEnrollOutcome::Enrolled)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3607,5 +3922,466 @@ mod tests {
         assert!(source.predicates.lock().unwrap().is_empty());
         assert_eq!(authority.seen.lock().unwrap().len(), seen_before);
         assert_eq!(*recovery.receipt_calls.lock().unwrap(), 0);
+    }
+
+    struct EnrollAccess(PortalEnrollInvite);
+    impl PortalEnrollAccess for EnrollAccess {
+        fn access<'a>(&'a self, _: &'a str) -> PortalFuture<'a, PortalEnrollInvite> {
+            Box::pin(async move { Ok(self.0.clone()) })
+        }
+    }
+
+    struct EnrollAttempt {
+        result: Option<i64>,
+        seen: Mutex<Vec<(String, i64, i64, i64)>>,
+    }
+    impl PortalEnrollAttempt for EnrollAttempt {
+        fn attempt<'a>(
+            &'a self,
+            share_id: &'a str,
+            at_ms: i64,
+            previous_window_ms: i64,
+            previous_attempts_ms: i64,
+        ) -> PortalFuture<'a, Option<i64>> {
+            self.seen.lock().unwrap().push((
+                share_id.to_owned(),
+                at_ms,
+                previous_window_ms,
+                previous_attempts_ms,
+            ));
+            Box::pin(async move { Ok(self.result) })
+        }
+    }
+
+    struct EnrollAccount {
+        outcome: PortalEnrollAccountOutcome,
+        seen: Mutex<Vec<(String, String, String)>>,
+    }
+    impl PortalEnrollAccount for EnrollAccount {
+        fn create<'a>(
+            &'a self,
+            input: PortalEnrollAccountInput<'a>,
+        ) -> PortalFuture<'a, PortalEnrollAccountOutcome> {
+            self.seen.lock().unwrap().push((
+                input.name.to_owned(),
+                input.continuation.to_owned(),
+                input.token.to_owned(),
+            ));
+            Box::pin(async move { Ok(self.outcome.clone()) })
+        }
+    }
+
+    #[derive(Default)]
+    struct EnrollEmail {
+        sent: Mutex<Vec<(String, String, String, String)>>,
+    }
+    impl PortalEnrollEmail for EnrollEmail {
+        fn send<'a>(&'a self, input: &'a PortalEnrollEmailInput<'a>) -> PortalFuture<'a, ()> {
+            self.sent.lock().unwrap().push((
+                input.to.to_owned(),
+                input.subject.to_owned(),
+                input.text.to_owned(),
+                input.delivery_key.to_owned(),
+            ));
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    fn enroll_invite(email_configured: bool) -> PortalEnrollInvite {
+        PortalEnrollInvite {
+            slug: "acme".into(),
+            share_id: "share-1".into(),
+            email: "invited@example.test".into(),
+            email_configured,
+        }
+    }
+
+    fn enroll_body() -> Vec<u8> {
+        br#"{"token":"signed.token.value","name":"  Invited Reader  ","password":"correct-password-1","extra":true}"#
+            .to_vec()
+    }
+
+    #[tokio::test]
+    async fn enroll_happy_path_sends_the_sensitive_verification_email() {
+        let attempt = EnrollAttempt {
+            result: Some(1),
+            seen: Mutex::new(Vec::new()),
+        };
+        let account = EnrollAccount {
+            outcome: PortalEnrollAccountOutcome::Created {
+                verification_token: "verify-token-0123456789abcdef".into(),
+                callback_url: "/legal-portal/continue?holding=acme&share=share-1".into(),
+            },
+            seen: Mutex::new(Vec::new()),
+        };
+        let email = EnrollEmail::default();
+        let outcome = portal_enroll(
+            &EnrollAccess(enroll_invite(true)),
+            &attempt,
+            &account,
+            &email,
+            PortalEnrollRequest {
+                body: &enroll_body(),
+                public_origin: "https://account.example.test",
+                account_origin: Some("https://account.example.test"),
+            },
+            10_000_000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, PortalEnrollOutcome::Enrolled);
+        assert_eq!(
+            attempt.seen.lock().unwrap().as_slice(),
+            [("share-1".to_owned(), 10_000_000, 6_400_000, 6_400_000)].as_slice()
+        );
+        assert_eq!(
+            account.seen.lock().unwrap().as_slice(),
+            [(
+                "Invited Reader".to_owned(),
+                "/legal-portal/continue?holding=acme&share=share-1".to_owned(),
+                "signed.token.value".to_owned(),
+            )]
+            .as_slice()
+        );
+        let sent = email.sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "invited@example.test");
+        assert_eq!(sent[0].1, "Verify your ERPX email");
+        assert_eq!(
+            sent[0].2,
+            "Verify your ERPX email\n\nhttps://account.example.test/api/auth/verify-email?token=verify-token-0123456789abcdef&callbackURL=%2Flegal-portal%2Fcontinue%3Fholding%3Dacme%26share%3Dshare-1\n\nIf you did not request this, you can ignore this email."
+        );
+        assert_eq!(sent[0].3, "legal-enrollment-share-1-verify-token-012");
+    }
+
+    #[tokio::test]
+    async fn enroll_refusals_mirror_the_retired_route() {
+        let account = EnrollAccount {
+            outcome: PortalEnrollAccountOutcome::Created {
+                verification_token: "t".into(),
+                callback_url: "u".into(),
+            },
+            seen: Mutex::new(Vec::new()),
+        };
+        let email = EnrollEmail::default();
+        fn request<'a>(body: &'a [u8], account_origin: Option<&'a str>) -> PortalEnrollRequest<'a> {
+            PortalEnrollRequest {
+                body,
+                public_origin: "https://account.example.test",
+                account_origin,
+            }
+        }
+        // Email environment not configured.
+        let attempt = EnrollAttempt {
+            result: Some(1),
+            seen: Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            portal_enroll(
+                &EnrollAccess(enroll_invite(false)),
+                &attempt,
+                &account,
+                &email,
+                request(&enroll_body(), None),
+                1,
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "EMAIL_NOT_CONFIGURED"
+        );
+        assert!(attempt.seen.lock().unwrap().is_empty());
+        // Missing row and attempts above the cap both rate-limit.
+        for result in [None, Some(4)] {
+            let attempt = EnrollAttempt {
+                result,
+                seen: Mutex::new(Vec::new()),
+            };
+            assert_eq!(
+                portal_enroll(
+                    &EnrollAccess(enroll_invite(true)),
+                    &attempt,
+                    &account,
+                    &email,
+                    request(&enroll_body(), None),
+                    1,
+                )
+                .await
+                .unwrap(),
+                PortalEnrollOutcome::RateLimited
+            );
+        }
+        // Schema failure and oversized body refuse before any port runs.
+        assert_eq!(
+            portal_enroll(
+                &EnrollAccess(enroll_invite(true)),
+                &attempt,
+                &account,
+                &email,
+                request(br#"{"token":"t","name":"n"}"#, None),
+                1,
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "VALIDATION_FAILED"
+        );
+        assert_eq!(
+            portal_enroll(
+                &EnrollAccess(enroll_invite(true)),
+                &attempt,
+                &account,
+                &email,
+                request(&vec![b'x'; 16_001], None),
+                1,
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "BODY_TOO_LARGE"
+        );
+        assert!(email.sent.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn enroll_continuation_and_account_outcomes_mirror_the_retired_route() {
+        let attempt = || EnrollAttempt {
+            result: Some(3),
+            seen: Mutex::new(Vec::new()),
+        };
+        let email = EnrollEmail::default();
+        let created = EnrollAccount {
+            outcome: PortalEnrollAccountOutcome::Created {
+                verification_token: "t".into(),
+                callback_url: "u".into(),
+            },
+            seen: Mutex::new(Vec::new()),
+        };
+        // Unusable invite slug with an account origin configured: 404.
+        let mut bad = enroll_invite(true);
+        bad.slug = "../foreign".into();
+        assert_eq!(
+            portal_enroll(
+                &EnrollAccess(bad.clone()),
+                &attempt(),
+                &created,
+                &email,
+                PortalEnrollRequest {
+                    body: &enroll_body(),
+                    public_origin: "https://account.example.test",
+                    account_origin: Some("https://account.example.test"),
+                },
+                1,
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "LEGAL_INVITATION_UNAVAILABLE"
+        );
+        // Without an account origin the slug fallback continuation is used.
+        assert_eq!(
+            portal_enroll(
+                &EnrollAccess(bad),
+                &attempt(),
+                &created,
+                &email,
+                PortalEnrollRequest {
+                    body: &enroll_body(),
+                    public_origin: "https://legacy.example.test",
+                    account_origin: None,
+                },
+                1,
+            )
+            .await
+            .unwrap(),
+            PortalEnrollOutcome::Enrolled
+        );
+        assert_eq!(
+            created.seen.lock().unwrap().last().unwrap().1,
+            "/legal-portal/..%2Fforeign"
+        );
+        // Account rejection passes through; a 200 without fields refuses.
+        let rejected = EnrollAccount {
+            outcome: PortalEnrollAccountOutcome::Rejected {
+                status: 409,
+                body: "{\"error\":{}}".into(),
+            },
+            seen: Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            portal_enroll(
+                &EnrollAccess(enroll_invite(true)),
+                &attempt(),
+                &rejected,
+                &email,
+                PortalEnrollRequest {
+                    body: &enroll_body(),
+                    public_origin: "https://legacy.example.test",
+                    account_origin: None,
+                },
+                1,
+            )
+            .await
+            .unwrap(),
+            PortalEnrollOutcome::AccountRejected {
+                status: 409,
+                body: "{\"error\":{}}".into()
+            }
+        );
+        let invalid = EnrollAccount {
+            outcome: PortalEnrollAccountOutcome::InvalidReply,
+            seen: Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            portal_enroll(
+                &EnrollAccess(enroll_invite(true)),
+                &attempt(),
+                &invalid,
+                &email,
+                PortalEnrollRequest {
+                    body: &enroll_body(),
+                    public_origin: "https://legacy.example.test",
+                    account_origin: None,
+                },
+                1,
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "LEGAL_ENROLLMENT_UNAVAILABLE"
+        );
+        // Unmounted ports fail closed.
+        assert_eq!(
+            portal_enroll(
+                &UnavailablePortalEnrollAccess,
+                &UnavailablePortalEnrollAttempt,
+                &UnavailablePortalEnrollAccount,
+                &UnavailablePortalEnrollEmail,
+                PortalEnrollRequest {
+                    body: &enroll_body(),
+                    public_origin: "https://legacy.example.test",
+                    account_origin: None,
+                },
+                1,
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "LEGAL_PORTAL_UNAVAILABLE"
+        );
+    }
+
+    #[derive(Default)]
+    struct ContinueSource {
+        found: Mutex<Option<String>>,
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl PortalContinueSource for ContinueSource {
+        fn recheck<'a>(
+            &'a self,
+            actor: &'a PortalActor,
+            context_key: &'a str,
+            share_id: &'a str,
+        ) -> PortalFuture<'a, Option<String>> {
+            self.seen.lock().unwrap().push(format!(
+                "{}:{}:{}:{}",
+                actor.user_id, actor.email, context_key, share_id
+            ));
+            let found = self.found.lock().unwrap().clone();
+            Box::pin(async move { Ok(found) })
+        }
+    }
+
+    struct FailingAuthority;
+
+    impl PortalAuthority for FailingAuthority {
+        fn verify<'a>(&'a self, _: PortalVerifyRequest<'a>) -> PortalFuture<'a, PortalVerified> {
+            Box::pin(async move {
+                Err(BusinessError::new(
+                    FailureKind::Unauthenticated,
+                    "UNAUTHENTICATED",
+                    "Sign in required.",
+                ))
+            })
+        }
+    }
+
+    fn continue_request<'a>(
+        headers: &'a HeaderMap,
+        share_id: Option<&'a str>,
+    ) -> PortalContinueRequest<'a> {
+        PortalContinueRequest {
+            host: "legal.example.test",
+            holding_slug: "acme",
+            headers,
+            share_id,
+        }
+    }
+
+    #[tokio::test]
+    async fn continue_mirrors_the_retired_recheck() {
+        let authority = Authority {
+            seen: Mutex::new(Vec::new()),
+        };
+        let source = ContinueSource {
+            found: Mutex::new(Some("share-1".into())),
+            seen: Mutex::new(Vec::new()),
+        };
+        let headers = headers();
+        let target = portal_continue(
+            &authority,
+            &source,
+            continue_request(&headers, Some("share-1")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(target, "/legal-portal/acme?share=share-1");
+        assert_eq!(
+            source.seen.lock().unwrap().as_slice(),
+            ["user-1:reader@example.test:holding-1:share-1"]
+        );
+        // Missing or empty share is the retired 422, before authority
+        // work: a failing authority still answers 422, and the recheck
+        // source is never consulted.
+        for share_id in [None, Some("")] {
+            let error = portal_continue(
+                &FailingAuthority,
+                &source,
+                continue_request(&headers, share_id),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.code, "INVALID_INVITATION_RETURN");
+            assert_eq!(error.kind, FailureKind::InvalidInput);
+        }
+        assert_eq!(source.seen.lock().unwrap().len(), 1);
+        // With a share present the authority failure propagates.
+        let error = portal_continue(
+            &FailingAuthority,
+            &source,
+            continue_request(&headers, Some("share-1")),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "UNAUTHENTICATED");
+        // A gone share is the retired 404; the unmounted source fails
+        // closed as unavailable.
+        let gone = ContinueSource::default();
+        let error = portal_continue(&authority, &gone, continue_request(&headers, Some("gone")))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "LEGAL_SHARE_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::NotFound);
+        assert_eq!(error.message, "This share expired or is unavailable.");
+        let error = portal_continue(
+            &authority,
+            &UnavailablePortalContinueSource,
+            continue_request(&headers, Some("share-1")),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "LEGAL_PORTAL_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
     }
 }

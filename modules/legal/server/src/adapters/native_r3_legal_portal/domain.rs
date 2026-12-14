@@ -16,6 +16,23 @@ pub const COMMAND_OPERATION: &str = "legal.portal.command";
 pub const UPLOAD_OPERATION: &str = "legal.portal.upload";
 pub const QUICK_ACCESS_OPERATION: &str = "legal.portal.quick-access";
 pub const SNAPSHOT_OPERATION: &str = "legal.portal.presentation-snapshot";
+pub const ENROLL_OPERATION: &str = "legal.portal.enroll";
+/// `legalEnrollmentAudience` (`domain/enrollment.ts`): the JWT audience the
+/// enrollment token port verifies before any invite fact is trusted.
+pub const ENROLLMENT_AUDIENCE: &str = "erpx-legal-enrollment";
+/// The retired enroll route bounded its JSON body at 16000 bytes
+/// (`boundedBody(request, 16000)`); the 413 message rounds to KB.
+pub const ENROLL_BODY_LIMIT: usize = 16000;
+pub const MAX_ENROLL_TOKEN_UNITS: usize = 8000;
+pub const MAX_ENROLL_NAME_UNITS: usize = 100;
+pub const MIN_ENROLL_PASSWORD_UNITS: usize = 12;
+pub const MAX_ENROLL_PASSWORD_UNITS: usize = 200;
+pub const MAX_RETURN_PATH_CHARS: usize = 2000;
+pub const MAX_RETURN_HOLDING_CHARS: usize = 100;
+pub const MAX_RETURN_SHARE_CHARS: usize = 200;
+/// `appLegalEnrollmentAttempt` window: one hour, attempts above 3 refuse.
+pub const ENROLL_ATTEMPT_WINDOW_MS: i64 = 3_600_000;
+pub const ENROLL_MAX_ATTEMPTS: i64 = 3;
 pub const QUICK_ACCESS_SURFACE: &str = "legal_portal";
 pub const BODY_LIMIT: usize = 4096;
 pub const MAX_SLUG: usize = 128;
@@ -157,6 +174,168 @@ pub fn valid_body(body: &QuickAccessBody) -> bool {
                 })
         }
     }
+}
+
+/// The retired enroll route body (`z.object({token, name, password})`).
+/// Unknown fields are stripped by Zod (no `.strict()`), so they are ignored
+/// here; `name` is trimmed before its length checks, exactly like `.trim()`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct PortalEnrollBody {
+    pub token: String,
+    pub name: String,
+    pub password: String,
+}
+
+pub fn valid_enroll_body(body: &PortalEnrollBody) -> bool {
+    body.token.encode_utf16().count() <= MAX_ENROLL_TOKEN_UNITS
+        && (1..=MAX_ENROLL_NAME_UNITS).contains(&body.name.trim().encode_utf16().count())
+        && (MIN_ENROLL_PASSWORD_UNITS..=MAX_ENROLL_PASSWORD_UNITS)
+            .contains(&body.password.encode_utf16().count())
+}
+
+/// JS `encodeURIComponent`: every byte except `A-Za-z0-9-_.!~*'()` is
+/// percent-encoded over the UTF-8 bytes.
+pub fn encode_uri_component(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        let plain = byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
+        if plain {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// `URLSearchParams` form encoding: space becomes `+`, and every byte
+/// except `A-Za-z0-9*-._` is percent-encoded over the UTF-8 bytes.
+fn form_encode(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte == b' ' {
+            encoded.push('+');
+        } else if byte.is_ascii_alphanumeric() || matches!(byte, b'*' | b'-' | b'.' | b'_') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// Lenient `decodeURIComponent`/`URLSearchParams` decoding: returns `None`
+/// only when a `%` escape is malformed or decodes to invalid UTF-8, which
+/// is exactly when JS `decodeURIComponent` throws.
+fn decode_component(value: &str, form: bool) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' => {
+                if index + 2 >= bytes.len() {
+                    return None;
+                }
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok()?;
+                decoded.push(u8::from_str_radix(hex, 16).ok()?);
+                index += 3;
+            }
+            b'+' if form => {
+                decoded.push(b' ');
+                index += 1;
+            }
+            byte => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn return_token_ok(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// `legalEnrollmentReturnPath` (`domain/public-surface-entry.ts`, imported
+/// by the retired enroll route): accepts only the closed
+/// `/legal-portal/continue?holding=..&share=..` return, normalized to
+/// holding-then-share order; every other shape is `None`, never repaired.
+pub fn legal_enrollment_return_path(value: &str) -> Option<String> {
+    if value.is_empty()
+        || value.encode_utf16().count() > MAX_RETURN_PATH_CHARS
+        || !value.starts_with("/legal-portal/continue?")
+        || value
+            .chars()
+            .any(|c| c == '\\' || c.is_whitespace() || (c as u32) < 0x20 || (c as u32) == 0x7f)
+    {
+        return None;
+    }
+    decode_component(value, false)?;
+    let (before_hash, fragment) = match value.split_once('#') {
+        Some((before, frag)) => (before, frag),
+        None => (value, ""),
+    };
+    if !fragment.is_empty() {
+        return None;
+    }
+    let query = before_hash.strip_prefix("/legal-portal/continue?")?;
+    let mut holding: Option<String> = None;
+    let mut share: Option<String> = None;
+    for pair in query.split('&') {
+        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = decode_component(raw_key, true)?;
+        let decoded = decode_component(raw_value, true)?;
+        match (key.as_str(), &mut holding, &mut share) {
+            ("holding", slot, _) if slot.is_none() => *slot = Some(decoded),
+            ("share", _, slot) if slot.is_none() => *slot = Some(decoded),
+            _ => return None,
+        }
+    }
+    let holding = holding?;
+    let share = share?;
+    if !return_token_ok(&holding, MAX_RETURN_HOLDING_CHARS)
+        || !return_token_ok(&share, MAX_RETURN_SHARE_CHARS)
+    {
+        return None;
+    }
+    Some(format!(
+        "/legal-portal/continue?holding={}&share={}",
+        form_encode(&holding),
+        form_encode(&share)
+    ))
+}
+
+/// The enroll route's continuation: build the closed return path from the
+/// verified invite facts and keep it only when it passes
+/// [`legal_enrollment_return_path`] unchanged in meaning.
+pub fn legal_enroll_continuation(slug: &str, share_id: &str) -> Option<String> {
+    legal_enrollment_return_path(&format!(
+        "/legal-portal/continue?holding={}&share={}",
+        form_encode(slug),
+        form_encode(share_id)
+    ))
+}
+
+/// The product-bridge continuation target (`legalEnrollmentContinuation`):
+/// ``/legal-portal/${encodeURIComponent(slug)}?share=${id}`` with the id
+/// form-encoded by `URLSearchParams`. The retired TS built exactly this
+/// string and the wave-4 bridge shape-pins the native reply to it.
+pub fn portal_continue_target(holding_slug: &str, source_id: &str) -> String {
+    format!(
+        "/legal-portal/{}?share={}",
+        encode_uri_component(holding_slug),
+        form_encode(source_id)
+    )
 }
 
 pub fn valid_slug(value: &str) -> bool {
@@ -1536,6 +1715,98 @@ mod tests {
                 false
             ),
             None
+        );
+    }
+
+    #[test]
+    fn enroll_body_mirrors_the_retired_zod_bounds() {
+        let base = PortalEnrollBody {
+            token: "t".repeat(8000),
+            name: "  Invited Reader  ".into(),
+            password: "p".repeat(12),
+        };
+        assert!(valid_enroll_body(&base));
+        assert!(!valid_enroll_body(&PortalEnrollBody {
+            token: "t".repeat(8001),
+            ..base.clone()
+        }));
+        assert!(!valid_enroll_body(&PortalEnrollBody {
+            name: "   ".into(),
+            ..base.clone()
+        }));
+        assert!(!valid_enroll_body(&PortalEnrollBody {
+            name: "n".repeat(101),
+            ..base.clone()
+        }));
+        assert!(!valid_enroll_body(&PortalEnrollBody {
+            password: "p".repeat(11),
+            ..base.clone()
+        }));
+        assert!(!valid_enroll_body(&PortalEnrollBody {
+            password: "p".repeat(201),
+            ..base.clone()
+        }));
+        // Lengths count UTF-16 units: one astral character counts twice.
+        assert!(!valid_enroll_body(&PortalEnrollBody {
+            password: format!("{}p", "\u{1F600}".repeat(100)),
+            ..base.clone()
+        }));
+        assert!(valid_enroll_body(&PortalEnrollBody {
+            password: "\u{1F600}".repeat(100),
+            ..base
+        }));
+    }
+
+    #[test]
+    fn enrollment_return_path_accepts_only_the_closed_continuation() {
+        assert_eq!(
+            legal_enrollment_return_path("/legal-portal/continue?share=share&holding=h001"),
+            Some("/legal-portal/continue?holding=h001&share=share".into())
+        );
+        for value in [
+            "/legal-portal/h001",
+            "/legal-portal/continue?holding=h001&share=share&token=secret",
+            "/legal-portal/continue?holding=h001&share=a&share=b",
+            "/legal-portal/continue?holding=h001&holding=h002&share=share",
+            "/legal-portal/continue?holding=../foreign&share=share",
+            "/legal-portal/continue?holding=h001",
+            "/legal-portal/continue?holding=&share=share",
+            "/legal-portal/continue?holding=h001&share=share#frag",
+            "/legal-portal/continue?holding=h001&share=share&extra=1",
+            "https://evil.test/legal-portal/continue?holding=h001&share=share",
+            "/legal-portal/continue?holding=h001&share=%zz",
+            "/legal-portal/continue?holding=h%20001&share=share",
+        ] {
+            assert_eq!(legal_enrollment_return_path(value), None, "{value}");
+        }
+        assert_eq!(
+            legal_enroll_continuation("acme", "share-1"),
+            Some("/legal-portal/continue?holding=acme&share=share-1".into())
+        );
+        assert_eq!(legal_enroll_continuation("../foreign", "share-1"), None);
+        assert_eq!(legal_enroll_continuation("acme", "a/b"), None);
+        assert_eq!(
+            encode_uri_component("a b&Réply.pdf"),
+            "a%20b%26R%C3%A9ply.pdf"
+        );
+        assert_eq!(encode_uri_component("-_.!~*'()"), "-_.!~*'()");
+    }
+
+    #[test]
+    fn portal_continue_target_mirrors_the_retired_continuation() {
+        assert_eq!(
+            portal_continue_target("acme", "share-1"),
+            "/legal-portal/acme?share=share-1"
+        );
+        // Slug is `encodeURIComponent`, the share id is `URLSearchParams`
+        // form encoding (space becomes `+`), exactly like the retired TS.
+        assert_eq!(
+            portal_continue_target("a b", "share 1+x"),
+            "/legal-portal/a%20b?share=share+1%2Bx"
+        );
+        assert_eq!(
+            portal_continue_target("acme", "réply"),
+            "/legal-portal/acme?share=r%C3%A9ply"
         );
     }
 }

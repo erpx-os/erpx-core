@@ -35,6 +35,15 @@
 //! plus `commandScope` over the verified binding, user and session. The
 //! retired cross-owner read locks and finance flush stay censused
 //! composition blockers; this module never falls back to TypeScript.
+//! Unmatched `{holdingSlug}/{...path}` continuations refuse through the
+//! fallback (`portal_context_check` then the retired unknown
+//! resource/action 404s), `enroll_router` mounts
+//! `POST /api/legal-portal/enroll` behind composition-supplied access,
+//! attempt, account and sensitive-email ports, and `continue_router`
+//! mounts `GET /api/legal-portal/{holdingSlug}/continue?share=` behind
+//! the verified authority and a composition-supplied continuation
+//! recheck source (`portal_continue`; the literal segment wins over
+//! the detail `{shareId}`).
 
 mod application;
 pub(crate) mod domain;
@@ -44,9 +53,12 @@ mod purchase_ports;
 
 pub use application::{
     PortalActor, PortalAuthority, PortalBillingInput, PortalByteStore, PortalCommandInput,
-    PortalCommandRequest, PortalCommandStore, PortalDetailAudit, PortalDetailRequest,
-    PortalDetailSource, PortalDownloadAudit, PortalDownloadDeniedFacts, PortalDownloadRequest,
-    PortalDownloadResult, PortalDownloadSource, PortalFileBytes, PortalFileBytesWire,
+    PortalCommandRequest, PortalCommandStore, PortalContinueRequest, PortalContinueSource,
+    PortalDetailAudit, PortalDetailRequest, PortalDetailSource, PortalDownloadAudit,
+    PortalDownloadDeniedFacts, PortalDownloadRequest, PortalDownloadResult, PortalDownloadSource,
+    PortalEnrollAccess, PortalEnrollAccount, PortalEnrollAccountInput, PortalEnrollAccountOutcome,
+    PortalEnrollAttempt, PortalEnrollEmail, PortalEnrollEmailInput, PortalEnrollInvite,
+    PortalEnrollOutcome, PortalEnrollRequest, PortalFileBytes, PortalFileBytesWire,
     PortalFileReadFacts, PortalFuture, PortalIdentifiers, PortalPreferences, PortalPurchasePorts,
     PortalReadRequest, PortalReceipt, PortalRecoveryReceipt, PortalRecoveryStageFacts,
     PortalSaveInput, PortalSaveRequest, PortalScanNow, PortalScanReadiness, PortalScanState,
@@ -54,32 +66,39 @@ pub use application::{
     PortalStageByteStore, PortalStageInput, PortalStagePutOutcome, PortalUploadInput,
     PortalUploadRecoverySource, PortalUploadRequest, PortalUploadStage, PortalUploadStore,
     PortalVerified, PortalVerifyRequest, PortalViewFacts, StagedPortalAttachment,
-    UnavailablePortalPurchasePorts, UnavailablePortalScanNow, portal_command, portal_detail,
-    portal_download, portal_list, portal_quick_access_get, portal_quick_access_post,
+    UnavailablePortalContinueSource, UnavailablePortalEnrollAccess, UnavailablePortalEnrollAccount,
+    UnavailablePortalEnrollAttempt, UnavailablePortalEnrollEmail, UnavailablePortalPurchasePorts,
+    UnavailablePortalScanNow, portal_command, portal_context_check, portal_continue, portal_detail,
+    portal_download, portal_enroll, portal_list, portal_quick_access_get, portal_quick_access_post,
     portal_snapshot, portal_upload, portal_upload_recovery, portal_upload_recovery_strict,
     resolve_portal_purchase_predicate, resolve_strict_history_predicate,
 };
 pub use domain::{
     BODY_LIMIT, COMMAND_BODY_LIMIT, COMMAND_OPERATION, CONTRACT_KINDS, DETAIL_OPERATION,
-    DOWNLOAD_OPERATION, ENFORCED_PREDICATE_BLOCKERS, LIST_OPERATION, MATTER_KINDS,
-    MAX_SHARE_ID_UNITS, OBLIGATION_KINDS, ORIGINAL_ENFORCED_KIND, ORIGINAL_ENG_KIND,
+    DOWNLOAD_OPERATION, ENFORCED_PREDICATE_BLOCKERS, ENROLL_ATTEMPT_WINDOW_MS, ENROLL_BODY_LIMIT,
+    ENROLL_MAX_ATTEMPTS, ENROLL_OPERATION, ENROLLMENT_AUDIENCE, LIST_OPERATION, MATTER_KINDS,
+    MAX_ENROLL_NAME_UNITS, MAX_ENROLL_PASSWORD_UNITS, MAX_ENROLL_TOKEN_UNITS,
+    MAX_RETURN_HOLDING_CHARS, MAX_RETURN_PATH_CHARS, MAX_RETURN_SHARE_CHARS, MAX_SHARE_ID_UNITS,
+    MIN_ENROLL_PASSWORD_UNITS, OBLIGATION_KINDS, ORIGINAL_ENFORCED_KIND, ORIGINAL_ENG_KIND,
     ORIGINAL_OPEN_KIND, ORIGINAL_PROD_KIND, PORTAL_COMPANY_EXPR, PORTAL_ITEM_ALIAS,
     PORTAL_PURCHASE_CLOCK_EXPR, PORTAL_PURCHASE_CLOCK_NAME, PURCHASE_PREDICATE_OPEN,
-    PortalDetailWire, PortalDocumentWire, PortalEnforcementMode, PortalOriginalPlan,
-    PortalPurchaseFragments, PortalPurchaseWire, PortalRecoveryStageWire, PortalShareFactsWire,
-    PortalShareFullWire, PortalShareWire, PortalSnapshotDetailWire, PortalSnapshotUnitWire,
-    PortalSnapshotWire, PortalUploadAppliedWire, PortalUploadNotAppliedEnvelope,
-    PortalUploadNotAppliedWire, PortalUploadRecoveryWire, QUICK_ACCESS_OPERATION,
-    QUICK_ACCESS_SURFACE, QuickAccessBody, QuickAccessPreferenceWire, SNAPSHOT_OPERATION,
-    UPLOAD_BODY_LIMIT, UPLOAD_OPERATION, UPLOAD_RECOVERY_HEADER, UPLOAD_RECOVERY_VALUE,
-    command_scope, legal_kind_capability, portal_item_predicate, portal_original_plan,
-    portal_purchase_predicate, portal_purchase_predicate_for, stage_proves_not_applied,
-    upload_fingerprint_input, valid_body, valid_key, valid_portal_alias, valid_predicate,
-    valid_purchase_fragment, valid_share_id, valid_slug, valid_upload_media, valid_uuid,
+    PortalDetailWire, PortalDocumentWire, PortalEnforcementMode, PortalEnrollBody,
+    PortalOriginalPlan, PortalPurchaseFragments, PortalPurchaseWire, PortalRecoveryStageWire,
+    PortalShareFactsWire, PortalShareFullWire, PortalShareWire, PortalSnapshotDetailWire,
+    PortalSnapshotUnitWire, PortalSnapshotWire, PortalUploadAppliedWire,
+    PortalUploadNotAppliedEnvelope, PortalUploadNotAppliedWire, PortalUploadRecoveryWire,
+    QUICK_ACCESS_OPERATION, QUICK_ACCESS_SURFACE, QuickAccessBody, QuickAccessPreferenceWire,
+    SNAPSHOT_OPERATION, UPLOAD_BODY_LIMIT, UPLOAD_OPERATION, UPLOAD_RECOVERY_HEADER,
+    UPLOAD_RECOVERY_VALUE, command_scope, encode_uri_component, legal_enroll_continuation,
+    legal_enrollment_return_path, legal_kind_capability, portal_continue_target,
+    portal_item_predicate, portal_original_plan, portal_purchase_predicate,
+    portal_purchase_predicate_for, stage_proves_not_applied, upload_fingerprint_input, valid_body,
+    valid_enroll_body, valid_key, valid_portal_alias, valid_predicate, valid_purchase_fragment,
+    valid_share_id, valid_slug, valid_upload_media, valid_uuid,
 };
 pub use http::{
-    PortalActionPorts, PortalTarget, router, router_with_actions, router_with_detail,
-    router_with_snapshot,
+    PortalActionPorts, PortalEnrollConfig, PortalEnrollPorts, PortalTarget, continue_router,
+    enroll_router, router, router_with_actions, router_with_detail, router_with_snapshot,
 };
 pub use postgres::{
     ACCEPT_SQL, ACTIONABLE_ENVELOPE_SQL, ADVANCE_ITEM_SQL, ADVANCE_UPLOAD_SQL, AUDIT_SQL,
