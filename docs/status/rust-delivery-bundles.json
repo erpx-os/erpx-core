@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41443,
+    "revision": 41447,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T02:59:47.277Z",
-      "expiresAt": "2026-12-14T03:29:47.277Z",
+      "heartbeatAt": "2026-12-14T03:02:11.503Z",
+      "expiresAt": "2026-12-14T03:32:11.503Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -31049,8 +31049,15 @@
           "owner:identity_access",
           "resource:composition"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T03:02:12.733Z",
+          "heartbeatAt": "2026-12-14T03:02:12.733Z",
+          "expiresAt": "2026-12-14T03:32:12.733Z",
+          "generation": 356
+        },
         "baseSha": "764d0f1f39d562432bf74a10e6ce2ed96ec57b3d",
         "implementedCommit": "77b57db71c7d58608a71d7155a21a0dcc32c30b5",
         "lastPushedSha": "77b57db71c7d58608a71d7155a21a0dcc32c30b5",
@@ -31181,7 +31188,7 @@
             "removalCondition": "Move landed-cost GET and presenter reads to a full-payload native read authority, migrate their TS oracle and delete remaining adapter/export."
           }
         ],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Implement per-kind canonical command-key serializer matching the Zod-normalized ordered payload; add compatibility for existing landed-cost receipt keys and native replay revalidation; then repair rust-stock-receipt.test.rs, rerun suites and record KPI. Do not orphan pre-fix receipts.",
         "handoff": {
           "runId": "run-20261122-d",
@@ -52314,8 +52321,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:28:47.222Z",
-          "heartbeatAt": "2026-12-14T02:59:47.277Z",
-          "expiresAt": "2026-12-14T03:29:47.277Z",
+          "heartbeatAt": "2026-12-14T03:02:11.503Z",
+          "expiresAt": "2026-12-14T03:32:11.503Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289967,8 +289974,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T02:59:47.277Z",
-          "expiresAt": "2026-12-14T03:29:47.277Z",
+          "heartbeatAt": "2026-12-14T03:02:11.503Z",
+          "expiresAt": "2026-12-14T03:32:11.503Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423259,8 +423266,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:49:12.001Z",
-          "heartbeatAt": "2026-12-14T02:59:47.277Z",
-          "expiresAt": "2026-12-14T03:29:47.277Z",
+          "heartbeatAt": "2026-12-14T03:02:11.503Z",
+          "expiresAt": "2026-12-14T03:32:11.503Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424545,7 +424552,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.sales.next-read-family-12",
         "title": "sales next read family 12: followup source-scope fragments and composition-only kinds",
         "kind": "migration",
@@ -424558,13 +424565,15 @@
           "modules/collaboration/server/src/adapters/staff-notifications.ts",
           "platform/composition/src/records.rs",
           "tests/unit/sales/native-purchase-projection.test.ts",
-          "tests/unit/sales/native-sql-fragments.test.ts"
+          "tests/unit/sales/native-sql-fragments.test.ts",
+          "tests/unit/sales/native-pricing-resolution.test.ts"
         ],
         "resources": [
           "owner:sales",
           "owner:collaboration"
         ],
-        "nextAction": "Draft from R8W589 census at HEAD bc3e0a99e448d98f8287c15e3c446b2be59d0c76 (TS SELECT split/word/true = 0/0/0 over 51 files; this family carries no TS SELECT literals). followupSourceReadScope at followup-purchases.ts:47 plans 6 sales_rd_followup_source_scope_* fragment kinds via nativeSalesPlan and returns a .sql clause spliced by collaboration callers at inbox.ts:168 and staff-notifications.ts:133,137 (records variant has no production caller at HEAD). Two further plan-only registry kinds have no production TS caller: sales_rd_pricing_items_by_list (pricing.ts uses the sales_rd_pricing_items_by_list_products execute kind) and sales_rd_followup_guard (Rust caller platform/composition/src/records.rs:1166). Worker proves per consumer that a whole execute kind replaces the fragment, or retains fragment transport as classified permanent with pins; do not add fragment kinds to READ_EXECUTE_KINDS without a caller-unit transport design. Re-derive consumers at claim HEAD (the collaboration consumer files enter scope only if lead confirms owner:collaboration). Keep census at before 0 / after 0 / residual []."
+        "nextAction": "Prep R8W998 census at HEAD cdfca5db70032dee2aef94e3ebbc15e403c98d12 (census.py and census.json beside REPORT.md in this lane; ledger executionPlan revision 41426, 4040 tasks at census read; the lead pins baseSha at claim and re-derives from committed blobs then). Ledger verified at census HEAD: retire.sales.next-read-family-11 pending (tasks[3935], scopeRefinementRequired true, dependsOn the 3 held plan packets, shares native-sales-read.ts, native_sales_read_sql.rs, and read_execute.rs with this slice); retire.sales.next-read-family-12 pending (tasks[3936], claim null, scopeRefinementRequired true at read, dependsOn fam11); retire.sales.next-read-family-16 is the sole task listing fam12 in dependsOn; no active external reservation overlaps the stamped paths. Census over committed HEAD blobs: sales TS 51 files, 1567 lines, split/word/true SELECT 0/0/0, substring 0, executeCommand 0; stamped production TS files (followup-purchases.ts, native-sales-read.ts, inbox.ts, staff-notifications.ts) each 0/0/0. Registry: READS 56 on all three rulers (line entries, TS regex slice, in-crate READS.len() assert at native_sales_read_sql.rs:1573), READ_EXECUTE_KINDS 41, plan-only 15 enumerated in census.json. Stamp corrections against the stamped draft nextAction: the records fragment variant DOES have a production caller in Rust (platform/composition/src/records_search.rs:440 and 442 via the public facade, OwnerPredicate splice at 449-460); only the TS surface argument has 0 callers (inbox.ts:168 staff and inbox calls at staff-notifications.ts:133,137 are the TS consumers; followupSourceReadScope production call sites total 3). Retain all 6 fragments plus sales_rd_followup_guard (records.rs:1166) as classified plan-only with a new read_execute exemption pin; retire sales_rd_pricing_items_by_list from READS under the fam10 cfg(test) oracle pattern (zero callers in both languages; successor sales_rd_pricing_items_by_list_products at pricing.ts:38). Allowed paths widen the stamped 9 to 10 by adding tests/unit/sales/native-pricing-resolution.test.ts, whose items row at line 32 pins the retiring kind as a live registry member. Held for the lead at stamp time: (1) claim remains gated by the fam11 dependency (pending at census HEAD) even with scopeRefinementRequired false; keep dependsOn fam11 and sequence after fam11 lands because 3 registry-adjacent paths are shared. (2) Whole-execute replacement of staff/inbox fragments stays a held collaboration-owner follow-on outside this stamp. (3) If the lead prefers retaining the pricing kind as classified plan-only, drop the deregistration edits and keep only the exemption pin and count re-derivation. Packet: .scratch/dev/lanes/R8W998/REPORT.md.",
+        "scope": "Sales TypeScript statement literals stay at zero at the R8W998 census HEAD (split, word, and true SELECT rulers 0 over 51 TS files and 1567 lines; the only lowercase word hits are comment verbs at executive-followup-evidence-sources.ts:12 and followups.ts:25; executeCommand 0). This slice closes the plan-only registry remainder that belongs to fam12: 6 followup source-scope fragment kinds, 1 composition guard kind, and 1 caller-less pricing kind, out of 15 plan-only kinds at HEAD (READS 56, READ_EXECUTE_KINDS 41; the other 7 plan-only kinds belong to fam11 and are untouched here). Retain the 6 fragment kinds as classified permanent plan-only transport: each carries bind_count 0 with 7 placeholders for the caller-supplied projection binds (branch, branch, department, department, assignment, user, role), is alias-bound to its host surface (records workspace_records, staff staff_notifications, inbox e), and is consumed live on all three surfaces, staff and inbox through followupSourceReadScope in followup-purchases.ts:44-48 (nativeSalesPlan at line 47, the sole production nativeSalesPlan call site in sales TS) into the collaboration scope lists at inbox.ts:168 and staff-notifications.ts:133 and 137, and records in Rust at platform/composition/src/records_search.rs:427-461 where read_statement returns the clause for an OwnerPredicate with the same 7 binds; the TS records surface argument has 0 callers but the Rust consumer is live, so the branch stays. The sales registry header already records this classification (native_sales_read_sql.rs:18-20) and the read-execute module doc keeps composed fragments and guards on command-plan (read_execute.rs:21-23); do not add fragment kinds to READ_EXECUTE_KINDS, since a fragment cannot execute standalone. Retain sales_rd_followup_guard (bind_count 1, SQL length 43) as a composition-internal registry kind: its sole production caller is Rust at platform/composition/src/records.rs:1166 in followup_point_gate, and TS absence is already pinned. Retire sales_rd_pricing_items_by_list (bind_count 1, SQL length 58): zero production callers in TS and Rust (the RD const appears only in the registry, its in-crate test, and one negative TS pin), the live successor is the execute kind sales_rd_pricing_items_by_list_products used at pricing.ts:38, and read_execute.rs:532-533 already anticipates this retirement packet; deregister it from READS following the fam10 pattern in the same file (RD and SQL constants remain as cfg(test) byte oracles, the READ entry leaves the registry, command-plan and read-execute fail closed), flip its in-crate test to a retired-oracle shape, set READS.len() 56 to 55, and add the is_none assert beside the other retired kinds. Add a plan-only exemption test in read_execute.rs for the 6 fragments plus the guard, mirroring the package-settlement exemption test (registered, bind counts 0 and 1, placeholder counts 7 and 1, never execute kinds, statement_for always errors). Flip the pricing pin in the widened native-pricing-resolution suite (remove the items row from the byte-identical-in-registry table at line 32, assert the retired oracle instead) and add a retired-oracle describe in native-sql-fragments (READS section excludes the entry, cfg(test) consts present, SQL occurrences exactly 1; do not add it to the fam10 retiredKinds table, whose inlined-twice assertion does not fit this unique SQL). The READS count pin in native-sql-fragments expects 55 by the TS regex ruler and was already stale by one at census HEAD (56 counted); after deregistration both rulers read 55. No edit is expected in followup-purchases.ts, native-sales-read.ts, inbox.ts, staff-notifications.ts, records.rs, or native-purchase-projection.test.ts (the last already byte-pins all 6 fragments and the TS selector); the worker verifies consumers at claim HEAD and edits them only on drift. removalCondition: sales_rd_pricing_items_by_list is absent from READS on both count rulers (56 to 55, execute kinds stay 41, plan-only drops 15 to 14 with fam11 untouched), the 6 fragments and the guard remain registered plan-only with the new exemption pin, census rulers stay 0 before and after with residual [], and sales.native-sql-fragments.unit, sales.native-purchase-projection.unit, sales.native-pricing-resolution.unit plus the sales Rust adapter tests pass at claim HEAD. Held out of this slice: replacing staff and inbox fragment transport with whole execute statements inlined in the collaboration Rust owner (needs collaboration Rust paths and the notification-chunks splice site outside this stamp), and the fam11 plan-only kinds whose conversion is sequenced ahead of this slice."
       },
       {
         "goalId": "G4",
@@ -424589,20 +424598,19 @@
         "kind": "migration",
         "allowedPaths": [
           "modules/sales/server/src/adapters/native-sales-read.ts",
-          "modules/sales/server/src/adapters/sales-guard-plans.json",
-          "modules/sales/server/src/adapters/sales-lock-plans.json",
-          "modules/sales/server/src/adapters/native_sales_guard_sql.rs",
-          "modules/sales/server/src/adapters/native_lock_sql.rs",
-          "modules/sales/server/src/adapters/commerce-facts.ts",
-          "modules/sales/server/src/adapters/commerce-owner-sources.ts",
-          "modules/sales/server/src/adapters/package-obligations.ts",
           "tests/unit/sales/native-sales-read-literals.test.ts",
           "tests/unit/sales/native-sales-read.test.ts"
         ],
         "resources": [
           "owner:sales"
         ],
-        "nextAction": "Draft from R8W589 census at HEAD bc3e0a99e448d98f8287c15e3c446b2be59d0c76. Zero-SELECT closure: pin the 51-file TS census (split/word/true = 0/0/0, residual []) in the existing native-sales-read-literals test, no new suite. Held residuals beside the .ts glob: sales-guard-plans.json carries 1 SELECT (sales_guard_price_list_active EXISTS fragment) consumed synchronously via contract() in nativeSalesGuard (native-sales-read.ts) by commerce-facts.ts:14, with a Rust twin at native_sales_guard_sql.rs:46; sales-lock-plans.json carries 0 SELECT via nativeSalesLockContract (commerce-owner-sources.ts:7) and nativeSalesLock (package-obligations.ts:10). nativeSalesReadFirst has 0 production TS callers at HEAD (test callers only at native-sales-read.test.ts:134,150,169). Lead decides at insert or claim: delete nativeSalesReadFirst with its tests, retain the guard JSON contract as classified permanent synchronous transport, or split an async-conversion follow-on id. Re-derive all counts at claim HEAD."
+        "nextAction": "Stamped branch for fam13 (R8W999 census at HEAD 7aee31b2eda321aa113fb337424a46cfdcae4a4d, HEAD-blob ledger revision 41399, 4035 tasks): zero-SELECT closure with sync contracts retained as classified permanent transport in this family. Pin the 51-file TS census (split/word/true = 0/0/0 over 1567 lines, residual []) plus beside-glob classified residuals (sales-guard-plans.json split 1 over 180 chars with sole entry sales_guard_price_list_active; sales-lock-plans.json split 0 over 528 chars with 2 LOCK TABLE entries) in the existing native-sales-read-literals test, no new suite. Delete nativeSalesReadFirst (native-sales-read.ts:168-175; 0 production callers repo-wide at HEAD, test callers only at native-sales-read.test.ts:8,134,150,169) and rework those three cases to nativeSalesReadAll direct. Retain contract() at native-sales-read.ts:205-220, nativeSalesGuard (:224-235, sole production caller commerce-facts.ts:14 guardRule18) and nativeSalesLockContract (:240-249, sole production caller commerce-owner-sources.ts:7), byte-shared with Rust twins native_sales_guard_sql.rs:13 and native_lock_sql.rs:13 (both include_str! the JSON); nativeSalesLock (:193-200, package-obligations.ts:10) already plans async in Rust and takes no change. The 7 remaining stamped paths (both JSON plans, both Rust twins, commerce-facts.ts, commerce-owner-sources.ts, package-obligations.ts) leave allowedPaths at this refine as no-op retained files. Converting or deleting the sync contracts is held for retire.sales.next-read-family-17 (R8W901 payload: 11 paths plus commerce widening and owner:commerce stamped at its refine, including sales_documents_http.rs guard-route exposure), not widened into fam13. Fam16 refine must remove commerce-facts.ts, commerce-owner-sources.ts and native-sales-read.ts from its scope while sync transport is retained (retained set under adapters is 3 TS + 2 JSON plus the 2 public barrels, correcting the fam16 draft count of 2) and must state the fam17 successor edge. Re-derive all counts at claim HEAD. Census check before 0 / after 0 / residual [].",
+        "scope": "Zero-SELECT closure for fam13: pin the 51-file TS census plus the beside-glob guard/lock residual counts in the existing literals suite, and delete the dead nativeSalesReadFirst export with its test callers. The synchronous guard/lock JSON contracts stay in fam13 as classified permanent transport (see nextAction); converting or deleting them is held for fam17, not widened into fam13.",
+        "deliverables": [
+          "Production grep for nativeSalesReadFirst returns zero (definition at native-sales-read.ts:168-175 and test callers at native-sales-read.test.ts:8,134,150,169 removed; those cases reworked to nativeSalesReadAll direct).",
+          "A census pin in native-sales-read-literals.test.ts enumerates all 51 TS files under modules/sales/server/src and asserts split/word/true SELECT = 0/0/0, plus beside-glob pins sales-guard-plans.json split 1 and sales-lock-plans.json split 0 as classified residuals.",
+          "Census check before 0 / after 0 / residual [] at the implemented commit; guard/lock contract text and both Rust twins byte-unchanged."
+        ]
       },
       {
         "goalId": "G4",
@@ -426021,8 +426029,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:35:10.216Z",
-          "heartbeatAt": "2026-12-14T02:59:47.277Z",
-          "expiresAt": "2026-12-14T03:29:47.277Z",
+          "heartbeatAt": "2026-12-14T03:02:11.503Z",
+          "expiresAt": "2026-12-14T03:32:11.503Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427034,8 +427042,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:36.450Z",
-          "heartbeatAt": "2026-12-14T02:59:47.277Z",
-          "expiresAt": "2026-12-14T03:29:47.277Z",
+          "heartbeatAt": "2026-12-14T03:02:11.503Z",
+          "expiresAt": "2026-12-14T03:32:11.503Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427145,8 +427153,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:59:51.130Z",
-          "heartbeatAt": "2026-12-14T02:59:51.130Z",
-          "expiresAt": "2026-12-14T03:29:51.130Z",
+          "heartbeatAt": "2026-12-14T03:02:11.503Z",
+          "expiresAt": "2026-12-14T03:32:11.503Z",
           "generation": 356
         },
         "baseSha": null,
@@ -429597,8 +429605,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:33:00.562Z",
-          "heartbeatAt": "2026-12-14T02:59:47.277Z",
-          "expiresAt": "2026-12-14T03:29:47.277Z",
+          "heartbeatAt": "2026-12-14T03:02:11.503Z",
+          "expiresAt": "2026-12-14T03:32:11.503Z",
           "generation": 356
         },
         "baseSha": null,
@@ -429652,8 +429660,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:01:23.309Z",
-          "heartbeatAt": "2026-12-14T03:01:23.309Z",
-          "expiresAt": "2026-12-14T03:31:23.309Z",
+          "heartbeatAt": "2026-12-14T03:02:11.503Z",
+          "expiresAt": "2026-12-14T03:32:11.503Z",
           "generation": 356
         },
         "baseSha": null,
@@ -429705,8 +429713,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:35:11.730Z",
-          "heartbeatAt": "2026-12-14T02:59:47.277Z",
-          "expiresAt": "2026-12-14T03:29:47.277Z",
+          "heartbeatAt": "2026-12-14T03:02:11.503Z",
+          "expiresAt": "2026-12-14T03:32:11.503Z",
           "generation": 356
         },
         "baseSha": null,
@@ -430135,8 +430143,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:49:35.492Z",
-          "heartbeatAt": "2026-12-14T02:59:47.277Z",
-          "expiresAt": "2026-12-14T03:29:47.277Z",
+          "heartbeatAt": "2026-12-14T03:02:11.503Z",
+          "expiresAt": "2026-12-14T03:32:11.503Z",
           "generation": 356
         },
         "baseSha": null,
@@ -430672,17 +430680,17 @@
       "migratedPackets": 3318,
       "statusCounts": {
         "pending": 58,
-        "in_progress": 10,
+        "in_progress": 11,
         "ready_for_integration": 3,
         "integrating": 0,
         "migrated": 3318,
-        "blocked": 141,
+        "blocked": 140,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T03:01:25.619Z",
+    "updatedAt": "2026-12-14T03:02:24.248Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
