@@ -968,7 +968,7 @@ pub fn validate_object_target(
     Ok(())
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectorMapping {
     pub attribute_id: String,
