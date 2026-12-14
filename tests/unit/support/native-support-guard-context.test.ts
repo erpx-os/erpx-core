@@ -54,7 +54,7 @@ vi.mock('@erpx/collaboration-server/adapters/native-collaboration-command', () =
   nativeCollaborationCommand: async () => ({}),
 }));
 
-import { nativeSupportGuardEffect } from '../../../modules/support/server/src/adapters/native-support-read';
+import { nativeSupportGuardEffect, nativeSupportGuardPlan, nativeSupportReadPlan } from '../../../modules/support/server/src/adapters/native-support-read';
 import { nativeCollaborationCommit } from '../../../modules/collaboration/server/src/adapters/native-command-commit';
 import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 
@@ -190,6 +190,26 @@ describe('nativeSupportGuardEffect caller context', () => {
     const context = workflow.calls[0]!.context as AssertionContext;
     expect(context.companyId).toBe('company-1');
     expect(context.db).toBe(asDb(second));
+  });
+});
+
+describe('nativeSupportReadPlan narrowed return shape', () => {
+  it('returns values and results only, with no planned statement text', async () => {
+    const out = await nativeSupportReadPlan<Record<string, unknown>>(
+      'support_rd_exec_ticket_metric', ['label-1'], asDb(fakeDb('readplan')),
+    );
+    expect(Object.keys(out).sort()).toEqual(['results', 'values']);
+    expect(out.values).toEqual(GUARD_VALUES);
+    expect(out.results).toEqual([]);
+    expect(fetchBodies).toEqual([
+      { kind: 'support_rd_exec_ticket_metric', values: ['label-1'], now: expect.any(Number) },
+    ]);
+  });
+
+  it('keeps nativeSupportGuardPlan returning the retained statement-plus-values shape', async () => {
+    const out = await nativeSupportGuardPlan('support_gd_service_team_authority', ['label-1']);
+    expect(Object.keys(out).sort()).toEqual(['sql', 'values']);
+    expect(out).toEqual({ sql: GUARD_SQL, values: GUARD_VALUES });
   });
 });
 

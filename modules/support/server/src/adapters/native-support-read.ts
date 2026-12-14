@@ -99,10 +99,7 @@ async function plan(
   if (!Array.isArray(statements) || statements.length !== 1) return unavailable();
   const statement = statements[0];
   if (!record(statement) || typeof statement.sql !== 'string' || !Array.isArray(statement.values)) return unavailable();
-  if (guard) {
-    if (statement.guard !== true) return unavailable();
-    return { plan: { sql: statement.sql, values: statement.values } };
-  }
+  if (guard && statement.guard !== true) return unavailable();
   return { plan: { sql: statement.sql, values: statement.values } };
 }
 
@@ -217,17 +214,18 @@ export async function nativeSupportGuardPlan(
   return planned;
 }
 
-/** Same strict native plan, but also returns the owner-planned SQL for the
- * bounded executive metric source drill-down, which derives its source query
- * from the exact statement. The SQL still originates only in the native
- * registry; no SQL is accepted from the caller. */
+/** Same strict native plan, narrowed for the bounded executive metric source
+ * drill-down: returns only the routing-scoped values and the executed results.
+ * The planned statement text stays inside the bridge and runs on the caller's
+ * open unit; it still originates only in the native registry, and no SQL is
+ * accepted from the caller. */
 export async function nativeSupportReadPlan<T>(
   kind: string,
   values: readonly unknown[],
   db: SqlDatabase,
-): Promise<{ sql: string; values: readonly unknown[]; results: T[] }> {
+): Promise<{ values: readonly unknown[]; results: T[] }> {
   const { plan, result } = await planAndRun<T>(kind, values, db);
-  return { sql: plan.sql, values: plan.values, results: result.results };
+  return { values: plan.values, results: result.results };
 }
 
 const MAX_EVENT_ROWS = 5000;

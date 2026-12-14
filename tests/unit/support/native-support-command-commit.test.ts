@@ -10,6 +10,8 @@ const commit = src('../../../modules/support/server/src/adapters/native-support-
 const route = src('../../../modules/support/server/src/adapters/native_command_http.rs');
 const ledger = src('../../../modules/support/server/src/adapters/native_command_pg.rs');
 const mount = src('../../../platform/composition/src/native_lane_mounts.rs');
+const readBridge = src('../../../modules/support/server/src/adapters/native-support-read.ts');
+const metricsBridge = src('../../../platform/runtime/server/src/adapters/executive/metrics.ts');
 
 const index = (source: string, pattern: RegExp): number => {
   const at = source.search(pattern);
@@ -121,5 +123,19 @@ describe('native Support workflow receipt ledger', () => {
     expect(mount).toMatch(/pools\[i \+ 1\]\.clone\(\)/);
     expect(mount).toMatch(/Arc::new\(SystemAccountClock\)/);
     expect(mount).toMatch(/PRIVATE_API_SUPPORT_NATIVE_COMMAND_INVALID/);
+  });
+
+  it('pins the narrowed ReadPlan shape and the held three-site inventory', () => {
+    for (const text of ['BIND_COUNTS', 'LOCK_BIND_COUNTS', 'GUARD_BIND_COUNTS', 'BINDS_INVALID'])
+      expect(readBridge).not.toContain(text);
+    expect(readBridge).not.toContain('SELECT');
+    expect(commit).not.toContain('SELECT');
+    expect(readBridge).toMatch(/return \{ values: plan\.values, results: result\.results \}/);
+    expect(readBridge).not.toMatch(/return \{ sql: plan\.sql/);
+    expect(metricsBridge).toMatch(/let plan: \{ values: readonly unknown\[\]; results: RawMetricRow\[\] \};/);
+    expect(metricsBridge).not.toMatch(/let plan: \{ sql: string;/);
+    expect(metricsBridge).toContain('const { values, results: raw } = plan;');
+    const occurrences = (s: string) => s.split('.sql').length - 1;
+    expect(occurrences(readBridge) + occurrences(commit)).toBe(3);
   });
 });
