@@ -57,7 +57,27 @@ function commerceSql(kind:string){
  if(!raw)throw new Error(`missing commerce sql for ${kind}`);
  return raw[2];
 }
-function stubFinanceTransport(bodies?: Array<{kind:string;values?:unknown[]}>){
+let commerceStub: {server: ReturnType<typeof createServer>} | undefined;
+async function stubCommerceTransport(){
+ if (!commerceStub) {
+  const server=createServer((req,res)=>{
+   const chunks:Buffer[]=[]; req.on('data',(c:Buffer)=>chunks.push(c)); req.on('end',()=>{
+    const body=JSON.parse(Buffer.concat(chunks).toString()) as {kind:string;values?:unknown[]};
+    res.writeHead(200,{'content-type':'application/json'});
+    res.end(JSON.stringify({data:{statements:[{sql:commerceSql(body.kind),values:body.values??[]}]}}));
+   });
+  });
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  commerceStub={server};
+ }
+ const port=(commerceStub.server.address() as {port:number}).port;
+ vi.stubEnv('ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG',JSON.stringify({
+  privateBaseUrl:`http://127.0.0.1:${port}`,
+  host:'acme.example.com',holdingSlug:'acme',origin:'https://acme.example.com',timeoutMs:1000,
+ }));
+}
+async function stubFinanceTransport(bodies?: Array<{kind:string;values?:unknown[]}>){
+ await stubCommerceTransport();
  vi.stubEnv('ERPX_NATIVE_FINANCE_READ_CONFIG',JSON.stringify({
   privateBaseUrl:'http://127.0.0.1:44992',
   timeoutMs:1000,
@@ -81,11 +101,11 @@ function stubRuntimeManifest(){
  vi.stubEnv('BETTER_AUTH_SECRET','probe-secret-probe-secret-probe-00');
  vi.stubEnv('BETTER_AUTH_URL','http://localhost:3100');
 }
-const unstub=()=>{setNativeFinanceReadTransportForTest(async()=>{throw new Error('finance read transport not stubbed');});vi.unstubAllEnvs();};
+const unstub=()=>{setNativeFinanceReadTransportForTest(async()=>{throw new Error('finance read transport not stubbed');});vi.unstubAllEnvs();commerceStub?.server.close();commerceStub=undefined;};
 
 describe('native initial-stock journal filter',()=>{
  it('stays byte-identical to the Finance owner predicate',async()=>{
-  stubFinanceTransport();
+  await stubFinanceTransport();
   try{
    const generated=await initialPhysicalStockFinanceJournalFilter('j','now_ms');
    const embedded=readFileSync(join(process.cwd(),'modules/finance/server/src/adapters/initial_stock_journal_filter.sql'),'utf8').trimEnd();
@@ -93,7 +113,7 @@ describe('native initial-stock journal filter',()=>{
   }finally{unstub();}
  });
  it('pins the exact native initial-source predicate',async()=>{
-  stubFinanceTransport();
+  await stubFinanceTransport();
   try{
    const head=plannedSql('finance_rd_document_owner_exists_head');
    const root=plannedSql('finance_rd_document_roots_journal_d');
@@ -115,7 +135,7 @@ describe('native initial-stock journal filter',()=>{
   expect(plannedSql('finance_rd_document_notification_current').match(/\?/g)).toHaveLength(6);
  });
  it('pins the dev scoped-alias transform to the authoritative filter',async()=>{
-  stubFinanceTransport();
+  await stubFinanceTransport();
   try{
    const expected=await initialPhysicalStockFinanceJournalFilter('workspace_records','records_search_actor.now_ms');
    const match=policy().match(/assert_eq!\(\s*hex\(Sha256::digest\(sql\.as_bytes\(\)\)\),\s*"([0-9a-f]{64})"\s*\)/);
@@ -124,7 +144,7 @@ describe('native initial-stock journal filter',()=>{
   }finally{unstub();}
  });
  it('pins the production scheduled-rollout filter instead of dev TRUE',async()=>{
-  stubFinanceTransport();
+  await stubFinanceTransport();
   vi.stubEnv('NODE_ENV','production');
   try{
    const expected=await initialPhysicalStockFinanceJournalFilter('workspace_records','records_search_actor.now_ms');
@@ -185,7 +205,7 @@ describe('finance notification scope per-kind alternatives',()=>{
   // binds, current carries six); answer each kind from its registry SQL.
   const retainedJournalSql=plannedSql('finance_rd_document_notification_journal_sales_retained_source');
   const financeBodies:Array<{kind:string;values?:unknown[]}> = [];
-  stubFinanceTransport(financeBodies);
+  await stubFinanceTransport(financeBodies);
   const manufacturingJournalSql='SELECT posting.company_id,posting.journal_id id FROM manufacturing_order_postings posting';
   const fetchSpy=vi.spyOn(globalThis,'fetch').mockImplementation(async(input)=>{
    const url=String((input as {url?:string})?.url ?? input);
@@ -245,6 +265,7 @@ describe('finance notification scope per-kind alternatives',()=>{
    expect(financeBodies.some(body=>body.kind==='finance_rd_document_notification_clock')).toBe(true);
   } finally {
    setNativeFinanceReadTransportForTest(async()=>{throw new Error('finance read transport not stubbed');});
+   unstub();
    fetchSpy.mockRestore();
    vi.unstubAllEnvs();
    await new Promise<void>(resolve=>commerceServer.close(()=>resolve()));
