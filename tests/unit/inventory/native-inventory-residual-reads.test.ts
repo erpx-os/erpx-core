@@ -172,6 +172,15 @@ describe('native Inventory fixed residual reads',()=>{
     expect(manufacturing).toContain('inventory_rd_manufacturing_count_source_image');
     const serviceSql=readFileSync(`${root}/modules/inventory/server/src/adapters/service-initial-physical-stock-count-source-sql.ts`,'utf8');
     expect(serviceSql).not.toContain('serviceInitialPhysicalStockSourceImages');
+    // Fam25: both count-source adapters await the Rust-owned commerce posting
+    // fragments; the synchronous template embeds are retired.
+    const manufacturingSql=readFileSync(`${root}/modules/inventory/server/src/adapters/manufacturing-initial-physical-stock-count-source-sql.ts`,'utf8');
+    expect(manufacturingSql).toContain('export function manufacturingInitialPhysicalStockCountSourceRows():Promise<string>');
+    expect(manufacturingSql).toContain('await manufacturingPostingSetupReceiptRows()');
+    expect(manufacturingSql).not.toContain('${manufacturingPostingSetupReceiptRows}');
+    expect(serviceSql).toContain('export function serviceInitialPhysicalStockCountSourceRows():Promise<string>');
+    expect(serviceSql).toContain('await servicePartsPostingSourceRows()');
+    expect(serviceSql).not.toContain('${servicePartsPostingSourceRows}');
     expect(tails).not.toContain('sourceImagesHeadSql');
     const transfer=readFileSync(`${root}/modules/inventory/server/src/adapters/transfer-purchases.ts`,'utf8');
     expect(transfer).not.toContain('FROM inventory_transfers\n  WHERE id=?');

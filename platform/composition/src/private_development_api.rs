@@ -4101,6 +4101,181 @@ impl erpx_finance_server::public::asset_accounting::AssetAccountingAuthorityPort
     }
 }
 
+/// Release-acceptance backend for the business-readiness releases cutover:
+/// resolves the holding session through the work authorizer, then runs the
+/// owner application over the holding pool (status via PgReleaseAcceptanceRead,
+/// writes via the owner on-pool executors, one transaction per command).
+#[cfg(feature = "existing-business")]
+struct ReleaseAcceptanceBackend {
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    policy: Arc<AccountPolicy>,
+    pool: DatabasePool,
+}
+
+#[cfg(feature = "existing-business")]
+impl erpx_platform_administration_server::public::native_release_acceptance_write::ReleaseAcceptanceWriteHttpBackend
+    for ReleaseAcceptanceBackend
+{
+    fn execute<'a>(
+        &'a self,
+        request: erpx_platform_administration_server::public::native_release_acceptance_write::ReleaseAcceptanceWriteHttpRequest<'a>,
+    ) -> erpx_platform_administration_server::public::native_release_acceptance_write::ReleaseAcceptanceWriteHttpFuture<
+        'a,
+        erpx_platform_administration_server::public::native_release_acceptance_write::ReleaseAcceptanceWriteHttpResponse,
+    > {
+        Box::pin(async move {
+            use erpx_platform_administration_server::public::native_release_acceptance_write as rel;
+            let host = fa_header_str(request.headers, "host")
+                .ok_or_else(fa_unauthenticated)?
+                .to_owned();
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(fa_unauthenticated());
+            }
+            let header_company = fa_header_str(request.headers, "x-erpx-context-company")
+                .ok_or_else(fa_unauthenticated)?
+                .to_owned();
+            let kind = request.command.kind;
+            let workspace_req = HoldingWorkspaceRequest {
+                company_id: CompanyId::new(header_company.clone())
+                    .map_err(|_| fa_unauthenticated())?,
+                branch_slug: fa_optional_slug(request.headers, "x-erpx-workspace-branch")?,
+                department_slug: fa_optional_slug(
+                    request.headers,
+                    "x-erpx-workspace-department",
+                )?,
+                expected: None,
+                mutation: kind != rel::ReleaseAcceptanceWriteKind::Status,
+            };
+            let input = request.command.input.clone();
+            let key = request.command.idempotency_key.clone();
+            let release_id = request.command.id.clone();
+            let pool = self.pool.clone();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_millis() as i64)
+                .unwrap_or(0);
+            let target_company = header_company.clone();
+            self.authorizer
+                .execute(
+                    &host,
+                    inbound.into_proof(),
+                    workspace_req,
+                    WorkAuthorizationRequest {
+                        permission: WorkPermissionRequirement::SelectedAssignment,
+                        module: None,
+                        destination: "admin/business-readiness".to_owned(),
+                        api: true,
+                    },
+                    move |_connection, current| {
+                        let pool = pool.clone();
+                        let input = input.clone();
+                        let key = key.clone();
+                        let release_id = release_id.clone();
+                        let target_company = target_company.clone();
+                        Box::pin(async move {
+                            let selected = current.selection();
+                            let ws = selected.workspace();
+                            let assignment = selected.assignment();
+                            if ws.company_id.as_str() != target_company {
+                                return Err(PgTransactionError::Business(fa_unauthenticated()));
+                            }
+                            let actor = rel::ReleaseAcceptanceActor {
+                                company_id: ws.company_id.as_str().to_owned(),
+                                user_id: current.user_id().as_str().to_owned(),
+                                assignment_id: assignment.id.as_str().to_owned(),
+                                company_scope: ws.branch_id.is_none()
+                                    && ws.department_id.is_none(),
+                                permissions: current.command_iam_metadata().permissions.clone(),
+                                software_version: crate::finance_production_release::current_software_version(),
+                            };
+                            let context = serde_json::json!({
+                                "userId": current.user_id().as_str(),
+                                "holdingId": current.holding_id().as_str(),
+                                "companyId": ws.company_id.as_str(),
+                                "branchId": ws.branch_id.as_ref().map(|value| value.as_str()),
+                                "departmentId": ws.department_id.as_ref().map(|value| value.as_str()),
+                                "branchSlug": ws.branch_slug,
+                                "departmentSlug": ws.department_slug,
+                                "assignmentId": assignment.id.as_str(),
+                                "assignmentVersion": assignment.version,
+                                "revision": selected.revision(),
+                                "role": assignment.role,
+                                "assignmentScopeKind": format!("{:?}", assignment.scope_kind).to_lowercase(),
+                                "modules": current.modules(),
+                                "permissions": current.command_iam_metadata().permissions,
+                                "expiresAt": current.expires_at(),
+                            });
+                            let data = match kind {
+                                rel::ReleaseAcceptanceWriteKind::Status => {
+                                    let read = erpx_platform_administration_server::public::native_release_acceptance_read::PgReleaseAcceptanceRead::new(pool);
+                                    rel::release_acceptance_status(
+                                        &read,
+                                        &actor,
+                                        release_id.as_deref(),
+                                    )
+                                    .await
+                                    .map_err(PgTransactionError::Business)
+                                }
+                                rel::ReleaseAcceptanceWriteKind::Submit => {
+                                    rel::submit_release_acceptance_on_pool(
+                                        pool,
+                                        actor,
+                                        input,
+                                        key,
+                                        uuid::Uuid::new_v4().simple().to_string(),
+                                        now,
+                                    )
+                                    .await
+                                    .map_err(PgTransactionError::Business)
+                                }
+                                rel::ReleaseAcceptanceWriteKind::Review => {
+                                    let release_id = release_id.ok_or_else(|| {
+                                        PgTransactionError::Business(rel::input_invalid())
+                                    })?;
+                                    rel::review_release_acceptance_on_pool(
+                                        pool, actor, release_id, input, key, now,
+                                    )
+                                    .await
+                                    .map_err(PgTransactionError::Business)
+                                }
+                                rel::ReleaseAcceptanceWriteKind::Revoke => {
+                                    let release_id = release_id.ok_or_else(|| {
+                                        PgTransactionError::Business(rel::input_invalid())
+                                    })?;
+                                    rel::revoke_release_acceptance_on_pool(
+                                        pool, actor, release_id, input, key, now,
+                                    )
+                                    .await
+                                    .map_err(PgTransactionError::Business)
+                                }
+                                rel::ReleaseAcceptanceWriteKind::Evidence => {
+                                    let release_id = release_id.ok_or_else(|| {
+                                        PgTransactionError::Business(rel::input_invalid())
+                                    })?;
+                                    rel::bind_release_evidence_on_pool(
+                                        pool, actor, release_id, input, key, now,
+                                    )
+                                    .await
+                                    .map_err(PgTransactionError::Business)
+                                }
+                            };
+                            Ok(rel::ReleaseAcceptanceWriteHttpResponse {
+                                data: data?,
+                                context,
+                            })
+                        })
+                    },
+                )
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    PgTransactionError::Persistence(_) => fa_read_unavailable(),
+                })
+        })
+    }
+}
+
 /// Commercial purchased-access reads for the financial-assets gates
 /// (OC815): `assets.register`, `finance.asset-recognition` and
 /// `finance.asset-disposal` purposes on the Holding pool, enforced mode,
@@ -5664,6 +5839,7 @@ async fn assemble_checked(
         let mut pos_targets = Vec::new();
         let mut pos_command_targets = Vec::new();
         let mut pos_workspace_targets = Vec::new();
+        let mut release_acceptance_targets = Vec::new();
         let mut pos_stripe_webhook_targets = Vec::new();
         let mut commercial_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -6235,6 +6411,19 @@ async fn assemble_checked(
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
                         backend: pos_backend,
+                    },
+                );
+                #[cfg(feature = "existing-business")]
+                release_acceptance_targets.push(
+                    erpx_platform_administration_server::public::native_release_acceptance_write::ReleaseAcceptanceWriteHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(ReleaseAcceptanceBackend {
+                            authorizer: authorizer.clone(),
+                            policy: config.policy.clone(),
+                            pool: pools[i + 1].clone(),
+                        }),
                     },
                 );
                 if let Some(stripe) = stripe_target {
@@ -10692,6 +10881,13 @@ async fn assemble_checked(
             router = router.merge(
                 erpx_pos_server::public::read_http::pos_workspace_router(pos_workspace_targets)
                     .map_err(|_| "PRIVATE_API_POS_WORKSPACE_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !release_acceptance_targets.is_empty() {
+            router = router.merge(
+                erpx_platform_administration_server::public::native_release_acceptance_write::release_acceptance_router(release_acceptance_targets)
+                    .map_err(|_| "PRIVATE_API_RELEASE_ACCEPTANCE_CONFIGURATION_INVALID")?,
             );
         }
         if !pos_stripe_webhook_targets.is_empty() {

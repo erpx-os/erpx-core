@@ -1650,6 +1650,30 @@
     {
       "method": "GET",
       "path": "customers/{id}/timeline"
+    },
+    {
+      "method": "GET",
+      "path": "business-readiness/releases"
+    },
+    {
+      "method": "GET",
+      "path": "business-readiness/releases/{release_id}"
+    },
+    {
+      "method": "POST",
+      "path": "business-readiness/releases"
+    },
+    {
+      "method": "POST",
+      "path": "business-readiness/releases/{release_id}/review"
+    },
+    {
+      "method": "POST",
+      "path": "business-readiness/releases/{release_id}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "business-readiness/releases/{release_id}/evidence"
     }
   ],
   "platform": [

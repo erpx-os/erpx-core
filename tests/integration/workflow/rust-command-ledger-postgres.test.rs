@@ -1075,9 +1075,15 @@ async fn initial_count_history_support_receipts_match_actual_setup_sql() {
         }
         sqlx::query("INSERT INTO public.command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,authority_json,created_at) VALUES('support-unrelated','other.operation','fixture','synthetic',$1,'null','{}',0)").bind(&long_id).execute(&mut *tx).await.unwrap();
         let all=format!("WITH {} SELECT count(*) FROM initial_count_history_support_receipts WHERE record_id=$1",source.cte_sql());assert_eq!(sqlx::query_scalar::<_,i64>(sqlx::AssertSqlSafe(all.as_str())).bind(&long_id).fetch_one(&mut *tx).await.unwrap(),7);
-        let dir=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../commerce/server/src/adapters/service-parts-posting-proof.ts");
-        let script=r#"if(process.version!=='v26.11.1')throw Error('PINNED_NODE_REQUIRED');const m=await import(process.argv[1]);process.stdout.write(JSON.stringify(m.servicePartsPostingSourceRows));"#;
-        let output=std::process::Command::new(std::env::var("ERPX_NODE_BIN").unwrap_or_else(|_|"node".into())).arg("--conditions=react-server").arg("--input-type=module").arg("-e").arg(script).arg(dir).output().unwrap();assert!(output.status.success(),"actual TS source: {}",String::from_utf8_lossy(&output.stderr));let actual:String=serde_json::from_slice(&output.stdout).unwrap();
+        // Family-25: `servicePartsPostingSourceRows` is now an async native
+        // plan, so this reader consumes the Rust-owned fragment bytes
+        // (`SQL_SERVICE_PARTS_POSTING_SOURCE_ROWS`) directly instead of the
+        // synchronous TS export.
+        const COMMERCE_READ_SRC: &str = include_str!("../../../modules/commerce/server/src/adapters/native_commerce_read_sql.rs");
+        let const_at=COMMERCE_READ_SRC.find("const SQL_SERVICE_PARTS_POSTING_SOURCE_ROWS: &str = r#\"").expect("Rust-owned service posting fragment");
+        let sql_start=COMMERCE_READ_SRC[const_at..].find("r#\"").map(|i|const_at+i+3).expect("service posting fragment sql");
+        let sql_end=COMMERCE_READ_SRC[sql_start..].find("\"#;").map(|i|sql_start+i).expect("service posting fragment end");
+        let actual=COMMERCE_READ_SRC[sql_start..sql_end].to_owned();assert!(actual.contains("FROM command_receipts receipt"));
         let replaced=actual.replace("FROM command_receipts receipt","FROM initial_count_history_support_receipts receipt");assert_ne!(actual,replaced);
         let legacy=format!("SELECT count(*) FROM ({actual}) source WHERE source.company_id=$1");let projected=format!("WITH {} SELECT count(*) FROM ({replaced}) source WHERE source.company_id=$1",source.cte_sql());
         async fn compare(c:&mut sqlx::PgConnection,id:&str,a:&str,b:&str)->i64{let expected:i64=sqlx::query_scalar(sqlx::AssertSqlSafe(a)).bind(id).fetch_one(&mut *c).await.unwrap();let got=sqlx::query_scalar(sqlx::AssertSqlSafe(b)).bind(id).fetch_one(&mut *c).await.unwrap();assert_eq!(expected,got);got}
