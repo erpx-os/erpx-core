@@ -93,6 +93,6 @@ describe('People Payroll read-tail r35 payroll-items-by-run family dedupe', () =
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(1390);
-    expect(total).toBe(14);
+    expect(total).toBe(0);
   });
 });

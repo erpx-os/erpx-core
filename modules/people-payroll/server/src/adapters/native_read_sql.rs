@@ -9039,6 +9039,135 @@ pub fn render_people_work_operations(
     )
 }
 
+/// Rust-owned expense payment cancellation source templates
+/// (`expense-payment-cancellation-sources`). Exact template bytes live in
+/// `expense-payment-cancellation-sources.json`, bound with `include_str!`;
+/// the TypeScript adapter carries no statement token and keeps its exported
+/// names and shapes. Renderers substitute only the borrowed owner fragments
+/// (record version steps, identity assignments, workflow approval sources)
+/// and the treasury alias, in caller order, byte-identically. The alias
+/// guard stays on the TypeScript side.
+pub const EXPENSE_PAYMENT_CANCELLATION_SOURCES_JSON: &str =
+    include_str!("expense-payment-cancellation-sources.json");
+
+#[derive(serde::Deserialize)]
+struct ExpensePaymentCancellationSources {
+    #[serde(rename = "expensePaymentCancellations")]
+    expense_payment_cancellations: String,
+    #[serde(rename = "expensePaymentTreasury")]
+    expense_payment_treasury: String,
+}
+
+static EXPENSE_PAYMENT_CANCELLATION_SOURCES: std::sync::OnceLock<ExpensePaymentCancellationSources> =
+    std::sync::OnceLock::new();
+
+fn expense_payment_cancellation_sources() -> &'static ExpensePaymentCancellationSources {
+    EXPENSE_PAYMENT_CANCELLATION_SOURCES.get_or_init(|| {
+        serde_json::from_str(EXPENSE_PAYMENT_CANCELLATION_SOURCES_JSON)
+            .expect("expense payment cancellation sources SQL contract must be valid JSON")
+    })
+}
+
+pub fn expense_payment_cancellations_template() -> &'static str {
+    &expense_payment_cancellation_sources().expense_payment_cancellations
+}
+
+pub fn expense_payment_treasury_template() -> &'static str {
+    &expense_payment_cancellation_sources().expense_payment_treasury
+}
+
+fn render_expense_payment_cancellation_template(template: &str, subs: &[(&str, &str)]) -> String {
+    let mut sql = template.to_string();
+    for (name, value) in subs {
+        sql = sql.replace(&format!("{{{name}}}"), value);
+    }
+    sql
+}
+
+/// Render the cancellation source byte-identically to the TypeScript adapter.
+pub fn render_expense_payment_cancellations(steps: &str) -> String {
+    render_expense_payment_cancellation_template(
+        expense_payment_cancellations_template(),
+        &[("steps", steps)],
+    )
+}
+
+/// Render the treasury fence for one alias byte-identically to the
+/// TypeScript adapter.
+pub fn render_expense_payment_treasury(
+    alias: &str,
+    assignments: &str,
+    instances: &str,
+    steps: &str,
+) -> String {
+    render_expense_payment_cancellation_template(
+        expense_payment_treasury_template(),
+        &[
+            ("alias", alias),
+            ("assignments", assignments),
+            ("instances", instances),
+            ("steps", steps),
+        ],
+    )
+}
+
+/// Rust-owned owner projection source templates (`owner-projection-sources`).
+/// Exact template bytes live in `owner-projection-sources.json`, bound with
+/// `include_str!`; the TypeScript adapters carry no statement token and keep
+/// their exported names and shapes. The engagement renderer substitutes only
+/// the node/user expressions and the borrowed assignment fragment, in
+/// caller order, byte-identically.
+pub const OWNER_PROJECTION_SOURCES_JSON: &str = include_str!("owner-projection-sources.json");
+
+#[derive(serde::Deserialize)]
+struct OwnerProjectionSources {
+    #[serde(rename = "financeExpenses")]
+    finance_expenses: String,
+    #[serde(rename = "organizationChannelEngagement")]
+    organization_channel_engagement: String,
+    #[serde(rename = "technologyRestorationAssignment")]
+    technology_restoration_assignment: String,
+}
+
+static OWNER_PROJECTION_SOURCES: std::sync::OnceLock<OwnerProjectionSources> =
+    std::sync::OnceLock::new();
+
+fn owner_projection_sources() -> &'static OwnerProjectionSources {
+    OWNER_PROJECTION_SOURCES.get_or_init(|| {
+        serde_json::from_str(OWNER_PROJECTION_SOURCES_JSON)
+            .expect("owner projection sources SQL contract must be valid JSON")
+    })
+}
+
+pub fn finance_expenses_template() -> &'static str {
+    &owner_projection_sources().finance_expenses
+}
+
+pub fn organization_channel_engagement_template() -> &'static str {
+    &owner_projection_sources().organization_channel_engagement
+}
+
+pub fn technology_restoration_assignment_template() -> &'static str {
+    &owner_projection_sources().technology_restoration_assignment
+}
+
+fn render_owner_projection_template(template: &str, subs: &[(&str, &str)]) -> String {
+    let mut sql = template.to_string();
+    for (name, value) in subs {
+        sql = sql.replace(&format!("{{{name}}}"), value);
+    }
+    sql
+}
+
+/// Render the organization channel engagement fence byte-identically to the
+/// TypeScript adapter.
+pub fn render_organization_channel_engagement(node: &str, user: &str, assignment: &str) -> String {
+    render_owner_projection_template(
+        organization_channel_engagement_template(),
+        &[("node", node), ("user", user), ("assignment", assignment)],
+    )
+}
+
 /// Rust-owned pp-read-tail fragment templates (r24, r36, r42, r44, r45,
 /// round2b, round2c, round2d, round4, round5, round9). Exact template bytes
 /// live in the sibling `pp-read-tail-*-sources.json` contracts, bound with
@@ -10841,6 +10970,159 @@ mod tests {
             "{organization}",
         ] {
             assert!(!preparation.contains(marker), "{marker}");
+        }
+    }
+
+    #[test]
+    fn projection_cancellation_templates_are_the_contract_values() {
+        let cancellation: serde_json::Value =
+            serde_json::from_str(EXPENSE_PAYMENT_CANCELLATION_SOURCES_JSON)
+                .expect("valid JSON contract");
+        for (key, template) in [
+            (
+                "expensePaymentCancellations",
+                expense_payment_cancellations_template(),
+            ),
+            (
+                "expensePaymentTreasury",
+                expense_payment_treasury_template(),
+            ),
+        ] {
+            assert_eq!(template, cancellation[key].as_str().expect("string"), "{key}");
+        }
+        let owner: serde_json::Value =
+            serde_json::from_str(OWNER_PROJECTION_SOURCES_JSON).expect("valid JSON contract");
+        for (key, template) in [
+            ("financeExpenses", finance_expenses_template()),
+            (
+                "organizationChannelEngagement",
+                organization_channel_engagement_template(),
+            ),
+            (
+                "technologyRestorationAssignment",
+                technology_restoration_assignment_template(),
+            ),
+        ] {
+            assert_eq!(template, owner[key].as_str().expect("string"), "{key}");
+        }
+        assert_eq!(expense_payment_cancellations_template().len(), 1855);
+        assert_eq!(expense_payment_treasury_template().len(), 1409);
+        assert_eq!(finance_expenses_template().len(), 577);
+        assert_eq!(organization_channel_engagement_template().len(), 932);
+        assert_eq!(technology_restoration_assignment_template().len(), 171);
+        assert_eq!(
+            expense_payment_cancellations_template()
+                .matches("SELECT ")
+                .count(),
+            6
+        );
+        assert_eq!(expense_payment_treasury_template().matches("SELECT ").count(), 3);
+        assert_eq!(finance_expenses_template().matches("SELECT ").count(), 1);
+        assert_eq!(
+            organization_channel_engagement_template()
+                .matches("SELECT ")
+                .count(),
+            2
+        );
+        assert_eq!(
+            technology_restoration_assignment_template()
+                .matches("SELECT ")
+                .count(),
+            1
+        );
+        assert_eq!(
+            expense_payment_cancellations_template().matches("{steps}").count(),
+            1
+        );
+        assert_eq!(expense_payment_treasury_template().matches("{alias}").count(), 11);
+        assert_eq!(
+            expense_payment_treasury_template()
+                .matches("{assignments}")
+                .count(),
+            1
+        );
+        assert_eq!(
+            expense_payment_treasury_template()
+                .matches("{instances}")
+                .count(),
+            2
+        );
+        assert_eq!(
+            expense_payment_treasury_template()
+                .matches("{steps}")
+                .count(),
+            1
+        );
+        assert_eq!(
+            organization_channel_engagement_template()
+                .matches("{node}")
+                .count(),
+            6
+        );
+        assert_eq!(
+            organization_channel_engagement_template()
+                .matches("{user}")
+                .count(),
+            1
+        );
+        assert_eq!(
+            organization_channel_engagement_template()
+                .matches("{assignment}")
+                .count(),
+            1
+        );
+        assert!(finance_expenses_template().starts_with("SELECT \"id\",\"company_id\""));
+        assert!(finance_expenses_template().ends_with("FROM finance_expenses"));
+        assert!(technology_restoration_assignment_template()
+            .starts_with("people_person_user($1,$2,user_id)"));
+        for (file, _contract) in [
+            (
+                include_str!("expense-payment-cancellation-sources.ts"),
+                "expense-payment-cancellation-sources.json",
+            ),
+            (
+                include_str!("commercial-owner-projection-sources.ts"),
+                "owner-projection-sources.json",
+            ),
+            (
+                include_str!("organization-channel-member-projection.ts"),
+                "owner-projection-sources.json",
+            ),
+            (
+                include_str!("technology-provisioning-projection.ts"),
+                "owner-projection-sources.json",
+            ),
+        ] {
+            assert!(!file.contains("SELECT "), "TS adapter must not own SQL text");
+            assert!(file.contains(_contract), "contract import");
+        }
+    }
+
+    #[test]
+    fn projection_cancellation_renders_substitute_caller_fragments_only() {
+        let cancellations = render_expense_payment_cancellations("STX");
+        assert!(cancellations.contains("JOIN (STX) binding"));
+        assert!(!cancellations.contains("{steps}"));
+        assert_eq!(
+            cancellations.matches('?').count(),
+            expense_payment_cancellations_template().matches('?').count()
+        );
+        for alias in ["x", "e"] {
+            let treasury = render_expense_payment_treasury(alias, "ASG", "INS", "STP");
+            assert!(treasury.contains(&format!("a.company_id={alias}.company_id")));
+            assert!(treasury.contains("FROM (ASG) a"));
+            assert!(treasury.contains("FROM (INS) i JOIN (STP) s"));
+            assert!(treasury.contains(&format!("record_id={alias}.id")));
+            assert_eq!(treasury.matches('?').count(), 2);
+            for marker in ["{alias}", "{assignments}", "{instances}", "{steps}"] {
+                assert!(!treasury.contains(marker), "{marker}");
+            }
+        }
+        let engagement = render_organization_channel_engagement("NDX", "USX", "ASX");
+        assert!(engagement.contains("op.company_id=NDX.company_id AND op.user_id=USX"));
+        assert!(engagement.contains("AND ASX)"));
+        for marker in ["{node}", "{user}", "{assignment}"] {
+            assert!(!engagement.contains(marker), "{marker}");
         }
     }
 

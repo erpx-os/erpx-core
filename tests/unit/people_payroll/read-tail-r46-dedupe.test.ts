@@ -81,6 +81,6 @@ describe('People Payroll read-tail r46 retired (folded into round9 JOIN renderer
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(1265);
-    expect(total).toBe(14);
+    expect(total).toBe(0);
   });
 });

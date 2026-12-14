@@ -12,6 +12,14 @@ import { participantSql } from '@erpx/workflow-server/public/approval-participan
 import { hasPermission } from '@erpx/platform-contracts/permissions';
 import { packageClockSql, purchasedCapabilityPredicate } from '@erpx/commercial-server/public/purchased-capability-sql';
 import type { CapabilityPurpose } from '@erpx/commercial-server/public/rules/packages';
+import { expensePaymentCancellations, expensePaymentTreasurySql } from '../../../modules/people-payroll/server/src/adapters/expense-payment-cancellation-sources';
+import { commercialOwnerProjectionSources } from '../../../modules/people-payroll/server/src/adapters/commercial-owner-projection-sources';
+import { organizationChannelEngagementSql } from '../../../modules/people-payroll/server/src/adapters/organization-channel-member-projection';
+import { technologyRestorationAssignmentProjection } from '../../../modules/people-payroll/server/src/adapters/technology-provisioning-projection';
+import { recordAttachmentVersionSteps } from '@erpx/files-server/public/record-version-receipts';
+import { hospitalityOwnerProjectionSources as identityAssignSources } from '@erpx/identity-access-server/public/hospitality-owner-projection-sources';
+import { hospitalityOwnerProjectionSources as workflowAssignSources } from '@erpx/workflow-server/public/hospitality-owner-projection-sources';
+import { organizationChannelAssignmentSql } from '@erpx/identity-access-server/public/organization-channel-assignment-projection';
 
 type Actor = Parameters<typeof payrollSourceReadScope>[1];
 type Frag = { where: string; args: unknown[] };
@@ -288,5 +296,77 @@ describe('People Payroll read-tail r72 record purchase scopes', () => {
     }
     expect(src('record-purchases.ts')).not.toContain('PP_RD24_TARGET_ID_SQL');
     expect(src('expense-record-purchases.ts')).toContain('expenseRecordScopeIds');
+  });
+
+  // Family B oracle: retired composition of the projection/cancellation
+  // fragments, rebuilt here with the same live borrowed helpers the adapters
+  // splice. Borrowed fragments stay caller-fed slots on both sides.
+  const expCancellations = `SELECT d.id,d.expense_id,d.company_id,d.version,c.actor_id,
+ c.result_json::jsonb->>'reason' reason,(c.result_json::jsonb->>'version')::bigint cancelled_version
+ FROM expense_payment_drafts d JOIN finance_expenses e ON e.id=d.expense_id AND e.company_id=d.company_id
+ JOIN command_receipts c ON c.operation='expense.payment.cancel' AND c.record_id=d.id
+  AND c.authority_json::jsonb->>'companyId'=d.company_id
+  AND c.result_json::jsonb->>'id'=d.id AND c.result_json::jsonb->>'expenseId'=d.expense_id
+  AND c.result_json::jsonb->>'status'='cancelled' AND c.result_json::jsonb->>'paymentNotExecuted'='true'
+ WHERE d.status='cancelled' AND d.payment_id IS NULL
+  AND c.result_json::jsonb->>'version'~'^[1-9][0-9]*$'
+  AND c.result_json::jsonb->>'expenseVersion'~'^[1-9][0-9]*$'
+  AND (c.result_json::jsonb->>'expenseVersion')::bigint<=e.version
+  AND length(trim(c.result_json::jsonb->>'reason')) BETWEEN 3 AND 2000
+  AND EXISTS(SELECT 1 FROM command_receipts prepared WHERE prepared.operation='expense.payment.prepare'
+   AND prepared.record_id=e.id AND prepared.authority_json::jsonb->>'companyId'=e.company_id
+   AND prepared.actor_id=d.created_by AND d.id='expense-payment-'||prepared.command_id
+   AND prepared.result_json::jsonb->>'id'=e.id AND prepared.result_json::jsonb->>'draftId'=d.id)
+  AND NOT EXISTS(SELECT 1 FROM command_receipts confirmed WHERE confirmed.operation='expense.payment.confirm' AND confirmed.record_id=d.id)
+  AND EXISTS(WITH RECURSIVE versions(version) AS(SELECT (c.result_json::jsonb->>'version')::bigint
+   UNION SELECT binding.next_version FROM versions JOIN (${recordAttachmentVersionSteps}) binding
+    ON binding.previous_version=versions.version AND binding.company_id=d.company_id
+    AND binding.target_type='expense_payment' AND binding.target_id=d.id WHERE binding.next_version<=d.version)
+   SELECT 1 FROM versions WHERE version=d.version)`;
+  const expTreasury = (alias: string) => `EXISTS(SELECT 1 FROM (${identityAssignSources.assignments}) a WHERE a.id=? AND a.user_id=? AND a.company_id=${alias}.company_id
+  AND iam_role_allows(a.role,a.company_id,'expense.pay') AND iam_role_allows(a.role,a.company_id,'workflow.treasury')
+  AND a.revoked_at IS NULL AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(a.user_id,a.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+  AND (a.scope_kind='holding' OR (a.scope_kind='branch' AND a.scope_node_id=${alias}.branch_id) OR (a.scope_kind='department' AND a.scope_node_id=${alias}.department_id))
+  AND NOT COALESCE(iam_same_person(${alias}.claimant_user_id,a.user_id,a.company_id),false) AND NOT COALESCE(iam_same_person(${alias}.created_by,a.user_id,a.company_id),false)
+  AND NOT COALESCE(iam_same_person(${alias}.prepared_by,a.user_id,a.company_id),false) AND NOT COALESCE(iam_same_person(COALESCE(${alias}.accounting_json::jsonb->>'preparedBy',''),a.user_id,a.company_id),false)
+  AND NOT EXISTS(SELECT 1 FROM (${workflowAssignSources.approval_instances}) i JOIN (${workflowAssignSources.approval_steps}) s ON s.instance_id=i.id
+   WHERE i.record_type='expense' AND i.record_id=${alias}.id AND i.company_id=${alias}.company_id AND s.state='approved' AND iam_same_person(s.approver_user_id,a.user_id,a.company_id)
+    AND i.cycle=(SELECT MAX(cycle) FROM (${workflowAssignSources.approval_instances}) WHERE record_type='expense' AND record_id=${alias}.id AND company_id=${alias}.company_id)))`;
+  const expOrgChannel = (node: string, user: string) => `EXISTS(SELECT 1 FROM hr_people op JOIN hr_engagements oe ON oe.person_id=op.id AND oe.company_id=op.company_id
+    WHERE op.company_id=${node}.company_id AND op.user_id=${user} AND op.status='active' AND op.merged_into_id IS NULL
+    AND oe.status='active' AND oe.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (oe.end_date IS NULL OR oe.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))
+    AND (SELECT count(*) FROM hr_engagements other WHERE other.person_id=op.id AND other.company_id=op.company_id AND other.status='active' AND other.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (other.end_date IS NULL OR other.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))=1
+    AND (${node}.kind='company' OR (${node}.kind='branch' AND oe.branch_id=${node}.id) OR (${node}.kind='department' AND oe.department_id=${node}.id))
+    AND ${organizationChannelAssignmentSql})`;
+  test('expense payment cancellation and treasury fragments render byte-identical to the retired composition', () => {
+    expect(expensePaymentCancellations).toBe(expCancellations);
+    expect(expensePaymentCancellations).toContain(`JOIN (${recordAttachmentVersionSteps}) binding`);
+    for (const alias of ['x', 'e'] as const) {
+      expect(expensePaymentTreasurySql(alias), `treasury ${alias}`).toBe(expTreasury(alias));
+      expect(expensePaymentTreasurySql(alias).match(/\?/g)).toHaveLength(2);
+    }
+    expect(expTreasury('x')).not.toBe(expTreasury('e'));
+    expect(() => expensePaymentTreasurySql('z' as never)).toThrow('EXPENSE_OWNER_ALIAS_REQUIRED');
+    expect(() => expensePaymentTreasurySql('' as never)).toThrow('EXPENSE_OWNER_ALIAS_REQUIRED');
+  });
+  test('owner projection fragments render byte-identical to the retired composition', () => {
+    expect(commercialOwnerProjectionSources.finance_expenses).toBe('SELECT "id","company_id","employee_id","expense_date","merchant","currency","amount_minor","tax_minor","category_account_id","status","journal_id","evidence_json","version","created_by","approved_by","created_at","updated_at","branch_id","department_id","engagement_id","business_purpose","receipt_reference","rejection_reason","prepared_by","submitted_at","posted_at","reimbursed_at","cancelled_at","invoice_id","reversal_journal_id","claimant_user_id","claimant_name","workflow_version","workflow_stage","accounting_json","request_kind","payee_party_id" FROM finance_expenses');
+    expect(Object.keys(commercialOwnerProjectionSources).sort()).toEqual(['finance_expenses', 'hr_engagements', 'hr_people']);
+    for (const [node, user] of [['n', 'u'], ['organization_nodes', 'op.user_id'], ['sentinel_node', 'sentinel_user'], ['x', '?']] as const) {
+      const got = organizationChannelEngagementSql(node, user);
+      expect(got, `org ${node}/${user}`).toBe(expOrgChannel(node, user));
+      expect(got).toContain(`AND ${organizationChannelAssignmentSql})`);
+      expect(got).not.toContain('{node}');
+      expect(got).not.toContain('{user}');
+      expect(got).not.toContain('{assignment}');
+    }
+    expect(technologyRestorationAssignmentProjection()).toBe('people_person_user($1,$2,user_id) AND revoked_at IS NULL AND NOT EXISTS(SELECT 1 FROM people_provision_grants g WHERE g.operation_id=$4 AND g.assignment_id=assignments.id)');
+  });
+  test('Family B adapters carry no statement token and import their JSON contracts', () => {
+    for (const [file, contract] of [['expense-payment-cancellation-sources.ts', 'expense-payment-cancellation-sources.json'], ['commercial-owner-projection-sources.ts', 'owner-projection-sources.json'], ['organization-channel-member-projection.ts', 'owner-projection-sources.json'], ['technology-provisioning-projection.ts', 'owner-projection-sources.json']] as const) {
+      expect(src(file), file).not.toContain('SELECT ');
+      expect(src(file), file).toContain(`from './${contract}'`);
+    }
+    expect(src('attachment-read.ts'), 'attachment-read.ts').not.toContain('SELECT ');
   });
 });
