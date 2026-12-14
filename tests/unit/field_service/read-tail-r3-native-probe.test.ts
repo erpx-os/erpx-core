@@ -9,7 +9,9 @@ const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
 const readRepo = (path: string) => readFileSync(resolve(repo, path), 'utf8');
 const exists = (path: string) => existsSync(resolve(srcRoot, path));
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
-const probes = JSON.parse(read('adapters/record-probe-sources.json')) as {
+const probeRust = read('adapters/record_probe.rs');
+const probeJson = probeRust.slice(probeRust.indexOf('r##"') + 4, probeRust.indexOf('"##;'));
+const probes = JSON.parse(probeJson) as {
   sourceReadScopeProbe: string;
   workspaceRecordProbe: string;
 };
@@ -24,7 +26,7 @@ const BEFORE = {
 
 // Post-deletion truth (w345/w351, r6 re-pin; step-8 Set A; shim deletion):
 // the TS adapter and every other .ts file under field-service/server/src
-// are deleted. The probe JSON + Rust binding remain the owner contract.
+// are deleted. The probe Rust const remains the owner contract.
 // records.ts and native-records-operation.ts are deleted with their
 // re-export shims; the Rust field scope, the composition search probe
 // (records_search.rs) and the point gate (authorize_source over
@@ -35,7 +37,7 @@ const RECORDS_SHIM = 'modules/records/server/src/adapters/records.ts';
 const METRICS = 'platform/runtime/server/src/adapters/executive/metrics.ts';
 
 describe('field_service read-tail r3 native record probe', () => {
-  test('native JSON contract keeps the exact retired probe statements', () => {
+  test('native Rust const contract keeps the exact retired probe statements', () => {
     expect(probes.sourceReadScopeProbe).toBe(BEFORE.sourceReadScopeProbe);
     expect(probes.workspaceRecordProbe).toBe(BEFORE.workspaceRecordProbe);
     expect(sha(probes.sourceReadScopeProbe)).toBe('79c64976f6e5d07073d8053d10924015cfc6f81779d936ead86b33ebcef17eea');
@@ -45,7 +47,9 @@ describe('field_service read-tail r3 native record probe', () => {
       expect(sql).not.toMatch(/;|FOR (UPDATE|SHARE)|INSERT INTO|DELETE FROM/i);
     }
     expect(probes.workspaceRecordProbe.match(/\?/g)).toHaveLength(1);
-    expect(read('adapters/record_probe.rs')).toContain('include_str!("record-probe-sources.json")');
+    expect(read('adapters/record_probe.rs')).toContain('pub const FIELD_RECORD_PROBE_SOURCES_JSON: &str = r##"');
+    expect(read('adapters/record_probe.rs')).not.toContain('include_str!("record-probe-sources.json")');
+    expect(exists('adapters/record-probe-sources.json')).toBe(false);
   });
 
   test('retired TS adapter stays deleted; records successor owns scope and guard', () => {

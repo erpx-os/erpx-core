@@ -65,7 +65,9 @@ describe('field_service shared projection sources are native-owned', () => {
   });
 
   test('finance lineage and single-order source remain owner-owned Rust ports', () => {
-    expect(read('modules/field-service/server/src/adapters/finance_lineage.rs')).toContain('include_str!("finance-lineage-sources.json")');
+    expect(read('modules/field-service/server/src/adapters/finance_lineage.rs')).toContain('pub const FIELD_FINANCE_SOURCES_JSON: &str = r##"');
+    expect(read('modules/field-service/server/src/adapters/finance_lineage.rs')).not.toContain('include_str!("finance-lineage-sources.json")');
+    expect(exists('modules/field-service/server/src/adapters/finance-lineage-sources.json')).toBe(false);
     expect(read('modules/field-service/server/src/public/finance_lineage.rs')).toContain('field_finance_source');
     expect(read('modules/field-service/server/src/adapters/source_record.rs')).toContain('pub async fn read_source_record');
     expect(read('modules/field-service/server/src/public/source_record.rs')).toContain('read_source_record');

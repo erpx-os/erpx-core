@@ -9,7 +9,9 @@ const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
 const readRepo = (path: string) => readFileSync(resolve(repo, path), 'utf8');
 const exists = (path: string) => existsSync(resolve(srcRoot, path));
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
-const probes = JSON.parse(read('adapters/record-probe-sources.json')) as {
+const probeRust = read('adapters/record_probe.rs');
+const probeJson = probeRust.slice(probeRust.indexOf('r##"') + 4, probeRust.indexOf('"##;'));
+const probes = JSON.parse(probeJson) as {
   sourceReadScopeProbe: string;
   workspaceRecordProbe: string;
 };
@@ -20,8 +22,8 @@ const GUARD = `SELECT 1 FROM (${IDS}) native_field_record WHERE id=?`;
 
 // Post-deletion truth (w345/w351, r6 re-pin; step-8 Set A; shim deletion):
 // adapters/record-purchases.ts is deleted with every .ts under
-// field-service/server/src. The JSON probe contract and its Rust binding
-// remain. records.ts and native-records-operation.ts are deleted with
+// field-service/server/src. The Rust probe const remains the owner
+// contract. records.ts and native-records-operation.ts are deleted with
 // their shims; the guard is Rust-owned (composition authorize_source over
 // field_record_gate and the records_rd_field_workspace_record_probe kind),
 // pinned below.
@@ -77,11 +79,13 @@ describe('field_service read-tail r5 native guard cutover', () => {
     expect(detail).toContain('export async function searchReferences(');
   });
 
-  test('the owner JSON contract and its Rust binding stay byte-identical', () => {
+  test('the owner Rust const contract stays byte-identical', () => {
     expect(probes.workspaceRecordProbe).toBe(GUARD);
     expect(sha(probes.sourceReadScopeProbe)).toBe('79c64976f6e5d07073d8053d10924015cfc6f81779d936ead86b33ebcef17eea');
     expect(Object.keys(probes)).toEqual(['sourceReadScopeProbe', 'workspaceRecordProbe']);
-    expect(read('adapters/record_probe.rs')).toContain('include_str!("record-probe-sources.json")');
+    expect(read('adapters/record_probe.rs')).toContain('pub const FIELD_RECORD_PROBE_SOURCES_JSON: &str = r##"');
+    expect(read('adapters/record_probe.rs')).not.toContain('include_str!("record-probe-sources.json")');
+    expect(exists('adapters/record-probe-sources.json')).toBe(false);
   });
 
   test('retirement: no owner TS execution site, SQL literal or lock statement remains', () => {

@@ -140,11 +140,13 @@ describe('field_service retained cross-owner records/finance tail', () => {
     expect(document).toContain("'finance_rd_document_owner_guard_journal_service'");
     expect(document).toContain("'finance_rd_document_product_payment_service'");
     expect(document).toContain('if(capability==="finance.service-invoice")return kind==="journal"?serviceInitialStockJournalPredicate("d"):"FALSE";');
-    // The Field lineage SQL contract itself is Rust/JSON-owned now
+    // The Field lineage SQL contract itself is Rust-owned now
     // (field_finance_source / field_finance_source_read_locks). The PG oracle
     // still emitting the retired TS anchor is tracked with its Rust owner.
     const lineage = read('modules/field-service/server/src/adapters/finance_lineage.rs');
-    expect(lineage).toContain('include_str!("finance-lineage-sources.json")');
+    expect(lineage).toContain('pub const FIELD_FINANCE_SOURCES_JSON: &str = r##"');
+    expect(lineage).not.toContain('include_str!("finance-lineage-sources.json")');
+    expect(existsSync(resolve(repo, 'modules/field-service/server/src/adapters/finance-lineage-sources.json'))).toBe(false);
     expect(lineage).toContain('pub fn field_finance_source(');
     expect(lineage).toContain('pub fn field_finance_source_read_locks(');
     expect(existsSync(resolve(repo, 'modules/field-service/server/src/adapters/finance-record-sources.ts'))).toBe(false);
@@ -221,9 +223,13 @@ describe('field_service retained cross-owner records/finance tail', () => {
 
   test('both ports are backed by Rust-owned contracts with no TS SQL in owner or feature sources', () => {
     const rust = read('modules/field-service/server/src/adapters/record_probe.rs');
-    expect(rust).toContain('include_str!("record-probe-sources.json")');
+    expect(rust).toContain('pub const FIELD_RECORD_PROBE_SOURCES_JSON: &str = r##"');
+    expect(rust).not.toContain('include_str!("record-probe-sources.json")');
+    expect(existsSync(resolve(repo, 'modules/field-service/server/src/adapters/record-probe-sources.json'))).toBe(false);
     const financeRust = read('modules/field-service/server/src/adapters/finance_lineage.rs');
-    expect(financeRust).toContain('include_str!("finance-lineage-sources.json")');
+    expect(financeRust).toContain('pub const FIELD_FINANCE_SOURCES_JSON: &str = r##"');
+    expect(financeRust).not.toContain('include_str!("finance-lineage-sources.json")');
+    expect(existsSync(resolve(repo, 'modules/field-service/server/src/adapters/finance-lineage-sources.json'))).toBe(false);
     for (const root of ['modules/field-service/server/src', 'modules/field-service/ui/src']) {
       let total = 0;
       for (const file of walk(root)) total += (read(file).match(/SELECT /g) ?? []).length;

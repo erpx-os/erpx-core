@@ -1,15 +1,19 @@
 //! Native-owned fixed record probes for the retained generic Records partition.
 //!
 //! These statements replaced the TypeScript `record-purchases` SQL literals.
-//! The exact text lives in this owner's JSON contract, which `include_str!`
-//! binds into the Rust crate; the TypeScript Records adapter reads the same
-//! contract through its native port and carries no SQL literal. A caller never
+//! The exact text lives in this owner's Rust const below; the TypeScript
+//! Records adapter reads the same contract through its native port and
+//! carries no SQL literal. A caller never
 //! supplies SQL or a relation name: it selects a closed `kind`, and executes the
 //! returned statement on its already-open serializable Holding unit so the
 //! guard observes uncommitted effects in the same transaction.
 
 /// Native-owned SQL contract for the Field record-source probes.
-pub const FIELD_RECORD_PROBE_SOURCES_JSON: &str = include_str!("record-probe-sources.json");
+pub const FIELD_RECORD_PROBE_SOURCES_JSON: &str = r##"{
+  "sourceReadScopeProbe": "SELECT 1 FROM (SELECT id FROM field_service_agreements UNION SELECT id FROM field_service_orders) native_field_record WHERE native_field_record.id=workspace_records.id",
+  "workspaceRecordProbe": "SELECT 1 FROM (SELECT id FROM field_service_agreements UNION SELECT id FROM field_service_orders) native_field_record WHERE id=?"
+}
+"##;
 
 #[derive(serde::Deserialize)]
 struct FieldRecordProbeSources {
