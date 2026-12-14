@@ -17,8 +17,8 @@ use super::ecommerce_http::{
 };
 use crate::domain::cart::{
     AbandonCart, AddCartLine, CreateCart, CreateCheckout, ValidatedCartLine,
-    ValidatedCheckoutAction, ValidatedFulfillmentLink, max_links, max_return_lines,
-    quantity_milli, valid_checkout_action_common, valid_date, valid_link_id,
+    ValidatedCheckoutAction, ValidatedFulfillmentLink, max_links, max_return_lines, quantity_milli,
+    valid_checkout_action_common, valid_date, valid_link_id,
 };
 use crate::domain::command::{js_trim, request_invalid, valid_text};
 use erpx_platform_runtime_server::public::http_support::{
@@ -257,7 +257,10 @@ impl EcommerceCartHttpState {
         query: Option<&str>,
         body: &[u8],
     ) -> Response {
-        match self.create_cart_inner(headers, holding_slug, query, body).await {
+        match self
+            .create_cart_inner(headers, holding_slug, query, body)
+            .await
+        {
             Ok(value) => bounded(value),
             Err(error) => error_response(error),
         }
@@ -476,7 +479,10 @@ fn exact_object(body: &[u8]) -> Result<serde_json::Map<String, Value>, BusinessE
     value.as_object().cloned().ok_or_else(request_invalid)
 }
 
-fn text<'a>(object: &'a serde_json::Map<String, Value>, name: &str) -> Result<&'a str, BusinessError> {
+fn text<'a>(
+    object: &'a serde_json::Map<String, Value>,
+    name: &str,
+) -> Result<&'a str, BusinessError> {
     object
         .get(name)
         .and_then(Value::as_str)
@@ -654,10 +660,17 @@ fn validate_return_lines(value: &Value) -> Result<(), BusinessError> {
                 }
             }
         }
-        if object
-            .keys()
-            .any(|name| !matches!(name.as_str(), "lineId" | "quantity" | "condition" | "conditionNote" | "qualityDueDate" | "allocations"))
-        {
+        if object.keys().any(|name| {
+            !matches!(
+                name.as_str(),
+                "lineId"
+                    | "quantity"
+                    | "condition"
+                    | "conditionNote"
+                    | "qualityDueDate"
+                    | "allocations"
+            )
+        }) {
             return Err(request_invalid());
         }
     }
@@ -671,14 +684,20 @@ fn parse_checkout_action(
     let object = exact_object(body)?;
     let action = text(&object, "action")?;
     let expected_version = version(&object, "expectedVersion")?;
-    let reason = valid_checkout_action_common(checkout_id, expected_version, text(&object, "reason")?)
-        .ok_or_else(request_invalid)?;
+    let reason =
+        valid_checkout_action_common(checkout_id, expected_version, text(&object, "reason")?)
+            .ok_or_else(request_invalid)?;
     let checkout_id = checkout_id.to_owned();
     match action {
         "approve-order" => {
             if object.len() > 5
                 || !object.contains_key("salesOrderVersion")
-                || object.keys().any(|name| !matches!(name.as_str(), "action" | "expectedVersion" | "reason" | "salesOrderVersion" | "expiresAt"))
+                || object.keys().any(|name| {
+                    !matches!(
+                        name.as_str(),
+                        "action" | "expectedVersion" | "reason" | "salesOrderVersion" | "expiresAt"
+                    )
+                })
             {
                 return Err(request_invalid());
             }
@@ -720,9 +739,7 @@ fn parse_checkout_action(
             if sales_order_version < 1 {
                 return Err(request_invalid());
             }
-            let links = parse_links(
-                object.get("links").ok_or_else(request_invalid)?,
-            )?;
+            let links = parse_links(object.get("links").ok_or_else(request_invalid)?)?;
             Ok(ValidatedCheckoutAction::SyncFulfillment {
                 checkout_id,
                 expected_version,
@@ -895,7 +912,12 @@ mod tests {
         error: Mutex<Option<BusinessError>>,
     }
 
-    fn ok(seen: &Arc<Mutex<Vec<String>>>, label: String, bad: bool, error: Option<BusinessError>) -> EcommerceHttpFuture<'static, EcommerceHttpResponse> {
+    fn ok(
+        seen: &Arc<Mutex<Vec<String>>>,
+        label: String,
+        bad: bool,
+        error: Option<BusinessError>,
+    ) -> EcommerceHttpFuture<'static, EcommerceHttpResponse> {
         let seen = seen.clone();
         Box::pin(async move {
             seen.lock().unwrap().push(label);
@@ -920,23 +942,75 @@ mod tests {
     }
 
     impl EcommerceCartHttpBackend for Probe {
-        fn create_cart<'a>(&'a self, r: EcommerceCartCreateHttpRequest<'a>) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
-            ok(&self.seen, format!("cart|{}|{}|{}", r.key, r.channel_id, r.currency), self.bad, self.error())
+        fn create_cart<'a>(
+            &'a self,
+            r: EcommerceCartCreateHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            ok(
+                &self.seen,
+                format!("cart|{}|{}|{}", r.key, r.channel_id, r.currency),
+                self.bad,
+                self.error(),
+            )
         }
-        fn add_cart_line<'a>(&'a self, r: EcommerceCartLineHttpRequest<'a>) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
-            ok(&self.seen, format!("line|{}|{}|{}|{}|{}", r.cart_id, r.listing_id, r.listing_version, r.expected_version, r.quantity_milli), self.bad, self.error())
+        fn add_cart_line<'a>(
+            &'a self,
+            r: EcommerceCartLineHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            ok(
+                &self.seen,
+                format!(
+                    "line|{}|{}|{}|{}|{}",
+                    r.cart_id,
+                    r.listing_id,
+                    r.listing_version,
+                    r.expected_version,
+                    r.quantity_milli
+                ),
+                self.bad,
+                self.error(),
+            )
         }
-        fn abandon_cart<'a>(&'a self, r: EcommerceCartAbandonHttpRequest<'a>) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
-            ok(&self.seen, format!("abandon|{}|{}", r.cart_id, r.expected_version), self.bad, self.error())
+        fn abandon_cart<'a>(
+            &'a self,
+            r: EcommerceCartAbandonHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            ok(
+                &self.seen,
+                format!("abandon|{}|{}", r.cart_id, r.expected_version),
+                self.bad,
+                self.error(),
+            )
         }
-        fn create_checkout<'a>(&'a self, r: EcommerceCheckoutCreateHttpRequest<'a>) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
-            ok(&self.seen, format!("checkout|{}|{}|{}", r.cart_id, r.expected_version, r.sales_order_id), self.bad, self.error())
+        fn create_checkout<'a>(
+            &'a self,
+            r: EcommerceCheckoutCreateHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            ok(
+                &self.seen,
+                format!(
+                    "checkout|{}|{}|{}",
+                    r.cart_id, r.expected_version, r.sales_order_id
+                ),
+                self.bad,
+                self.error(),
+            )
         }
-        fn checkout_action<'a>(&'a self, r: EcommerceCheckoutActionHttpRequest<'a>) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+        fn checkout_action<'a>(
+            &'a self,
+            r: EcommerceCheckoutActionHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
             let label = match r.action {
-                ValidatedCheckoutAction::ApproveOrder { sales_order_version, .. } => format!("approve|{sales_order_version}"),
-                ValidatedCheckoutAction::SyncFulfillment { status, links, .. } => format!("sync|{status}|{}", links.len()),
-                ValidatedCheckoutAction::RequestReturn { fulfillment_id, .. } => format!("return|{fulfillment_id}"),
+                ValidatedCheckoutAction::ApproveOrder {
+                    sales_order_version,
+                    ..
+                } => format!("approve|{sales_order_version}"),
+                ValidatedCheckoutAction::SyncFulfillment { status, links, .. } => {
+                    format!("sync|{status}|{}", links.len())
+                }
+                ValidatedCheckoutAction::RequestReturn { fulfillment_id, .. } => {
+                    format!("return|{fulfillment_id}")
+                }
             };
             ok(&self.seen, label, self.bad, self.error())
         }
@@ -1051,7 +1125,8 @@ mod tests {
     #[test]
     fn malformed_cart_and_checkout_variants_fail_closed() {
         sqlx::test_block_on(async {
-            let state = EcommerceCartHttpState::new(vec![target(Arc::new(Probe::default()))]).unwrap();
+            let state =
+                EcommerceCartHttpState::new(vec![target(Arc::new(Probe::default()))]).unwrap();
             for body in [
                 br#"{"channelId":"channel-1","partyId":"party-1","warehouseId":"warehouse-1","currency":"US"}"#.to_vec(),
                 br#"{"channelId":"channel-1","partyId":"party-1","warehouseId":"warehouse-1","currency":"USD","extra":1}"#.to_vec(),
@@ -1100,10 +1175,7 @@ mod tests {
                 )
                 .await;
             assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-            assert_eq!(
-                response.headers().get(header::CACHE_CONTROL),
-                None
-            );
+            assert_eq!(response.headers().get(header::CACHE_CONTROL), None);
 
             let bad = Arc::new(Probe {
                 bad: true,
@@ -1128,37 +1200,68 @@ mod tests {
 
     async fn body_text(response: Response) -> (StatusCode, String) {
         let status = response.status();
-        let bytes = to_bytes(response.into_body(), BODY_LIMIT + 1).await.unwrap();
+        let bytes = to_bytes(response.into_body(), BODY_LIMIT + 1)
+            .await
+            .unwrap();
         (status, String::from_utf8(bytes.to_vec()).unwrap())
     }
 
     #[test]
     fn exact_success_and_error_bytes() {
         sqlx::test_block_on(async {
-            let state = EcommerceCartHttpState::new(vec![target(Arc::new(Probe::default()))]).unwrap();
+            let state =
+                EcommerceCartHttpState::new(vec![target(Arc::new(Probe::default()))]).unwrap();
             let cart_body = br#"{"channelId":"channel-1","partyId":"party-1","warehouseId":"warehouse-1","currency":"usd"}"#;
 
-            let (status, body) = body_text(state.create_cart(&headers(), "acme", None, cart_body).await).await;
+            let (status, body) =
+                body_text(state.create_cart(&headers(), "acme", None, cart_body).await).await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(
                 body,
                 r#"{"context":{"userId":"user"},"data":{"id":"x-1","status":"open","version":2}}"#
             );
 
-            let (status, body) = body_text(state.abandon_cart(&headers(), "acme", "cart-1", None, br#"{"expectedVersion":2,"reason":"Customer left"}"#).await).await;
+            let (status, body) = body_text(
+                state
+                    .abandon_cart(
+                        &headers(),
+                        "acme",
+                        "cart-1",
+                        None,
+                        br#"{"expectedVersion":2,"reason":"Customer left"}"#,
+                    )
+                    .await,
+            )
+            .await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(
                 body,
                 r#"{"context":{"userId":"user"},"data":{"id":"x-1","status":"open","version":2}}"#
             );
 
-            let (status, body) = body_text(state.create_cart(&headers(), "unknown", None, cart_body).await).await;
+            let (status, body) = body_text(
+                state
+                    .create_cart(&headers(), "unknown", None, cart_body)
+                    .await,
+            )
+            .await;
             assert_eq!(status, StatusCode::NOT_FOUND);
-            assert_eq!(body, r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#);
+            assert_eq!(
+                body,
+                r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#
+            );
 
             let mut bad_origin = headers();
-            bad_origin.insert("origin", HeaderValue::from_static("https://evil.example.test"));
-            let (status, body) = body_text(state.create_cart(&bad_origin, "acme", None, cart_body).await).await;
+            bad_origin.insert(
+                "origin",
+                HeaderValue::from_static("https://evil.example.test"),
+            );
+            let (status, body) = body_text(
+                state
+                    .create_cart(&bad_origin, "acme", None, cart_body)
+                    .await,
+            )
+            .await;
             assert_eq!(status, StatusCode::FORBIDDEN);
             assert_eq!(
                 body,
@@ -1167,7 +1270,8 @@ mod tests {
 
             let mut no_key = headers();
             no_key.remove("idempotency-key");
-            let (status, body) = body_text(state.create_cart(&no_key, "acme", None, cart_body).await).await;
+            let (status, body) =
+                body_text(state.create_cart(&no_key, "acme", None, cart_body).await).await;
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
             assert_eq!(
                 body,
@@ -1209,7 +1313,8 @@ mod tests {
                 ..Probe::default()
             });
             let state = EcommerceCartHttpState::new(vec![target(bad)]).unwrap();
-            let (status, body) = body_text(state.create_cart(&headers(), "acme", None, cart_body).await).await;
+            let (status, body) =
+                body_text(state.create_cart(&headers(), "acme", None, cart_body).await).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
             assert_eq!(
                 body,
@@ -1220,12 +1325,10 @@ mod tests {
 
     const SUCCESS_BODY: &str =
         r#"{"context":{"userId":"user"},"data":{"id":"x-1","status":"open","version":2}}"#;
-    const INVALID_BODY: &str =
-        r#"{"error":{"code":"ECOMMERCE_REQUEST_INVALID","message":"Use one bounded Ecommerce request."}}"#;
+    const INVALID_BODY: &str = r#"{"error":{"code":"ECOMMERCE_REQUEST_INVALID","message":"Use one bounded Ecommerce request."}}"#;
     const KEY_REQUIRED_BODY: &str = r#"{"error":{"code":"COMMAND_KEY_REQUIRED","message":"Use a valid Idempotency-Key for this action."}}"#;
     const CARTS: &str = "/api/v1/holdings/acme/ecommerce/carts";
-    const CART_BODY: &str =
-        r#"{"channelId":"channel-1","partyId":"party-1","warehouseId":"warehouse-1","currency":"usd"}"#;
+    const CART_BODY: &str = r#"{"channelId":"channel-1","partyId":"party-1","warehouseId":"warehouse-1","currency":"usd"}"#;
 
     fn post_raw(
         path: &str,
@@ -1266,10 +1369,7 @@ mod tests {
         )
     }
 
-    async fn roundtrip(
-        addr: std::net::SocketAddr,
-        raw: String,
-    ) -> (u16, String, String) {
+    async fn roundtrip(addr: std::net::SocketAddr, raw: String) -> (u16, String, String) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
         stream.write_all(raw.as_bytes()).await.expect("write");
@@ -1287,11 +1387,17 @@ mod tests {
         (status, body, head)
     }
 
-    async fn serve_probe() -> (std::net::SocketAddr, Arc<Probe>, tokio::task::JoinHandle<()>) {
+    async fn serve_probe() -> (
+        std::net::SocketAddr,
+        Arc<Probe>,
+        tokio::task::JoinHandle<()>,
+    ) {
         use erpx_platform_runtime_server::public::http_support::serve;
         let probe = Arc::new(Probe::default());
         let router = ecommerce_cart_router(vec![target(probe.clone())]).expect("router");
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let addr = listener.local_addr().expect("addr");
         let server = tokio::spawn(async move {
             let _ = serve(listener, router).await;
@@ -1359,13 +1465,17 @@ mod tests {
         let (addr, probe, server) = serve_probe().await;
         let origin = Some("https://acme.example.test");
         let key = Some("ecommerce-command-0001");
-        let get = format!(
-            "GET {CARTS} HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n\r\n"
-        );
+        let get =
+            format!("GET {CARTS} HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n\r\n");
         let cases: Vec<(String, u16, &str)> = vec![
             (get, 405, ""),
             (
-                post("/api/v1/holdings/acme/ecommerce/nope", key, origin, CART_BODY),
+                post(
+                    "/api/v1/holdings/acme/ecommerce/nope",
+                    key,
+                    origin,
+                    CART_BODY,
+                ),
                 404,
                 "",
             ),
@@ -1375,7 +1485,12 @@ mod tests {
                 INVALID_BODY,
             ),
             (
-                post("/api/v1/holdings/other/ecommerce/carts", key, origin, CART_BODY),
+                post(
+                    "/api/v1/holdings/other/ecommerce/carts",
+                    key,
+                    origin,
+                    CART_BODY,
+                ),
                 404,
                 r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
             ),
@@ -1403,7 +1518,14 @@ mod tests {
                 INVALID_BODY,
             ),
             (
-                post_raw(CARTS, Some("acme.example.test"), None, key, origin, CART_BODY),
+                post_raw(
+                    CARTS,
+                    Some("acme.example.test"),
+                    None,
+                    key,
+                    origin,
+                    CART_BODY,
+                ),
                 422,
                 INVALID_BODY,
             ),
@@ -1470,7 +1592,8 @@ mod tests {
         sqlx::test_block_on(async {
             let probe = Arc::new(Probe::default());
             let state = EcommerceCartHttpState::new(vec![target(probe.clone())]).unwrap();
-            let actions = "/api/v1/holdings/acme/ecommerce/checkouts/ecommerce-checkout-cart-1/actions";
+            let actions =
+                "/api/v1/holdings/acme/ecommerce/checkouts/ecommerce-checkout-cart-1/actions";
 
             for raw in [
                 br#"{"action":"approve-order","expectedVersion":1,"reason":"Independent approval","salesOrderVersion":0}"#.to_vec(),
@@ -1495,7 +1618,13 @@ mod tests {
 
             let (status, body) = body_text(
                 state
-                    .abandon_cart(&headers(), "acme", "cart-1", None, br#"{"expectedVersion":2,"reason":"no"}"#)
+                    .abandon_cart(
+                        &headers(),
+                        "acme",
+                        "cart-1",
+                        None,
+                        br#"{"expectedVersion":2,"reason":"no"}"#,
+                    )
                     .await,
             )
             .await;
@@ -1542,38 +1671,66 @@ mod tests {
 
             let mut no_host = headers();
             no_host.remove("host");
-            let (status, body) = body_text(state.create_cart(&no_host, "acme", None, CART_BODY.as_bytes()).await).await;
+            let (status, body) = body_text(
+                state
+                    .create_cart(&no_host, "acme", None, CART_BODY.as_bytes())
+                    .await,
+            )
+            .await;
             assert_eq!(status, StatusCode::NOT_FOUND);
-            assert_eq!(body, r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#);
+            assert_eq!(
+                body,
+                r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#
+            );
 
             let mut charset = headers();
             charset.insert(
                 "content-type",
                 HeaderValue::from_static("application/json; charset=utf-8"),
             );
-            let (status, body) = body_text(state.create_cart(&charset, "acme", None, CART_BODY.as_bytes()).await).await;
+            let (status, body) = body_text(
+                state
+                    .create_cart(&charset, "acme", None, CART_BODY.as_bytes())
+                    .await,
+            )
+            .await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(body, SUCCESS_BODY);
 
             let mut no_origin = headers();
             no_origin.remove("origin");
-            let (status, body) = body_text(state.create_cart(&no_origin, "acme", None, CART_BODY.as_bytes()).await).await;
+            let (status, body) = body_text(
+                state
+                    .create_cart(&no_origin, "acme", None, CART_BODY.as_bytes())
+                    .await,
+            )
+            .await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(body, SUCCESS_BODY);
 
             let mut duplicate_key = headers();
-            duplicate_key.append("idempotency-key", HeaderValue::from_static("ecommerce-command-0002"));
-            let (status, body) = body_text(state.create_cart(&duplicate_key, "acme", None, CART_BODY.as_bytes()).await).await;
+            duplicate_key.append(
+                "idempotency-key",
+                HeaderValue::from_static("ecommerce-command-0002"),
+            );
+            let (status, body) = body_text(
+                state
+                    .create_cart(&duplicate_key, "acme", None, CART_BODY.as_bytes())
+                    .await,
+            )
+            .await;
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
             assert_eq!(body, INVALID_BODY);
 
             let mut padded = CART_BODY.as_bytes().to_vec();
             padded.resize(BODY_LIMIT, b' ');
-            let (status, body) = body_text(state.create_cart(&headers(), "acme", None, &padded).await).await;
+            let (status, body) =
+                body_text(state.create_cart(&headers(), "acme", None, &padded).await).await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(body, SUCCESS_BODY);
             padded.push(b' ');
-            let (status, body) = body_text(state.create_cart(&headers(), "acme", None, &padded).await).await;
+            let (status, body) =
+                body_text(state.create_cart(&headers(), "acme", None, &padded).await).await;
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
             assert_eq!(body, INVALID_BODY);
 

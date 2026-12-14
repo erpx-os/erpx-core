@@ -10,8 +10,8 @@ use crate::adapters::native_listing_detail::application::{ListingDetailRead, rea
 use crate::adapters::native_listing_detail::domain::{ListingDetailScope, valid_id};
 use crate::adapters::native_listing_detail::postgres::PgListingDetailRead;
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode, header, routing::get, serde_json,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, header, routing::get, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -56,7 +56,10 @@ fn valid_slug(slug: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-fn unique_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header<'a>(
+    headers: &'a HeaderMap,
+    name: HeaderName,
+) -> Result<Option<&'a str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -119,7 +122,10 @@ fn scope_from_headers(
 }
 
 /// Build the router with one shared pool.
-pub fn router(pool: DatabasePool, targets: Vec<ListingDetailTarget>) -> Result<Router, BusinessError> {
+pub fn router(
+    pool: DatabasePool,
+    targets: Vec<ListingDetailTarget>,
+) -> Result<Router, BusinessError> {
     router_for_holdings(
         targets
             .into_iter()
@@ -155,7 +161,9 @@ pub fn router_for_holdings(
             "/api/v1/holdings/{holding_slug}/ecommerce/listings/{listing_id}",
             get(read),
         )
-        .with_state(Arc::new(AppState { targets: configured })))
+        .with_state(Arc::new(AppState {
+            targets: configured,
+        })))
 }
 
 async fn read(
@@ -254,9 +262,15 @@ mod tests {
     fn validation_helpers_reject_bad_targets() {
         assert!(valid_slug("acme"));
         assert!(!valid_slug("Acme"));
-        assert_eq!(status(FailureKind::InvalidInput), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            status(FailureKind::InvalidInput),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
         assert_eq!(status(FailureKind::NotFound), StatusCode::NOT_FOUND);
-        assert_eq!(status(FailureKind::Unavailable), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            status(FailureKind::Unavailable),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
         assert_eq!(
             configuration_invalid().code,
             "ECOMMERCE_LISTING_DETAIL_CONFIG_INVALID"

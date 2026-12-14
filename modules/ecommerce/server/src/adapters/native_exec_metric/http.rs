@@ -9,7 +9,7 @@
 
 use crate::adapters::native_exec_metric::application::{ExecMetricRead, read_exec_metric};
 use crate::adapters::native_exec_metric::domain::{
-    MAX_ROWS, Breakdown, Metric, Scope, validate_range, validate_scope,
+    Breakdown, MAX_ROWS, Metric, Scope, validate_range, validate_scope,
 };
 use crate::adapters::native_exec_metric::postgres::PgExecMetricRead;
 use erpx_platform_runtime_server::public::http_support::{
@@ -144,7 +144,9 @@ pub fn router_for_holdings(
             "/api/v1/holdings/{holding_slug}/ecommerce/native-exec-metric/projection",
             post(read),
         )
-        .with_state(Arc::new(AppState { targets: configured })))
+        .with_state(Arc::new(AppState {
+            targets: configured,
+        })))
 }
 
 fn bounded_id(value: &str) -> bool {
@@ -157,16 +159,34 @@ fn bounded_id(value: &str) -> bool {
 
 fn wire(value: &serde_json::Value) -> Result<(Metric, Breakdown, i64, i64), BusinessError> {
     let object = value.as_object().ok_or_else(invalid)?;
-    if object.len() != 4 || object.keys().any(|key| !["metric", "breakdown", "from", "to"].contains(&key.as_str())) {
+    if object.len() != 4
+        || object
+            .keys()
+            .any(|key| !["metric", "breakdown", "from", "to"].contains(&key.as_str()))
+    {
         return Err(invalid());
     }
-    let metric = Metric::parse(object.get("metric").and_then(|v| v.as_str()).ok_or_else(invalid)?)
-        .ok_or_else(invalid)?;
+    let metric = Metric::parse(
+        object
+            .get("metric")
+            .and_then(|v| v.as_str())
+            .ok_or_else(invalid)?,
+    )
+    .ok_or_else(invalid)?;
     let breakdown = Breakdown::parse(
-        object.get("breakdown").and_then(|v| v.as_str()).ok_or_else(invalid)?,
+        object
+            .get("breakdown")
+            .and_then(|v| v.as_str())
+            .ok_or_else(invalid)?,
     );
-    let from = object.get("from").and_then(|v| v.as_i64()).ok_or_else(invalid)?;
-    let to = object.get("to").and_then(|v| v.as_i64()).ok_or_else(invalid)?;
+    let from = object
+        .get("from")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(invalid)?;
+    let to = object
+        .get("to")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(invalid)?;
     validate_range(from, to)?;
     Ok((metric, breakdown, from, to))
 }
@@ -186,7 +206,9 @@ async fn read(State(state): State<Arc<AppState>>, request: Request) -> Response 
         .ok_or_else(invalid);
     let result = async move {
         let slug = slug?;
-        let bytes = to_bytes(body, BODY_LIMIT + 1).await.map_err(|_| invalid())?;
+        let bytes = to_bytes(body, BODY_LIMIT + 1)
+            .await
+            .map_err(|_| invalid())?;
         if bytes.len() > BODY_LIMIT {
             return Err(invalid());
         }
@@ -202,10 +224,9 @@ async fn read(State(state): State<Arc<AppState>>, request: Request) -> Response 
         let company = unique_header(&headers, CONTEXT_COMPANY)?
             .filter(|value| bounded_id(value))
             .ok_or_else(invalid)?;
-        let branch = unique_header(&headers, WORKSPACE_BRANCH)?
-            .filter(|value| bounded_id(value));
-        let department = unique_header(&headers, WORKSPACE_DEPARTMENT)?
-            .filter(|value| bounded_id(value));
+        let branch = unique_header(&headers, WORKSPACE_BRANCH)?.filter(|value| bounded_id(value));
+        let department =
+            unique_header(&headers, WORKSPACE_DEPARTMENT)?.filter(|value| bounded_id(value));
         let scope = Scope {
             company_id: company,
             branch_id: branch,
@@ -213,7 +234,11 @@ async fn read(State(state): State<Arc<AppState>>, request: Request) -> Response 
         };
         validate_scope(&scope)?;
         let value = read_exec_metric(reader.as_ref(), metric, breakdown, scope, from, to).await?;
-        let rows = value.get("raw").and_then(|v| v.as_array()).map(Vec::len).unwrap_or(0);
+        let rows = value
+            .get("raw")
+            .and_then(|v| v.as_array())
+            .map(Vec::len)
+            .unwrap_or(0);
         if rows > MAX_ROWS {
             return Err(invalid());
         }
@@ -241,8 +266,12 @@ mod tests {
             let body = serde_json::json!({"metric": id, "breakdown": "status", "from": 1_767_225_600_000_i64, "to": 1_769_904_000_000_i64});
             assert!(wire(&body).is_ok());
         }
-        let bad = serde_json::json!({"metric": "receivables", "breakdown": "status", "from": 1, "to": 2});
-        assert_eq!(wire(&bad).unwrap_err().code, "ECOMMERCE_EXEC_METRIC_REQUEST_INVALID");
+        let bad =
+            serde_json::json!({"metric": "receivables", "breakdown": "status", "from": 1, "to": 2});
+        assert_eq!(
+            wire(&bad).unwrap_err().code,
+            "ECOMMERCE_EXEC_METRIC_REQUEST_INVALID"
+        );
     }
 
     #[test]
@@ -251,7 +280,13 @@ mod tests {
         assert!(!valid_slug("Acme"));
         assert!(bounded_id("co-1"));
         assert!(!bounded_id("bad id"));
-        assert_eq!(status(FailureKind::InvalidInput), StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(status(FailureKind::Unavailable), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            status(FailureKind::InvalidInput),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            status(FailureKind::Unavailable),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 }

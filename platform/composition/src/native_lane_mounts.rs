@@ -1824,6 +1824,26 @@ pub fn mount(
         .map_err(|_| "PRIVATE_API_FINANCE_OWNER_WRITE_INVALID")?,
     );
 
+    // Ecommerce: listing-evidence command-plan reads. Same registered
+    // Holding targets as the Finance command-plan read; planning is pure
+    // (no backend, no execution), so no pool is bound.
+    router = router.merge(
+        erpx_ecommerce_server::public::ecommerce_command_plan_http::ecommerce_command_plan_router(
+            config
+                .holdings
+                .iter()
+                .map(|holding| {
+                    erpx_ecommerce_server::public::ecommerce_command_plan_http::EcommerceCommandPlanTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                    }
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_ECOMMERCE_COMMAND_PLAN_INVALID")?,
+    );
+
     // Finance: payments list read. One backend per registered Holding; the
     // session, `finance.read`, the `finance.banking` purchase and the
     // serializable downstream lock are rechecked inside the Holding unit.

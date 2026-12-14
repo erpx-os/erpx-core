@@ -112,12 +112,14 @@ mod tests {
         ));
         let upper = sql.to_uppercase();
         assert!(!sql.contains(';'));
-        assert!(!upper.contains("INSERT")
-            && !upper.contains("UPDATE ")
-            && !upper.contains("DELETE")
-            && !upper.contains("FOR UPDATE")
-            && !upper.contains("FOR SHARE")
-            && !upper.contains("LOCK TABLE"));
+        assert!(
+            !upper.contains("INSERT")
+                && !upper.contains("UPDATE ")
+                && !upper.contains("DELETE")
+                && !upper.contains("FOR UPDATE")
+                && !upper.contains("FOR SHARE")
+                && !upper.contains("LOCK TABLE")
+        );
     }
 
     #[test]

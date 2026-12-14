@@ -7,16 +7,12 @@
 //! relation name or kind outside the closed pair is accepted from the
 //! wire and every failure maps to a named error.
 
-use crate::adapters::native_review_record::application::{
-    ReviewRecordRead, read_review_record,
-};
-use crate::adapters::native_review_record::domain::{
-    ReviewKind, ReviewRecordScope, valid_id,
-};
+use crate::adapters::native_review_record::application::{ReviewRecordRead, read_review_record};
+use crate::adapters::native_review_record::domain::{ReviewKind, ReviewRecordScope, valid_id};
 use crate::adapters::native_review_record::postgres::PgReviewRecordRead;
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode, header, routing::get, serde_json,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, header, routing::get, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -61,7 +57,10 @@ fn valid_slug(slug: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-fn unique_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header<'a>(
+    headers: &'a HeaderMap,
+    name: HeaderName,
+) -> Result<Option<&'a str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -127,7 +126,10 @@ fn scope_from_headers(
 }
 
 /// Build the router with one shared pool.
-pub fn router(pool: DatabasePool, targets: Vec<ReviewRecordTarget>) -> Result<Router, BusinessError> {
+pub fn router(
+    pool: DatabasePool,
+    targets: Vec<ReviewRecordTarget>,
+) -> Result<Router, BusinessError> {
     router_for_holdings(
         targets
             .into_iter()
@@ -163,7 +165,9 @@ pub fn router_for_holdings(
             "/api/v1/holdings/{holding_slug}/ecommerce/review-records/{kind}/{record_id}",
             get(read),
         )
-        .with_state(Arc::new(AppState { targets: configured })))
+        .with_state(Arc::new(AppState {
+            targets: configured,
+        })))
 }
 
 async fn read(
@@ -273,7 +277,9 @@ mod tests {
             HeaderVal::from_static("company-2"),
         );
         assert_eq!(
-            scope_from_headers(&map, "channel", "channel-1").unwrap_err().code,
+            scope_from_headers(&map, "channel", "channel-1")
+                .unwrap_err()
+                .code,
             "ECOMMERCE_REVIEW_RECORD_REQUEST_INVALID"
         );
     }
@@ -282,9 +288,15 @@ mod tests {
     fn validation_helpers_reject_bad_targets() {
         assert!(valid_slug("acme"));
         assert!(!valid_slug("Acme"));
-        assert_eq!(status(FailureKind::InvalidInput), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            status(FailureKind::InvalidInput),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
         assert_eq!(status(FailureKind::NotFound), StatusCode::NOT_FOUND);
-        assert_eq!(status(FailureKind::Unavailable), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            status(FailureKind::Unavailable),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
         assert_eq!(
             configuration_invalid().code,
             "ECOMMERCE_REVIEW_RECORD_CONFIG_INVALID"

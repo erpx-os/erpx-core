@@ -198,9 +198,8 @@ impl<'c> PgOwnerWrite<'c> {
                     .into());
                 }
                 let money = self.money.clone().ok_or_else(unavailable)?;
-                let snapshot: Vec<Value> =
-                    serde_json::from_str(v[9].as_str().ok_or_else(invalid)?)
-                        .map_err(|_| invalid())?;
+                let snapshot: Vec<Value> = serde_json::from_str(v[9].as_str().ok_or_else(invalid)?)
+                    .map_err(|_| invalid())?;
                 if snapshot.len() != 12
                     || snapshot.first().and_then(Value::as_str) != Some(company.as_str())
                 {
@@ -300,9 +299,8 @@ impl<'c> PgOwnerWrite<'c> {
                 }
                 let company = self.company.clone();
                 let money = self.money.clone().ok_or_else(unavailable)?;
-                let snapshot: Vec<Value> =
-                    serde_json::from_str(v[9].as_str().ok_or_else(invalid)?)
-                        .map_err(|_| invalid())?;
+                let snapshot: Vec<Value> = serde_json::from_str(v[9].as_str().ok_or_else(invalid)?)
+                    .map_err(|_| invalid())?;
                 if snapshot.len() != 12
                     || snapshot.first().and_then(Value::as_str) != Some(company.as_str())
                 {
@@ -417,12 +415,11 @@ impl<'c> PgOwnerWrite<'c> {
             }
             "checkout_fulfillment" => {
                 // values: [status, salesOrderVersion, now, checkoutId, linksJson, expectedVersion]
-                let current: Option<i64> = sqlx::query_scalar(
-                    "SELECT version FROM ecommerce_checkouts WHERE id=$1",
-                )
-                .bind(s(v, 3)?)
-                .fetch_optional(&mut *self.connection)
-                .await?;
+                let current: Option<i64> =
+                    sqlx::query_scalar("SELECT version FROM ecommerce_checkouts WHERE id=$1")
+                        .bind(s(v, 3)?)
+                        .fetch_optional(&mut *self.connection)
+                        .await?;
                 if current != Some(n(v, 5)?) {
                     return Err(conflict(
                         "ECOMMERCE_CHECKOUT_SOURCE_CHANGED",
@@ -430,10 +427,9 @@ impl<'c> PgOwnerWrite<'c> {
                     )
                     .into());
                 }
-                let links: Vec<Vec<Value>> = serde_json::from_str(
-                    v[4].as_str().ok_or_else(invalid)?,
-                )
-                .map_err(|_| invalid())?;
+                let links: Vec<Vec<Value>> =
+                    serde_json::from_str(v[4].as_str().ok_or_else(invalid)?)
+                        .map_err(|_| invalid())?;
                 for link in links {
                     if link.len() != 6 {
                         return Err(invalid().into());
@@ -475,12 +471,11 @@ impl<'c> PgOwnerWrite<'c> {
             "checkout_return" => {
                 // values: [linkId, checkoutId, fulfillmentId, commerceReturnId,
                 //          fulfillmentVersion, returnStatus, now, now, checkoutId, expectedVersion]
-                let current: Option<i64> = sqlx::query_scalar(
-                    "SELECT version FROM ecommerce_checkouts WHERE id=$1",
-                )
-                .bind(s(v, 8)?)
-                .fetch_optional(&mut *self.connection)
-                .await?;
+                let current: Option<i64> =
+                    sqlx::query_scalar("SELECT version FROM ecommerce_checkouts WHERE id=$1")
+                        .bind(s(v, 8)?)
+                        .fetch_optional(&mut *self.connection)
+                        .await?;
                 if current != Some(n(v, 9)?) {
                     return Err(conflict(
                         "ECOMMERCE_CHECKOUT_SOURCE_CHANGED",

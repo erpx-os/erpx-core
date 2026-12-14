@@ -12,7 +12,7 @@ mod postgres;
 
 pub use application::{ExecMetricFuture, ExecMetricRead, read_exec_metric};
 pub use domain::{
-    BindValue, Breakdown, Metric, MetricRow, QuerySpec, Scope, build_query, branch_name_label,
+    BindValue, Breakdown, Metric, MetricRow, QuerySpec, Scope, branch_name_label, build_query,
     department_name_label, node_name_label, validate_range, validate_scope,
 };
 pub use http::{ExecMetricTarget, MetricTarget, router, router_for_holdings};

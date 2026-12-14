@@ -106,7 +106,10 @@ pub fn plan(kind: &str) -> Option<NativePlanStatement> {
             sql: &sources.ecommerce_file_reviewer_read,
             bind_count: 9,
             category: PlanCategory::Read,
-            tokens: &[TOKEN_ASSIGNMENT_RECORDS_REVIEW, TOKEN_ASSIGNMENT_COMMERCE_APPROVE],
+            tokens: &[
+                TOKEN_ASSIGNMENT_RECORDS_REVIEW,
+                TOKEN_ASSIGNMENT_COMMERCE_APPROVE,
+            ],
         },
         RD_PURCHASE_RELEASE => NativePlanStatement {
             kind: RD_PURCHASE_RELEASE,
@@ -155,7 +158,10 @@ pub fn plan(kind: &str) -> Option<NativePlanStatement> {
             sql: &sources.ecommerce_file_review_guard,
             bind_count: 9,
             category: PlanCategory::Guard,
-            tokens: &[TOKEN_ASSIGNMENT_RECORDS_REVIEW, TOKEN_ASSIGNMENT_COMMERCE_APPROVE],
+            tokens: &[
+                TOKEN_ASSIGNMENT_RECORDS_REVIEW,
+                TOKEN_ASSIGNMENT_COMMERCE_APPROVE,
+            ],
         },
         GD_FILE_MODULE => NativePlanStatement {
             kind: GD_FILE_MODULE,
@@ -278,12 +284,22 @@ mod tests {
         let obligations = planned(RD_PACKAGE_OBLIGATIONS);
         assert_eq!(obligations.sql.matches(TOKEN_COMMERCE_PRODUCTS).count(), 1);
         assert_eq!(obligations.sql.matches(TOKEN_FINANCE_PARTIES).count(), 1);
-        assert_eq!(obligations.sql.matches(TOKEN_COMMERCE_WAREHOUSES).count(), 1);
+        assert_eq!(
+            obligations.sql.matches(TOKEN_COMMERCE_WAREHOUSES).count(),
+            1
+        );
         assert_eq!(obligations.sql.matches(TOKEN_COMMERCE_ORDERS).count(), 2);
-        assert_eq!(obligations.sql.matches(TOKEN_COMMERCE_DELIVERIES).count(), 3);
+        assert_eq!(
+            obligations.sql.matches(TOKEN_COMMERCE_DELIVERIES).count(),
+            3
+        );
         assert_eq!(obligations.sql.matches(TOKEN_COMMERCE_RETURNS).count(), 1);
         for kind in [RD_FILE_ALLOWED, RD_PURCHASE_RELEASE, GD_FILE_MODULE] {
-            assert_eq!(planned(kind).sql.matches(TOKEN_FEATURE_PREDICATE).count(), 1, "{kind}");
+            assert_eq!(
+                planned(kind).sql.matches(TOKEN_FEATURE_PREDICATE).count(),
+                1,
+                "{kind}"
+            );
         }
     }
 

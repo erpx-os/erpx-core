@@ -6,7 +6,9 @@
 //! or relation name is accepted from the wire.
 
 use crate::adapters::native_detail_links::application::{DetailLinkFuture, DetailLinkRead};
-use crate::adapters::native_detail_links::domain::{DetailLinks, LinkRow, unavailable, validate_checkout};
+use crate::adapters::native_detail_links::domain::{
+    DetailLinks, LinkRow, unavailable, validate_checkout,
+};
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
@@ -69,7 +71,10 @@ impl DetailLinkRead for PgDetailLinkRead {
             validate_checkout(&checkout)?;
             let fulfillment = fetch_rows(pool.clone(), FULFILLMENT_LINKS_SQL, &checkout).await?;
             let returns = fetch_rows(pool, RETURN_LINKS_SQL, &checkout).await?;
-            Ok(DetailLinks { fulfillment, returns })
+            Ok(DetailLinks {
+                fulfillment,
+                returns,
+            })
         })
     }
 }
@@ -86,19 +91,23 @@ mod tests {
         );
         assert_eq!(
             RETURN_LINKS_SQL,
-            format!("SELECT l.*,r.status current_return_status,r.version current_return_version FROM ecommerce_return_links l JOIN ({COMMERCE_RETURNS_SQL}) r ON r.id=l.commerce_return_id WHERE l.checkout_id=?")
+            format!(
+                "SELECT l.*,r.status current_return_status,r.version current_return_version FROM ecommerce_return_links l JOIN ({COMMERCE_RETURNS_SQL}) r ON r.id=l.commerce_return_id WHERE l.checkout_id=?"
+            )
         );
         for sql in [FULFILLMENT_LINKS_SQL, RETURN_LINKS_SQL] {
             assert_eq!(sql.matches('?').count(), 1);
             assert!(sql.starts_with("SELECT "));
             assert!(!sql.contains(';'));
             let upper = sql.to_uppercase();
-            assert!(!upper.contains("INSERT")
-                && !upper.contains("UPDATE ")
-                && !upper.contains("DELETE")
-                && !upper.contains("FOR UPDATE")
-                && !upper.contains("FOR SHARE")
-                && !upper.contains("LOCK TABLE"));
+            assert!(
+                !upper.contains("INSERT")
+                    && !upper.contains("UPDATE ")
+                    && !upper.contains("DELETE")
+                    && !upper.contains("FOR UPDATE")
+                    && !upper.contains("FOR SHARE")
+                    && !upper.contains("LOCK TABLE")
+            );
         }
     }
 

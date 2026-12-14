@@ -18,9 +18,7 @@ use sqlx::{QueryBuilder, Row};
 
 /// The exact retired listing-read statement from the r3 contract.
 pub fn listing_detail_sql() -> &'static str {
-    plan(RD_LISTING)
-        .expect("closed listing detail plan")
-        .sql
+    plan(RD_LISTING).expect("closed listing detail plan").sql
 }
 
 pub struct PgListingDetailRead {
@@ -100,16 +98,20 @@ mod tests {
                 .ecommerce_listing_read
         );
         assert_eq!(sql.matches('?').count(), 2);
-        assert!(sql.starts_with("SELECT l.*,c.company_id,c.status channel_status FROM ecommerce_listings l"));
+        assert!(sql.starts_with(
+            "SELECT l.*,c.company_id,c.status channel_status FROM ecommerce_listings l"
+        ));
         assert!(sql.ends_with("WHERE l.id=? AND c.company_id=?"));
         assert!(!sql.contains(';'));
         let upper = sql.to_uppercase();
-        assert!(!upper.contains("INSERT")
-            && !upper.contains("UPDATE ")
-            && !upper.contains("DELETE")
-            && !upper.contains("FOR UPDATE")
-            && !upper.contains("FOR SHARE")
-            && !upper.contains("LOCK TABLE"));
+        assert!(
+            !upper.contains("INSERT")
+                && !upper.contains("UPDATE ")
+                && !upper.contains("DELETE")
+                && !upper.contains("FOR UPDATE")
+                && !upper.contains("FOR SHARE")
+                && !upper.contains("LOCK TABLE")
+        );
     }
 
     #[test]

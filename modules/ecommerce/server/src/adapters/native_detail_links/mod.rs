@@ -10,9 +10,7 @@ mod http;
 mod postgres;
 
 pub use application::{DetailLinkFuture, DetailLinkRead, read_detail_links};
-pub use domain::{
-    DetailLinks, LinkRow, project, unavailable, valid_id, validate_checkout,
-};
+pub use domain::{DetailLinks, LinkRow, project, unavailable, valid_id, validate_checkout};
 pub use http::{DetailLinkTarget, router, router_for_holdings};
 pub use postgres::{
     COMMERCE_RETURNS_SQL, FULFILLMENT_LINKS_SQL, PgDetailLinkRead, RETURN_LINKS_SQL,

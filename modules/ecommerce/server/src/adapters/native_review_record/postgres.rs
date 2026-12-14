@@ -9,9 +9,7 @@
 //! the wire; the closed kind discriminator picks the plan.
 
 use crate::adapters::ecommerce_read_tail_r3::{RD_CHANNEL_REVIEW, RD_LISTING_REVIEW, plan};
-use crate::adapters::native_review_record::application::{
-    ReviewRecordFuture, ReviewRecordRead,
-};
+use crate::adapters::native_review_record::application::{ReviewRecordFuture, ReviewRecordRead};
 use crate::adapters::native_review_record::domain::{
     ReviewKind, ReviewRecordScope, ReviewRow, unavailable, validate_scope,
 };
@@ -26,9 +24,7 @@ pub fn review_record_sql(kind: ReviewKind) -> &'static str {
         ReviewKind::Channel => RD_CHANNEL_REVIEW,
         ReviewKind::Listing => RD_LISTING_REVIEW,
     };
-    plan(plan_kind)
-        .expect("closed review record plan")
-        .sql
+    plan(plan_kind).expect("closed review record plan").sql
 }
 
 pub struct PgReviewRecordRead {
@@ -120,12 +116,14 @@ mod tests {
             assert_eq!(sql.matches('?').count(), 2, "{}", kind.as_str());
             assert!(!sql.contains(';'));
             let upper = sql.to_uppercase();
-            assert!(!upper.contains("INSERT")
-                && !upper.contains("UPDATE ")
-                && !upper.contains("DELETE")
-                && !upper.contains("FOR UPDATE")
-                && !upper.contains("FOR SHARE")
-                && !upper.contains("LOCK TABLE"));
+            assert!(
+                !upper.contains("INSERT")
+                    && !upper.contains("UPDATE ")
+                    && !upper.contains("DELETE")
+                    && !upper.contains("FOR UPDATE")
+                    && !upper.contains("FOR SHARE")
+                    && !upper.contains("LOCK TABLE")
+            );
         }
     }
 

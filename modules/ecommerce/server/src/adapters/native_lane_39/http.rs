@@ -9,7 +9,9 @@
 use crate::adapters::native_lane_39::application::{WorkspaceListRead, read_workspace_lists};
 use crate::adapters::native_lane_39::domain::WorkspaceScope;
 use crate::adapters::native_lane_39::postgres::PgWorkspaceListRead;
-use crate::adapters::native_lane_39::workspace_rows::{PgWorkspaceRowRead, WorkspaceRowRead, read_workspace_rows};
+use crate::adapters::native_lane_39::workspace_rows::{
+    PgWorkspaceRowRead, WorkspaceRowRead, read_workspace_rows,
+};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, header, routing::post, serde_json,
@@ -167,10 +169,17 @@ pub fn router_for_holdings(
             "/api/v1/holdings/{holding_slug}/ecommerce/lane39-workspace-rows",
             post(read_rows),
         )
-        .with_state(Arc::new(AppState { targets: configured, rows })))
+        .with_state(Arc::new(AppState {
+            targets: configured,
+            rows,
+        })))
 }
 
-async fn read(State(state): State<Arc<AppState>>, Path(slug): Path<String>, request: Request) -> Response {
+async fn read(
+    State(state): State<Arc<AppState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
     // Own the transport facts before awaiting: a borrow of `Request<Body>`
     // across an await would make the handler future !Send.
     let headers = request.headers().clone();
@@ -227,10 +236,9 @@ async fn read_rows(State(state): State<Arc<AppState>>, request: Request) -> Resp
         let company = unique_header(&headers, CONTEXT_COMPANY)?
             .filter(|value| valid_id(value))
             .ok_or_else(invalid)?;
-        let branch = unique_header(&headers, WORKSPACE_BRANCH)?
-            .filter(|value| valid_id(value));
-        let department = unique_header(&headers, WORKSPACE_DEPARTMENT)?
-            .filter(|value| valid_id(value));
+        let branch = unique_header(&headers, WORKSPACE_BRANCH)?.filter(|value| valid_id(value));
+        let department =
+            unique_header(&headers, WORKSPACE_DEPARTMENT)?.filter(|value| valid_id(value));
         let scope = WorkspaceScope {
             company_id: company,
             branch_id: branch,
@@ -256,7 +264,13 @@ mod tests {
         assert!(valid_id("co-1"));
         assert!(!valid_id(""));
         assert!(!valid_id("bad id"));
-        assert_eq!(status(FailureKind::InvalidInput), StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(status(FailureKind::Unavailable), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            status(FailureKind::InvalidInput),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            status(FailureKind::Unavailable),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 }

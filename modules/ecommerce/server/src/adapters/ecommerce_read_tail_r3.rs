@@ -190,7 +190,11 @@ pub fn plan(kind: &str) -> Option<NativePlanStatement> {
 pub fn is_lock(kind: &str) -> bool {
     matches!(
         kind,
-        LOCK_CART | LOCK_CHECKOUT | LOCK_COMMERCE_PRODUCTS | LOCK_ECOMMERCE_SOURCES | LOCK_PACKAGE_SOURCES
+        LOCK_CART
+            | LOCK_CHECKOUT
+            | LOCK_COMMERCE_PRODUCTS
+            | LOCK_ECOMMERCE_SOURCES
+            | LOCK_PACKAGE_SOURCES
     )
 }
 
@@ -214,10 +218,8 @@ pub fn is_read(kind: &str) -> bool {
 mod tests {
     use super::*;
 
-    const CART_SCOPE: &str =
-        "c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND (?::text IS NULL OR c.department_id=?)";
-    const CART_READ: &str =
-        "SELECT c.* FROM ecommerce_carts c WHERE c.id=? AND c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND (?::text IS NULL OR c.department_id=?)";
+    const CART_SCOPE: &str = "c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND (?::text IS NULL OR c.department_id=?)";
+    const CART_READ: &str = "SELECT c.* FROM ecommerce_carts c WHERE c.id=? AND c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND (?::text IS NULL OR c.department_id=?)";
 
     fn fixed(kind: &str) -> &'static str {
         plan(kind).expect("closed r3 plan").sql
@@ -225,10 +227,7 @@ mod tests {
 
     #[test]
     fn retired_statements_are_byte_identical_and_bound_once() {
-        assert_eq!(
-            fixed(RD_CART),
-            CART_READ
-        );
+        assert_eq!(fixed(RD_CART), CART_READ);
         assert_eq!(fixed(LOCK_CART), format!("{CART_READ} FOR UPDATE"));
         assert_eq!(
             fixed(LOCK_COMMERCE_PRODUCTS),
@@ -263,9 +262,9 @@ mod tests {
             "SELECT c.company_id,NULL::text branch_id,NULL::text department_id,x.version,jsonb_build_array(x.id,x.channel_id,x.product_id,c.company_id)::text identity,jsonb_build_array(to_jsonb(x),to_jsonb(c),p.id,p.company_id)::text image FROM ecommerce_listings x JOIN ecommerce_channels c ON c.id=x.channel_id JOIN ("
         ));
         assert!(listing.contains("FROM commerce_products"));
-        assert!(listing.ends_with(
-            "p ON p.id=x.product_id AND p.company_id=c.company_id WHERE x.id=?"
-        ));
+        assert!(
+            listing.ends_with("p ON p.id=x.product_id AND p.company_id=c.company_id WHERE x.id=?")
+        );
         let cart = fixed(RD_SOURCE_CART);
         assert_eq!(cart.len(), 1241);
         assert!(cart.starts_with(
@@ -280,7 +279,12 @@ mod tests {
         ));
         assert!(checkout.contains("FROM commerce_orders"));
         assert!(checkout.ends_with("WHERE x.id=?"));
-        for kind in [RD_SOURCE_CHANNEL, RD_SOURCE_LISTING, RD_SOURCE_CART, RD_SOURCE_CHECKOUT] {
+        for kind in [
+            RD_SOURCE_CHANNEL,
+            RD_SOURCE_LISTING,
+            RD_SOURCE_CART,
+            RD_SOURCE_CHECKOUT,
+        ] {
             let statement = plan(kind).expect("closed source read");
             assert_eq!(statement.bind_count, 1, "{kind}");
             assert_eq!(statement.sql.matches('?').count(), 1, "{kind}");
@@ -347,7 +351,11 @@ mod tests {
             RD_CHECKOUT_DETAIL,
         ] {
             let statement = plan(kind).expect("closed kind");
-            assert_eq!(statement.sql.matches('?').count(), statement.bind_count, "{kind}");
+            assert_eq!(
+                statement.sql.matches('?').count(),
+                statement.bind_count,
+                "{kind}"
+            );
             assert!(!statement.sql.contains(';'), "{kind}");
             assert!(!statement.sql.trim().is_empty(), "{kind}");
         }

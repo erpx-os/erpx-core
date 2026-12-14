@@ -58,9 +58,9 @@ fn project_row(value: Value) -> Result<LinkRow, BusinessError> {
         || !matches!(object.get("id"), Some(Value::String(_)))
         || !matches!(object.get("checkout_id"), Some(Value::String(_)))
         || object.keys().any(|key| key.len() > MAX_KEY_LEN)
-        || object.values().any(|item| {
-            !matches!(item, Value::String(_) | Value::Number(_) | Value::Null)
-        })
+        || object
+            .values()
+            .any(|item| !matches!(item, Value::String(_) | Value::Number(_) | Value::Null))
         || serde_json::to_string(object).is_ok_and(|text| text.len() > MAX_JSON_LEN)
     {
         return Err(invalid(
@@ -145,9 +145,15 @@ mod tests {
         let object = projected.fulfillment[0].0.as_object().unwrap();
         assert_eq!(object.len(), 6);
         assert_eq!(object["fulfillment_id"], serde_json::json!("fulfillment-1"));
-        assert_eq!(projected.returns[0].0["current_return_version"], serde_json::json!(3));
+        assert_eq!(
+            projected.returns[0].0["current_return_version"],
+            serde_json::json!(3)
+        );
 
-        let mut drifted = DetailLinks { fulfillment: vec![row()], returns: vec![] };
+        let mut drifted = DetailLinks {
+            fulfillment: vec![row()],
+            returns: vec![],
+        };
         drifted.fulfillment[0].0["unexpected"] = serde_json::json!(true);
         assert_eq!(
             project(drifted).unwrap_err().code,

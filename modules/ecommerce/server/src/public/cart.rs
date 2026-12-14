@@ -10,7 +10,7 @@ pub use crate::domain::cart::{
     CART_CREATE_OPERATION, CHECKOUT_APPROVE_OPERATION, CHECKOUT_CREATE_OPERATION,
     CHECKOUT_FULFILLMENT_OPERATION, CHECKOUT_RETURN_OPERATION, CreateCart, CreateCheckout,
     ValidatedAbandonCart, ValidatedCart, ValidatedCartLine, ValidatedCheckout,
-    ValidatedCheckoutAction, ValidatedFulfillmentLink, added_subtotal_units,
-    cart_abandon_values, cart_add_line_values, cart_create_values, checkout_create_values,
-    empty_cart, quantity_milli, require_non_empty_cart, valid_date,
+    ValidatedCheckoutAction, ValidatedFulfillmentLink, added_subtotal_units, cart_abandon_values,
+    cart_add_line_values, cart_create_values, checkout_create_values, empty_cart, quantity_milli,
+    require_non_empty_cart, valid_date,
 };

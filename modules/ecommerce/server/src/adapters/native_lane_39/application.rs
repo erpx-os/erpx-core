@@ -7,7 +7,7 @@
 use crate::adapters::native_lane_39::domain::{
     WorkspaceLists, WorkspaceScope, project, validate_scope,
 };
-use erpx_platform_runtime_server::public::http_support::serde_json::{json, Value};
+use erpx_platform_runtime_server::public::http_support::serde_json::{Value, json};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::{future::Future, pin::Pin};
 
@@ -15,10 +15,7 @@ pub type WorkspaceListFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 pub trait WorkspaceListRead: Send + Sync {
-    fn lists<'a>(
-        &'a self,
-        scope: WorkspaceScope<'a>,
-    ) -> WorkspaceListFuture<'a, WorkspaceLists>;
+    fn lists<'a>(&'a self, scope: WorkspaceScope<'a>) -> WorkspaceListFuture<'a, WorkspaceLists>;
 }
 
 fn unavailable() -> BusinessError {
@@ -152,22 +149,14 @@ mod tests {
     async fn handler_pins_the_response_shape_and_binds_scope_in_order() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let reader = Fake { seen: seen.clone() };
-        let value = read_workspace_lists(
-            &reader,
-            "co-1".into(),
-            Some("branch-1".into()),
-            None,
-        )
-        .await
-        .unwrap();
+        let value = read_workspace_lists(&reader, "co-1".into(), Some("branch-1".into()), None)
+            .await
+            .unwrap();
         assert_eq!(
             *seen.lock().unwrap(),
             vec!["co-1".to_owned(), "branch-1".to_owned(), "NULL".to_owned()]
         );
-        assert_eq!(
-            value["channels"][0]["id"],
-            json!("channel-1")
-        );
+        assert_eq!(value["channels"][0]["id"], json!("channel-1"));
         assert_eq!(value["carts"][0]["branch_id"], json!("branch-1"));
         assert_eq!(value["carts"][0]["department_id"], json!(null));
         assert_eq!(value.as_object().unwrap().len(), 2);

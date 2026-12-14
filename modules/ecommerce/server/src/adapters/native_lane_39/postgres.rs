@@ -18,8 +18,7 @@ pub const CHANNELS_SQL: &str =
     "SELECT * FROM ecommerce_channels WHERE company_id=$1 ORDER BY updated_at DESC";
 
 /// Retired owner literal: `SELECT c.* FROM ecommerce_carts c WHERE <cartScope> ORDER BY c.updated_at DESC`.
-pub const CARTS_SQL: &str =
-    "SELECT c.* FROM ecommerce_carts c WHERE c.company_id=$1 AND ($2::text IS NULL OR c.branch_id=$2) \
+pub const CARTS_SQL: &str = "SELECT c.* FROM ecommerce_carts c WHERE c.company_id=$1 AND ($2::text IS NULL OR c.branch_id=$2) \
      AND ($3::text IS NULL OR c.department_id=$3) ORDER BY c.updated_at DESC";
 
 fn unavailable() -> BusinessError {
@@ -41,10 +40,7 @@ impl PgWorkspaceListRead {
 }
 
 impl WorkspaceListRead for PgWorkspaceListRead {
-    fn lists<'a>(
-        &'a self,
-        scope: WorkspaceScope<'a>,
-    ) -> WorkspaceListFuture<'a, WorkspaceLists> {
+    fn lists<'a>(&'a self, scope: WorkspaceScope<'a>) -> WorkspaceListFuture<'a, WorkspaceLists> {
         let pool = self.pool.clone();
         let company = scope.company_id.to_owned();
         let branch = scope.branch_id.map(str::to_owned);
@@ -67,20 +63,36 @@ impl WorkspaceListRead for PgWorkspaceListRead {
                 .map(|row| {
                     Ok(ChannelRow {
                         id: row.try_get::<String, _>("id").map_err(|_| unavailable())?,
-                        company_id: row.try_get::<String, _>("company_id").map_err(|_| unavailable())?,
-                        name: row.try_get::<String, _>("name").map_err(|_| unavailable())?,
-                        channel_type: row.try_get::<String, _>("channel_type").map_err(|_| unavailable())?,
+                        company_id: row
+                            .try_get::<String, _>("company_id")
+                            .map_err(|_| unavailable())?,
+                        name: row
+                            .try_get::<String, _>("name")
+                            .map_err(|_| unavailable())?,
+                        channel_type: row
+                            .try_get::<String, _>("channel_type")
+                            .map_err(|_| unavailable())?,
                         configuration_json: row
                             .try_get::<String, _>("configuration_json")
                             .map_err(|_| unavailable())?,
-                        status: row.try_get::<String, _>("status").map_err(|_| unavailable())?,
-                        created_by: row.try_get::<String, _>("created_by").map_err(|_| unavailable())?,
+                        status: row
+                            .try_get::<String, _>("status")
+                            .map_err(|_| unavailable())?,
+                        created_by: row
+                            .try_get::<String, _>("created_by")
+                            .map_err(|_| unavailable())?,
                         reviewed_by: row
                             .try_get::<Option<String>, _>("reviewed_by")
                             .map_err(|_| unavailable())?,
-                        version: row.try_get::<i64, _>("version").map_err(|_| unavailable())?,
-                        created_at: row.try_get::<i64, _>("created_at").map_err(|_| unavailable())?,
-                        updated_at: row.try_get::<i64, _>("updated_at").map_err(|_| unavailable())?,
+                        version: row
+                            .try_get::<i64, _>("version")
+                            .map_err(|_| unavailable())?,
+                        created_at: row
+                            .try_get::<i64, _>("created_at")
+                            .map_err(|_| unavailable())?,
+                        updated_at: row
+                            .try_get::<i64, _>("updated_at")
+                            .map_err(|_| unavailable())?,
                     })
                 })
                 .collect::<Result<Vec<_>, BusinessError>>()?;
@@ -97,20 +109,42 @@ impl WorkspaceListRead for PgWorkspaceListRead {
                 .map(|row| {
                     Ok(CartRow {
                         id: row.try_get::<String, _>("id").map_err(|_| unavailable())?,
-                        company_id: row.try_get::<String, _>("company_id").map_err(|_| unavailable())?,
-                        branch_id: row.try_get::<String, _>("branch_id").map_err(|_| unavailable())?,
+                        company_id: row
+                            .try_get::<String, _>("company_id")
+                            .map_err(|_| unavailable())?,
+                        branch_id: row
+                            .try_get::<String, _>("branch_id")
+                            .map_err(|_| unavailable())?,
                         department_id: row
                             .try_get::<Option<String>, _>("department_id")
                             .map_err(|_| unavailable())?,
-                        channel_id: row.try_get::<String, _>("channel_id").map_err(|_| unavailable())?,
-                        party_id: row.try_get::<String, _>("party_id").map_err(|_| unavailable())?,
-                        warehouse_id: row.try_get::<String, _>("warehouse_id").map_err(|_| unavailable())?,
-                        currency: row.try_get::<String, _>("currency").map_err(|_| unavailable())?,
-                        status: row.try_get::<String, _>("status").map_err(|_| unavailable())?,
-                        created_by: row.try_get::<String, _>("created_by").map_err(|_| unavailable())?,
-                        version: row.try_get::<i64, _>("version").map_err(|_| unavailable())?,
-                        created_at: row.try_get::<i64, _>("created_at").map_err(|_| unavailable())?,
-                        updated_at: row.try_get::<i64, _>("updated_at").map_err(|_| unavailable())?,
+                        channel_id: row
+                            .try_get::<String, _>("channel_id")
+                            .map_err(|_| unavailable())?,
+                        party_id: row
+                            .try_get::<String, _>("party_id")
+                            .map_err(|_| unavailable())?,
+                        warehouse_id: row
+                            .try_get::<String, _>("warehouse_id")
+                            .map_err(|_| unavailable())?,
+                        currency: row
+                            .try_get::<String, _>("currency")
+                            .map_err(|_| unavailable())?,
+                        status: row
+                            .try_get::<String, _>("status")
+                            .map_err(|_| unavailable())?,
+                        created_by: row
+                            .try_get::<String, _>("created_by")
+                            .map_err(|_| unavailable())?,
+                        version: row
+                            .try_get::<i64, _>("version")
+                            .map_err(|_| unavailable())?,
+                        created_at: row
+                            .try_get::<i64, _>("created_at")
+                            .map_err(|_| unavailable())?,
+                        updated_at: row
+                            .try_get::<i64, _>("updated_at")
+                            .map_err(|_| unavailable())?,
                     })
                 })
                 .collect::<Result<Vec<_>, BusinessError>>()?;

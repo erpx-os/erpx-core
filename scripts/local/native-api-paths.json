@@ -299,7 +299,6 @@
       "method": "POST",
       "path": "people/organization/position-moves/{move_id}/cancel"
     },
-
     {
       "method": "GET",
       "path": "pos/customers/search"
@@ -827,6 +826,10 @@
     {
       "method": "POST",
       "path": "commerce/command-plan"
+    },
+    {
+      "method": "POST",
+      "path": "ecommerce/command-plan"
     },
     {
       "method": "POST",

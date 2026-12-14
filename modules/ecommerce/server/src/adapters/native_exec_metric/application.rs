@@ -8,7 +8,7 @@ use crate::adapters::native_exec_metric::domain::{
     BindValue, Breakdown, Metric, MetricRow, QuerySpec, Scope, build_query, unavailable,
     validate_range, validate_scope,
 };
-use erpx_platform_runtime_server::public::http_support::serde_json::{json, Value};
+use erpx_platform_runtime_server::public::http_support::serde_json::{Value, json};
 use erpx_platform_shared_server::public::BusinessError;
 use std::{future::Future, pin::Pin};
 
@@ -83,7 +83,11 @@ mod tests {
             &reader,
             Metric::OpenCarts,
             Breakdown::Status,
-            Scope { company_id: "c", branch_id: Some("b"), department_id: None },
+            Scope {
+                company_id: "c",
+                branch_id: Some("b"),
+                department_id: None,
+            },
             1_767_225_600_000,
             1_769_904_000_000,
         )
@@ -107,7 +111,11 @@ mod tests {
             &reader,
             Metric::OpenCarts,
             Breakdown::Status,
-            Scope { company_id: "", branch_id: None, department_id: None },
+            Scope {
+                company_id: "",
+                branch_id: None,
+                department_id: None,
+            },
             1_767_225_600_000,
             1_769_904_000_000,
         )

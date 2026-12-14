@@ -9,13 +9,11 @@
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 
 /// Closed projection copied from the retained organisation source contract.
-pub const ORG_NODES_SOURCE: &str =
-    "SELECT \"id\",\"kind\",\"slug\",\"display_name\",\"parent_id\",\"company_id\",\"branch_id\",\"status\",\"hierarchy_revision\" FROM organization_nodes";
+pub const ORG_NODES_SOURCE: &str = "SELECT \"id\",\"kind\",\"slug\",\"display_name\",\"parent_id\",\"company_id\",\"branch_id\",\"status\",\"hierarchy_revision\" FROM organization_nodes";
 
 /// The NULL-tolerant Company/Branch/Department scope, byte-identical to the
 /// retired `scopedAlias("c")` TS fragment.
-pub const SCOPED_ALIAS: &str =
-    "c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND (?::text IS NULL OR c.department_id=?)";
+pub const SCOPED_ALIAS: &str = "c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND (?::text IS NULL OR c.department_id=?)";
 
 pub const MAX_ROWS: usize = 1000;
 pub const MAX_RANGE_MS: i64 = 366 * 24 * 60 * 60 * 1000;
@@ -60,16 +58,24 @@ impl Metric {
     fn relation(self) -> &'static str {
         match self {
             Self::OpenCarts => "ecommerce_carts c",
-            Self::CompletedCheckouts => "ecommerce_checkouts x JOIN ecommerce_carts c ON c.id=x.cart_id",
-            Self::ReturnLinks => "ecommerce_return_links r JOIN ecommerce_checkouts x ON x.id=r.checkout_id JOIN ecommerce_carts c ON c.id=x.cart_id",
-            Self::FulfillmentLinks => "ecommerce_fulfillment_links l JOIN ecommerce_checkouts x ON x.id=l.checkout_id JOIN ecommerce_carts c ON c.id=x.cart_id",
+            Self::CompletedCheckouts => {
+                "ecommerce_checkouts x JOIN ecommerce_carts c ON c.id=x.cart_id"
+            }
+            Self::ReturnLinks => {
+                "ecommerce_return_links r JOIN ecommerce_checkouts x ON x.id=r.checkout_id JOIN ecommerce_carts c ON c.id=x.cart_id"
+            }
+            Self::FulfillmentLinks => {
+                "ecommerce_fulfillment_links l JOIN ecommerce_checkouts x ON x.id=l.checkout_id JOIN ecommerce_carts c ON c.id=x.cart_id"
+            }
         }
     }
 
     fn extra(self) -> &'static str {
         match self {
             Self::OpenCarts => "c.status='open'",
-            Self::CompletedCheckouts => "x.status IN ('confirmed','partially_fulfilled','fulfilled') AND x.created_at>=? AND x.created_at<?",
+            Self::CompletedCheckouts => {
+                "x.status IN ('confirmed','partially_fulfilled','fulfilled') AND x.created_at>=? AND x.created_at<?"
+            }
             Self::ReturnLinks => "r.created_at>=? AND r.created_at<?",
             Self::FulfillmentLinks => "l.created_at>=? AND l.created_at<?",
         }
@@ -241,19 +247,27 @@ mod tests {
         let scope_sql = SCOPED_ALIAS;
         assert_eq!(
             build_query(Metric::OpenCarts, Breakdown::Status, &s, FROM, TO).sql,
-            format!("SELECT c.status label,count(*)::text value FROM ecommerce_carts c WHERE {scope_sql} AND c.status='open' GROUP BY 1 ORDER BY 1")
+            format!(
+                "SELECT c.status label,count(*)::text value FROM ecommerce_carts c WHERE {scope_sql} AND c.status='open' GROUP BY 1 ORDER BY 1"
+            )
         );
         assert_eq!(
             build_query(Metric::CompletedCheckouts, Breakdown::Status, &s, FROM, TO).sql,
-            format!("SELECT x.status label,count(*)::text value FROM ecommerce_checkouts x JOIN ecommerce_carts c ON c.id=x.cart_id WHERE {scope_sql} AND x.status IN ('confirmed','partially_fulfilled','fulfilled') AND x.created_at>=? AND x.created_at<? GROUP BY 1 ORDER BY 1")
+            format!(
+                "SELECT x.status label,count(*)::text value FROM ecommerce_checkouts x JOIN ecommerce_carts c ON c.id=x.cart_id WHERE {scope_sql} AND x.status IN ('confirmed','partially_fulfilled','fulfilled') AND x.created_at>=? AND x.created_at<? GROUP BY 1 ORDER BY 1"
+            )
         );
         assert_eq!(
             build_query(Metric::ReturnLinks, Breakdown::Status, &s, FROM, TO).sql,
-            format!("SELECT r.status label,count(*)::text value FROM ecommerce_return_links r JOIN ecommerce_checkouts x ON x.id=r.checkout_id JOIN ecommerce_carts c ON c.id=x.cart_id WHERE {scope_sql} AND r.created_at>=? AND r.created_at<? GROUP BY 1 ORDER BY 1")
+            format!(
+                "SELECT r.status label,count(*)::text value FROM ecommerce_return_links r JOIN ecommerce_checkouts x ON x.id=r.checkout_id JOIN ecommerce_carts c ON c.id=x.cart_id WHERE {scope_sql} AND r.created_at>=? AND r.created_at<? GROUP BY 1 ORDER BY 1"
+            )
         );
         assert_eq!(
             build_query(Metric::FulfillmentLinks, Breakdown::Status, &s, FROM, TO).sql,
-            format!("SELECT l.status label,count(*)::text value FROM ecommerce_fulfillment_links l JOIN ecommerce_checkouts x ON x.id=l.checkout_id JOIN ecommerce_carts c ON c.id=x.cart_id WHERE {scope_sql} AND l.created_at>=? AND l.created_at<? GROUP BY 1 ORDER BY 1")
+            format!(
+                "SELECT l.status label,count(*)::text value FROM ecommerce_fulfillment_links l JOIN ecommerce_checkouts x ON x.id=l.checkout_id JOIN ecommerce_carts c ON c.id=x.cart_id WHERE {scope_sql} AND l.created_at>=? AND l.created_at<? GROUP BY 1 ORDER BY 1"
+            )
         );
     }
 
@@ -261,53 +275,100 @@ mod tests {
     fn retired_organisation_labels_are_byte_identical() {
         assert_eq!(
             branch_name_label(),
-            format!("COALESCE((SELECT n.display_name FROM ({ORG_NODES_SOURCE}) n WHERE n.id=c.branch_id AND n.company_id=c.company_id),'Branch')")
+            format!(
+                "COALESCE((SELECT n.display_name FROM ({ORG_NODES_SOURCE}) n WHERE n.id=c.branch_id AND n.company_id=c.company_id),'Branch')"
+            )
         );
         assert_eq!(
             department_name_label(),
-            format!("COALESCE((SELECT n.display_name FROM ({ORG_NODES_SOURCE}) n WHERE n.id=c.department_id AND n.company_id=c.company_id),'Unassigned')")
+            format!(
+                "COALESCE((SELECT n.display_name FROM ({ORG_NODES_SOURCE}) n WHERE n.id=c.department_id AND n.company_id=c.company_id),'Unassigned')"
+            )
         );
         let s = scope();
-        for metric in [Metric::OpenCarts, Metric::CompletedCheckouts, Metric::ReturnLinks, Metric::FulfillmentLinks] {
-            assert!(build_query(metric, Breakdown::Branch, &s, FROM, TO).sql.contains(&branch_name_label()));
-            assert!(build_query(metric, Breakdown::Department, &s, FROM, TO).sql.contains(&department_name_label()));
+        for metric in [
+            Metric::OpenCarts,
+            Metric::CompletedCheckouts,
+            Metric::ReturnLinks,
+            Metric::FulfillmentLinks,
+        ] {
+            assert!(
+                build_query(metric, Breakdown::Branch, &s, FROM, TO)
+                    .sql
+                    .contains(&branch_name_label())
+            );
+            assert!(
+                build_query(metric, Breakdown::Department, &s, FROM, TO)
+                    .sql
+                    .contains(&department_name_label())
+            );
             let month = build_query(metric, Breakdown::Month, &s, FROM, TO).sql;
-            assert!(month.contains(&format!("to_char(to_timestamp({}.created_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM')", metric.scope_alias())));
+            assert!(month.contains(&format!(
+                "to_char(to_timestamp({}.created_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM')",
+                metric.scope_alias()
+            )));
         }
     }
 
     #[test]
     fn binds_match_the_placeholders_and_stay_read_only() {
-        let s = Scope { company_id: "c", branch_id: Some("b"), department_id: None };
-        for metric in [Metric::OpenCarts, Metric::CompletedCheckouts, Metric::ReturnLinks, Metric::FulfillmentLinks] {
-            for breakdown in [Breakdown::Status, Breakdown::Branch, Breakdown::Department, Breakdown::Month] {
+        let s = Scope {
+            company_id: "c",
+            branch_id: Some("b"),
+            department_id: None,
+        };
+        for metric in [
+            Metric::OpenCarts,
+            Metric::CompletedCheckouts,
+            Metric::ReturnLinks,
+            Metric::FulfillmentLinks,
+        ] {
+            for breakdown in [
+                Breakdown::Status,
+                Breakdown::Branch,
+                Breakdown::Department,
+                Breakdown::Month,
+            ] {
                 let spec = build_query(metric, breakdown, &s, FROM, TO);
                 assert_eq!(spec.sql.matches('?').count(), spec.values.len());
                 assert!(spec.sql.starts_with("SELECT "));
                 assert!(!spec.sql.contains(';'));
-                assert!(!spec.sql.to_uppercase().contains("INSERT")
-                    && !spec.sql.to_uppercase().contains("UPDATE ")
-                    && !spec.sql.to_uppercase().contains("DELETE")
-                    && !spec.sql.to_uppercase().contains("FOR UPDATE")
-                    && !spec.sql.to_uppercase().contains("LOCK TABLE"));
+                assert!(
+                    !spec.sql.to_uppercase().contains("INSERT")
+                        && !spec.sql.to_uppercase().contains("UPDATE ")
+                        && !spec.sql.to_uppercase().contains("DELETE")
+                        && !spec.sql.to_uppercase().contains("FOR UPDATE")
+                        && !spec.sql.to_uppercase().contains("LOCK TABLE")
+                );
             }
         }
         let carts = build_query(Metric::OpenCarts, Breakdown::Status, &s, FROM, TO);
-        assert_eq!(carts.values, vec![
-            BindValue::Text(Some("c".into())),
-            BindValue::Text(Some("b".into())),
-            BindValue::Text(Some("b".into())),
-            BindValue::Text(None),
-            BindValue::Text(None),
-        ]);
+        assert_eq!(
+            carts.values,
+            vec![
+                BindValue::Text(Some("c".into())),
+                BindValue::Text(Some("b".into())),
+                BindValue::Text(Some("b".into())),
+                BindValue::Text(None),
+                BindValue::Text(None),
+            ]
+        );
         let checkouts = build_query(Metric::CompletedCheckouts, Breakdown::Status, &s, FROM, TO);
         assert_eq!(checkouts.values.last(), Some(&BindValue::Int(TO)));
     }
 
     #[test]
     fn scope_and_range_validation_fail_closed() {
-        assert_err(validate_scope(&Scope { company_id: "", branch_id: None, department_id: None }));
-        assert_err(validate_scope(&Scope { company_id: "c", branch_id: Some("bad id"), department_id: None }));
+        assert_err(validate_scope(&Scope {
+            company_id: "",
+            branch_id: None,
+            department_id: None,
+        }));
+        assert_err(validate_scope(&Scope {
+            company_id: "c",
+            branch_id: Some("bad id"),
+            department_id: None,
+        }));
         assert!(validate_scope(&scope()).is_ok());
         assert_err(validate_range(0, TO));
         assert_err(validate_range(TO, TO));

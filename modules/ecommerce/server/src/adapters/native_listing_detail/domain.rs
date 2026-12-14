@@ -68,9 +68,9 @@ pub fn project(row: &Value, scope: &ListingDetailScope) -> Result<ListingRow, Bu
             .get("channel_status")
             .is_some_and(|value| value.as_str().is_some_and(valid_id))
         || object.keys().any(|key| key.len() > MAX_KEY_LEN)
-        || object.values().any(|item| {
-            !matches!(item, Value::String(_) | Value::Number(_) | Value::Null)
-        })
+        || object
+            .values()
+            .any(|item| !matches!(item, Value::String(_) | Value::Number(_) | Value::Null))
         || serde_json::to_string(object).is_ok_and(|text| text.len() > MAX_JSON_LEN)
     {
         return Err(bad());
@@ -129,11 +129,26 @@ mod tests {
     fn scope_validation_is_bounded() {
         assert!(validate_scope(&scope()).is_ok());
         for bad in [
-            ListingDetailScope { listing_id: String::new(), ..scope() },
-            ListingDetailScope { listing_id: "bad id".to_owned(), ..scope() },
-            ListingDetailScope { company_id: String::new(), ..scope() },
-            ListingDetailScope { company_id: "bad id".to_owned(), ..scope() },
-            ListingDetailScope { listing_id: "x".repeat(MAX_ID_LEN + 1), ..scope() },
+            ListingDetailScope {
+                listing_id: String::new(),
+                ..scope()
+            },
+            ListingDetailScope {
+                listing_id: "bad id".to_owned(),
+                ..scope()
+            },
+            ListingDetailScope {
+                company_id: String::new(),
+                ..scope()
+            },
+            ListingDetailScope {
+                company_id: "bad id".to_owned(),
+                ..scope()
+            },
+            ListingDetailScope {
+                listing_id: "x".repeat(MAX_ID_LEN + 1),
+                ..scope()
+            },
         ] {
             assert_eq!(
                 validate_scope(&bad).unwrap_err().code,

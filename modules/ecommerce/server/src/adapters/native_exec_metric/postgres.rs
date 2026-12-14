@@ -49,8 +49,12 @@ impl ExecMetricRead for PgExecMetricRead {
             rows.into_iter()
                 .map(|row| {
                     Ok(MetricRow {
-                        label: row.try_get::<String, _>("label").map_err(|_| unavailable())?,
-                        value: row.try_get::<String, _>("value").map_err(|_| unavailable())?,
+                        label: row
+                            .try_get::<String, _>("label")
+                            .map_err(|_| unavailable())?,
+                        value: row
+                            .try_get::<String, _>("value")
+                            .map_err(|_| unavailable())?,
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()
@@ -68,7 +72,11 @@ mod tests {
         let spec = build_query(
             Metric::CompletedCheckouts,
             Breakdown::Status,
-            &Scope { company_id: "c", branch_id: None, department_id: None },
+            &Scope {
+                company_id: "c",
+                branch_id: None,
+                department_id: None,
+            },
             1_767_225_600_000,
             1_769_904_000_000,
         );
@@ -76,9 +84,15 @@ mod tests {
         let mut query = QueryBuilder::new(parts.next().unwrap());
         for (bind, tail) in spec.values.iter().zip(parts) {
             match bind {
-                BindValue::Text(Some(v)) => { query.push_bind(v.as_str()); }
-                BindValue::Text(None) => { query.push_bind(Option::<&str>::None); }
-                BindValue::Int(v) => { query.push_bind(*v); }
+                BindValue::Text(Some(v)) => {
+                    query.push_bind(v.as_str());
+                }
+                BindValue::Text(None) => {
+                    query.push_bind(Option::<&str>::None);
+                }
+                BindValue::Int(v) => {
+                    query.push_bind(*v);
+                }
             }
             query.push(tail);
         }

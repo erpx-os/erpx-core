@@ -14,10 +14,8 @@ use sqlx::{QueryBuilder, Row};
 use std::{future::Future, pin::Pin};
 
 /// Retained Commerce-owned projections, inlined byte-for-byte at the join.
-pub const COMMERCE_PRODUCTS: &str =
-    "SELECT \"id\",\"company_id\",\"sku\",\"name\",\"unit\",\"price_minor\",\"tax_bps\",\"status\",\"version\",\"tracking_mode\" FROM commerce_products";
-pub const COMMERCE_ORDERS: &str =
-    "SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"kind\",\"number\",\"party_id\",\"warehouse_id\",\"currency\",\"order_date\",\"due_date\",\"note\",\"state\",\"subtotal_minor\",\"tax_minor\",\"source_id\",\"version\",\"created_by\",\"approved_by\",\"created_at\",\"updated_at\",\"price_list_id\",\"price_list_version\",\"discount_reason\",\"discount_approval_required\",\"discount_approved_by\",\"discount_approved_at\" FROM commerce_orders";
+pub const COMMERCE_PRODUCTS: &str = "SELECT \"id\",\"company_id\",\"sku\",\"name\",\"unit\",\"price_minor\",\"tax_bps\",\"status\",\"version\",\"tracking_mode\" FROM commerce_products";
+pub const COMMERCE_ORDERS: &str = "SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"kind\",\"number\",\"party_id\",\"warehouse_id\",\"currency\",\"order_date\",\"due_date\",\"note\",\"state\",\"subtotal_minor\",\"tax_minor\",\"source_id\",\"version\",\"created_by\",\"approved_by\",\"created_at\",\"updated_at\",\"price_list_id\",\"price_list_version\",\"discount_reason\",\"discount_approval_required\",\"discount_approved_by\",\"discount_approved_at\" FROM commerce_orders";
 
 /// Retired TS literal: `ecommerceOrderedList('l.*,p.name product_name,c.name channel_name', ...)`.
 pub const LISTINGS_SQL: &str = "SELECT l.*,p.name product_name,c.name channel_name FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id JOIN (SELECT \"id\",\"company_id\",\"sku\",\"name\",\"unit\",\"price_minor\",\"tax_bps\",\"status\",\"version\",\"tracking_mode\" FROM commerce_products) p ON p.id=l.product_id WHERE c.company_id=? ORDER BY l.updated_at DESC";
@@ -71,8 +69,16 @@ pub async fn read_workspace_rows(
     if rows.listings.len() > MAX_ROWS || rows.checkouts.len() > MAX_ROWS {
         return Err(invalid());
     }
-    let listings = rows.listings.into_iter().map(json_row).collect::<Result<Vec<_>, _>>()?;
-    let checkouts = rows.checkouts.into_iter().map(json_row).collect::<Result<Vec<_>, _>>()?;
+    let listings = rows
+        .listings
+        .into_iter()
+        .map(json_row)
+        .collect::<Result<Vec<_>, _>>()?;
+    let checkouts = rows
+        .checkouts
+        .into_iter()
+        .map(json_row)
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(serde_json::json!({ "listings": listings, "checkouts": checkouts }))
 }
 
@@ -149,7 +155,10 @@ impl WorkspaceRowRead for PgWorkspaceRowRead {
             validate_scope(&checked)?;
             let listings = fetch_rows(pool.clone(), LISTINGS_SQL, &checked).await?;
             let checkouts = fetch_rows(pool, CHECKOUTS_SQL, &checked).await?;
-            Ok(WorkspaceRows { listings, checkouts })
+            Ok(WorkspaceRows {
+                listings,
+                checkouts,
+            })
         })
     }
 }
@@ -163,11 +172,15 @@ mod tests {
     fn retired_statements_and_projection_text_are_byte_identical() {
         assert_eq!(
             LISTINGS_SQL,
-            format!("SELECT l.*,p.name product_name,c.name channel_name FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id JOIN ({COMMERCE_PRODUCTS}) p ON p.id=l.product_id WHERE c.company_id=? ORDER BY l.updated_at DESC")
+            format!(
+                "SELECT l.*,p.name product_name,c.name channel_name FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id JOIN ({COMMERCE_PRODUCTS}) p ON p.id=l.product_id WHERE c.company_id=? ORDER BY l.updated_at DESC"
+            )
         );
         assert_eq!(
             CHECKOUTS_SQL,
-            format!("SELECT x.*,o.number,o.state order_state FROM ecommerce_checkouts x JOIN ecommerce_carts c ON c.id=x.cart_id JOIN ({COMMERCE_ORDERS}) o ON o.id=x.sales_order_id WHERE c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND (?::text IS NULL OR c.department_id=?) ORDER BY x.updated_at DESC")
+            format!(
+                "SELECT x.*,o.number,o.state order_state FROM ecommerce_checkouts x JOIN ecommerce_carts c ON c.id=x.cart_id JOIN ({COMMERCE_ORDERS}) o ON o.id=x.sales_order_id WHERE c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND (?::text IS NULL OR c.department_id=?) ORDER BY x.updated_at DESC"
+            )
         );
         assert_eq!(LISTINGS_SQL.matches('?').count(), 1);
         assert_eq!(CHECKOUTS_SQL.matches('?').count(), 5);
@@ -175,7 +188,11 @@ mod tests {
             assert!(sql.starts_with("SELECT "));
             assert!(!sql.contains(';'));
             let upper = sql.to_uppercase();
-            assert!(!upper.contains("FOR UPDATE") && !upper.contains("FOR SHARE") && !upper.contains("LOCK TABLE"));
+            assert!(
+                !upper.contains("FOR UPDATE")
+                    && !upper.contains("FOR SHARE")
+                    && !upper.contains("LOCK TABLE")
+            );
         }
     }
 
@@ -192,8 +209,12 @@ mod tests {
             ];
             Box::pin(async {
                 Ok(WorkspaceRows {
-                    listings: vec![serde_json::json!({"id": "l-1", "company_id": "co-1", "status": "published", "version": 1})],
-                    checkouts: vec![serde_json::json!({"id": "x-1", "company_id": "co-1", "status": "confirmed"})],
+                    listings: vec![
+                        serde_json::json!({"id": "l-1", "company_id": "co-1", "status": "published", "version": 1}),
+                    ],
+                    checkouts: vec![
+                        serde_json::json!({"id": "x-1", "company_id": "co-1", "status": "confirmed"}),
+                    ],
                 })
             })
         }
@@ -205,13 +226,20 @@ mod tests {
         let reader = Fake { seen: seen.clone() };
         let value = read_workspace_rows(
             &reader,
-            WorkspaceScope { company_id: "co-1", branch_id: Some("b-1"), department_id: None },
+            WorkspaceScope {
+                company_id: "co-1",
+                branch_id: Some("b-1"),
+                department_id: None,
+            },
         )
         .await
         .unwrap();
         assert_eq!(*seen.lock().unwrap(), vec!["co-1", "b-1", "NULL"]);
         assert_eq!(value["listings"][0]["id"], serde_json::json!("l-1"));
-        assert_eq!(value["checkouts"][0]["status"], serde_json::json!("confirmed"));
+        assert_eq!(
+            value["checkouts"][0]["status"],
+            serde_json::json!("confirmed")
+        );
         assert_eq!(value.as_object().unwrap().len(), 2);
     }
 
@@ -230,7 +258,11 @@ mod tests {
         }
         let error = read_workspace_rows(
             &Drift,
-            WorkspaceScope { company_id: "co-1", branch_id: None, department_id: None },
+            WorkspaceScope {
+                company_id: "co-1",
+                branch_id: None,
+                department_id: None,
+            },
         )
         .await
         .unwrap_err();

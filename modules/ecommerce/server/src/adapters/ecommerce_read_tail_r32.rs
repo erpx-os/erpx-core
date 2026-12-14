@@ -12,8 +12,7 @@ pub const LISTING_VERSION_STEP: &str =
 
 /// Native-owned r32 statement contract as JSON text. The parse test below
 /// pins this rendering byte-identically to the inline const above.
-pub const ECOMMERCE_READ_TAIL_R32_SOURCES_JSON: &str =
-    "{\"ecommerceListingVersionStep\":\"UPDATE ecommerce_listings SET version=version+1,updated_at=? WHERE id=? AND version=?\"}";
+pub const ECOMMERCE_READ_TAIL_R32_SOURCES_JSON: &str = "{\"ecommerceListingVersionStep\":\"UPDATE ecommerce_listings SET version=version+1,updated_at=? WHERE id=? AND version=?\"}";
 
 #[derive(Clone, Debug)]
 pub struct EcommerceReadTailR32Sources {

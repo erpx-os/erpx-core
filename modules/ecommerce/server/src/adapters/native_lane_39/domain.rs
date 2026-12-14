@@ -87,7 +87,10 @@ fn valid_channel(row: &ChannelRow) -> bool {
         && row.company_id.len() <= MAX_ID_LEN
         && !row.name.is_empty()
         && matches!(row.channel_type.as_str(), "web" | "marketplace" | "social")
-        && matches!(row.status.as_str(), "draft" | "active" | "rejected" | "retired")
+        && matches!(
+            row.status.as_str(),
+            "draft" | "active" | "rejected" | "retired"
+        )
         && row.reviewed_by.as_deref().map(valid_id).unwrap_or(true)
         && row.version >= 1
 }
@@ -124,12 +127,14 @@ mod tests {
 
     #[test]
     fn scope_validation_is_bounded_and_company_is_required() {
-        assert!(validate_scope(&WorkspaceScope {
-            company_id: "co-1",
-            branch_id: None,
-            department_id: None,
-        })
-        .is_ok());
+        assert!(
+            validate_scope(&WorkspaceScope {
+                company_id: "co-1",
+                branch_id: None,
+                department_id: None,
+            })
+            .is_ok()
+        );
         assert_eq!(
             validate_scope(&WorkspaceScope {
                 company_id: "",
@@ -140,12 +145,14 @@ mod tests {
             .code,
             "ECOMMERCE_WORKSPACE_LIST_REQUEST_INVALID"
         );
-        assert!(validate_scope(&WorkspaceScope {
-            company_id: "co-1",
-            branch_id: Some("bad id"),
-            department_id: None,
-        })
-        .is_err());
+        assert!(
+            validate_scope(&WorkspaceScope {
+                company_id: "co-1",
+                branch_id: Some("bad id"),
+                department_id: None,
+            })
+            .is_err()
+        );
     }
 
     fn channel() -> ChannelRow {

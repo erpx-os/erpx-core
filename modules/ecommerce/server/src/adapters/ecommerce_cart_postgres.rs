@@ -10,8 +10,8 @@
 //! (`x-erpx-context-*`), exactly as the wave2 composition backend reads
 //! them; this backend never mints a session or authority.
 use super::ecommerce_cart_http::{
-    EcommerceCartAbandonHttpRequest, EcommerceCartHttpBackend, EcommerceCartLineHttpRequest,
-    EcommerceCartCreateHttpRequest, EcommerceCheckoutActionHttpRequest,
+    EcommerceCartAbandonHttpRequest, EcommerceCartCreateHttpRequest, EcommerceCartHttpBackend,
+    EcommerceCartLineHttpRequest, EcommerceCheckoutActionHttpRequest,
     EcommerceCheckoutCreateHttpRequest,
 };
 use super::ecommerce_http::{EcommerceHttpFuture, EcommerceHttpResponse};
@@ -182,30 +182,27 @@ impl<C: Clock + Send + Sync + 'static> EcommerceCartPostgresBackend<C> {
         let clock = self.clock.clone();
         let money = self.money.clone();
         PgUnitOfWork::new(holding)
-            .run::<_, BusinessError, _>(
-                TransactionOptions::default(),
-                move |connection| {
-                    let caller = caller.clone();
-                    let key = key.clone();
-                    let raw = raw.clone();
-                    let money = money.clone();
-                    let clock = clock.clone();
-                    Box::pin(async move {
-                        let mut repository = PgOwnerWrite::new(&mut *connection, &caller.company_id);
-                        if let Some(money) = money {
-                            repository = repository.with_money(money);
-                        }
-                        execute_owner_write(
-                            &caller.user_id,
-                            &raw,
-                            Some(&key),
-                            &mut repository,
-                            clock.now(),
-                        )
-                        .await
-                    })
-                },
-            )
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let caller = caller.clone();
+                let key = key.clone();
+                let raw = raw.clone();
+                let money = money.clone();
+                let clock = clock.clone();
+                Box::pin(async move {
+                    let mut repository = PgOwnerWrite::new(&mut *connection, &caller.company_id);
+                    if let Some(money) = money {
+                        repository = repository.with_money(money);
+                    }
+                    execute_owner_write(
+                        &caller.user_id,
+                        &raw,
+                        Some(&key),
+                        &mut repository,
+                        clock.now(),
+                    )
+                    .await
+                })
+            })
             .await
             .map_err(business)
     }
@@ -268,107 +265,105 @@ impl<C: Clock + Send + Sync + 'static> EcommerceCartHttpBackend
             let line_id = format!("ecommerce-cart-line-{}", key.as_str());
             let command_key = key.clone();
             let data = PgUnitOfWork::new(holding)
-                .run::<_, BusinessError, _>(
-                    TransactionOptions::default(),
-                    move |connection| {
-                        let quote = quote.clone();
-                        let money = money.clone();
-                        let clock = clock.clone();
-                        let company = company.clone();
-                        let user = user.clone();
-                        let cart_id = cart_id.clone();
-                        let listing_id = listing_id.clone();
-                        let key = command_key.clone();
-                        let line_id = line_id.clone();
-                        Box::pin(async move {
-                            let now = clock.now().get();
-                            let listing = sqlx::query(
-                                "SELECT l.product_id,l.price_minor \
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let quote = quote.clone();
+                    let money = money.clone();
+                    let clock = clock.clone();
+                    let company = company.clone();
+                    let user = user.clone();
+                    let cart_id = cart_id.clone();
+                    let listing_id = listing_id.clone();
+                    let key = command_key.clone();
+                    let line_id = line_id.clone();
+                    Box::pin(async move {
+                        let now = clock.now().get();
+                        let listing = sqlx::query(
+                            "SELECT l.product_id,l.price_minor \
                                  FROM ecommerce_listings l \
                                  JOIN ecommerce_channels ch ON ch.id=l.channel_id \
                                  WHERE l.id=$1 AND ch.company_id=$2",
-                            )
-                            .bind(&listing_id)
-                            .bind(&company)
-                            .fetch_optional(&mut *connection)
-                            .await?;
-                            let cart = sqlx::query(
-                                "SELECT currency FROM ecommerce_carts \
+                        )
+                        .bind(&listing_id)
+                        .bind(&company)
+                        .fetch_optional(&mut *connection)
+                        .await?;
+                        let cart = sqlx::query(
+                            "SELECT currency FROM ecommerce_carts \
                                  WHERE id=$1 AND company_id=$2",
+                        )
+                        .bind(&cart_id)
+                        .bind(&company)
+                        .fetch_optional(&mut *connection)
+                        .await?;
+                        let (Some(listing), Some(cart)) = (listing, cart) else {
+                            return Err(BusinessError::new(
+                                FailureKind::NotFound,
+                                "ECOMMERCE_SOURCE_NOT_FOUND",
+                                "Cart or listing not found.",
                             )
-                            .bind(&cart_id)
-                            .bind(&company)
-                            .fetch_optional(&mut *connection)
-                            .await?;
-                            let (Some(listing), Some(cart)) = (listing, cart) else {
-                                return Err(BusinessError::new(
-                                    FailureKind::NotFound,
-                                    "ECOMMERCE_SOURCE_NOT_FOUND",
-                                    "Cart or listing not found.",
+                            .into());
+                        };
+                        let product_id: String = listing.try_get("product_id")?;
+                        let price_minor: i64 = listing.try_get("price_minor")?;
+                        let currency: String = cart.try_get("currency")?;
+                        let amount =
+                            added_subtotal_units(quantity_milli, price_minor).ok_or_else(|| {
+                                BusinessError::invalid(
+                                    "ECOMMERCE_WAVE2_VALUE_INVALID",
+                                    "Review the E-commerce write values.",
                                 )
-                                .into());
-                            };
-                            let product_id: String = listing.try_get("product_id")?;
-                            let price_minor: i64 = listing.try_get("price_minor")?;
-                            let currency: String = cart.try_get("currency")?;
-                            let amount = added_subtotal_units(quantity_milli, price_minor)
-                                .ok_or_else(|| {
-                                    BusinessError::invalid(
-                                        "ECOMMERCE_WAVE2_VALUE_INVALID",
-                                        "Review the E-commerce write values.",
-                                    )
-                                })?;
-                            let facts = quote
-                                .quote(&company, &currency, &amount.to_string())
-                                .await?;
-                            let snapshot = serde_json::to_string(&json!([
-                                company,
-                                "ecommerce_cart_command",
-                                key.as_str(),
-                                "added_subtotal",
-                                utc_date(now),
-                                currency,
-                                facts.currency_scale,
-                                amount.to_string(),
-                                facts.usd_units,
-                                facts.rate_id,
-                                facts.used_latest_fallback,
-                                facts.captured_at,
-                            ]))
-                            .map_err(|_| BusinessError::invalid(
+                            })?;
+                        let facts = quote
+                            .quote(&company, &currency, &amount.to_string())
+                            .await?;
+                        let snapshot = serde_json::to_string(&json!([
+                            company,
+                            "ecommerce_cart_command",
+                            key.as_str(),
+                            "added_subtotal",
+                            utc_date(now),
+                            currency,
+                            facts.currency_scale,
+                            amount.to_string(),
+                            facts.usd_units,
+                            facts.rate_id,
+                            facts.used_latest_fallback,
+                            facts.captured_at,
+                        ]))
+                        .map_err(|_| {
+                            BusinessError::invalid(
                                 "ECOMMERCE_WAVE2_VALUE_INVALID",
                                 "Review the E-commerce write values.",
-                            ))?;
-                            let validated = ValidatedCartLine {
-                                cart_id: cart_id.clone(),
-                                listing_id: listing_id.clone(),
-                                listing_version,
-                                expected_version,
-                                quantity_milli,
-                                line_id: line_id.clone(),
-                            };
-                            let values = cart_add_line_values(
-                                &validated,
-                                &product_id,
-                                price_minor,
-                                now,
-                                &snapshot,
-                            );
-                            let raw = json!({
-                                "kind":"cart.add-line",
-                                "recordId":cart_id,
-                                "values":values,
-                            });
-                            let mut repository =
-                                PgOwnerWrite::new(&mut *connection, &company);
-                            if let Some(money) = money {
-                                repository = repository.with_money(money);
-                            }
-                            execute_owner_write(&user, &raw, Some(&key), &mut repository, clock.now())
-                                .await
-                        })
-                    },
-                )
+                            )
+                        })?;
+                        let validated = ValidatedCartLine {
+                            cart_id: cart_id.clone(),
+                            listing_id: listing_id.clone(),
+                            listing_version,
+                            expected_version,
+                            quantity_milli,
+                            line_id: line_id.clone(),
+                        };
+                        let values = cart_add_line_values(
+                            &validated,
+                            &product_id,
+                            price_minor,
+                            now,
+                            &snapshot,
+                        );
+                        let raw = json!({
+                            "kind":"cart.add-line",
+                            "recordId":cart_id,
+                            "values":values,
+                        });
+                        let mut repository = PgOwnerWrite::new(&mut *connection, &company);
+                        if let Some(money) = money {
+                            repository = repository.with_money(money);
+                        }
+                        execute_owner_write(&user, &raw, Some(&key), &mut repository, clock.now())
+                            .await
+                    })
+                })
                 .await
                 .map_err(business)?;
             let _ = data;
@@ -457,9 +452,7 @@ impl<C: Clock + Send + Sync + 'static> EcommerceCartHttpBackend
             let key = CommandKey::new(request.key)?;
             let now = self.clock.now().get();
             let (kind, status) = match request.action {
-                ValidatedCheckoutAction::ApproveOrder { .. } => {
-                    ("checkout.confirm", "confirmed")
-                }
+                ValidatedCheckoutAction::ApproveOrder { .. } => ("checkout.confirm", "confirmed"),
                 ValidatedCheckoutAction::SyncFulfillment { status, .. } => {
                     ("checkout.fulfillment", status.as_str())
                 }

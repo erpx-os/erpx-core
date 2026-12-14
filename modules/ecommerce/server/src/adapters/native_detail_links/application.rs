@@ -83,8 +83,14 @@ mod tests {
         let reader = Fake { seen: seen.clone() };
         let value = read_detail_links(&reader, "checkout-1").await.unwrap();
         assert_eq!(*seen.lock().unwrap(), vec!["checkout-1".to_owned()]);
-        assert_eq!(value["fulfillmentLinks"][0]["fulfillment_id"], json!("fulfillment-1"));
-        assert_eq!(value["returnLinks"][0]["current_return_status"], json!("approved"));
+        assert_eq!(
+            value["fulfillmentLinks"][0]["fulfillment_id"],
+            json!("fulfillment-1")
+        );
+        assert_eq!(
+            value["returnLinks"][0]["current_return_status"],
+            json!("approved")
+        );
         assert_eq!(value.as_object().unwrap().len(), 2);
     }
 

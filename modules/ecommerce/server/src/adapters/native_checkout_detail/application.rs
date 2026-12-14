@@ -160,7 +160,9 @@ mod tests {
                 })
             }
         }
-        let error = read_checkout_detail(&PaymentDown, &scope()).await.unwrap_err();
+        let error = read_checkout_detail(&PaymentDown, &scope())
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "ECOMMERCE_CHECKOUT_DETAIL_UNAVAILABLE");
         assert_eq!(error.kind, FailureKind::Unavailable);
     }

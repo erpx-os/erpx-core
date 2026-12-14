@@ -74,9 +74,9 @@ pub fn project(row: &Value, checkout_id: &str) -> Result<CheckoutRow, BusinessEr
             .get("sales_order_id")
             .is_some_and(|value| value.as_str().is_some_and(valid_id))
         || object.keys().any(|key| key.len() > MAX_KEY_LEN)
-        || object.values().any(|item| {
-            !matches!(item, Value::String(_) | Value::Number(_) | Value::Null)
-        })
+        || object
+            .values()
+            .any(|item| !matches!(item, Value::String(_) | Value::Number(_) | Value::Null))
         || serde_json::to_string(object).is_ok_and(|text| text.len() > MAX_JSON_LEN)
     {
         return Err(bad());
@@ -137,12 +137,30 @@ mod tests {
     fn scope_validation_is_bounded() {
         assert!(validate_scope(&scope()).is_ok());
         for bad in [
-            CheckoutDetailScope { checkout_id: String::new(), ..scope() },
-            CheckoutDetailScope { checkout_id: "bad id".to_owned(), ..scope() },
-            CheckoutDetailScope { company_id: String::new(), ..scope() },
-            CheckoutDetailScope { branch_id: Some("bad id".to_owned()), ..scope() },
-            CheckoutDetailScope { department_id: Some(String::new()), ..scope() },
-            CheckoutDetailScope { checkout_id: "x".repeat(MAX_ID_LEN + 1), ..scope() },
+            CheckoutDetailScope {
+                checkout_id: String::new(),
+                ..scope()
+            },
+            CheckoutDetailScope {
+                checkout_id: "bad id".to_owned(),
+                ..scope()
+            },
+            CheckoutDetailScope {
+                company_id: String::new(),
+                ..scope()
+            },
+            CheckoutDetailScope {
+                branch_id: Some("bad id".to_owned()),
+                ..scope()
+            },
+            CheckoutDetailScope {
+                department_id: Some(String::new()),
+                ..scope()
+            },
+            CheckoutDetailScope {
+                checkout_id: "x".repeat(MAX_ID_LEN + 1),
+                ..scope()
+            },
         ] {
             assert_eq!(
                 validate_scope(&bad).unwrap_err().code,

@@ -136,7 +136,9 @@ pub fn router_for_holdings(
             "/api/v1/holdings/{holding_slug}/ecommerce/native-detail-links",
             post(read),
         )
-        .with_state(Arc::new(AppState { targets: configured })))
+        .with_state(Arc::new(AppState {
+            targets: configured,
+        })))
 }
 
 /// The wire body carries only the checkout identity. Unknown keys are refused.
@@ -169,9 +171,12 @@ async fn read(
         if !valid_slug(&slug) {
             return Err(invalid());
         }
-        let bytes = erpx_platform_runtime_server::public::http_support::body::to_bytes(body, BODY_LIMIT + 1)
-            .await
-            .map_err(|_| invalid())?;
+        let bytes = erpx_platform_runtime_server::public::http_support::body::to_bytes(
+            body,
+            BODY_LIMIT + 1,
+        )
+        .await
+        .map_err(|_| invalid())?;
         if bytes.len() > BODY_LIMIT {
             return Err(invalid());
         }
@@ -212,7 +217,10 @@ mod tests {
             serde_json::json!({"checkoutId": 7}),
             serde_json::json!([]),
         ] {
-            assert_eq!(wire(&bad).unwrap_err().code, "ECOMMERCE_DETAIL_LINKS_REQUEST_INVALID");
+            assert_eq!(
+                wire(&bad).unwrap_err().code,
+                "ECOMMERCE_DETAIL_LINKS_REQUEST_INVALID"
+            );
         }
     }
 
@@ -222,8 +230,14 @@ mod tests {
         assert!(!valid_slug("Acme"));
         assert!(valid_id("checkout-1"));
         assert!(!valid_id("bad id"));
-        assert_eq!(status(FailureKind::InvalidInput), StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(status(FailureKind::Unavailable), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            status(FailureKind::InvalidInput),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            status(FailureKind::Unavailable),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
         assert_eq!(
             configuration_invalid().code,
             "ECOMMERCE_DETAIL_LINKS_CONFIG_INVALID"
