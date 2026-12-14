@@ -4326,7 +4326,7 @@ fn fc_inventory_accepted() -> Vec<String> {
     ACCEPTED
         .get_or_init(|| {
             let summary: serde_json::Value = serde_json::from_str(include_str!(
-                "../../../catalogue/src/hospitality-evidence.generated.json"
+                "../../catalogue/src/hospitality-evidence.generated.json"
             ))
             .expect("hospitality evidence summary must be valid JSON");
             let mut ids = Vec::new();
@@ -4563,7 +4563,7 @@ impl erpx_pms_server::public::feature_catalogue::FeatureReleaseAcceptancePort
 fn fc_command_actor(
     current: &erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext,
 ) -> erpx_workflow_server::public::commands::CommandActor {
-    use erpx_identity_access_server::public::effective_authority::WorkScopeKind;
+    use erpx_identity_access_server::public::work_context::WorkScopeKind;
     use erpx_workflow_server::public::commands::{CommandActor, CommandField, WorkAuthority};
     let selected = current.selection();
     let workspace = selected.workspace();
