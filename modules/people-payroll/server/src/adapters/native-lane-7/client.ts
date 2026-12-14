@@ -292,7 +292,7 @@ function paymentRow(value: unknown): value is WorkspacePaymentRow {
 }
 
 /**
- * Native-backed replacement of the Finance workspace people-payments SELECT.
+ * Native-backed replacement of the Finance workspace people-payments read.
  * Rust owns the statement, the aggregate, the Company scope and the row shape;
  * this bridge only transports and validates it, with no TypeScript fallback.
  */

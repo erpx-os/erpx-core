@@ -6,11 +6,19 @@ import {
 } from '../../../modules/people-payroll/server/src/adapters/pp-read-tail-r21-sources';
 import { rosterNotificationReadScope } from '../../../modules/people-payroll/server/src/adapters/roster-notification-purchases';
 import { currentAssignmentReadScope } from '@erpx/identity-access-server/public/record-source-authority';
-import { activeStaffSelect } from '@erpx/operations-server/public/staff-policy';
 import { rosterCoverageGapSql, rosterNotificationDepartmentScope, rosterNotificationDepartmentSource } from '@erpx/organization-server/public/roster-source-scope';
 import { purchasedCapabilityPredicate } from '@erpx/commercial-server/public/purchased-capability-sql';
 
 // Retired fragments now owned by the Rust registries. Byte-identity oracles only.
+const ACTIVE_STAFF_HEAD = (() => {
+  const rust = readFileSync(new URL('../../../modules/operations/server/src/adapters/native_operations_read_sql.rs', import.meta.url), 'utf8');
+  const match = /const SQL_STAFF_PEOPLE: &str = r#"(.*?)"#;/s.exec(rust);
+  if (!match) throw new Error('SQL_STAFF_PEOPLE missing in native_operations_read_sql.rs');
+  const tail = ' AND (?::text IS NULL OR e.department_id=?)';
+  const end = match[1]!.indexOf(tail);
+  if (end < 0) throw new Error('staff head tail missing in SQL_STAFF_PEOPLE');
+  return match[1]!.slice(0, end);
+})();
 const SCOPE_COMPANY = 'WITH scope AS(SELECT ?::text company_id';
 const RUN_POSTED_GUARD = "EXISTS(SELECT 1 FROM hr_payroll_runs WHERE id=? AND company_id=? AND status='posted' AND version=?)";
 const DRAFT_GUARD = "EXISTS(SELECT 1 FROM expense_payment_drafts WHERE id=? AND version=? AND status='draft')";
@@ -120,6 +128,8 @@ describe('People Payroll read-tail r21 byte-identical dedupe', () => {
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(1523);
     expect(total).toBe(0);
+    const wordTotal = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/\bSELECT\b/g) ?? []).length, 0);
+    expect(wordTotal).toBe(0);
   });
 });
 
@@ -136,7 +146,7 @@ function expectedRosterScope(actor: Parameters<typeof rosterNotificationReadScop
     const permissions = (['roster.read', 'roster.manage', 'roster.approve'] as const).map((permission) => currentAssignmentReadScope(actor, 'workforce_actor_scope', permission));
     const manager = `(${permissions.map((permission) => `(${permission.where})`).join(' OR ')})`;
     let parameter = 0;
-    const staff = activeStaffSelect.replace(/\?/g, () => (parameter++ === 0 ? '?' : '(SELECT now_ms FROM roster_source_clock)'));
+    const staff = ACTIVE_STAFF_HEAD.replace(/\?/g, () => (parameter++ === 0 ? '?' : '(SELECT now_ms FROM roster_source_clock)'));
     const cte = `WITH roster_source_clock AS MATERIALIZED${PP_RD21_CLOCK_NOW_MS_SQL},roster_actor_candidates AS MATERIALIZED(${staff} AND p.user_id=?),roster_self AS(SELECT person_id,department_id FROM roster_actor_candidates WHERE (SELECT count(*) FROM roster_actor_candidates)=1)`;
     let from: string, policy: string, policyArgs: (string | number | null)[];
     if (kind === 'coverage') {

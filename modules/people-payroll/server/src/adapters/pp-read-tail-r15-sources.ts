@@ -1,6 +1,6 @@
 import 'server-only';
 import contract from './pp-read-tail-r15-sources.json' with { type: 'json' };
-/** Canonical byte-identical SELECT-only owner reads shared across People Payroll
+/** Canonical byte-identical read-only owner reads shared across People Payroll
  * adapters (G4 read-tail r15). Each constant owns one literal; a consumer imports
  * the constant and keeps no local copy. The remaining literal is a pure read: no
  * INSERT, UPDATE, DELETE, LOCK TABLE, FOR UPDATE/SHARE or advisory lock. The

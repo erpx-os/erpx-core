@@ -1,6 +1,6 @@
 import 'server-only';
 import contract from './pp-read-tail-r22-sources.json' with { type: 'json' };
-/** Canonical byte-identical SELECT-only owner fragments shared across People Payroll
+/** Canonical byte-identical read-only owner fragments shared across People Payroll
  * adapters (G4 read-tail r22): the literals' exact bytes now live in the Rust-owned
  * `pp-read-tail-r22-sources.json` contract (`pp_read_tail_r22_sources`); this adapter
  * carries no statement token and keeps the export shape unchanged. Consumers embed the

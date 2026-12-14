@@ -35,7 +35,7 @@ export async function authorizeWorkforceAttachmentPurchase(database:SqlDatabase,
  await checkPurchasedCapability(database,await peoplePackageEnforcementMode(),{...scope,purpose:operation==='read'?'history':scope.purpose});
 }
 /** Called only at the named Files atomic entry. Writer leases precede the
- * first advisory SELECT; two Companies never upgrade competing SHARE leases. */
+ * first advisory lock read; two Companies never upgrade competing SHARE leases. */
 export async function workforceAttachmentSourceReadLocks(database:SqlDatabase,scopes:readonly WorkforceAttachmentPurchase[]){
  if(!scopes.length||await peoplePackageEnforcementMode()==='disabled')return [];
  const locks=[...new Set(scopes.map(scope=>scope.companyId))].sort().map(companyId=>companyPurchaseReadLocks(database,companyId));
