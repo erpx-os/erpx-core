@@ -2058,7 +2058,6 @@
       ],
       "source": [
         "modules/sales/server/src/**",
-        "modules/sales/server/src/public/customer-followups.ts",
         "modules/sales/server/src/public/customer-notes.ts",
         "modules/sales/server/src/public/sales-customer-notifications.ts",
         "modules/sales/server/src/public/sales-customer-redirect.ts",
@@ -2086,14 +2085,12 @@
           "migration": "clean",
           "source": [
             "modules/sales/server/src/adapters/customers.ts",
-            "modules/sales/server/src/adapters/followups.ts",
             "modules/sales/server/src/adapters/notes.ts",
             "modules/sales/server/src/adapters/notifications.ts",
             "modules/sales/server/src/adapters/pricing.ts",
             "modules/sales/server/src/adapters/recipient.ts",
             "modules/sales/server/src/adapters/redirect.ts",
             "modules/sales/server/src/application/customers.ts",
-            "modules/sales/server/src/application/followups.ts",
             "modules/sales/server/src/application/notes.ts",
             "modules/sales/server/src/application/notifications.ts",
             "modules/sales/server/src/application/order-work.ts",

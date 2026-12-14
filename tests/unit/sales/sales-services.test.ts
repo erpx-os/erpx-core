@@ -5,7 +5,7 @@ import {nativeApiPath} from '../../../scripts/local/native-api-proxy';
 import {expandNativeApiPaths,loadNativeApiPaths} from '../../../scripts/local/native-api-paths';
 import {activeHoldingHosts} from '../../../platform/contracts/src/holding-hosts';
 import {createPriceListApplication,type PriceListRepository} from "@erpx/sales-server/application/price-lists";
-import {createFollowupApplication,type FollowupRepository} from "@erpx/sales-server/application/followups";
+import {customerFollowupWorkItems} from "@erpx/sales-server/domain/followups";
 import {createSalesCustomerApplication,type SalesCustomerRepository} from "@erpx/sales-server/application/customers";
 import type {WorkItem} from "@erpx/work-projection-ui/lib/work-item";
 
@@ -27,14 +27,10 @@ describe('Sales price-list semantic ports',()=>{
   expect((await f.app.workspace()).currency).toBe('');
  });
 });
-function followupFixture(overrides:Partial<FollowupRepository>={}){
- const repository:FollowupRepository={async rows(){return [{id:'followup',order_id:'order',owner_id:'assigned',owner_eligible:1,status:'open',due_date:'2026-10-06'}];},async evidence(){return null;},async recipients(){return [];},async history(){return [];},async order(){return {id:'order',kind:'sales',branch_id:'branch',department_id:null};},...overrides};
- const ports={actorId:'manager',canRead:true,canSell:true,canManage:true,authorize(){},clock:{now:()=>42},async repository(){return repository;}};return {repository,ports,app:createFollowupApplication(ports)};
-}
 describe('Sales follow-up and note semantics',()=>{
- test('revoked recipient facts make work wait for reassignment',async()=>{
-  const f=followupFixture({async rows(){return [{id:'followup',owner_id:'manager',owner_eligible:0,status:'open',due_date:'2026-10-06',updated_at:42}];}});
-  expect(await f.app.work()).toEqual([expect.objectContaining({canAct:false,queue:'waiting',blocker:'Assigned owner is no longer eligible; a sales manager must reassign with a reason'})]);
+ test('revoked recipient facts make work wait for reassignment',()=>{
+  const rows=[{id:'followup',owner_id:'manager',owner_eligible:0,status:'open',due_date:'2026-10-06',updated_at:42}] as Parameters<typeof customerFollowupWorkItems>[0];
+  expect(customerFollowupWorkItems(rows,'manager',true)).toEqual([expect.objectContaining({canAct:false,queue:'waiting',blocker:'Assigned owner is no longer eligible; a sales manager must reassign with a reason'})]);
  });
 });
 function hubFixture(overrides:Partial<SalesCustomerRepository>={}){
@@ -476,13 +472,13 @@ test('Sales read-tail cross-file prefixes share one byte-identical SQL constant 
  expect(existsSync(new URL("followup-source-sql.ts",base))).toBe(false);
  expect(shared).not.toContain('export const followupEvidencePrefix=');
  expect(shared).not.toContain('export const followupMetricPrefix=');
- for(const file of ['followups.ts','executive-followup-evidence-sources.ts']){
+ // followups.ts deleted: evidence read successor is executive-followup-evidence-sources.ts, work/list successor is followup-work.ts (mount packet §1).
+ expect(existsSync(new URL('followups.ts',base))).toBe(false);
+ for(const file of ['executive-followup-evidence-sources.ts','followup-work.ts']){
   const source=await readFile(new URL(file,base),'utf8');
   expect(source).not.toContain('SELECT c.id,c.order_id,c.next_action,c.due_date,c.status,c.version,o.number order_number FROM ');
  }
- expect((await readFile(new URL('followups.ts',base),'utf8')).match(/evidencePrefix/g)).toBeNull();
- expect(await readFile(new URL('followups.ts',base),'utf8')).toContain("'sales_rd_followup_evidence_true'");
- const executive=await readFile(new URL('executive-followup-evidence-sources.ts',base),'utf8');expect(executive.match(/evidencePrefix/g)).toBeNull();expect(executive).toContain('sales_rd_executive_search_source');expect(executive).toContain('sales_rd_executive_search_projection');
+ const executive=await readFile(new URL('executive-followup-evidence-sources.ts',base),'utf8');expect(executive.match(/evidencePrefix/g)).toBeNull();expect(executive).toContain("'sales_rd_followup_evidence_true'");expect(executive).toContain('sales_rd_executive_search_source');expect(executive).toContain('sales_rd_executive_search_projection');
  for(const file of ['metric-purchases.ts','followup-purchases.ts']){
   const source=await readFile(new URL(file,base),'utf8');
   expect(source).not.toContain('SELECT followup.*,actual.branch_id,actual.department_id,actual.kind order_kind');
