@@ -1,5 +1,8 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
+import { PMS_RECIPIENT_FROM_SQL } from '../../../modules/pms/server/src/adapters/pms-read-tail-r22-sql';
+import { pmsSourcesSql } from '../../../modules/pms/server/src/adapters/pms/source-query';
+import contract from '../../../modules/pms/server/src/adapters/read-tail-fragments.json';
 
 const dir = new URL('../../../modules/pms/server/src/', import.meta.url);
 const src = (name: string) => readFile(new URL(name, dir), 'utf8');
@@ -9,6 +12,7 @@ const STRIPE_REFUND = 'SELECT id,property_id,guest_account_id,amount_minor,refun
 const ROLLOUT_ENABLED = 'SELECT module_id FROM company_feature_rollouts f WHERE company_id=?';
 const ROLLOUT_ACTIVE = 'SELECT 1 FROM company_feature_rollouts f WHERE company_id=? AND module_id=? AND';
 const RECIPIENT_FROM = 'FROM (SELECT ?::text user_id) recipient CROSS JOIN (${pmsSourcesSql}) pr';
+const RECIPIENT_HEAD = 'FROM (SELECT ?::text user_id) recipient CROSS JOIN (';
 
 const STRIPE_CALL_SITES = ['adapters/pms-stripe.ts', 'adapters/pms.ts', 'adapters/pms/record-details.ts'];
 const ENABLED_CALL_SITES = ['adapters/feature-availability.ts', 'adapters/hospitality-rollout.ts'];
@@ -23,11 +27,13 @@ async function tsFiles(directory: URL): Promise<string[]> {
 }
 
 describe('pms read-tail r22 byte-identical fragment dedupe', () => {
-  it('declares each shared SQL text exactly once', async () => {
+  it('reads the shared SQL head from the contract exactly once', async () => {
     const shared = await src(SHARED);
-    for (const sql of [RECIPIENT_FROM]) {
-      expect(shared.split(sql).length - 1).toBe(1);
-    }
+    expect(shared).toContain('read-tail-fragments.json');
+    expect(shared).toContain('pmsRecipientFromHead');
+    expect(shared).not.toContain(RECIPIENT_FROM);
+    expect(contract.pmsRecipientFromHead).toBe(RECIPIENT_HEAD);
+    expect(PMS_RECIPIENT_FROM_SQL).toBe(`FROM (SELECT ?::text user_id) recipient CROSS JOIN (${pmsSourcesSql}) pr`);
     expect(shared).not.toContain(STRIPE_REFUND);
     expect(shared).not.toContain('PMS_STRIPE_REFUND_COLUMNS_SQL');
     expect(shared).not.toContain(ROLLOUT_ENABLED);
@@ -93,7 +99,7 @@ describe('pms read-tail r22 byte-identical fragment dedupe', () => {
   it('lowers the pms owner SELECT KPI strictly below the r21 after=474 baseline', async () => {
     let count = 0;
     for (const file of await tsFiles(dir)) count += (await readFile(file, 'utf8')).split('SELECT ').length - 1;
-    expect(count).toBe(26);
+    expect(count).toBe(17);
     expect(count).toBeLessThan(474);
   });
 });

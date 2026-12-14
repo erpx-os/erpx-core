@@ -25,6 +25,7 @@ pub mod night_audit_http;
 pub mod night_audit_postgres;
 pub mod night_audit_worker;
 pub mod package_obligation_fragments;
+pub mod read_tail_fragments;
 pub mod payment_status_http;
 pub mod payment_status_postgres;
 pub(crate) mod pms_command_http;

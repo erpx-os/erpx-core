@@ -88,7 +88,7 @@ describe('pms read-tail r47 native read retirement', () => {
     const block = lines.slice(start + 1, end);
     expect(block.map((l) => l.trim())).toContain('READ_HOTEL_SOURCES,');
     expect(block.map((l) => l.trim())).toContain('READ_HOUSEKEEPING_COMMAND,');
-    expect(block.length).toBe(153);
+    expect(block.length).toBe(154);
     expect(block[block.length - 1].trim()).toBe('READ_EXEC_EVIDENCE_HOTEL_NIGHT_AUDIT_BLOCKERS_READ,');
   });
 
@@ -192,8 +192,8 @@ describe('pms read-tail r47 native read retirement', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(26);
-    expect(bare).toBe(27);
+    expect(spaced).toBe(17);
+    expect(bare).toBe(18);
     expect(spaced).toBeLessThan(283);
     expect(bare).toBeLessThan(285);
   });

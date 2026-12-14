@@ -151,8 +151,8 @@ describe('pms read-tail r37 payment-id head cutover', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(26);
-    expect(bare).toBe(27);
+    expect(spaced).toBe(17);
+    expect(bare).toBe(18);
     expect(spaced).toBeLessThan(328);
   });
 });

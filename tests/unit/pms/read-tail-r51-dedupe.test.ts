@@ -109,7 +109,7 @@ describe('pms read-tail r51 executive metric label head dedupe', () => {
 
   it('leaves native registry, r47-r50 helpers and prior helpers untouched; lock kinds migrated to the native registry', async () => {
     const rust = await src('adapters/native_read_sql.rs');
-    expect((rust.match(/^pub const PMS_RD_/gm) ?? []).length).toBe(153);
+    expect((rust.match(/^pub const PMS_RD_/gm) ?? []).length).toBe(154);
     expect(rust).toContain('pub const PMS_RD_SECTION_RELATED_RECORDS: &str = "pms_rd_section_related_records";');
     const bridge = await src('adapters/native-pms-read.ts');
     expect((bridge.match(/^export const PMS_RD_/gm) ?? []).length).toBe(3);
@@ -145,8 +145,8 @@ describe('pms read-tail r51 executive metric label head dedupe', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(26);
-    expect(bare).toBe(27);
+    expect(spaced).toBe(17);
+    expect(bare).toBe(18);
     expect(spaced).toBeLessThan(252);
     expect(bare).toBeLessThan(254);
   });

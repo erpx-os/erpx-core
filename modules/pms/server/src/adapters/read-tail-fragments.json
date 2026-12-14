@@ -1,0 +1,10 @@
+{
+  "pmsPropertiesProjection": "SELECT \"id\",\"company_id\",\"branch_id\",\"name\",\"business_date\",\"state\",\"config_json\",\"version\",\"created_by\",\"updated_at\" FROM pms_properties",
+  "pmsRecordsProjection": "SELECT \"id\",\"property_id\",\"kind\",\"data_json\",\"version\",\"updated_at\" FROM pms_records",
+  "pmsRecipientFromHead": "FROM (SELECT ?::text user_id) recipient CROSS JOIN (",
+  "pmsPurchaseClockHead": "WITH purchase_clock AS MATERIALIZED (SELECT ",
+  "crmHotelReservationWithState": "SELECT reservation.id,property.company_id,property.branch_id,property.id property_id,reservation.data_json::jsonb->>'guestId' guest_id,reservation.data_json::jsonb->>'state' state FROM pms_records reservation JOIN pms_properties property ON property.id=reservation.property_id",
+  "crmHotelReservationWithoutState": "SELECT reservation.id,property.company_id,property.branch_id,property.id property_id,reservation.data_json::jsonb->>'guestId' guest_id FROM pms_records reservation JOIN pms_properties property ON property.id=reservation.property_id",
+  "pmsJournalIdentityHead": "SELECT p.company_id,d.journal_id id",
+  "pmsImportJournalIdentityHead": "SELECT company_id,opening_journal_id"
+}

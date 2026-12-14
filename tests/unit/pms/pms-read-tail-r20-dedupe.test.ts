@@ -1,5 +1,7 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
+import { PMS_PROPERTIES_PROJECTION_SQL, PMS_RECORDS_PROJECTION_SQL } from '../../../modules/pms/server/src/adapters/pms-read-tail-r20-sql';
+import contract from '../../../modules/pms/server/src/adapters/read-tail-fragments.json';
 
 const dir = new URL('../../../modules/pms/server/src/', import.meta.url);
 const src = (name: string) => readFile(new URL(name, dir), 'utf8');
@@ -9,9 +11,10 @@ const CALL_SITES = [
   'adapters/platform-owner-projection-sources.ts',
   'adapters/hospitality-owner-projection-sources.ts',
 ];
-// File-text forms: inner column quotes are backslash-escaped in the TS source.
-const PROPERTIES = String.raw`SELECT \"id\",\"company_id\",\"branch_id\",\"name\",\"business_date\",\"state\",\"config_json\",\"version\",\"created_by\",\"updated_at\" FROM pms_properties`;
-const RECORDS = String.raw`SELECT \"id\",\"property_id\",\"kind\",\"data_json\",\"version\",\"updated_at\" FROM pms_records`;
+// Rendered oracles. Exact bytes live in the Rust-owned contract; the shared
+// module only re-exports them under its existing names.
+const PROPERTIES = 'SELECT "id","company_id","branch_id","name","business_date","state","config_json","version","created_by","updated_at" FROM pms_properties';
+const RECORDS = 'SELECT "id","property_id","kind","data_json","version","updated_at" FROM pms_records';
 
 async function tsFiles(directory: URL): Promise<string[]> {
   const found: string[] = [];
@@ -23,10 +26,15 @@ async function tsFiles(directory: URL): Promise<string[]> {
 }
 
 describe('pms read-tail r20 byte-identical owner-projection dedupe', () => {
-  it('declares each shared SQL text exactly once', async () => {
+  it('reads each shared SQL text from the contract exactly once', async () => {
     const shared = await src(SHARED);
-    expect(shared.split(PROPERTIES).length - 1).toBe(1);
-    expect(shared.split(RECORDS).length - 1).toBe(1);
+    expect(shared).toContain('read-tail-fragments.json');
+    expect(shared).not.toContain(PROPERTIES);
+    expect(shared).not.toContain(RECORDS);
+    expect(contract.pmsPropertiesProjection).toBe(PROPERTIES);
+    expect(contract.pmsRecordsProjection).toBe(RECORDS);
+    expect(PMS_PROPERTIES_PROJECTION_SQL).toBe(PROPERTIES);
+    expect(PMS_RECORDS_PROJECTION_SQL).toBe(RECORDS);
   });
 
   it('routes every projection source through the shared fragments with no inline literal', async () => {
@@ -57,7 +65,7 @@ describe('pms read-tail r20 byte-identical owner-projection dedupe', () => {
     let count = 0;
     for (const file of await tsFiles(dir)) count += (await readFile(file, 'utf8')).split('SELECT ').length - 1;
     // r21 deduped the 4x parameterized recipient cross-join fragment below r20 after=477.
-    expect(count).toBe(26);
+    expect(count).toBe(17);
     expect(count).toBeLessThan(481);
   });
 });

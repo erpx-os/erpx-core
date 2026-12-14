@@ -4,8 +4,10 @@
  * unions owned by this module, never caller SQL. Locking reads, the r17-r38
  * fragments and the native read registry stay untouched. */
 
-const JOURNAL_IDENTITY_HEAD = 'SELECT p.company_id,d.journal_id id';
-const IMPORT_JOURNAL_IDENTITY_HEAD = 'SELECT company_id,opening_journal_id';
+import contract from "./read-tail-fragments.json" with { type: "json" };
+
+const JOURNAL_IDENTITY_HEAD = contract.pmsJournalIdentityHead;
+const IMPORT_JOURNAL_IDENTITY_HEAD = contract.pmsImportJournalIdentityHead;
 
 /** Closed union: the Finance journal identity and its source-image projection
  * share the same two query heads; the image only adds output columns. */

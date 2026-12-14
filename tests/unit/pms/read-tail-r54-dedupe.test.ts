@@ -99,7 +99,7 @@ describe('pms read-tail r54 owner-local booking-payment head dedupe', () => {
     expect(ars).toContain("nativePmsLockStatement('pms_lock_attachment_read_sources',[],database)");
     expect(ars).not.toContain('LOCK TABLE');
     const rust = await src('adapters/native_read_sql.rs');
-    expect((rust.match(/^pub const PMS_RD_/gm) ?? []).length).toBe(153);
+    expect((rust.match(/^pub const PMS_RD_/gm) ?? []).length).toBe(154);
     // Lock literals stay byte-identical in the Rust registry; only the TS call sites moved.
     expect(rust).toContain('WHERE p.id=? AND p.company_id=? FOR UPDATE OF p');
     expect(rust).toContain('SELECT * FROM pms_stripe_payments WHERE id=? FOR UPDATE');
@@ -109,7 +109,7 @@ describe('pms read-tail r54 owner-local booking-payment head dedupe', () => {
     const bridge = await src('adapters/native-pms-read.ts');
     expect((bridge.match(/^export const PMS_RD_/gm) ?? []).length).toBe(3);
     // The pms_properties family has cross-owner consumers and stays inline (r53 deferred it).
-    expect(await src('adapters/pms-read-tail-r20-sql.ts')).toContain('export const PMS_PROPERTIES_PROJECTION_SQL = "SELECT');
+    expect(await src('adapters/pms-read-tail-r20-sql.ts')).toContain('export const PMS_PROPERTIES_PROJECTION_SQL = contract.pmsPropertiesProjection');
     expect(await src(R29)).not.toContain('PMS_PROPERTIES_TEN_COL_JOIN_SQL');
     expect(rust).toContain("SELECT id FROM pms_booking_payments WHERE property_id=? AND status='payment_pending' LIMIT 1");
     for (const n of [20, 22, 27, 29, 31, 39, 44, 45, 49, 50, 53]) {
@@ -124,8 +124,8 @@ describe('pms read-tail r54 owner-local booking-payment head dedupe', () => {
       spaced += count(text, 'SELECT ');
       bare += count(text, 'SELECT');
     }
-    expect(spaced).toBe(26);
-    expect(bare).toBe(27);
+    expect(spaced).toBe(17);
+    expect(bare).toBe(18);
     expect(spaced).toBeLessThan(245);
     expect(bare).toBeLessThan(247);
   });

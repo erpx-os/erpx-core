@@ -1,6 +1,9 @@
 import { existsSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
+import { PMS_PURCHASE_CLOCK_CTE_SQL } from '../../../modules/pms/server/src/adapters/pms-read-tail-r27-sql';
+import { packageClockSql } from '@erpx/commercial-server/public/purchased-capability-sql';
+import contract from '../../../modules/pms/server/src/adapters/read-tail-fragments.json';
 
 const dir = new URL('../../../modules/pms/server/src/', import.meta.url);
 const src = (name: string) => readFile(new URL(name, dir), 'utf8');
@@ -21,8 +24,13 @@ async function tsFiles(directory: URL): Promise<string[]> {
 }
 
 describe('pms read-tail r27 purchase-clock CTE dedupe', () => {
-  it('declares the shared CTE exactly once', async () => {
-    expect((await src(SHARED)).split(CTE).length - 1).toBe(1);
+  it('reads the shared CTE head from the contract exactly once', async () => {
+    const shared = await src(SHARED);
+    expect(shared).toContain('read-tail-fragments.json');
+    expect(shared).toContain('pmsPurchaseClockHead');
+    expect(shared).not.toContain(CTE);
+    expect(contract.pmsPurchaseClockHead).toBe('WITH purchase_clock AS MATERIALIZED (SELECT ');
+    expect(PMS_PURCHASE_CLOCK_CTE_SQL).toBe(`WITH purchase_clock AS MATERIALIZED (SELECT ${packageClockSql} observed_at) `);
   });
 
   it('routes the remaining call site through the shared CTE with no inline literal', async () => {

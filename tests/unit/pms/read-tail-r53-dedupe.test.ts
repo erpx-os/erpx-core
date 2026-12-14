@@ -93,10 +93,10 @@ describe('pms read-tail r53 owner projection head dedupe', () => {
   it('leaves the properties family, native registry and prior helpers untouched; lock kinds migrated to the native registry', async () => {
     const r20 = await src('adapters/pms-read-tail-r20-sql.ts');
     const r29 = await src(R29);
-    expect(r20).toContain('export const PMS_PROPERTIES_PROJECTION_SQL = "SELECT \\"id\\",\\"company_id\\",');
+    expect(r20).toContain('export const PMS_PROPERTIES_PROJECTION_SQL = contract.pmsPropertiesProjection');
     expect(r29).not.toContain('PMS_PROPERTIES_TEN_COL_JOIN_SQL');
     const rust = await src('adapters/native_read_sql.rs');
-    expect((rust.match(/^pub const PMS_RD_/gm) ?? []).length).toBe(153);
+    expect((rust.match(/^pub const PMS_RD_/gm) ?? []).length).toBe(154);
     expect(rust).toContain('const SQL_STAY_COMMAND: &str = "WITH scope AS (');
     expect(rust).toContain('pub const PMS_RD_STAY_COMMAND: &str = "pms_rd_stay_command";');
     expect(rust).toContain('pub const PMS_RD_SECTION_RELATED_RECORDS: &str = "pms_rd_section_related_records";');
@@ -131,8 +131,8 @@ describe('pms read-tail r53 owner projection head dedupe', () => {
       spaced += count(text, 'SELECT ');
       bare += count(text, 'SELECT');
     }
-    expect(spaced).toBe(26);
-    expect(bare).toBe(27);
+    expect(spaced).toBe(17);
+    expect(bare).toBe(18);
     expect(spaced).toBeLessThan(246);
     expect(bare).toBeLessThan(248);
   });

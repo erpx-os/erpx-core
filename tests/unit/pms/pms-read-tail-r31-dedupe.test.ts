@@ -1,6 +1,7 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { crmHotelReservationSourceSql } from '../../../modules/pms/server/src/adapters/pms-read-tail-r31-sql';
+import contract from '../../../modules/pms/server/src/adapters/read-tail-fragments.json';
 
 const dir = new URL('../../../modules/pms/server/src/', import.meta.url);
 const src = (name: string) => readFile(new URL(name, dir), 'utf8');
@@ -24,6 +25,10 @@ describe('pms read-tail r31 closed-family dedupe', () => {
       expect(shared.split(name).length - 1).toBe(0);
     }
     expect(shared.split('crmHotelReservationSourceSql').length - 1).toBe(1);
+    expect(shared).toContain('read-tail-fragments.json');
+    expect(shared).not.toContain('SELECT reservation.id');
+    expect(crmHotelReservationSourceSql(true)).toBe(contract.crmHotelReservationWithState);
+    expect(crmHotelReservationSourceSql(false)).toBe(contract.crmHotelReservationWithoutState);
     expect(await src('adapters/native_read_sql.rs')).toContain('SELECT id,kind,data_json::jsonb data FROM pms_records WHERE property_id=? AND ');
   });
 
@@ -97,8 +102,8 @@ describe('pms read-tail r31 closed-family dedupe', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(26);
-    expect(bare).toBe(27);
+    expect(spaced).toBe(17);
+    expect(bare).toBe(18);
     expect(spaced).toBeLessThan(358);
     expect(bare).toBeLessThan(360);
   });

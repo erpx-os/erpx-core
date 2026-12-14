@@ -3,8 +3,12 @@
  * nothing is cached or executed here.
  * Locking reads (FOR UPDATE / advisory) are intentionally not part of this set. */
 
-/** Closed pms_properties projection with explicit owned columns. */
-export const PMS_PROPERTIES_PROJECTION_SQL = "SELECT \"id\",\"company_id\",\"branch_id\",\"name\",\"business_date\",\"state\",\"config_json\",\"version\",\"created_by\",\"updated_at\" FROM pms_properties";
+import contract from "./read-tail-fragments.json" with { type: "json" };
 
-/** Closed pms_records projection with explicit owned columns. */
-export const PMS_RECORDS_PROJECTION_SQL = "SELECT \"id\",\"property_id\",\"kind\",\"data_json\",\"version\",\"updated_at\" FROM pms_records";
+/** Closed pms_properties projection with explicit owned columns. Exact bytes
+ * live in the Rust-owned `read-tail-fragments.json` contract. */
+export const PMS_PROPERTIES_PROJECTION_SQL = contract.pmsPropertiesProjection;
+
+/** Closed pms_records projection with explicit owned columns. Exact bytes
+ * live in the Rust-owned `read-tail-fragments.json` contract. */
+export const PMS_RECORDS_PROJECTION_SQL = contract.pmsRecordsProjection;

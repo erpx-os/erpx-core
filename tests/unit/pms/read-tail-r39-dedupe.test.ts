@@ -2,6 +2,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { pmsJournalIdentityUnionSql } from '../../../modules/pms/server/src/adapters/pms-read-tail-r39-sql';
+import contract from '../../../modules/pms/server/src/adapters/read-tail-fragments.json';
 
 const dir = new URL('../../../modules/pms/server/src/', import.meta.url);
 const src = (name: string) => readFile(new URL(name, dir), 'utf8');
@@ -47,6 +48,9 @@ describe('pms read-tail r39 home-sum and journal-union dedupe', () => {
     for (const sum of Object.values(SUMS)) expect(registry).toContain(sum);
     expect(shared).toContain('const JOURNAL_IDENTITY_HEAD');
     expect(shared).toContain('const IMPORT_JOURNAL_IDENTITY_HEAD');
+    expect(shared).toContain('read-tail-fragments.json');
+    expect(contract.pmsJournalIdentityHead).toBe('SELECT p.company_id,d.journal_id id');
+    expect(contract.pmsImportJournalIdentityHead).toBe('SELECT company_id,opening_journal_id');
   });
 
   it('generates all five byte-identical heads from the closed variants', () => {
@@ -100,8 +104,8 @@ describe('pms read-tail r39 home-sum and journal-union dedupe', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(26);
-    expect(bare).toBe(27);
+    expect(spaced).toBe(17);
+    expect(bare).toBe(18);
     expect(spaced).toBeLessThan(317);
   });
 });

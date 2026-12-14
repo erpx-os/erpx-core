@@ -4,8 +4,11 @@
  * Locking reads (FOR UPDATE / FOR SHARE / advisory) stay inline at call sites. */
 
 import { pmsSourcesSql } from "@erpx/pms-server/adapters/pms/source-query";
+import contract from "./read-tail-fragments.json" with { type: "json" };
 
-/** Parameterized recipient FROM fragment used by source-scoped point and set reads. */
-export const PMS_RECIPIENT_FROM_SQL = `FROM (SELECT ?::text user_id) recipient CROSS JOIN (${pmsSourcesSql}) pr`;
+/** Parameterized recipient FROM fragment used by source-scoped point and set
+ * reads. The literal head lives in the Rust-owned contract; the sources text
+ * and suffix stay composed here exactly as before. */
+export const PMS_RECIPIENT_FROM_SQL = `${contract.pmsRecipientFromHead}${pmsSourcesSql}) pr`;
 
 
