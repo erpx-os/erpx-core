@@ -8257,6 +8257,127 @@ pub fn assembled_fragment_read(kind: &str, fragment: &str) -> Option<Result<Stri
     Some(Ok(statement.sql.replace(FRAGMENT_MARKER, fragment)))
 }
 
+/// Rust-owned roster notification scope templates
+/// (`roster-notification-sources`). Exact template bytes live in
+/// `roster-notification-sources.json`, bound with `include_str!`; the
+/// TypeScript adapter carries no statement token and keeps its exported
+/// scope shape. Frozen fragments inline the former operations staff
+/// selection (validity clocks bound to `roster_source_clock`), the
+/// organization department source and coverage gap, the commercial
+/// purchase predicate, the department scope condition and the r21 clock
+/// bytes. Renderers substitute only the record expressions and the
+/// actor-varying scopes, in caller order, byte-identically to the
+/// TypeScript adapter.
+pub const ROSTER_NOTIFICATION_SOURCES_JSON: &str = include_str!("roster-notification-sources.json");
+
+#[derive(serde::Deserialize)]
+struct RosterNotificationSources {
+    #[serde(rename = "rosterNotificationWeek")]
+    roster_notification_week: String,
+    #[serde(rename = "rosterNotificationRequest")]
+    roster_notification_request: String,
+    #[serde(rename = "rosterNotificationCoverageClock")]
+    roster_notification_coverage_clock: String,
+    #[serde(rename = "rosterNotificationCoverageBind")]
+    roster_notification_coverage_bind: String,
+}
+
+static ROSTER_NOTIFICATION_SOURCES: std::sync::OnceLock<RosterNotificationSources> =
+    std::sync::OnceLock::new();
+
+fn roster_notification_sources() -> &'static RosterNotificationSources {
+    ROSTER_NOTIFICATION_SOURCES.get_or_init(|| {
+        serde_json::from_str(ROSTER_NOTIFICATION_SOURCES_JSON)
+            .expect("roster notification sources SQL contract must be valid JSON")
+    })
+}
+
+pub fn roster_notification_week_template() -> &'static str {
+    &roster_notification_sources().roster_notification_week
+}
+
+pub fn roster_notification_request_template() -> &'static str {
+    &roster_notification_sources().roster_notification_request
+}
+
+pub fn roster_notification_coverage_clock_template() -> &'static str {
+    &roster_notification_sources().roster_notification_coverage_clock
+}
+
+pub fn roster_notification_coverage_bind_template() -> &'static str {
+    &roster_notification_sources().roster_notification_coverage_bind
+}
+
+fn render_roster_notification_template(template: &str, subs: &[(&str, &str)]) -> String {
+    let mut sql = template.to_string();
+    for (name, value) in subs {
+        sql = sql.replace(&format!("{{{name}}}"), value);
+    }
+    sql
+}
+
+/// Render the week branch byte-identically to the TypeScript adapter.
+pub fn render_roster_notification_week(
+    id: &str,
+    company: &str,
+    current: &str,
+    manager: &str,
+) -> String {
+    render_roster_notification_template(
+        roster_notification_week_template(),
+        &[
+            ("id", id),
+            ("company", company),
+            ("current", current),
+            ("manager", manager),
+        ],
+    )
+}
+
+/// Render the request branch byte-identically to the TypeScript adapter.
+pub fn render_roster_notification_request(
+    id: &str,
+    company: &str,
+    current: &str,
+    manager: &str,
+) -> String {
+    render_roster_notification_template(
+        roster_notification_request_template(),
+        &[
+            ("id", id),
+            ("company", company),
+            ("current", current),
+            ("manager", manager),
+        ],
+    )
+}
+
+/// Render the coverage branch byte-identically to the TypeScript adapter.
+/// `bind_clock` selects the caller-bound coverage clock (two binds) over
+/// the statement clock subquery.
+pub fn render_roster_notification_coverage(
+    id: &str,
+    company: &str,
+    current: &str,
+    manage: &str,
+    bind_clock: bool,
+) -> String {
+    let template = if bind_clock {
+        roster_notification_coverage_bind_template()
+    } else {
+        roster_notification_coverage_clock_template()
+    };
+    render_roster_notification_template(
+        template,
+        &[
+            ("id", id),
+            ("company", company),
+            ("current", current),
+            ("manage", manage),
+        ],
+    )
+}
+
 /// Workforce flow-source guard conditions. Each condition is byte-identical
 /// to the corresponding `RD_WORKFORCE_FLOW_SOURCE_*` read statement above;
 /// the guard-plan route wraps it in the fixed `command_assertions` INSERT so
@@ -9369,6 +9490,129 @@ mod tests {
             Some(Err(()))
         );
         assert!(!is_fragment_read(RD_WORKFORCE_RECORD_ACTUAL));
+    }
+
+    #[test]
+    fn roster_notification_templates_are_the_contract_values() {
+        let parsed: serde_json::Value =
+            serde_json::from_str(ROSTER_NOTIFICATION_SOURCES_JSON).expect("valid JSON contract");
+        for (key, template) in [
+            (
+                "rosterNotificationWeek",
+                roster_notification_week_template(),
+            ),
+            (
+                "rosterNotificationRequest",
+                roster_notification_request_template(),
+            ),
+            (
+                "rosterNotificationCoverageClock",
+                roster_notification_coverage_clock_template(),
+            ),
+            (
+                "rosterNotificationCoverageBind",
+                roster_notification_coverage_bind_template(),
+            ),
+        ] {
+            assert_eq!(template, parsed[key].as_str().expect("string"), "{key}");
+        }
+        assert_eq!(roster_notification_week_template().len(), 4891);
+        assert_eq!(roster_notification_request_template().len(), 5345);
+        assert_eq!(roster_notification_coverage_clock_template().len(), 9839);
+        assert_eq!(roster_notification_coverage_bind_template().len(), 9761);
+        assert_eq!(
+            roster_notification_week_template()
+                .matches("SELECT ")
+                .count(),
+            26
+        );
+        assert_eq!(
+            roster_notification_request_template()
+                .matches("SELECT ")
+                .count(),
+            27
+        );
+        assert_eq!(
+            roster_notification_coverage_clock_template()
+                .matches("SELECT ")
+                .count(),
+            49
+        );
+        assert_eq!(
+            roster_notification_coverage_bind_template()
+                .matches("SELECT ")
+                .count(),
+            47
+        );
+        for template in [
+            roster_notification_week_template(),
+            roster_notification_request_template(),
+        ] {
+            assert_eq!(template.matches("{id}").count(), 1);
+            assert_eq!(template.matches("{company}").count(), 1);
+            assert_eq!(template.matches("{current}").count(), 1);
+            assert_eq!(template.matches("{manager}").count(), 1);
+            assert!(template.starts_with("WITH roster_source_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)"));
+            assert!(template.contains("(SELECT now_ms FROM roster_source_clock)"));
+            assert!(template.contains("purchase.package_id='people-workforce'"));
+            assert!(template.contains("roster_subtree"));
+        }
+        for template in [
+            roster_notification_coverage_clock_template(),
+            roster_notification_coverage_bind_template(),
+        ] {
+            assert_eq!(template.matches("{id}").count(), 1);
+            assert_eq!(template.matches("{company}").count(), 2);
+            assert_eq!(template.matches("{current}").count(), 1);
+            assert_eq!(template.matches("{manage}").count(), 1);
+            assert!(
+                template.contains(
+                    "FROM organization_nodes WHERE kind='department' AND status='active'"
+                )
+            );
+            assert!(template.contains("current_gap"));
+            assert!(template.contains("pg_input_is_valid(parsed.parts[2],'date')"));
+        }
+        assert!(roster_notification_coverage_clock_template().contains(
+            "to_timestamp((SELECT now_ms FROM roster_source_clock)::double precision/1000.0)"
+        ));
+        assert_eq!(
+            roster_notification_coverage_bind_template()
+                .matches("to_timestamp(?::double precision/1000.0)")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn roster_notification_renders_substitute_caller_fragments_only() {
+        let week = render_roster_notification_week("IDX", "COX", "CUR", "MGR");
+        assert!(!week.contains("{id}"));
+        assert!(!week.contains("{company}"));
+        assert!(!week.contains("{current}"));
+        assert!(!week.contains("{manager}"));
+        assert!(week.contains("roster_source.id=IDX"));
+        assert!(week.contains("roster_source.company_id=COX"));
+        assert!(week.contains("AND (CUR) AND ("));
+        assert!(week.contains("(MGR OR roster_source.state='published'"));
+        assert_eq!(week.matches('?').count(), 11);
+        let request = render_roster_notification_request("IDX", "COX", "CUR", "MGR");
+        assert!(request.contains("iam_same_person(participant.user_id,?,participant.company_id)"));
+        assert_eq!(request.matches('?').count(), 12);
+        let clock = render_roster_notification_coverage("IDX", "COX", "CUR", "MNG", false);
+        assert!(clock.contains("regexp_match(IDX,"));
+        assert!(clock.contains("(MNG) AND roster_source.week_start IN"));
+        assert_eq!(clock.matches('?').count(), 11);
+        let bind = render_roster_notification_coverage("IDX", "COX", "CUR", "MNG", true);
+        assert_eq!(bind.matches('?').count(), 13);
+        assert!(!bind.contains("{manage}"));
+    }
+
+    #[test]
+    fn roster_notification_typescript_adapter_carries_no_statement_token() {
+        let ts = include_str!("roster-notification-purchases.ts");
+        assert!(!ts.contains("SELECT "), "TS adapter must not own SQL text");
+        assert!(!ts.contains("activeStaffSelect"));
     }
 
     #[test]
