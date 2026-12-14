@@ -1,39 +1,28 @@
 //! Native-owned POS owner-projection fragments for the cross-owner read tail.
 //!
-//! The platform `pos_settings` projection and the addon settlement
-//! projections for both registered addons live in this owner's JSON contract,
-//! bound into Rust with `include_str!` and read by the TypeScript adapters
-//! through the same contract port. No statement token remains in those
-//! TypeScript adapters; each consumer still prepares its own composed
-//! statement with its own guards and binds. The addon sources are pinned
-//! against `obligation_reads::settlement_sources`; the PMS addon still
-//! embeds the hotel `sales` text until its own owner-side settlement port
-//! lands (see `addon-package-obligations.ts`). The package-settlement,
+//! The platform `pos_settings` projection and the hotel addon settlement
+//! projections live in this owner's JSON contract, bound into Rust with
+//! `include_str!` and read by the TypeScript adapters through the same
+//! contract port. No statement token remains in those TypeScript adapters;
+//! each consumer still prepares its own composed statement with its own
+//! guards and binds. The hotel addon sources are pinned against
+//! `obligation_reads::settlement_sources`; the PMS addon still embeds the
+//! hotel `sales` text until its own owner-side settlement port lands (see
+//! `addon-package-obligations.ts`). The package-settlement,
 //! finance-record, finance-bank-cash and denied fragments were retired in
 //! retire.pos.next-read-family-8 (G1-G4, G6): their consumers now run
-//! through native owner kinds and the denied shape carries empty sql.
+//! through native owner kinds and the denied shape carries empty sql. The
+//! restaurant addon settlement sources were retired in
+//! retire.pos.next-read-family-9: `settlement_sources` fails closed for
+//! `pos-restaurant` while the restaurant facts kind stays live.
 
-/// Native-owned SQL contract for the fifteen POS owner-projection fragments.
+/// Native-owned SQL contract for the eight POS owner-projection fragments.
 pub const OWNER_PROJECTION_FRAGMENTS_JSON: &str = include_str!("owner-projection-fragments.json");
 
 #[derive(serde::Deserialize)]
 struct OwnerProjectionFragments {
     #[serde(rename = "platformPosSettings")]
     platform_pos_settings: String,
-    #[serde(rename = "addonRestaurantSalesSource")]
-    addon_restaurant_sales_source: String,
-    #[serde(rename = "addonRestaurantPaymentsSource")]
-    addon_restaurant_payments_source: String,
-    #[serde(rename = "addonRestaurantFulfillmentsSource")]
-    addon_restaurant_fulfillments_source: String,
-    #[serde(rename = "addonRestaurantReservationsSource")]
-    addon_restaurant_reservations_source: String,
-    #[serde(rename = "addonRestaurantStockMovesSource")]
-    addon_restaurant_stock_moves_source: String,
-    #[serde(rename = "addonRestaurantRequiredPostingsSource")]
-    addon_restaurant_required_postings_source: String,
-    #[serde(rename = "addonRestaurantPostingsSource")]
-    addon_restaurant_postings_source: String,
     #[serde(rename = "addonHotelSalesSource")]
     addon_hotel_sales_source: String,
     #[serde(rename = "addonHotelPaymentsSource")]
@@ -62,41 +51,6 @@ fn fragments() -> &'static OwnerProjectionFragments {
 /// Frozen platform `pos_settings` currency projection.
 pub fn platform_pos_settings() -> &'static str {
     &fragments().platform_pos_settings
-}
-
-/// Frozen rendered restaurant-addon settlement sales source.
-pub fn addon_restaurant_sales_source() -> &'static str {
-    &fragments().addon_restaurant_sales_source
-}
-
-/// Frozen rendered restaurant-addon settlement payments source.
-pub fn addon_restaurant_payments_source() -> &'static str {
-    &fragments().addon_restaurant_payments_source
-}
-
-/// Frozen rendered restaurant-addon settlement fulfillments source.
-pub fn addon_restaurant_fulfillments_source() -> &'static str {
-    &fragments().addon_restaurant_fulfillments_source
-}
-
-/// Frozen rendered restaurant-addon settlement reservations source.
-pub fn addon_restaurant_reservations_source() -> &'static str {
-    &fragments().addon_restaurant_reservations_source
-}
-
-/// Frozen rendered restaurant-addon settlement stock-moves source.
-pub fn addon_restaurant_stock_moves_source() -> &'static str {
-    &fragments().addon_restaurant_stock_moves_source
-}
-
-/// Frozen rendered restaurant-addon required-postings source.
-pub fn addon_restaurant_required_postings_source() -> &'static str {
-    &fragments().addon_restaurant_required_postings_source
-}
-
-/// Frozen rendered restaurant-addon postings source.
-pub fn addon_restaurant_postings_source() -> &'static str {
-    &fragments().addon_restaurant_postings_source
 }
 
 /// Frozen rendered hotel-addon settlement sales source.
@@ -215,32 +169,18 @@ mod tests {
     #[test]
     fn addon_settlement_contract_matches_the_rust_registry_byte_identically() {
         use crate::adapters::obligation_reads;
-        for (package, actual) in [
+        for (package, actual) in [(
+            obligation_reads::POS_HOTEL_CHARGE,
             (
-                obligation_reads::POS_RESTAURANT,
-                (
-                    addon_restaurant_sales_source(),
-                    addon_restaurant_payments_source(),
-                    addon_restaurant_fulfillments_source(),
-                    addon_restaurant_reservations_source(),
-                    addon_restaurant_stock_moves_source(),
-                    addon_restaurant_required_postings_source(),
-                    addon_restaurant_postings_source(),
-                ),
+                addon_hotel_sales_source(),
+                addon_hotel_payments_source(),
+                addon_hotel_fulfillments_source(),
+                addon_hotel_reservations_source(),
+                addon_hotel_stock_moves_source(),
+                addon_hotel_required_postings_source(),
+                addon_hotel_postings_source(),
             ),
-            (
-                obligation_reads::POS_HOTEL_CHARGE,
-                (
-                    addon_hotel_sales_source(),
-                    addon_hotel_payments_source(),
-                    addon_hotel_fulfillments_source(),
-                    addon_hotel_reservations_source(),
-                    addon_hotel_stock_moves_source(),
-                    addon_hotel_required_postings_source(),
-                    addon_hotel_postings_source(),
-                ),
-            ),
-        ] {
+        )] {
             let expected = obligation_reads::settlement_sources(package)
                 .unwrap_or_else(|| panic!("registered addon: {package}"));
             assert_eq!(actual.0, expected.sales, "{package} sales");
@@ -277,6 +217,7 @@ mod tests {
             }
         }
         assert!(obligation_reads::settlement_sources("pos").is_none());
+        assert!(obligation_reads::settlement_sources(obligation_reads::POS_RESTAURANT).is_none());
         assert!(addon_hotel_sales_source().contains(obligation_reads::PMS_ROOM_CHARGES));
         assert!(addon_hotel_sales_source().contains(obligation_reads::PMS_PROPERTIES));
     }
@@ -285,11 +226,7 @@ mod tests {
     fn native_port_reexports_the_frozen_fragments() {
         let port = include_str!("../public/owner_projection_fragments.rs");
         assert!(port.contains("pub use crate::adapters::owner_projection_fragments::"));
-        for name in [
-            "platform_pos_settings",
-            "addon_restaurant_postings_source",
-            "addon_hotel_postings_source",
-        ] {
+        for name in ["platform_pos_settings", "addon_hotel_postings_source"] {
             assert!(port.contains(name), "port must re-export {name}");
         }
     }

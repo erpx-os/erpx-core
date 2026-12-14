@@ -19,24 +19,20 @@ const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
 // bytes now live in the Finance zero-bind kinds, the bank-cash bytes in
 // the Finance Rust renders, and the denied shape carries empty sql. The
 // platform settings entry remains a sync contract read until its async
-// owner-kind cutover (G5) is stamped.
+// owner-kind cutover (G5) is stamped. Fam9 (retire.pos.next-read-family-9):
+// the 7 restaurant addon settlement keys retired with their last TS branch;
+// restaurant facts still run through their native obligation kinds.
 const PLATFORM_KEY = 'platformPosSettings';
 const PLATFORM_SQL = 'SELECT "company_id","currency" FROM pos_settings';
 const PLATFORM_LEN = 48;
 const PLATFORM_SHA = '5ec8c0b4562d7ee7f54da50308003c38edd421bf4f59fc999ce0548ea4994fab';
 const ADDON_KEYS = [
-  'addonRestaurantSalesSource', 'addonRestaurantPaymentsSource', 'addonRestaurantFulfillmentsSource',
-  'addonRestaurantReservationsSource', 'addonRestaurantStockMovesSource',
-  'addonRestaurantRequiredPostingsSource', 'addonRestaurantPostingsSource',
   'addonHotelSalesSource', 'addonHotelPaymentsSource', 'addonHotelFulfillmentsSource',
   'addonHotelReservationsSource', 'addonHotelStockMovesSource',
   'addonHotelRequiredPostingsSource', 'addonHotelPostingsSource',
 ];
 const ADDON_FNS = [
-  'addon_restaurant_sales_source', 'addon_restaurant_payments_source',
-  'addon_restaurant_fulfillments_source', 'addon_restaurant_reservations_source',
-  'addon_restaurant_stock_moves_source', 'addon_restaurant_required_postings_source',
-  'addon_restaurant_postings_source', 'addon_hotel_sales_source', 'addon_hotel_payments_source',
+  'addon_hotel_sales_source', 'addon_hotel_payments_source',
   'addon_hotel_fulfillments_source', 'addon_hotel_reservations_source',
   'addon_hotel_stock_moves_source', 'addon_hotel_required_postings_source',
   'addon_hotel_postings_source',

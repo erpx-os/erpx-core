@@ -7,10 +7,11 @@
 //! Company/package-scoped statement kinds. The TypeScript bridge sends only a
 //! typed kind and positional values; the caller executes on its own unit.
 //!
-//! The settlement-source projections are owner-owned SQL text consumed by
-//! Finance/Inventory/PMS callers that still embed it in their own readers; this
+//! The hotel settlement-source projections are owner-owned SQL text consumed
+//! by cross-owner callers that still embed it in their own readers; this
 //! oracle compares that owner constructor against the retired TypeScript
-//! fragments row-for-row. The facts queries are compared the same way, so an
+//! fragments row-for-row. The restaurant settlement text was retired in
+//! retire.pos.next-read-family-9 and fails closed here. The facts queries are compared the same way, so an
 //! invalid SQL shape or a caller-scope leak cannot pass as "ported".
 use erpx_pos_server::public::obligation_reads as mounted;
 use serde_json::Value;
@@ -108,8 +109,81 @@ fn legacy_restaurant_fragments() -> (String, String, String, String, String, Str
     (sales, stock_fulfillments, payments, refunds, refund_payments, events, posting_keys)
 }
 
-fn legacy_restaurant_settlement_sources() -> mounted::SettlementSources {
-    let (sales, stock_fulfillments, payments, _refunds, _refund_payments, _events, posting_keys) = legacy_restaurant_fragments();
+fn legacy_hotel_fragments() -> (String, String, String, String, String, String, String) {
+    let room_charges = "SELECT p.company_id,s.property_id,s.source_key FROM pms_sources s JOIN pms_properties p ON p.id=s.property_id WHERE s.source_key LIKE 'pos:%'";
+    let properties = "SELECT id,company_id,branch_id,config_json FROM pms_properties";
+    let sales = format!(
+        concat!(
+            "SELECT 'pos-hotel-charge'::text package_id,s.* FROM pos_sales s WHERE EXISTS(\n",
+            "    SELECT 1 FROM ({room_charges}) source JOIN ({properties}) p ON p.id=source.property_id AND p.company_id=source.company_id\n",
+            "    WHERE source.company_id=s.company_id AND p.branch_id=s.branch_id AND source.source_key='pos:'||s.id||':'||s.id)\n",
+            "    OR EXISTS(SELECT 1 FROM pos_room_charge_reversal_requests request WHERE request.company_id=s.company_id AND request.sale_id=s.id)",
+        ),
+        room_charges = room_charges,
+        properties = properties,
+    );
+    let stock_fulfillments = format!(
+        "SELECT DISTINCT s.package_id,f.company_id,f.id,f.version,f.state,f.kind,f.cost_minor,f.quantity_milli,f.currency,f.accounts_json FROM ({sales}) s JOIN pos_lines l ON l.sale_id=s.id JOIN pos_fulfillments f ON f.id=l.fulfillment_id AND f.company_id=s.company_id",
+        sales = sales,
+    );
+    let shifts = format!(
+        concat!(
+            "SELECT DISTINCT 'pos-restaurant'::text package_id,s.* FROM pos_shifts s JOIN pos_registers r ON r.id=s.register_id AND r.company_id=s.company_id\n",
+            "  WHERE r.mode='restaurant' OR EXISTS(SELECT 1 FROM ({sales}) sale WHERE sale.package_id='pos-restaurant' AND sale.company_id=s.company_id AND sale.shift_id=s.id)",
+        ),
+        sales = sales,
+    );
+    let payments = format!(
+        "SELECT s.package_id,p.* FROM ({sales}) s JOIN pos_payments p ON p.sale_id=s.id AND p.company_id=s.company_id",
+        sales = sales,
+    );
+    let refunds = format!(
+        "SELECT s.package_id,r.* FROM ({sales}) s JOIN pos_refunds r ON r.sale_id=s.id AND r.company_id=s.company_id",
+        sales = sales,
+    );
+    let refund_payments = format!(
+        "SELECT r.package_id,r.company_id,r.sale_id,p.* FROM ({refunds}) r JOIN pos_refund_payments p ON p.refund_id=r.id",
+        refunds = refunds,
+    );
+    let events = format!(
+        concat!(
+            "SELECT DISTINCT p.package_id,e.company_id,e.id,e.applied_at FROM pos_stripe_events e JOIN ({payments}) p\n",
+            "    ON p.company_id=e.company_id AND p.stripe_account=e.account_id AND p.livemode=e.livemode\n",
+            "    WHERE e.payload_json::jsonb#>>'{{metadata,pos_payment_id}}'=p.id\n",
+            "  UNION SELECT DISTINCT rp.package_id,e.company_id,e.id,e.applied_at FROM pos_stripe_events e JOIN ({refund_payments}) rp ON rp.company_id=e.company_id\n",
+            "    JOIN pos_payments p ON p.id=rp.payment_id AND p.company_id=rp.company_id AND p.stripe_account=e.account_id AND p.livemode=e.livemode\n",
+            "    WHERE e.payload_json::jsonb#>>'{{metadata,pos_refund_payment_id}}'=rp.id",
+        ),
+        payments = payments,
+        refund_payments = refund_payments,
+    );
+    let posting_keys = format!(
+        concat!(
+            "SELECT s.package_id,s.company_id,'sale:'||s.id source_key,s.id source_id,s.currency,s.accounts_json FROM ({sales}) s\n",
+            "  UNION SELECT s.package_id,s.company_id,'allocate:'||s.id,s.id,s.currency,s.accounts_json FROM ({sales}) s\n",
+            "  UNION SELECT s.package_id,s.company_id,'room-reversal:'||s.id,s.id,s.currency,s.accounts_json FROM ({sales}) s\n",
+            "  UNION SELECT p.package_id,p.company_id,'receipt:'||p.id,s.id,s.currency,s.accounts_json FROM ({payments}) p JOIN ({sales}) s ON s.id=p.sale_id AND s.package_id=p.package_id AND s.company_id=p.company_id\n",
+            "  UNION SELECT f.package_id,f.company_id,prefix||f.id,f.id,f.currency,f.accounts_json FROM ({stock_fulfillments}) f CROSS JOIN (VALUES ('consume:'),('deliver:'),('waste:')) source(prefix)\n",
+            "  UNION SELECT r.package_id,r.company_id,'refund:'||r.id,r.id,s.currency,s.accounts_json FROM ({refunds}) r JOIN ({sales}) s ON s.id=r.sale_id AND s.package_id=r.package_id AND s.company_id=r.company_id\n",
+            "  UNION SELECT r.package_id,r.company_id,'return:'||r.id||':'||l.id,r.id,s.currency,s.accounts_json FROM ({refunds}) r JOIN pos_lines l ON l.sale_id=r.sale_id JOIN ({sales}) s ON s.id=r.sale_id AND s.package_id=r.package_id AND s.company_id=r.company_id\n",
+            "  UNION SELECT rp.package_id,rp.company_id,'refund-payment:'||rp.id,rp.refund_id,s.currency,s.accounts_json FROM ({refund_payments}) rp JOIN ({sales}) s ON s.id=rp.sale_id AND s.package_id=rp.package_id AND s.company_id=rp.company_id\n",
+            "  -- Old cash/shift rows do not capture currency/account policy. Bind their\n",
+            "  -- exact native source and memo; never reinterpret history using today's settings.\n",
+            "  UNION SELECT s.package_id,s.company_id,'shift:'||s.id,s.id,NULL::text,NULL::text FROM ({shifts}) s\n",
+            "  UNION SELECT s.package_id,s.company_id,'cash:'||m.id,s.id,NULL::text,NULL::text FROM ({shifts}) s JOIN pos_cash_movements m ON m.shift_id=s.id",
+        ),
+        sales = sales,
+        payments = payments,
+        stock_fulfillments = stock_fulfillments,
+        refunds = refunds,
+        refund_payments = refund_payments,
+        shifts = shifts,
+    );
+    (sales, stock_fulfillments, payments, refunds, refund_payments, events, posting_keys)
+}
+
+fn legacy_hotel_settlement_sources() -> mounted::SettlementSources {
+    let (sales, stock_fulfillments, payments, _refunds, _refund_payments, _events, posting_keys) = legacy_hotel_fragments();
     let required_postings = format!(
         concat!(
             "SELECT s.package_id,s.company_id,prefix||s.id source_key FROM ({sales}) s CROSS JOIN (VALUES ('sale:'),('allocate:')) source(prefix) WHERE s.invoice_id IS NOT NULL AND s.total_minor>0\n",
@@ -200,10 +274,10 @@ fn obligation_kinds_are_mounted_select_only_and_match_owner_sql() {
 
 #[test]
 fn settlement_scope_fails_closed_on_unregistered_package() {
-    for bad in ["", "pos", "pms", "pos-restaurant'; DROP TABLE pos_sales; --"] {
+    for bad in ["", "pos", "pms", "pos-restaurant", "pos-restaurant'; DROP TABLE pos_sales; --"] {
         assert!(mounted::settlement_sources(bad).is_none(), "package {bad:?} must be rejected");
     }
-    for ok in [mounted::POS_RESTAURANT, mounted::POS_HOTEL_CHARGE] {
+    for ok in [mounted::POS_HOTEL_CHARGE] {
         let sources = mounted::settlement_sources(ok).expect("registered addon");
         assert!(sources.sales.contains("package_id"));
         assert!(sources.postings.contains("expected_source_id"));
@@ -339,8 +413,8 @@ where
 #[test]
 fn addon_settlement_projections_match_retained_typescript_on_postgres() {
     with_database(|mut connection| async move {
-        let native = mounted::settlement_sources(mounted::POS_RESTAURANT).unwrap();
-        let legacy = legacy_restaurant_settlement_sources();
+        let native = mounted::settlement_sources(mounted::POS_HOTEL_CHARGE).unwrap();
+        let legacy = legacy_hotel_settlement_sources();
         for (name, native_sql, legacy_sql) in [
             ("sales", &native.sales, &legacy.sales),
             ("payments", &native.payments, &legacy.payments),

@@ -4,10 +4,13 @@
 //! typed kind and positional Company/package values; this module selects the
 //! SQL. There is no TypeScript mirror or fallback for these facts reads.
 //!
-//! The settlement-source projections returned by `settlement_sources` remain
-//! owner-owned SQL, but they are consumed as SQL text by Finance, Inventory and
-//! PMS readers (cross-owner), so those callers stay in TypeScript and are
-//! documented at the adapter boundary until their own native ports exist.
+//! The hotel settlement-source projections returned by `settlement_sources`
+//! remain owner-owned SQL, but they are consumed as SQL text by cross-owner
+//! TypeScript readers, so those callers stay in TypeScript and are documented
+//! at the adapter boundary until their own native ports exist. The
+//! restaurant settlement text was retired in retire.pos.next-read-family-9:
+//! no production caller served it, so `settlement_sources` fails closed for
+//! `pos-restaurant` while the restaurant facts kind stays live below.
 
 use std::sync::LazyLock;
 
@@ -232,10 +235,10 @@ pub fn sql(kind: &str) -> Option<&'static str> {
     })
 }
 
-/// Owner-owned addon settlement source projections. These are SQL text, not
-/// runnable row reads: Finance, Inventory and PMS readers embed them in their
-/// own queries, so those cross-owner callers remain in TypeScript. Fail-closed
-/// on any package id outside the two registered addons.
+/// Owner-owned hotel addon settlement source projections. These are SQL
+/// text, not runnable row reads: cross-owner TypeScript readers embed them
+/// in their own queries, so those callers remain in TypeScript. Fail-closed
+/// on any package id outside the hotel addon, including `pos-restaurant`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettlementSources {
     pub sales: String,
@@ -248,6 +251,9 @@ pub struct SettlementSources {
 }
 
 pub fn settlement_sources(package_id: &str) -> Option<SettlementSources> {
+    if package_id == POS_RESTAURANT {
+        return None;
+    }
     let f = addon_fragments(package_id)?;
     let required_postings = format!(
         concat!(
@@ -317,9 +323,11 @@ mod tests {
             assert!(addon_facts(bad).is_none(), "package {bad:?} must be rejected");
             assert!(settlement_sources(bad).is_none(), "package {bad:?} must be rejected");
         }
-        for ok in [POS_RESTAURANT, POS_HOTEL_CHARGE] {
-            assert!(addon_facts(ok).is_some());
-            assert!(settlement_sources(ok).is_some());
-        }
+        // Fam9: restaurant facts stay live, but its settlement text is retired.
+        assert!(addon_facts(POS_RESTAURANT).is_some());
+        assert!(sql(ADDON_RESTAURANT).is_some());
+        assert!(settlement_sources(POS_RESTAURANT).is_none());
+        assert!(addon_facts(POS_HOTEL_CHARGE).is_some());
+        assert!(settlement_sources(POS_HOTEL_CHARGE).is_some());
     }
 }

@@ -22,16 +22,8 @@ const occurrences = (text: string, needle: string) => text.split(needle).length 
 // (`obligation_reads::settlement_sources`) is pinned against the same bytes
 // in `owner_projection_fragments.rs`. Oracles are hash/length only here,
 // never live query sources.
+// Fam9: the pos-restaurant oracle retired with its contract keys.
 const ORACLES: Record<string, Record<string, [number, string]>> = {
-  'pos-restaurant': {
-    sales: [469, 'e95aa2f7d072995ba8eaf1cd97b90683df03451732309e2b24e3e24215976b61'],
-    payments: [571, 'ba6dddc6ba5c7e9c3c346b83937aca61c79e0af1de78cc06ab69f1d3fd4fc974'],
-    fulfillments: [615, '77be8a0b23f2aa67e5c11e2109a830071da936fae6bd41de8cc0b52074d5a0e3'],
-    reservations: [778, 'fe47ca65748896dd862d7853daf3f72f4be572bc2182741dc4e5a437f3ae8bf5'],
-    stockMoves: [726, '3ce3e1dd5b80dca73d9ebc481f44b6c44b349383c1c239d7d68c3641f4d4137e'],
-    requiredPostings: [5165, 'bce9940a6a87aebaedd05ee31dc8f38100a33aa6545cb2ed7062bfb461c83586'],
-    postings: [8382, 'f0e1dbc15fb1490a85dc7a02703722ce79e0e34087aaedd095e8f04329542487'],
-  },
   'pos-hotel-charge': {
     sales: [736, '48bdb47d20391079e6e4784cf0c9aaf615c918b2eeed445c14d06473c2dfd51a'],
     payments: [838, '9861069b9a51a2ef36b4367334375203ecd91672644a0b16f6f2a5c254652440'],
@@ -43,12 +35,6 @@ const ORACLES: Record<string, Record<string, [number, string]>> = {
   },
 };
 const CONTRACT_KEYS: Record<string, Record<string, string>> = {
-  'pos-restaurant': {
-    sales: 'addonRestaurantSalesSource', payments: 'addonRestaurantPaymentsSource',
-    fulfillments: 'addonRestaurantFulfillmentsSource', reservations: 'addonRestaurantReservationsSource',
-    stockMoves: 'addonRestaurantStockMovesSource', requiredPostings: 'addonRestaurantRequiredPostingsSource',
-    postings: 'addonRestaurantPostingsSource',
-  },
   'pos-hotel-charge': {
     sales: 'addonHotelSalesSource', payments: 'addonHotelPaymentsSource',
     fulfillments: 'addonHotelFulfillmentsSource', reservations: 'addonHotelReservationsSource',
@@ -58,7 +44,7 @@ const CONTRACT_KEYS: Record<string, Record<string, string>> = {
 };
 
 describe('POS read-tail r47 addon settlement sources native contract', () => {
-  test('hotel TS export renders byte-identically; restaurant bytes stay pinned in the held contract', () => {
+  test('hotel TS export renders byte-identically from the contract', () => {
     const contract = JSON.parse(read('owner-projection-fragments.json')) as Record<string, string>;
     const hotel = ORACLES['pos-hotel-charge']!;
     const sources = posAddonPackageSettlementSources('pos-hotel-charge');
@@ -72,20 +58,11 @@ describe('POS read-tail r47 addon settlement sources native contract', () => {
       expect(sql.match(/\?/g)?.length ?? 0).toBe(0);
       expect(sql).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|LOCK TABLE|FOR UPDATE|FOR SHARE|pg_advisory/);
     }
-    // Fam9 TS subset: the restaurant branch is deleted from the adapter, so
-    // the package fails closed. Its contract bytes remain pinned here until
-    // the held contract deletion (JSON keys + Rust fields) lands.
+    // Fam9: the restaurant branch and its contract keys are deleted, so
+    // the package fails closed in the adapter and the Rust registry alike.
     expect(() => posAddonPackageSettlementSources('pos-restaurant'))
       .toThrowError(new Error('POS_ADDON_PACKAGE_OBLIGATION_SCOPE_REQUIRED'));
-    for (const [field, [len, hash]] of Object.entries(ORACLES['pos-restaurant']!)) {
-      const sql = contract[CONTRACT_KEYS['pos-restaurant']![field]!];
-      expect(sql).toHaveLength(len);
-      expect(sha(sql)).toBe(hash);
-      expect(sql.startsWith('SELECT ')).toBe(true);
-      expect(sql).not.toContain(pmsPackageSettlementSources.roomCharges);
-      expect(sql).not.toContain('pms_properties');
-      expect(sql).not.toContain('pms_sources');
-    }
+    expect(contract).not.toHaveProperty('addonRestaurantSalesSource');
   });
 
   test('hotel sources inline the live PMS fragments', () => {

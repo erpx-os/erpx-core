@@ -6,8 +6,5 @@ pub use crate::adapters::owner_projection_fragments::{
     OWNER_PROJECTION_FRAGMENTS_JSON, addon_hotel_fulfillments_source, addon_hotel_payments_source,
     addon_hotel_postings_source, addon_hotel_required_postings_source,
     addon_hotel_reservations_source, addon_hotel_sales_source, addon_hotel_stock_moves_source,
-    addon_restaurant_fulfillments_source, addon_restaurant_payments_source,
-    addon_restaurant_postings_source, addon_restaurant_required_postings_source,
-    addon_restaurant_reservations_source, addon_restaurant_sales_source,
-    addon_restaurant_stock_moves_source, platform_pos_settings,
+    platform_pos_settings,
 };
