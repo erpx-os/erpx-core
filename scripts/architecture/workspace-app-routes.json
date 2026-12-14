@@ -2301,7 +2301,6 @@
         "src/app/api/v1/holdings/[holdingSlug]/agents/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/uploads/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/uploads/[id]/content/route.ts",
-        "src/app/api/v1/holdings/[holdingSlug]/usage/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/requests/[[...path]]/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/push/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/push/session/route.ts",

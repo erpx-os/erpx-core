@@ -1786,6 +1786,10 @@
     {
       "method": "POST",
       "path": "feature-catalogue"
+    },
+    {
+      "method": "GET",
+      "path": "usage"
     }
   ],
   "platform": [

@@ -3873,7 +3873,6 @@
 @source "../../../../products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/business-readiness/route.ts";
 @source "../../../../products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/pos/[...path]/route.ts";
 @source "../../../../products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/technology/[[...path]]/route.ts";
-@source "../../../../products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/usage/route.ts";
 @source "../../../../products/admin/ui/src/routes/api/v1/platform/billing/[[...path]]/route.ts";
 @source "../../../../products/admin/ui/src/routes/api/v1/platform/billing/usage/route.ts";
 @source "../../../../products/admin/ui/src/routes/api/v1/platform/commercial/[[...path]]/route.ts";

@@ -178,7 +178,6 @@
     "./routes/api/v1/holdings/[holdingSlug]/beta/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/beta/[[...path]]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/technology/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/technology/[[...path]]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/feature-catalogue/route": "./src/routes/api/v1/holdings/[holdingSlug]/feature-catalogue/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/usage/route": "./src/routes/api/v1/holdings/[holdingSlug]/usage/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/authority/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/authority/[[...path]]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/billing/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/billing/[[...path]]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/business-readiness/releases/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/business-readiness/releases/[[...path]]/route.ts",
