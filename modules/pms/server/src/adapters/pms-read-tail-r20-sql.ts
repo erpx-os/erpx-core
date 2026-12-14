@@ -1,7 +1,7 @@
 /** Byte-identical PMS read-tail r20 SQL shared across owner-local projection sources.
  * Text only: every consumer keeps its own guards, filters, binds and transaction;
  * nothing is cached or executed here.
- * Locking reads (FOR UPDATE / advisory) are intentionally not part of this set. */
+ * Locking reads (for update / advisory) are intentionally not part of this set. */
 
 import contract from "./read-tail-fragments.json" with { type: "json" };
 

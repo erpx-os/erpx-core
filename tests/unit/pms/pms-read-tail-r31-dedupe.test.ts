@@ -96,14 +96,24 @@ describe('pms read-tail r31 closed-family dedupe', () => {
   });
 
   it('lowers the pms owner SELECT KPI strictly below the r30 after=358 baseline', async () => {
-    let spaced = 0, bare = 0;
+    let spaced = 0, bare = 0, word = 0, ins = 0, upd = 0, del = 0, cmd = 0;
     for (const file of await tsFiles(dir)) {
       const text = await readFile(file, 'utf8');
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
+      word += text.match(/\bSELECT\b/g)?.length ?? 0;
+      ins += text.match(/\bINSERT\b/g)?.length ?? 0;
+      upd += text.match(/\bUPDATE\b/g)?.length ?? 0;
+      del += text.match(/\bDELETE\b/g)?.length ?? 0;
+      cmd += text.split('executeCommand').length - 1;
     }
     expect(spaced).toBe(0);
     expect(bare).toBe(0);
+    expect(word).toBe(0);
+    expect(ins).toBe(0);
+    expect(upd).toBe(0);
+    expect(del).toBe(0);
+    expect(cmd).toBe(0);
     expect(spaced).toBeLessThan(358);
     expect(bare).toBeLessThan(360);
   });

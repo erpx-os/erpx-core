@@ -3,7 +3,7 @@ import type {SqlDatabase,SqlResult,SqlStatement} from "@erpx/platform-runtime-se
 import type {Row} from "@erpx/files-server/public/contracts/attachments-finance";
 import { nativePmsGuard, nativePmsReadAll, nativePmsReadFirst } from "./native-pms-read";
 // Closed owner write kinds for the version step (`pms_wr_attachment_*` in
-// `native_read_sql.rs`); each kind plans the exact retired UPDATE bytes in
+// `native_read_sql.rs`); each kind plans the exact retired update bytes in
 // Rust with `[now, targetId, expectedVersion]` as positional binds.
 const versionStepKinds:Record<string,string>={"pms_room_type": "pms_wr_attachment_version_step_room_type", "pms_guest": "pms_wr_attachment_version_step_guest", "pms_reservation": "pms_wr_attachment_version_step_reservation", "pms_stay": "pms_wr_attachment_version_step_stay", "pms_task": "pms_wr_attachment_version_step_task", "pms_lost_property": "pms_wr_attachment_version_step_lost", "pms_property": "pms_wr_attachment_version_step_property"};
 const pmsKinds:Record<string,string>={"pms_room_type": "room_type", "pms_guest": "guest", "pms_reservation": "reservation", "pms_stay": "stay", "pms_task": "task", "pms_lost_property": "lost"};

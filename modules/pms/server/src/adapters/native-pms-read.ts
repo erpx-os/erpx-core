@@ -256,7 +256,7 @@ const FEATURE_GUARD_KINDS = new Set(['pms_guard_feature_rollout_built', 'pms_gua
 
 /** Plan one dynamic feature guard in Rust and run its assertion insert on
  * the caller's open unit. The command id and step travel as the first two
- * planned values (the dynamic planner returns the plain INSERT); an
+ * planned values (the dynamic planner returns the plain insert); an
  * engineering fragment, when present, is the trailing value and is
  * re-validated/reconstructed by the Rust planner. This bridge accepts no
  * SQL from a caller and has no TypeScript fallback. */

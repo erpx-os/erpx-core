@@ -74,7 +74,7 @@ function failure(status: number, code: string, message: string): ApiError {
 }
 
 /**
- * Replace the workflow TS `executeCommand` orchestrator for PMS.
+ * Replace the workflow TS command orchestrator for PMS.
  *
  * Business writes execute on the native PMS owner-write route; the command
  * receipt/audit/outbox now execute in Rust on the native PMS command-ledger
