@@ -79,11 +79,11 @@ mod tests {
 
     #[test]
     fn contract_is_closed_bounded_and_lock_or_fixed_write_only() {
-        assert_eq!(fnv(OPERATIONS_CALLER_UNIT_PLANS_JSON), 0x57098801cdd2a6a9);
+        assert_eq!(fnv(OPERATIONS_CALLER_UNIT_PLANS_JSON), 0x540869b946bf0e51);
         let plans = plans();
         assert_eq!(plans.lock.len(), 10);
         assert_eq!(plans.write.len(), 1);
-        assert_eq!(plans.fragment.len(), 13);
+        assert_eq!(plans.fragment.len(), 24);
         for (kind, sql) in &plans.lock {
             assert!(kind.starts_with("operations_lock_"), "{kind}");
             assert!(sql.starts_with("LOCK TABLE "), "{kind}:{sql}");
@@ -101,7 +101,7 @@ mod tests {
         for (kind, sql) in &plans.fragment {
             assert!(kind.starts_with("operations_fragment_"), "{kind}");
             assert!(
-                sql.starts_with("SELECT ") || sql.starts_with("EXISTS("),
+                sql.starts_with("SELECT ") || sql.starts_with("EXISTS(") || sql.starts_with("(SELECT "),
                 "{kind}:{sql}"
             );
             assert!(!sql.contains(';'), "{kind}");
@@ -157,6 +157,28 @@ mod tests {
             Some("SELECT sd.delegate_user_id FROM staff_task_delegations sd WHERE sd.task_id=t.id AND sd.company_id=t.company_id\n      AND sd.status='active' AND sd.starts_at<=? AND sd.expires_at>?\n      ORDER BY sd.created_at DESC,sd.id DESC LIMIT 1")
         );
         assert_eq!(fragment_plan_bind_count("operations_fragment_executive_delegation_window"), Some(2));
+        // Workforce actor-scope family (retired workforce-actor-scope-source
+        // literals, byte-exact).
+        assert_eq!(
+            fragment_plan("operations_fragment_workforce_task_scope"),
+            Some("(SELECT t.company_id,t.branch_id,t.department_id)")
+        );
+        assert_eq!(fragment_plan_bind_count("operations_fragment_workforce_task_scope"), Some(0));
+        for (kind, sql, binds) in [
+            ("operations_fragment_workforce_actor_scope_input_bound", "(SELECT ?::text company_id,?::text branch_id,?::text department_id)", 3),
+            ("operations_fragment_workforce_actor_scope_input_handbook", "(SELECT a.company_id,?::text branch_id,?::text department_id)", 2),
+            ("operations_fragment_workforce_actor_scope_input_workspace_clock", "(SELECT workspace_records.company_id company_id,workspace_records.branch_id,workspace_records.department_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)", 0),
+            ("operations_fragment_workforce_actor_scope_input_bound_clock", "(SELECT ?::text company_id,?::text branch_id,?::text department_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)", 3),
+            ("operations_fragment_workforce_actor_scope_exists_default", "SELECT 1 FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope WHERE ", 3),
+            ("operations_fragment_workforce_actor_scope_exists_from_empty", "SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope WHERE ", 3),
+            ("operations_fragment_workforce_actor_scope_exists_table_empty", "SELECT 1 FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE ", 3),
+            ("operations_fragment_workforce_actor_scope_exists_both_empty", "SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE ", 3),
+            ("operations_fragment_workforce_purchased_clock_workspace_head", "EXISTS(SELECT 1 FROM(SELECT workspace_records.company_id company_id,workspace_records.branch_id,workspace_records.department_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)workforce_actor_scope WHERE ", 0),
+            ("operations_fragment_workforce_purchased_clock_bound_head", "EXISTS(SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)workforce_actor_scope WHERE ", 3),
+        ] {
+            assert_eq!(fragment_plan(kind), Some(sql), "{kind}");
+            assert_eq!(fragment_plan_bind_count(kind), Some(binds), "{kind}");
+        }
     }
 
     #[test]

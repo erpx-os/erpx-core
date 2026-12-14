@@ -6,12 +6,12 @@ import type {StaffActor} from '@erpx/operations-server/domain/staff-policy';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {nativeOperationsGuard,nativeOperationsReadFirst} from './native-operations-read';
+import {nativeOperationsFragment,OPERATIONS_FRAGMENT_WORKFORCE_ACTOR_SCOPE_EXISTS_BOTH_EMPTY,OPERATIONS_FRAGMENT_WORKFORCE_ACTOR_SCOPE_EXISTS_DEFAULT,OPERATIONS_FRAGMENT_WORKFORCE_ACTOR_SCOPE_EXISTS_FROM_EMPTY,OPERATIONS_FRAGMENT_WORKFORCE_ACTOR_SCOPE_EXISTS_TABLE_EMPTY,OPERATIONS_FRAGMENT_WORKFORCE_ACTOR_SCOPE_INPUT_BOUND,OPERATIONS_FRAGMENT_WORKFORCE_ACTOR_SCOPE_INPUT_BOUND_CLOCK,OPERATIONS_FRAGMENT_WORKFORCE_ACTOR_SCOPE_INPUT_HANDBOOK,OPERATIONS_FRAGMENT_WORKFORCE_ACTOR_SCOPE_INPUT_WORKSPACE_CLOCK,OPERATIONS_FRAGMENT_WORKFORCE_PURCHASED_CLOCK_BOUND_HEAD,OPERATIONS_FRAGMENT_WORKFORCE_PURCHASED_CLOCK_WORKSPACE_HEAD,OPERATIONS_FRAGMENT_WORKFORCE_TASK_SCOPE} from './native-operations-plan';
 /** Viewer-clock CTE/head rendering is Rust-owned (kind
  *  operations_rd_work_projection_viewer_clock_head); no TS twin remains. */
-/** Canonical task scope projection shared by Operations owner reads. */
-export const OPERATIONS_TASK_SCOPE_SQL = '(SELECT t.company_id,t.branch_id,t.department_id)';
-/** Canonical bound actor-scope input projection shared by Operations owner reads. */
-const OPERATIONS_ACTOR_SCOPE_INPUT_SQL = '(SELECT ?::text company_id,?::text branch_id,?::text department_id)';
+/** Canonical task scope projection shared by Operations owner reads, planned
+ *  by the native caller-unit fragment contract. */
+export const OPERATIONS_TASK_SCOPE_SQL = nativeOperationsFragment(OPERATIONS_FRAGMENT_WORKFORCE_TASK_SCOPE);
 
 /** Closed current-workforce scope witness kinds keyed by the scope helper's
  *  bind count: base, authority, HR appointment, or both. */
@@ -61,17 +61,48 @@ export function nativeWorkforceActorScopeGuard(database:SqlDatabase,key:string,s
   if(!kind)throw new ApiError(503,'OPERATIONS_NATIVE_PLAN_UNAVAILABLE','The native Operations plan is unavailable.');
   return nativeOperationsGuard(database,key,step,kind,[actor.companyId,actor.branchId,actor.departmentId,...scope.args]);
 }
-/** Canonical actor-scope input projection with caller-supplied segments. Company,
- *  branch, department and clock segments are the only varying bytes; every
- *  rendering is byte-identical to the original inline literals. */
-export const operationsActorScopeInput = (company: string, branch: string, department: string, clock = '') =>
-  `(SELECT ${company},${branch},${department}${clock})`;
-/** Canonical bound actor-scope existence clause preserving original spacing.
- *  The FROM and table separators and the predicate are the only varying bytes. */
-export const operationsActorScopeInputExists = (where: string, fromSep = ' ', tableSep = ' ') =>
-  `SELECT 1 FROM${fromSep}${OPERATIONS_ACTOR_SCOPE_INPUT_SQL}${tableSep}workforce_actor_scope WHERE ${where}`;
+const unavailable = (): never => {
+  throw new ApiError(503, 'OPERATIONS_NATIVE_PLAN_UNAVAILABLE', 'The native Operations plan is unavailable.');
+};
+
+/** Canonical actor-scope input projection, planned by the native
+ *  caller-unit fragment contract. The segment set is closed to the exact
+ *  tuples production and registered callers render (handbook, bound, and
+ *  the two clock inputs); every other tuple fails closed instead of
+ *  composing caller segments. */
+const WORKFORCE_ACTOR_SCOPE_INPUT_KINDS = new Map<string, string>([
+  [JSON.stringify(['a.company_id', '?::text branch_id', '?::text department_id', '']), OPERATIONS_FRAGMENT_WORKFORCE_ACTOR_SCOPE_INPUT_HANDBOOK],
+  [JSON.stringify(['?::text company_id', '?::text branch_id', '?::text department_id', '']), OPERATIONS_FRAGMENT_WORKFORCE_ACTOR_SCOPE_INPUT_BOUND],
+  [JSON.stringify(['workspace_records.company_id company_id', 'workspace_records.branch_id', 'workspace_records.department_id', `,${packageClockSql} now_ms`]), OPERATIONS_FRAGMENT_WORKFORCE_ACTOR_SCOPE_INPUT_WORKSPACE_CLOCK],
+  [JSON.stringify(['?::text company_id', '?::text branch_id', '?::text department_id', `,${packageClockSql} now_ms`]), OPERATIONS_FRAGMENT_WORKFORCE_ACTOR_SCOPE_INPUT_BOUND_CLOCK],
+]);
+export const operationsActorScopeInput = (company: string, branch: string, department: string, clock = '') => {
+  const kind = WORKFORCE_ACTOR_SCOPE_INPUT_KINDS.get(JSON.stringify([company, branch, department, clock]));
+  if (!kind) return unavailable();
+  return nativeOperationsFragment(kind);
+};
+/** Canonical bound actor-scope existence clause preserving original spacing,
+ *  planned by the native caller-unit fragment contract. The FROM and table
+ *  separators form a closed set of the four spacing variants callers
+ *  render; every other separator pair fails closed. */
+export const operationsActorScopeInputExists = (where: string, fromSep = ' ', tableSep = ' ') => {
+  const kind =
+    fromSep === ' ' && tableSep === ' ' ? OPERATIONS_FRAGMENT_WORKFORCE_ACTOR_SCOPE_EXISTS_DEFAULT
+    : fromSep === '' && tableSep === ' ' ? OPERATIONS_FRAGMENT_WORKFORCE_ACTOR_SCOPE_EXISTS_FROM_EMPTY
+    : fromSep === ' ' && tableSep === '' ? OPERATIONS_FRAGMENT_WORKFORCE_ACTOR_SCOPE_EXISTS_TABLE_EMPTY
+    : fromSep === '' && tableSep === '' ? OPERATIONS_FRAGMENT_WORKFORCE_ACTOR_SCOPE_EXISTS_BOTH_EMPTY
+    : unavailable();
+  return `${nativeOperationsFragment(kind)}${where}`;
+};
 /** Canonical purchased Work actor-scope clock probe shared by the two record
- * workspace guards. The scope input segments and the current actor scope are
- * the only varying bytes; the purchased-history and feature clauses are fixed. */
-export const operationsPurchasedActorScopeClockExists = (company: string, branch: string, department: string, where: string) =>
-  `EXISTS(SELECT 1 FROM${operationsActorScopeInput(company, branch, department, `,${packageClockSql} now_ms`)}workforce_actor_scope WHERE ${where} AND ${purchasedCapabilityPredicate('workforce_actor_scope.company_id', 'work.actions', 'history', 'workforce_actor_scope.now_ms')} AND ${scheduledFeaturePredicate('workforce_actor_scope.company_id', 'operations')})`;
+ *  workspace guards. The fixed head is planned by the native caller-unit
+ *  fragment contract for the two closed segment tuples (workspace records
+ *  and bound input); the scope predicate and the purchased-history and
+ *  feature clauses stay caller-computed. Every other tuple fails closed. */
+export const operationsPurchasedActorScopeClockExists = (company: string, branch: string, department: string, where: string) => {
+  const kind =
+    company === 'workspace_records.company_id company_id' && branch === 'workspace_records.branch_id' && department === 'workspace_records.department_id' ? OPERATIONS_FRAGMENT_WORKFORCE_PURCHASED_CLOCK_WORKSPACE_HEAD
+    : company === '?::text company_id' && branch === '?::text branch_id' && department === '?::text department_id' ? OPERATIONS_FRAGMENT_WORKFORCE_PURCHASED_CLOCK_BOUND_HEAD
+    : unavailable();
+  return `${nativeOperationsFragment(kind)}${where} AND ${purchasedCapabilityPredicate('workforce_actor_scope.company_id', 'work.actions', 'history', 'workforce_actor_scope.now_ms')} AND ${scheduledFeaturePredicate('workforce_actor_scope.company_id', 'operations')})`;
+};

@@ -27,6 +27,17 @@
     "operations_fragment_settlement_exception_events": "SELECT * FROM operations_exception_events",
     "operations_fragment_task_start_approver": "EXISTS(SELECT 1 FROM erpx_json_each(t.start_approvers_json) WHERE value=?)",
     "operations_fragment_task_completion_approver": "EXISTS(SELECT 1 FROM erpx_json_each(t.completion_approvers_json) WHERE value=?)",
-    "operations_fragment_executive_delegation_window": "SELECT sd.delegate_user_id FROM staff_task_delegations sd WHERE sd.task_id=t.id AND sd.company_id=t.company_id\n      AND sd.status='active' AND sd.starts_at<=? AND sd.expires_at>?\n      ORDER BY sd.created_at DESC,sd.id DESC LIMIT 1"
+    "operations_fragment_executive_delegation_window": "SELECT sd.delegate_user_id FROM staff_task_delegations sd WHERE sd.task_id=t.id AND sd.company_id=t.company_id\n      AND sd.status='active' AND sd.starts_at<=? AND sd.expires_at>?\n      ORDER BY sd.created_at DESC,sd.id DESC LIMIT 1",
+    "operations_fragment_workforce_task_scope": "(SELECT t.company_id,t.branch_id,t.department_id)",
+    "operations_fragment_workforce_actor_scope_input_bound": "(SELECT ?::text company_id,?::text branch_id,?::text department_id)",
+    "operations_fragment_workforce_actor_scope_input_handbook": "(SELECT a.company_id,?::text branch_id,?::text department_id)",
+    "operations_fragment_workforce_actor_scope_input_workspace_clock": "(SELECT workspace_records.company_id company_id,workspace_records.branch_id,workspace_records.department_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)",
+    "operations_fragment_workforce_actor_scope_input_bound_clock": "(SELECT ?::text company_id,?::text branch_id,?::text department_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)",
+    "operations_fragment_workforce_actor_scope_exists_default": "SELECT 1 FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope WHERE ",
+    "operations_fragment_workforce_actor_scope_exists_from_empty": "SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope WHERE ",
+    "operations_fragment_workforce_actor_scope_exists_table_empty": "SELECT 1 FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE ",
+    "operations_fragment_workforce_actor_scope_exists_both_empty": "SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE ",
+    "operations_fragment_workforce_purchased_clock_workspace_head": "EXISTS(SELECT 1 FROM(SELECT workspace_records.company_id company_id,workspace_records.branch_id,workspace_records.department_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)workforce_actor_scope WHERE ",
+    "operations_fragment_workforce_purchased_clock_bound_head": "EXISTS(SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)workforce_actor_scope WHERE "
   }
 }

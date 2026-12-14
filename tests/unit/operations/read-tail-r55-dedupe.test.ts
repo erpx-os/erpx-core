@@ -161,7 +161,7 @@ describe('operations read-tail r55 EXISTS-head consolidation', () => {
     for (const text of [OPERATIONS_EXISTS_HEAD(), scope]) expect(text).not.toMatch(/FOR\s+UPDATE|FOR\s+SHARE/i);
   });
 
-  it('retirement:ts-statements lowers the operations SELECT KPI from 14 to 12', async () => {
+  it('retirement:ts-statements lowers the operations SELECT KPI from 12 to 7', async () => {
     let total = 0;
     const walk = async (dir: string) => {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -171,7 +171,7 @@ describe('operations read-tail r55 EXISTS-head consolidation', () => {
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(12);
+    expect(total).toBe(7);
     expect(total).toBeLessThan(71);
   });
 });
@@ -204,12 +204,34 @@ describe('operations caller-unit fragment contract (W470)', () => {
       'operations_fragment_settlement_templates',
       'operations_fragment_task_completion_approver',
       'operations_fragment_task_start_approver',
+      'operations_fragment_workforce_actor_scope_exists_both_empty',
+      'operations_fragment_workforce_actor_scope_exists_default',
+      'operations_fragment_workforce_actor_scope_exists_from_empty',
+      'operations_fragment_workforce_actor_scope_exists_table_empty',
+      'operations_fragment_workforce_actor_scope_input_bound',
+      'operations_fragment_workforce_actor_scope_input_bound_clock',
+      'operations_fragment_workforce_actor_scope_input_handbook',
+      'operations_fragment_workforce_actor_scope_input_workspace_clock',
+      'operations_fragment_workforce_purchased_clock_bound_head',
+      'operations_fragment_workforce_purchased_clock_workspace_head',
+      'operations_fragment_workforce_task_scope',
     ]);
     expect(fragment.operations_fragment_exists_head).toBe('EXISTS(SELECT 1 FROM ');
     expect(fragment.operations_fragment_exists_head_open_nl4).toBe('EXISTS(\n    SELECT 1 FROM ');
     expect(fragment.operations_fragment_task_start_approver).toBe(W470_APPROVER_START);
     expect(fragment.operations_fragment_task_completion_approver).toBe(W470_APPROVER_COMPLETION);
     expect(fragment.operations_fragment_executive_delegation_window).toBe(W470_DELEGATION);
+    expect(fragment.operations_fragment_workforce_task_scope).toBe('(SELECT t.company_id,t.branch_id,t.department_id)');
+    expect(fragment.operations_fragment_workforce_actor_scope_input_bound).toBe('(SELECT ?::text company_id,?::text branch_id,?::text department_id)');
+    expect(fragment.operations_fragment_workforce_actor_scope_input_handbook).toBe('(SELECT a.company_id,?::text branch_id,?::text department_id)');
+    expect(fragment.operations_fragment_workforce_actor_scope_input_workspace_clock).toBe('(SELECT workspace_records.company_id company_id,workspace_records.branch_id,workspace_records.department_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)');
+    expect(fragment.operations_fragment_workforce_actor_scope_input_bound_clock).toBe('(SELECT ?::text company_id,?::text branch_id,?::text department_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)');
+    expect(fragment.operations_fragment_workforce_actor_scope_exists_default).toBe('SELECT 1 FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope WHERE ');
+    expect(fragment.operations_fragment_workforce_actor_scope_exists_from_empty).toBe('SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope WHERE ');
+    expect(fragment.operations_fragment_workforce_actor_scope_exists_table_empty).toBe('SELECT 1 FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE ');
+    expect(fragment.operations_fragment_workforce_actor_scope_exists_both_empty).toBe('SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE ');
+    expect(fragment.operations_fragment_workforce_purchased_clock_workspace_head).toBe('EXISTS(SELECT 1 FROM(SELECT workspace_records.company_id company_id,workspace_records.branch_id,workspace_records.department_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)workforce_actor_scope WHERE ');
+    expect(fragment.operations_fragment_workforce_purchased_clock_bound_head).toBe('EXISTS(SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)workforce_actor_scope WHERE ');
     for (const sql of Object.values(fragment)) expect(sql).not.toContain(';');
     const rust = await src('native_operations_plan_sql.rs');
     for (const kind of Object.keys(fragment)) expect(rust).toContain(kind);
@@ -247,7 +269,7 @@ describe('operations caller-unit fragment contract (W470)', () => {
   });
 
   it('leaves no SELECT literal in the rewired fragment files', async () => {
-    for (const name of ['read-tail-r55-sources.ts', 'work-package-obligation-sources.ts', 'native-operations-plan.ts']) {
+    for (const name of ['read-tail-r55-sources.ts', 'work-package-obligation-sources.ts', 'native-operations-plan.ts', 'workforce-actor-scope-source.ts']) {
       expect(await src(name)).not.toContain('SELECT ');
     }
     const approver = await src('task-approver-access-source.ts');

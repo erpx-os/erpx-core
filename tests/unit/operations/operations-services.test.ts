@@ -738,7 +738,7 @@ describe('Operations read-tail r38 dedupe',()=>{
   expect(operationsActorScopeInput('a.company_id','?::text branch_id','?::text department_id')).toBe('(SELECT a.company_id,?::text branch_id,?::text department_id)');
   expect(operationsActorScopeInput(`${'workspace_records.company_id'} company_id`,'workspace_records.branch_id','workspace_records.department_id',clock)).toBe(`(SELECT workspace_records.company_id company_id,workspace_records.branch_id,workspace_records.department_id,${packageClockSql} now_ms)`);
   expect(operationsActorScopeInput('?::text company_id','?::text branch_id','?::text department_id',clock)).toBe(`(SELECT ?::text company_id,?::text branch_id,?::text department_id,${packageClockSql} now_ms)`);
-  for(const sql of [operationsActorScopeInput('a','b','c'),operationsActorScopeInput('a','b','c',clock)])expect(sql.match(/SELECT /g)).toHaveLength(1);
+  for(const render of [()=>operationsActorScopeInput('a','b','c'),()=>operationsActorScopeInput('a','b','c',clock)]){let code:unknown;try{render();}catch(error){code=(error as {code?:unknown}).code;}expect(code).toBe('OPERATIONS_NATIVE_PLAN_UNAVAILABLE');}
  });
  test('actor scope existence family renders both spacing variants byte-identically',()=>{
   const scope='c.current';
@@ -798,9 +798,8 @@ describe('Operations read-tail r39 retirement',()=>{
     const feature=` AND ${scheduledFeaturePredicate('workforce_actor_scope.company_id','operations')}`;
     expect(operationsPurchasedActorScopeClockExists('workspace_records.company_id company_id','workspace_records.branch_id','workspace_records.department_id',where)).toBe(`EXISTS(SELECT 1 FROM(SELECT workspace_records.company_id company_id,workspace_records.branch_id,workspace_records.department_id,${packageClockSql} now_ms)workforce_actor_scope WHERE ${where}${purchased}${feature})`);
     expect(operationsPurchasedActorScopeClockExists('?::text company_id','?::text branch_id','?::text department_id',where)).toBe(`EXISTS(SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id,${packageClockSql} now_ms)workforce_actor_scope WHERE ${where}${purchased}${feature})`);
-    const rendered=operationsPurchasedActorScopeClockExists('a','b','c',where);
-    expect(rendered).toContain('EXISTS(SELECT 1 FROM(SELECT');
-    expect(rendered.match(/EXISTS\(SELECT 1 FROM\(SELECT/g)).toHaveLength(1);
+    let code:unknown;try{operationsPurchasedActorScopeClockExists('a','b','c',where);}catch(error){code=(error as {code?:unknown}).code;}
+    expect(code).toBe('OPERATIONS_NATIVE_PLAN_UNAVAILABLE');
   });
   test('the record-workspace guard composes the canonical probe and keeps no local literal',()=>{
     const records=source('record-purchases.ts');
@@ -902,7 +901,7 @@ describe('Operations read-tail r41 retirement',()=>{
     walk(root);
     // r42 deduped the social task-origin EXISTS family and r43 deduped the
     // command-receipt version guard; the r41 BEFORE=110 baseline is unchanged.
-    expect(space).toBe(12);
+    expect(space).toBe(7);
     expect(space).toBeLessThan(110);
   });
 });
@@ -941,7 +940,7 @@ describe('Operations read-tail r42 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(12);
+    expect(space).toBe(7);
     expect(space).toBeLessThan(110);
   });
 });
@@ -976,7 +975,7 @@ describe('Operations read-tail r43 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(12);
+    expect(space).toBe(7);
     expect(space).toBeLessThan(109);
   });
 });
@@ -1018,7 +1017,7 @@ describe('Operations read-tail r44 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(12);
+    expect(space).toBe(7);
     expect(space).toBeLessThan(108);
   });
 });
@@ -1066,7 +1065,7 @@ describe('Operations read-tail r45 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(12);
+    expect(space).toBe(7);
     expect(space).toBeLessThan(107);
   });
 });
@@ -1108,7 +1107,7 @@ describe('Operations read-tail r46 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(12);
+    expect(space).toBe(7);
     expect(space).toBeLessThan(106);
   });
 });
