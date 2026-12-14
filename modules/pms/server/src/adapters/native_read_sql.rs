@@ -197,6 +197,12 @@ pub const PMS_RD_BOOKING_PROPERTY_SCOPE: &str = "pms_rd_booking_property_scope";
 pub const PMS_RD_BOOKING_PROPERTY_SCOPE_BRANCH: &str = "pms_rd_booking_property_scope_branch";
 pub const PMS_RD_BOOKING_RECORDS: &str = "pms_rd_booking_records";
 pub const PMS_RD_BOOKING_RECORDS_SEARCH: &str = "pms_rd_booking_records_search";
+/// Native successor of the owner-local `pms-booking.ts` published-booking
+/// publication-id selector. Fixed SQL with zero binds, no
+/// ledger/receipt/outbox and no lock path; the caller runs it on its
+/// already-open booking unit, then runs the Files approved-publications
+/// read with the filtered ids as one JSON-array bind.
+pub const PMS_RD_BOOKING_PUBLICATION_IDS: &str = "pms_rd_booking_publication_ids";
 /// Native successors of the owner-local `pms.ts` guest-account sum and
 /// charge-correction reads. Fixed SQL with one/three and two positional binds;
 /// the correction read has two closed variants (front-mode requestedBy filter
@@ -700,6 +706,12 @@ const READ_BOOKING_RECORDS_SEARCH: NativeReadStatement = NativeReadStatement {
     kind: PMS_RD_BOOKING_RECORDS_SEARCH,
     sql: SQL_BOOKING_RECORDS_SEARCH,
     bind_count: 3,
+};
+const SQL_BOOKING_PUBLICATION_IDS: &str = "SELECT jsonb_array_elements(config_json::jsonb->'booking'->'images')->>'publicationId' FROM pms_properties WHERE config_json::jsonb->'booking'->>'published'='true' UNION SELECT image->>'publicationId' FROM pms_properties CROSS JOIN LATERAL jsonb_array_elements(config_json::jsonb->'booking'->'roomContent') room CROSS JOIN LATERAL jsonb_array_elements(room->'images') image WHERE config_json::jsonb->'booking'->>'published'='true'";
+const READ_BOOKING_PUBLICATION_IDS: NativeReadStatement = NativeReadStatement {
+    kind: PMS_RD_BOOKING_PUBLICATION_IDS,
+    sql: SQL_BOOKING_PUBLICATION_IDS,
+    bind_count: 0,
 };
 /// Retired TypeScript literals from `pms.ts`, byte-for-byte, with the closed
 /// correction variant inlined at generation time.
@@ -2417,6 +2429,7 @@ const READS: &[NativeReadStatement] = &[
     READ_BOOKING_PROPERTY_SCOPE_BRANCH,
     READ_BOOKING_RECORDS,
     READ_BOOKING_RECORDS_SEARCH,
+    READ_BOOKING_PUBLICATION_IDS,
     READ_GUEST_ACCOUNT_SUMS,
     READ_CHARGE_CORRECTIONS,
     READ_CHARGE_CORRECTIONS_FRONT,
@@ -2976,7 +2989,7 @@ ORDER BY id"
             assert_eq!(read.sql.matches('?').count(), read.bind_count);
             assert!(is_read(read.kind));
         }
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3011,7 +3024,7 @@ ORDER BY id"
         }
         assert!(!is_read("pms_rd_pos_property_config_booking_v2"));
         assert!(!is_read("pms_rd_pos_property_config_stripe_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3156,7 +3169,7 @@ ORDER BY id"
         assert!(!upper.contains("PG_ADVISORY"));
         assert!(is_read(read.kind));
         assert!(!is_read("pms_rd_section_related_records_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3181,7 +3194,7 @@ ORDER BY id"
         assert!(!upper.contains("PG_ADVISORY"));
         assert!(is_read(read.kind));
         assert!(!is_read("pms_rd_guest_booking_document_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3204,7 +3217,7 @@ ORDER BY id"
         assert!(!upper.contains("PG_ADVISORY"));
         assert!(is_read(read.kind));
         assert!(!is_read("pms_rd_hotel_metrics_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3231,7 +3244,7 @@ ORDER BY id"
         }
         assert!(!is_read("pms_rd_booking_receipt_by_key"));
         assert!(!is_read("pms_rd_booking_receipt_by_key_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3265,7 +3278,7 @@ ORDER BY id"
         }
         assert!(!is_read("pms_rd_booking_documents_v2"));
         assert!(!is_read("pms_rd_change_payment_pending_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3300,7 +3313,7 @@ ORDER BY id"
         }
         assert!(!is_read("pms_rd_booking_allocations_v2"));
         assert!(!is_read("pms_rd_refund_request_allocations_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3333,7 +3346,7 @@ ORDER BY id"
         }
         assert!(!is_read("pms_rd_transfer_requests_v2"));
         assert!(!is_read("pms_rd_guest_documents_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3367,7 +3380,7 @@ ORDER BY id"
         }
         assert!(!is_read("pms_rd_booking_allocation_exists_v2"));
         assert!(!is_read("pms_rd_pending_jobs_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3378,6 +3391,8 @@ ORDER BY id"
         let records = read_statement(PMS_RD_BOOKING_RECORDS).expect("booking records read");
         let search =
             read_statement(PMS_RD_BOOKING_RECORDS_SEARCH).expect("booking records search read");
+        let publication_ids =
+            read_statement(PMS_RD_BOOKING_PUBLICATION_IDS).expect("booking publication ids read");
         assert_eq!(
             scope.sql,
             "SELECT id FROM pms_properties WHERE id=? AND company_id=?"
@@ -3398,7 +3413,12 @@ ORDER BY id"
             "SELECT * FROM pms_records WHERE property_id=? AND (kind IN ('room_type','room','rate') OR (kind='block' AND data_json::jsonb->>'state'='active') OR (kind='stay' AND data_json::jsonb->>'state' IN ('reserved','in_house') AND data_json::jsonb->>'arrival' < ? AND data_json::jsonb->>'departure' > ?)) ORDER BY id"
         );
         assert_eq!(search.bind_count, 3);
-        for read in [scope, branch, records, search] {
+        assert_eq!(
+            publication_ids.sql,
+            "SELECT jsonb_array_elements(config_json::jsonb->'booking'->'images')->>'publicationId' FROM pms_properties WHERE config_json::jsonb->'booking'->>'published'='true' UNION SELECT image->>'publicationId' FROM pms_properties CROSS JOIN LATERAL jsonb_array_elements(config_json::jsonb->'booking'->'roomContent') room CROSS JOIN LATERAL jsonb_array_elements(room->'images') image WHERE config_json::jsonb->'booking'->>'published'='true'"
+        );
+        assert_eq!(publication_ids.bind_count, 0);
+        for read in [scope, branch, records, search, publication_ids] {
             assert_eq!(read.sql.matches('?').count(), read.bind_count);
             let upper = read.sql.to_ascii_uppercase();
             assert!(upper.starts_with("SELECT"));
@@ -3411,7 +3431,7 @@ ORDER BY id"
             assert!(is_read(read.kind));
         }
         assert!(!is_read("pms_rd_booking_records_search_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3451,7 +3471,7 @@ ORDER BY id"
             assert!(is_read(read.kind));
         }
         assert!(!is_read("pms_rd_charge_corrections_front_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3490,7 +3510,7 @@ ORDER BY id"
             assert!(is_read(read.kind));
         }
         assert!(!is_read("pms_rd_booking_token_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3514,7 +3534,7 @@ ORDER BY id"
         assert!(!upper.contains("LOCK TABLE"));
         assert!(is_read(read.kind));
         assert!(!is_read("pms_rd_failed_counter_refunds_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3547,7 +3567,7 @@ ORDER BY id"
             assert!(is_read(read.kind));
         }
         assert!(!is_read("pms_rd_rollout_setup_ready_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3581,7 +3601,7 @@ ORDER BY id"
             assert!(is_read(read.kind));
         }
         assert!(!is_read("pms_rd_attachment_owner_fact_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3673,7 +3693,7 @@ ORDER BY id"
         assert!(!upper.contains("LOCK TABLE"));
         assert!(is_read(read.kind));
         assert!(!is_read("pms_rd_dashboard_records_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3708,7 +3728,7 @@ ORDER BY id"
             assert!(is_read(read.kind));
         }
         assert!(!is_read("pms_rd_pms_choices_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3733,7 +3753,7 @@ ORDER BY id"
         assert!(!upper.contains("LOCK TABLE"));
         assert!(is_read(read.kind));
         assert!(!is_read("pms_rd_operation_related_records_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -3771,7 +3791,7 @@ ORDER BY id"
             assert!(is_read(read.kind));
         }
         assert!(!is_read("pms_rd_operations_page_v2"));
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]
@@ -4361,7 +4381,7 @@ ORDER BY id"
             assert!(!upper.contains("LOCK TABLE"), "{kind}");
             assert!(is_read(kind), "{kind}");
         }
-        assert_eq!(READS.len(), 153);
+        assert_eq!(READS.len(), 154);
     }
 
     #[test]

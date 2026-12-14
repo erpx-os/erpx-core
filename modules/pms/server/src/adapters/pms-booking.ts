@@ -19,7 +19,7 @@ import type { Effects } from "@erpx/pms-ui/lib/pms-engine";
 import { createPmsBooking, type PmsBookingUnit, type PmsBookingRepository } from "@erpx/pms-server/application/pms-booking";
 import { type BookingEnv, type BookingPaymentRow } from "@erpx/pms-server/domain/booking";
 import { settleBookingChange, publicChangeQuote, confirmBookingChange } from "@erpx/pms-server/public/pms-booking-changes";
-import { pmsBookingPublications } from "@erpx/files-server/public/pms-booking-publications";
+import { nativeFilesReadAll } from "@erpx/files-server/public/native-files-command";
 import { pmsPropertyPurchaseAllowed, pmsPropertyPurchaseFlags, requirePmsPropertyPurchase, withPmsPropertyPurchasedTransaction } from "@erpx/pms-server/adapters/property-purchase-boundary";
 import { pmsPackageEnforcementMode } from "@erpx/commercial-server/adapters/development-package-enforcement";
 import { nativePmsOwnerWrite } from "@erpx/pms-ui/public/native-pms";
@@ -280,7 +280,17 @@ function unit(db: SqlDatabase, whole?: TransactionalSqlDatabase, companyId = '')
             if (mode === "shadow") for (const hotel of hotels) await pmsPropertyPurchaseAllowed(db, hotel.id, "new-work");
             return hotels;
         },
-        readAttachmentPublications1: () => pmsBookingPublications(db, "SELECT jsonb_array_elements(config_json::jsonb->'booking'->'images')->>'publicationId' FROM pms_properties WHERE config_json::jsonb->'booking'->>'published'='true' UNION SELECT image->>'publicationId' FROM pms_properties CROSS JOIN LATERAL jsonb_array_elements(config_json::jsonb->'booking'->'roomContent') room CROSS JOIN LATERAL jsonb_array_elements(room->'images') image WHERE config_json::jsonb->'booking'->>'published'='true'").approved(),
+        readAttachmentPublications1: async () => {
+            const ids = (await nativePmsReadAll<{ publicationId: string }>('pms_rd_booking_publication_ids', [], db)).results
+                .map(row => row.publicationId)
+                .filter((id): id is string => !!id);
+            const result = await nativeFilesReadAll<{ id: string }>(
+                'RD_PMS_BOOKING_PUBLICATIONS',
+                [JSON.stringify(ids)],
+                db,
+            );
+            return result.results;
+        },
         readPmsRecords3: (facts: {
             number: string;
             email: string;
