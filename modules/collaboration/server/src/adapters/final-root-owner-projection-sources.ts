@@ -1,6 +1,9 @@
 import "server-only";
+import contract from './canonical-read-heads.json' with {type:'json'};
 /** Closed native projections for Legal, Asset, Maintenance and Customer joins. Callers retain their original scope/authority filters and execute the composed statement in their supplied transaction. No SQL or relation name is accepted from a caller. */
-const projection = (columns: string, relation: string) => `SELECT ${columns} FROM ${relation}`;
+const fill = (template: string, slot: string, value: string) => template.split(slot).join(value);
+const projection = (columns: string, relation: string) =>
+  fill(fill(contract.selectProjectionFrom,'{columns}',columns),'{from}',relation);
 export const finalRootOwnerProjectionSources = {
   handbook_editors: projection('"company_id","user_id","granted_by","granted_at"', 'handbook_editors'),
   social_post_sources: projection('"post_id","ordinal","source_kind","source_id"', 'social_post_sources'),
