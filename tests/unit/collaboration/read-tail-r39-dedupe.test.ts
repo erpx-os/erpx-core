@@ -73,7 +73,7 @@ describe('Collaboration read-tail r39 call sites and binds', () => {
     expect(readPolicy).toContain("'social_purchase_actor_cte_head'");
     expect(readPolicy).toContain('args:[actor.userId,actor.assignmentId,actor.role,actor.companyId,actor.companyId,actor.branchId,actor.departmentId,...current.args] as SqlValue[]');
     expect(readPolicy).toContain('args:[actor.userId,actor.companyId,actor.assignmentId??null,actor.assignmentId??null] as SqlValue[]');
-    expect(purchases).toContain('const predicate=predicateHead+questionSource+predicateExists+cteHead+actor+"->>\'userId\' user_id,"+actor+"->>\'assignmentId\' assignment_id,"+actor+"->>\'role\' role,pending.company_id,"+now+" now_ms WHERE "+await queuedSocialReplyAuthorityPredicate()+cteClose+featureHead+runtime+" AND "+access+"))";');
+    expect(purchases).toContain('const predicate=predicateHead+questionSource+predicateExists+cteHead+actor+actorUser+actor+actorAssignment+actor+actorRole+now+nowWhere+queuedSocialReplyAuthorityPredicate()+cteClose+featureHead+runtime+accessAnd+access+predicateClose;');
     expect(readPolicy).not.toContain('prefix:`WITH social_purchase_actor AS MATERIALIZED(SELECT');
     expect(purchases).not.toContain('EXISTS(WITH social_purchase_actor AS MATERIALIZED(SELECT');
     expect(purchases).not.toContain('socialPurchaseActorCte');
