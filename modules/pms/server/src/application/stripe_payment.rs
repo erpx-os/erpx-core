@@ -385,7 +385,10 @@ pub trait CounterPaymentRepository: Send {
     ) -> PmsBoardFuture<'a, Vec<CounterFinanceRow>, Self::Error>;
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The retained `visible()` payload: camelCase keys exactly as TS emits,
+/// `qrData` present only while the row is `pending` (see `visible()`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CounterCreateResult {
     pub id: String,
     pub state: String,
@@ -421,6 +424,61 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
 }
 fn truncate_error(message: &str) -> String {
     message.chars().take(100).collect()
+}
+
+fn sha256_hex(value: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(value.as_bytes()))
+}
+
+/// Retained `createPmsStripePayment` facade: compute the canonical and
+/// legacy SHA-256 request digests exactly as TS (`hash(JSON.stringify(
+/// {actor, company, input}))` over canonicalized then legacy inputs) and
+/// delegate to [`create_counter_payment`]. Composition still owns the
+/// session/actor, the purchased transaction, the verified Stripe
+/// transport, the Finance money capture and the live-mode flag.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_pms_stripe_payment<R, P, M, G>(
+    repository: &mut R,
+    provider: &P,
+    money: &M,
+    guard: &G,
+    actor: &PmsBoardActor,
+    key: &str,
+    input: &CounterCreateInput,
+    live_enabled: bool,
+    now: i64,
+) -> Result<CounterCreateResult, R::Error>
+where
+    R: CounterPaymentRepository,
+    P: CounterPaymentProvider,
+    M: CounterMoneyCapture,
+    G: CounterPurchaseGuard,
+{
+    let digest = sha256_hex(&crate::domain::stripe_payment::digest_payload(
+        &actor.user_id,
+        &actor.company_id,
+        &crate::domain::stripe_payment::canonical_input_json(input),
+    ));
+    let legacy_digest = sha256_hex(&crate::domain::stripe_payment::digest_payload(
+        &actor.user_id,
+        &actor.company_id,
+        &crate::domain::stripe_payment::legacy_input_json(input),
+    ));
+    create_counter_payment(
+        repository,
+        provider,
+        money,
+        guard,
+        actor,
+        key,
+        input,
+        &digest,
+        &legacy_digest,
+        live_enabled,
+        now,
+    )
+    .await
 }
 
 /// Create one counter payment then ensure its PromptPay QR. `digest` and
@@ -1115,9 +1173,14 @@ mod tests {
         type Error = BusinessError;
         fn by_key<'a>(
             &'a mut self,
-            _k: &'a str,
+            k: &'a str,
         ) -> PmsBoardFuture<'a, Option<(String, String)>, Self::Error> {
-            Box::pin(async { Ok(None) })
+            let stored = self
+                .row
+                .as_ref()
+                .filter(|row| row.id == k)
+                .map(|row| (row.id.clone(), row.request_hash.clone()));
+            Box::pin(async move { Ok(stored) })
         }
         fn property<'a>(
             &'a mut self,
@@ -1147,8 +1210,9 @@ mod tests {
         }
         fn insert_payment<'a>(
             &'a mut self,
-            _r: &'a CounterPaymentRow,
+            r: &'a CounterPaymentRow,
         ) -> PmsBoardFuture<'a, (), Self::Error> {
+            self.row = Some(r.clone());
             Box::pin(async { Ok(()) })
         }
         fn by_id<'a>(
@@ -1169,10 +1233,15 @@ mod tests {
         fn bind_qr<'a>(
             &'a mut self,
             _id: &'a str,
-            _p: &'a str,
-            _q: &'a str,
+            p: &'a str,
+            q: &'a str,
             _n: i64,
         ) -> PmsBoardFuture<'a, (), Self::Error> {
+            if let Some(row) = &mut self.row {
+                row.provider_id = Some(p.to_owned());
+                row.qr_data = Some(q.to_owned());
+                row.state = "pending".into();
+            }
             Box::pin(async { Ok(()) })
         }
         fn mark_received<'a>(
@@ -1549,6 +1618,238 @@ mod tests {
         assert_eq!(fake.succeeded_marks, 1);
         assert!(outcome.entry_id.is_some());
         assert!(!outcome.effects.postings.is_empty());
+    }
+
+    struct CreateProvider {
+        status: &'static str,
+        qr: Option<String>,
+    }
+    impl CounterPaymentProvider for CreateProvider {
+        fn create_promptpay<'a>(
+            &'a self,
+            r: &'a CounterPaymentRow,
+        ) -> PmsBoardFuture<'a, CounterIntentFacts, BusinessError> {
+            let mut metadata = BTreeMap::new();
+            metadata.insert("pms_counter_payment_id".into(), r.id.clone());
+            let facts = CounterIntentFacts {
+                id: "pi_1".into(),
+                status: self.status.into(),
+                amount_received: None,
+                currency: Some("thb".into()),
+                metadata,
+                qr_data: self.qr.clone(),
+            };
+            Box::pin(async move { Ok(facts) })
+        }
+        fn intent<'a>(
+            &'a self,
+            _r: &'a CounterPaymentRow,
+        ) -> PmsBoardFuture<'a, CounterIntentFacts, BusinessError> {
+            Box::pin(async { Err(provider_unavailable()) })
+        }
+        fn cancel_intent<'a>(
+            &'a self,
+            _r: &'a CounterPaymentRow,
+        ) -> PmsBoardFuture<'a, (), BusinessError> {
+            Box::pin(async { Err(provider_unavailable()) })
+        }
+        fn create_refund<'a>(
+            &'a self,
+            _r: &'a CounterPaymentRow,
+        ) -> PmsBoardFuture<'a, CounterRefundFacts, BusinessError> {
+            Box::pin(async { Err(provider_unavailable()) })
+        }
+        fn provider_refund<'a>(
+            &'a self,
+            _r: &'a CounterPaymentRow,
+            _id: &'a str,
+        ) -> PmsBoardFuture<'a, CounterRefundFacts, BusinessError> {
+            Box::pin(async { Err(provider_unavailable()) })
+        }
+    }
+
+    struct OkMoney;
+    impl CounterMoneyCapture for OkMoney {
+        fn capture<'a>(
+            &'a self,
+            _actor: &'a PmsBoardActor,
+            _property_id: &'a str,
+            _key: &'a str,
+            _amount_minor: i64,
+            _business_date: &'a str,
+        ) -> PmsBoardFuture<'a, (), BusinessError> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn create_input() -> CounterCreateInput {
+        CounterCreateInput {
+            property_id: "prop".into(),
+            guest_account_id: "guest".into(),
+            kind: "receipt".into(),
+            amount_minor: 2500,
+            payer_email: "g@x.test".into(),
+        }
+    }
+
+    const CREATE_KEY: &str = "11111111-2222-3333-4444-555555555555";
+
+    #[tokio::test]
+    async fn create_mints_promptpay_qr_with_retained_digest() {
+        let mut fake = Fake {
+            property: Some(property()),
+            ..Fake::default()
+        };
+        let provider = CreateProvider {
+            status: "requires_action",
+            qr: Some("qr-data".into()),
+        };
+        let result = create_pms_stripe_payment(
+            &mut fake,
+            &provider,
+            &OkMoney,
+            &AllowCounterPurchaseGuard,
+            &actor("pms.cashier"),
+            CREATE_KEY,
+            &create_input(),
+            false,
+            100,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.id, CREATE_KEY);
+        assert_eq!(result.state, "pending");
+        assert_eq!(result.qr_data.as_deref(), Some("qr-data"));
+        assert_eq!(result.expires_at, 100 + COUNTER_TTL_MS);
+        assert!(result.payer_email_provided);
+        let stored = fake.row.unwrap();
+        assert_eq!(
+            stored.request_hash,
+            "daff87d31339a41b0ec857f784cc262638f25ff7f90b27dc252c55aef5e8d0a2"
+        );
+        assert_eq!(stored.provider_id.as_deref(), Some("pi_1"));
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value["amountMinor"], 2500);
+        assert_eq!(value["qrData"], "qr-data");
+        assert!(value.get("amount_minor").is_none());
+    }
+
+    #[tokio::test]
+    async fn create_replay_rejects_reused_key_and_bad_provider_status() {
+        let mut fake = Fake {
+            property: Some(property()),
+            ..Fake::default()
+        };
+        let provider = CreateProvider {
+            status: "requires_action",
+            qr: Some("qr-data".into()),
+        };
+        create_pms_stripe_payment(
+            &mut fake,
+            &provider,
+            &OkMoney,
+            &AllowCounterPurchaseGuard,
+            &actor("pms.cashier"),
+            CREATE_KEY,
+            &create_input(),
+            false,
+            100,
+        )
+        .await
+        .unwrap();
+        let mut other = create_input();
+        other.amount_minor = 999;
+        let error = create_pms_stripe_payment(
+            &mut fake,
+            &provider,
+            &OkMoney,
+            &AllowCounterPurchaseGuard,
+            &actor("pms.cashier"),
+            CREATE_KEY,
+            &other,
+            false,
+            100,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PMS_PAYMENT_KEY_REUSED");
+
+        let mut fresh = Fake {
+            property: Some(property()),
+            ..Fake::default()
+        };
+        let bad = CreateProvider {
+            status: "requires_payment_method",
+            qr: None,
+        };
+        let error = create_pms_stripe_payment(
+            &mut fresh,
+            &bad,
+            &OkMoney,
+            &AllowCounterPurchaseGuard,
+            &actor("pms.cashier"),
+            CREATE_KEY,
+            &create_input(),
+            false,
+            100,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PMS_PROMPTPAY_QR_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn create_gates_cashier_uuid_and_live_mode() {
+        let mut fake = Fake {
+            property: Some(property()),
+            ..Fake::default()
+        };
+        let provider = CreateProvider {
+            status: "requires_action",
+            qr: Some("qr-data".into()),
+        };
+        let error = create_pms_stripe_payment(
+            &mut fake,
+            &provider,
+            &OkMoney,
+            &AllowCounterPurchaseGuard,
+            &actor("pms.read"),
+            CREATE_KEY,
+            &create_input(),
+            false,
+            100,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PMS_CASHIER_REQUIRED");
+        let error = create_pms_stripe_payment(
+            &mut fake,
+            &provider,
+            &OkMoney,
+            &AllowCounterPurchaseGuard,
+            &actor("pms.cashier"),
+            "not-a-uuid",
+            &create_input(),
+            false,
+            100,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PMS_PAYMENT_INPUT_INVALID");
+        let error = create_pms_stripe_payment(
+            &mut fake,
+            &provider,
+            &UnavailableCounterMoneyCapture,
+            &AllowCounterPurchaseGuard,
+            &actor("pms.cashier"),
+            CREATE_KEY,
+            &create_input(),
+            false,
+            100,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PMS_REFUND_UNAVAILABLE");
     }
 
     #[tokio::test]

@@ -185,6 +185,45 @@ pub fn validate_create(key: &str, input: &CounterCreateInput) -> Result<(), Busi
     Ok(())
 }
 
+/// Canonical create-input JSON exactly as the retained zod parse +
+/// `canonicalGuestAccount` presents it (schema key order, `payerEmail`
+/// defaulted to empty). This is the `input` half of the retained
+/// `JSON.stringify({actor, company, input})` request digest.
+pub fn canonical_input_json(input: &CounterCreateInput) -> String {
+    serde_json::to_string(&json!({
+        "propertyId": input.property_id,
+        "guestAccountId": input.guest_account_id,
+        "kind": input.kind,
+        "amountMinor": input.amount_minor,
+        "payerEmail": input.payer_email,
+    }))
+    .unwrap_or_default()
+}
+
+/// Legacy create-input JSON: `legacyGuestAccount` renames the canonical
+/// `guestAccountId` back to the pre-rename `folioId`; every other field of
+/// this bounded input is unchanged by the conversion.
+pub fn legacy_input_json(input: &CounterCreateInput) -> String {
+    serde_json::to_string(&json!({
+        "propertyId": input.property_id,
+        "folioId": input.guest_account_id,
+        "kind": input.kind,
+        "amountMinor": input.amount_minor,
+        "payerEmail": input.payer_email,
+    }))
+    .unwrap_or_default()
+}
+
+/// The retained digest payload: `JSON.stringify({actor: userId,
+/// company: companyId, input})` with keys in that order and JSON string
+/// escaping for the two actor facts. The caller hashes this payload with
+/// SHA-256 hex exactly as the retained `hash` port does.
+pub fn digest_payload(user_id: &str, company_id: &str, input_json: &str) -> String {
+    let actor = serde_json::to_string(user_id).unwrap_or_default();
+    let company = serde_json::to_string(company_id).unwrap_or_default();
+    format!("{{\"actor\":{actor},\"company\":{company},\"input\":{input_json}}}")
+}
+
 /// Idempotency: same key with a different digest (and legacy digest) replays
 /// only when the digest matches one of the two retained hashes.
 pub fn require_key_fresh(
@@ -820,5 +859,24 @@ mod tests {
         assert_eq!(entry.data["kind"], "payment");
         assert_eq!(entry.data["sourceKey"], "");
         assert_eq!(effects.postings.len(), 2);
+    }
+
+    #[test]
+    fn digest_payloads_match_retained_stringify() {
+        let input = CounterCreateInput {
+            property_id: "prop".into(),
+            guest_account_id: "guest".into(),
+            kind: "receipt".into(),
+            amount_minor: 2500,
+            payer_email: "g@x.test".into(),
+        };
+        assert_eq!(
+            digest_payload("cashier", "company", &canonical_input_json(&input)),
+            "{\"actor\":\"cashier\",\"company\":\"company\",\"input\":{\"propertyId\":\"prop\",\"guestAccountId\":\"guest\",\"kind\":\"receipt\",\"amountMinor\":2500,\"payerEmail\":\"g@x.test\"}}"
+        );
+        assert_eq!(
+            digest_payload("cashier", "company", &legacy_input_json(&input)),
+            "{\"actor\":\"cashier\",\"company\":\"company\",\"input\":{\"propertyId\":\"prop\",\"folioId\":\"guest\",\"kind\":\"receipt\",\"amountMinor\":2500,\"payerEmail\":\"g@x.test\"}}"
+        );
     }
 }

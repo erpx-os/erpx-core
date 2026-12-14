@@ -51,5 +51,7 @@ pub mod room_command_http;
 pub mod room_command_postgres;
 pub mod stay_room_http;
 pub mod stay_room_postgres;
+pub mod stripe_payment_create_http;
 pub mod stripe_payment_postgres;
+pub mod stripe_payment_provider;
 pub mod stripe_refund_postgres;
