@@ -7,8 +7,8 @@ import type { SqlDatabase, SqlStatement } from "@erpx/platform-runtime-server/pu
  * Strict owner bridge for the native Customer Authority lock-plan registry.
  *
  * The allow-listed kind selects one fixed source lease from
- * `customer-authority-lock-plan-sources.json` (also bound into Rust by
- * `native_lock_plan.rs`). The statement is prepared for the caller's
+ * `customer-authority-lock-plan-sources.json`, the sole lease-text
+ * contract. The statement is prepared for the caller's
  * already-open unit, so the lease still covers the caller's transaction. This
  * bridge accepts no caller SQL and has no TypeScript fallback.
  */
