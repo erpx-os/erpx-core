@@ -1703,6 +1703,11 @@ pub fn plan_values_statement(
         "social_feed_comments_by_post" => "SELECT id,post_id,author_id,author_name,body,created_at\n    FROM social_comments WHERE post_id=? AND state='published' ORDER BY created_at LIMIT 50",
         "social_following_post_exists" => "EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=? AND f.target_type='post' AND f.target_id=p.id)",
         "social_following_person_exists" => "EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=? AND f.target_type='person' AND f.target_id=p.author_id)",
+        "social_feed_filter_team" => " AND p.kind='team'",
+        "social_feed_filter_record" => " AND p.kind='record'",
+        "social_feed_filter_following_head" => " AND (\n    ",
+        "social_feed_filter_following_or" => "\n    OR ",
+        "social_feed_filter_following_topic_head" => "\n    ",
         "social_task_origin_post_exists" => "EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id)",
         "work_task_social_file_revisions_agg" => "(SELECT jsonb_agg(to_jsonb(revision) ORDER BY revision.id) FROM social_post_revisions revision JOIN social_posts post ON post.id=revision.post_id WHERE post.company_id=t.company_id AND EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id))",
         "work_task_social_file_rows_head" => "SELECT t.id,t.company_id,",
@@ -1793,6 +1798,8 @@ pub fn plan_values_statement(
         "work_social_included_project_head" => "EXISTS(SELECT 1 FROM (",
         "work_social_included_project_tail" => ") included_project WHERE included_project.source_kind=native_source.source_kind AND included_project.source_id=native_source.source_id AND included_project.company_id=",
         "work_social_included_project_close" => ".company_id) OR native_source.source_kind='pms_record' AND ",
+        "work_social_native_post_excluded_head" => ".id AND NOT (",
+        "work_social_native_post_excluded_close" => ")))",
         "work_social_unresolved_head" => "EXISTS(SELECT 1 FROM social_post_sources unresolved_source WHERE unresolved_source.post_id=p.id AND NOT (unresolved_source.source_kind='staff_task' AND EXISTS(SELECT 1 FROM (",
         "work_social_unresolved_task_tail" => ") source_task WHERE source_task.id=unresolved_source.source_id AND source_task.company_id=p.company_id) OR EXISTS(SELECT 1 FROM (",
         "work_social_unresolved_project_tail" => ") source_project WHERE source_project.source_kind=unresolved_source.source_kind AND source_project.source_id=unresolved_source.source_id AND source_project.company_id=p.company_id) OR unresolved_source.source_kind='pms_record' AND ",
@@ -1813,6 +1820,11 @@ pub fn plan_values_statement(
         "work_social_question_source_predicate" => "pending.owner_type='post' AND pending.owner_id=p.id AND p.author_id=pending.actor_id OR pending.owner_type='comment' AND EXISTS(SELECT 1 FROM social_comments trigger WHERE trigger.id=pending.owner_id AND trigger.post_id=p.id AND trigger.author_id=pending.actor_id AND trigger.state='published')",
         "work_social_queued_reply_predicate_head" => "EXISTS(SELECT 1 FROM social_posts p WHERE p.id=pending.post_id AND p.company_id=pending.company_id AND p.state='published' AND (",
         "work_social_queued_reply_predicate_exists" => ") AND EXISTS(",
+        "work_social_queued_reply_actor_user_id" => "->>'userId' user_id,",
+        "work_social_queued_reply_actor_assignment_id" => "->>'assignmentId' assignment_id,",
+        "work_social_queued_reply_actor_role_company" => "->>'role' role,pending.company_id,",
+        "work_social_queued_reply_access_and" => " AND ",
+        "work_social_queued_reply_predicate_close" => "))",
         "work_social_ai_phase_state_guard" => "SELECT 1 WHERE (?='failure' AND NOT EXISTS(SELECT 1 FROM social_ai_drafts WHERE id=?)) OR EXISTS(SELECT 1 FROM social_ai_drafts d JOIN social_ai_usage u ON u.id=d.id WHERE d.id=? AND d.actor_id=? AND d.post_id=? AND u.company_id=? AND u.actor_id=? AND d.state=? AND u.state=? AND (?<>'failure' OR d.result_json IS NULL) AND (?<>'reserve' OR d.source_hash=?))",
         // Work Social source-fact and projection image fragments. The owner
         // owns each byte span; callers insert only their registered rowsets and
@@ -3376,6 +3388,69 @@ mod tests {
             assert_eq!(planned.sql, sql, "{kind}");
             assert_eq!(planned.sql.matches('?').count(), values.len(), "{kind}");
         }
+    }
+
+    #[test]
+    fn fam19_segment_kinds_render_the_retired_glue_byte_for_byte() {
+        let cases = [
+            ("social_feed_filter_team", " AND p.kind='team'"),
+            ("social_feed_filter_record", " AND p.kind='record'"),
+            ("social_feed_filter_following_head", " AND (\n    "),
+            ("social_feed_filter_following_or", "\n    OR "),
+            ("social_feed_filter_following_topic_head", "\n    "),
+            ("work_social_native_post_excluded_head", ".id AND NOT ("),
+            ("work_social_native_post_excluded_close", ")))"),
+            (
+                "work_social_queued_reply_actor_user_id",
+                "->>'userId' user_id,",
+            ),
+            (
+                "work_social_queued_reply_actor_assignment_id",
+                "->>'assignmentId' assignment_id,",
+            ),
+            (
+                "work_social_queued_reply_actor_role_company",
+                "->>'role' role,pending.company_id,",
+            ),
+            ("work_social_queued_reply_access_and", " AND "),
+            ("work_social_queued_reply_predicate_close", "))"),
+        ];
+        let mut planned = Vec::new();
+        for (kind, sql) in cases {
+            let stmt = super::plan_values_statement(kind, &read_input(kind, &[]))
+                .expect("registered kind")
+                .expect("planned statement");
+            assert_eq!(stmt.sql, sql, "{kind}");
+            assert_eq!(stmt.sql.matches('?').count(), 0, "{kind}");
+            assert_eq!(stmt.values.len(), 0, "{kind}");
+            planned.push(stmt.sql);
+        }
+        // Social feed following filter with placeholder splices:
+        assert_eq!(
+            format!(
+                "{}{}{}{}{}",
+                planned[2], "F0", planned[3], "F1", planned[4]
+            ),
+            " AND (\n    F0\n    OR F1\n    "
+        );
+        // Native-post NOT tail for the short alias:
+        assert_eq!(
+            format!("p{}INCLUDED{}", planned[5], planned[6]),
+            "p.id AND NOT (INCLUDED)))"
+        );
+        // Queued-reply actor projection and access tail with placeholder
+        // splices (ACTOR/NOW/AUTHORITY/RUNTIME/ACCESS stay caller-side):
+        assert_eq!(
+            format!(
+                "ACTOR{}ACTOR{}ACTOR{}NOW now_ms WHERE AUTHORITY",
+                planned[7], planned[8], planned[9]
+            ),
+            "ACTOR->>'userId' user_id,ACTOR->>'assignmentId' assignment_id,ACTOR->>'role' role,pending.company_id,NOW now_ms WHERE AUTHORITY"
+        );
+        assert_eq!(
+            format!("RUNTIME{}ACCESS{}", planned[10], planned[11]),
+            "RUNTIME AND ACCESS))"
+        );
     }
 
     #[test]

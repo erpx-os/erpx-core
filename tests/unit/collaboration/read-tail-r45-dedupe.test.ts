@@ -135,7 +135,7 @@ describe('Collaboration read-tail r45 KPI pins', () => {
     // 341 -> 338. Prior pins were refreshed only where 338 replaced 341;
     // quantifiers, binds, notification targets and locks were untouched.
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(341);
   });
 });

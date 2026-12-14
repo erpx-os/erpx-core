@@ -14,9 +14,9 @@ export async function operationalHandoverReceiptPredicate(alias:'p'|'post'){retu
 /** Code-owned aliases only. Every source must resolve to the included native
  * owner; one foreign label never licenses mixed ordinary or missing sources. */
 export async function workSocialNativePostPredicate(alias:'p'|'post'){
- const [projectSources,head,receipt,close,mid,includedHead,includedTail,includedClose,pms]=await Promise.all([nativeOperationsReadSql('operations_rd_project_social_purchase_sources'),frag('work_social_native_post_head'),operationalHandoverReceiptPredicate(alias),frag('work_social_handover_receipt_close'),frag('work_social_native_source_exists_mid'),frag('work_social_included_project_head'),frag('work_social_included_project_tail'),frag('work_social_included_project_close'),socialPmsSourceFactExists(socialPmsSourceFacts,'included_pms','native_source.source_id',`${alias}.company_id`)]);
+ const [projectSources,head,receipt,close,mid,includedHead,includedTail,includedClose,excludedHead,excludedClose,pms]=await Promise.all([nativeOperationsReadSql('operations_rd_project_social_purchase_sources'),frag('work_social_native_post_head'),operationalHandoverReceiptPredicate(alias),frag('work_social_handover_receipt_close'),frag('work_social_native_source_exists_mid'),frag('work_social_included_project_head'),frag('work_social_included_project_tail'),frag('work_social_included_project_close'),frag('work_social_native_post_excluded_head'),frag('work_social_native_post_excluded_close'),socialPmsSourceFactExists(socialPmsSourceFacts,'included_pms','native_source.source_id',`${alias}.company_id`)]);
  const included=`${includedHead}${projectSources.sql}${includedTail}${alias}${includedClose}${pms}`;
- return `${alias}${head}${receipt}${close}${alias}${mid}${alias}.id AND NOT (${included})))`;
+ return `${alias}${head}${receipt}${close}${alias}${mid}${alias}${excludedHead}${included}${excludedClose}`;
 }
 /** A historical publish receipt cannot prove an orphaned business source has
  * settled. Raw Company obligations retain it even when no actor can see it. */

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 const root = resolve(process.cwd(), 'modules/collaboration/server/src');
 const src = (f: string) => readFileSync(resolve(root, 'adapters', f), 'utf8');
 const facts = src('operations-handover-facts.ts');
+const receipts = src('handover-receipts.ts');
 const planner = src('notification_statement.rs');
 
 describe('Social-post handover read family on the native planner', () => {
@@ -23,6 +24,11 @@ describe('Social-post handover read family on the native planner', () => {
     expect(facts).not.toContain('SELECT user_id FROM social_post_participants WHERE post_id=?');
     expect(facts).not.toContain('SELECT user_id FROM social_handover_acknowledgements\n');
     expect(facts).not.toContain('AND NOT EXISTS(SELECT 1 FROM social_task_origins o WHERE o.task_id=t.id)');
+  });
+
+  it('handover receipts adapter carries no retired statement word', () => {
+    expect(receipts).toContain("'readable_handover_receipts'");
+    expect(receipts).not.toMatch(/\bSELECT\b/);
   });
 
   it('moves the draft reader to its owner kind after retiring the acknowledgement writer', () => {
@@ -46,7 +52,7 @@ describe('retirement:ts-statements', () => {
       }
     };
     walk(root);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(300);
   });
 });

@@ -152,6 +152,16 @@ describe('Work Social guard reads on the native planner', () => {
     expect(purchases).toContain("'work_social_unclaimable_pick'");
     expect(purchases).toContain("'work_social_unclaimable_finalized_count'");
   });
+
+  it('fam19 segment glue and comment residue stay out of TS', () => {
+    expect(purchases).toContain("'work_social_queued_reply_predicate_close'");
+    expect(purchases).not.toContain(`"->>'userId' user_id,"`);
+    const source = src('work-social-source.ts');
+    expect(source).toContain("'work_social_native_post_excluded_head'");
+    expect(source).not.toContain('.id AND NOT (');
+    expect(src('native-command-commit.ts')).not.toContain('executeCommand');
+    expect(src('handover-receipts.ts')).not.toMatch(/\bSELECT\b/);
+  });
 });
 
 describe('retirement:ts-statements', () => {
@@ -165,7 +175,7 @@ describe('retirement:ts-statements', () => {
       }
     };
     walk(root);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(284);
   });
 });

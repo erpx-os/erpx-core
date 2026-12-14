@@ -108,7 +108,7 @@ describe('Collaboration read-tail r33 KPI pins', () => {
     // r44 retired the latest-message tail, absent-social-post guard and handover
     // ack join: 344 -> 341. Prior pins were refreshed only where 341 replaced 344.
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(375);
   });
 });

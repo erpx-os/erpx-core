@@ -34,6 +34,12 @@ describe('Queued-reply / claim guard family on the native planner', () => {
     expect(purchases).not.toContain("SELECT 1 WHERE (?='failure' AND NOT EXISTS");
     expect(purchases).not.toContain("pending.owner_type='post' AND pending.owner_id=p.id");
     expect(purchases).toContain('async function queuedQuestionSourcePredicate()');
+    expect(purchases).toContain("'work_social_queued_reply_actor_user_id'");
+    expect(purchases).toContain("'work_social_queued_reply_actor_assignment_id'");
+    expect(purchases).toContain("'work_social_queued_reply_actor_role_company'");
+    expect(purchases).toContain("'social_purchase_actor_cte_now_where'");
+    expect(purchases).not.toContain(`"->>'userId' user_id,"`);
+    expect(purchases).not.toContain('" now_ms WHERE "');
     expect(purchases).toContain('const {predicate,runtime}=await queuedReplyRead(modes)');
     expect(purchases).toContain('const {runtime}=await queuedReplyRead(modes)');
   });
@@ -63,7 +69,7 @@ describe('retirement:ts-statements', () => {
       }
     };
     walk(root);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(279);
   });
 });

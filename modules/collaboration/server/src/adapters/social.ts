@@ -21,16 +21,19 @@ catch (error) {
 async function scopeSql(context: WorkContext, alias = "p") {
     return socialPostScope(context, alias);
 }
-function filterSql(filter: FeedFilter, topicExists: string = "", followFragments: readonly [string, string] = ["", ""]) {
+async function filterSql(companyId: string, filter: FeedFilter, topicExists: string = "", followFragments: readonly [string, string] = ["", ""]) {
     if (filter === "team")
-        return " AND p.kind='team'";
+        return nativeInboxSqlFragment(companyId, 'social_feed_filter_team');
     if (filter === "records")
-        return " AND p.kind='record'";
-    if (filter === "following")
-        return ` AND (
-    ${followFragments[0]}
-    OR ${followFragments[1]}
-    ${topicExists}`;
+        return nativeInboxSqlFragment(companyId, 'social_feed_filter_record');
+    if (filter === "following") {
+        const [head, or, topicHead] = await Promise.all([
+            nativeInboxSqlFragment(companyId, 'social_feed_filter_following_head'),
+            nativeInboxSqlFragment(companyId, 'social_feed_filter_following_or'),
+            nativeInboxSqlFragment(companyId, 'social_feed_filter_following_topic_head'),
+        ]);
+        return `${head}${followFragments[0]}${or}${followFragments[1]}${topicHead}${topicExists}`;
+    }
     return "";
 }
 function application(db: SqlDatabase,purchase:Awaited<ReturnType<typeof workSocialReadScope>>={prefix:'',where:'TRUE',args:[]}) {
@@ -39,7 +42,7 @@ function application(db: SqlDatabase,purchase:Awaited<ReturnType<typeof workSoci
             const followingBindings = filter === "following" ? [context.userId, context.userId, context.userId] : [];
             const topicExists = filter === "following" ? await nativeInboxSqlFragment(context.companyId, 'social_following_topic_exists') : "";
             const followFragments: readonly [string, string] = filter === "following" ? [await nativeInboxSqlFragment(context.companyId, 'social_following_post_exists'), await nativeInboxSqlFragment(context.companyId, 'social_following_person_exists')] : ["", ""];
-            const response = await nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_feed',[...purchase.args,context.userId, context.userId, ...scope.bindings, ...followingBindings],{ctePrefix:purchase.prefix,runtimePredicate:`${scope.sql}${filterSql(filter, topicExists, followFragments)} AND ${purchase.where}`});
+            const response = await nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_feed',[...purchase.args,context.userId, context.userId, ...scope.bindings, ...followingBindings],{ctePrefix:purchase.prefix,runtimePredicate:`${scope.sql}${await filterSql(context.companyId, filter, topicExists, followFragments)} AND ${purchase.where}`});
             const rows = response.results;
             const comments = await Promise.all(rows.map((row) => nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_feed_comments_by_post',[row.id])));
             return { rows, comments };

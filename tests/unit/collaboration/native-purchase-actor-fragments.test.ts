@@ -36,6 +36,13 @@ const KINDS = [
   'social_source_access_audience_participants_arm',
   'social_source_access_audience_team_arm',
   'social_source_access_audience_project_arm',
+  'work_social_native_post_excluded_head',
+  'work_social_native_post_excluded_close',
+  'work_social_queued_reply_actor_user_id',
+  'work_social_queued_reply_actor_assignment_id',
+  'work_social_queued_reply_actor_role_company',
+  'work_social_queued_reply_access_and',
+  'work_social_queued_reply_predicate_close',
 ] as const;
 
 const lockRe = /INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|FOR\s+UPDATE|LOCK\s+TABLE|pg_advisory/i;
@@ -132,6 +139,37 @@ describe('Social purchase-actor fragments on the native planner (W329, W345)', (
     expect(planSql('social_purchase_actor_exists_head')).toBe(
       'EXISTS(' + planSql('social_purchase_actor_feature_head'),
     );
+  });
+
+  it('fam19 queued-reply glue and native-post NOT tail reproduce the retired TS literals byte for byte', () => {
+    const actor = 'pending.actor_json::jsonb';
+    const queued = '<HEAD><QUESTION><EXISTS><CTE_HEAD>' + actor +
+      planSql('work_social_queued_reply_actor_user_id') + actor +
+      planSql('work_social_queued_reply_actor_assignment_id') + actor +
+      planSql('work_social_queued_reply_actor_role_company') +
+      '<NOW>' + planSql('social_purchase_actor_cte_now_where') +
+      '<AUTHORITY><CTE_CLOSE><FEATURE_HEAD><RUNTIME>' +
+      planSql('work_social_queued_reply_access_and') + '<ACCESS>' +
+      planSql('work_social_queued_reply_predicate_close');
+    expect(queued).toBe('<HEAD><QUESTION><EXISTS><CTE_HEAD>' +
+      actor + "->>'userId' user_id," + actor + "->>'assignmentId' assignment_id," +
+      actor + "->>'role' role,pending.company_id," +
+      '<NOW> now_ms WHERE <AUTHORITY><CTE_CLOSE><FEATURE_HEAD><RUNTIME> AND <ACCESS>))');
+    const tail = (alias: string) =>
+      `${alias}${planSql('work_social_native_post_excluded_head')}INCLUDED${planSql('work_social_native_post_excluded_close')}`;
+    expect(tail('p')).toBe('p.id AND NOT (INCLUDED)))');
+    expect(tail('post')).toBe('post.id AND NOT (INCLUDED)))');
+    const purchases = src('work-social-purchases.ts');
+    expect(purchases).toContain("'work_social_queued_reply_actor_user_id'");
+    expect(purchases).toContain("'work_social_queued_reply_predicate_close'");
+    expect(purchases).toContain("'social_purchase_actor_cte_now_where'");
+    const workSource = src('work-social-source.ts');
+    expect(workSource).toContain("'work_social_native_post_excluded_head'");
+    expect(workSource).toContain("'work_social_native_post_excluded_close'");
+    expect(workSource).not.toContain('.id AND NOT (');
+    const purchase = src('work-task-purchase-source.ts');
+    expect(purchase).not.toMatch(/\bWHERE\b/);
+    expect(purchase).not.toContain('AND NOT (');
   });
 
   it('the six former read-tail-sql consumers fetch native fragments and the TS file is retired', () => {

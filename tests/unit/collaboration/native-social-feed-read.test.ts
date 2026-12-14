@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { planSql } from '../../support/collaboration/native-plan';
 
 const root = resolve(process.cwd(), 'modules/collaboration/server/src');
 const src = (f: string) => readFileSync(resolve(root, 'adapters', f), 'utf8');
@@ -34,7 +35,7 @@ describe('Social feed projection on the native planner', () => {
     // the comments-by-post, following-topic and stories fragments remain
     // owner-planned fetches for their own statements.
     expect(planner).toContain('"social_feed"');
-    expect(feed).toContain("nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_feed',[...purchase.args,context.userId, context.userId, ...scope.bindings, ...followingBindings],{ctePrefix:purchase.prefix,runtimePredicate:`${scope.sql}${filterSql(filter, topicExists, followFragments)} AND ${purchase.where}`})");
+    expect(feed).toContain("nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_feed',[...purchase.args,context.userId, context.userId, ...scope.bindings, ...followingBindings],{ctePrefix:purchase.prefix,runtimePredicate:`${scope.sql}${await filterSql(context.companyId, filter, topicExists, followFragments)} AND ${purchase.where}`})");
     expect(feed).not.toContain("nativeInboxSqlFragment(context.companyId, 'social_feed_head')");
     expect(feed).not.toContain('${purchase.prefix}${head}');
     expect(feed).toContain("nativeInboxSqlFragment(context.companyId, 'social_following_topic_exists')");
@@ -50,9 +51,22 @@ describe('Social feed projection on the native planner', () => {
   });
 
   it('leaves the purchase scope, filter kinds and owner writes untouched', () => {
-    expect(feed).toContain("if (filter === \"team\")\n        return \" AND p.kind='team'\"");
+    expect(feed).toContain("nativeInboxSqlFragment(companyId, 'social_feed_filter_team')");
+    expect(feed).not.toContain("p.kind='team'");
+    expect(feed).not.toContain("p.kind='record'");
     expect(feed).toContain('workSocialReadScope(db,context)');
     expect(feed).toContain('createSocialApplication');
+  });
+
+  it('fam19 filter segments reproduce the retired literals byte for byte', () => {
+    expect(planSql('social_feed_filter_team')).toBe(" AND p.kind='team'");
+    expect(planSql('social_feed_filter_record')).toBe(" AND p.kind='record'");
+    const following = planSql('social_feed_filter_following_head') + 'F0' +
+      planSql('social_feed_filter_following_or') + 'F1' +
+      planSql('social_feed_filter_following_topic_head') + 'TOPIC';
+    expect(following).toBe(` AND (\n    F0\n    OR F1\n    TOPIC`);
+    expect(feed).toContain("'social_feed_filter_following_head'");
+    expect(feed).not.toContain('` AND (\n');
   });
 });
 
@@ -67,7 +81,7 @@ describe('retirement:ts-statements', () => {
       }
     };
     walk(root);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(292);
   });
 });

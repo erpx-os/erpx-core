@@ -60,8 +60,8 @@ const errorCode = (error: unknown): string | undefined =>
  * Collaboration-native commit boundary. Replay, work-context, IAM and
  * assignment guards stay on the caller's serializable unit; the owner statement
  * family and the workflow receipt/audit/outbox ledger execute together in one
- * native Collaboration command. No TypeScript writer or `executeCommand`
- * fallback remains at any of the seven adapters that route through here.
+ * native Collaboration command. No TypeScript writer or fallback remains
+ * at any of the seven adapters that route through here.
  */
 export async function nativeCollaborationCommit<Result>(
   database: SqlDatabase,
