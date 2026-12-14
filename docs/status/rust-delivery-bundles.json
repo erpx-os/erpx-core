@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41144,
+    "revision": 41147,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -424798,22 +424798,34 @@
       {
         "goalId": "G4",
         "owner": "maintenance",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:29:40.402Z",
-          "heartbeatAt": "2026-12-14T01:31:26.878Z",
-          "expiresAt": "2026-12-14T02:01:26.878Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "2df0b2503a2ea48a71a3da2e3786618ed1898a19",
+        "implementedCommit": "e8e660f29bf3e8371fff80f8f89f03b898b8d41e",
+        "lastPushedSha": "e8e660f29bf3e8371fff80f8f89f03b898b8d41e",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/maintenance/native-lane-36.test.ts tests/unit/maintenance/native-maintenance-transport.test.ts",
+            "result": "passed",
+            "sourceSha": "e8e660f29bf3e8371fff80f8f89f03b898b8d41e"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "e8e660f29bf3e8371fff80f8f89f03b898b8d41e"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/maintenance/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "e8e660f29bf3e8371fff80f8f89f03b898b8d41e",
+            "before": 0,
+            "after": 0,
+            "flatZero": true
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -424832,7 +424844,7 @@
         "resources": [
           "owner:maintenance"
         ],
-        "nextAction": "Census R8W603 at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 0 SELECT literals on every ruler in these 5 files (true executed 0, TS_SQL_EXECUTION_AUDIT:0). Owner-route HTTP transports: native-org-nodes.ts (87 lines, org-nodes route, sole case-insensitive word hits are its local tally-helper name at lines 47 and 57), native-preventive-read.ts (253 lines, plans list/detail/work exports at lines 214, 227, 236), native-lane-36/client.ts (226 lines, descriptor export at line 217), plus the operational and policy fact delegators with 1 descriptor call each. Matching Rust routes/modules are present at HEAD (http.rs plans and org-nodes mounts; native_lane_36 and native_org_nodes modules). adapters/work.ts nodes() in family-2 is the org-nodes consumer: sequence that one-line consumer change with family-2. Stamp as flat 0-to-0 on retirement:ts-statements; re-derive counts at claim HEAD."
+        "nextAction": "Migrated Train R8-201"
       },
       {
         "goalId": "G4",
@@ -427321,20 +427333,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3505,
-      "migratedPackets": 3273,
+      "migratedPackets": 3274,
       "statusCounts": {
         "pending": 72,
-        "in_progress": 14,
+        "in_progress": 13,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3273,
+        "migrated": 3274,
         "blocked": 143,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:33:31.790Z",
+    "updatedAt": "2026-12-14T01:34:42.106Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
