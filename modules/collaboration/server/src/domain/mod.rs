@@ -36,3 +36,5 @@ pub(crate) mod executive_report;
 pub(crate) mod calendar_command;
 
 pub(crate) mod calendar_recurrence;
+
+pub(crate) mod social_ai;
