@@ -515,7 +515,7 @@ async function taxFromEnv(
 }
 
 /** Env-bound metadata read. `null` means no bound signer was found, matching
- * the original `db.prepare(...).first()` caller contract. */
+ * the original caller-unit first-row result contract. */
 export async function readTaxSignatureMetadata(
   actor: FilesCommercialActor,
   id: string,
