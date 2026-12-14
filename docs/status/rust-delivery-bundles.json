@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41147,
+    "revision": 41150,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -426411,22 +426411,34 @@
       {
         "goalId": "G4",
         "owner": "files",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:29:38.962Z",
-          "heartbeatAt": "2026-12-14T01:31:26.878Z",
-          "expiresAt": "2026-12-14T02:01:26.878Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "79ef392b50f86c1f8a217c3aa6a55dbbae46bc55",
+        "implementedCommit": "cbb2803c107f8bfc05b970f1ac93126495006e57",
+        "lastPushedSha": "cbb2803c107f8bfc05b970f1ac93126495006e57",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/pms",
+            "result": "passed",
+            "sourceSha": "cbb2803c107f8bfc05b970f1ac93126495006e57"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "cbb2803c107f8bfc05b970f1ac93126495006e57"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/files/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "cbb2803c107f8bfc05b970f1ac93126495006e57",
+            "before": 0,
+            "after": 0,
+            "flatZero": true
+          }
+        ],
         "retainedLegacy": [
           {
             "path": "modules/files/server/src/adapters/pms-booking-publications.ts",
@@ -426458,7 +426470,7 @@
           "owner:files",
           "owner:pms"
         ],
-        "nextAction": "Census R8W698 at c562cc193884a587f15a9ce016313ff3314ae0cd: the only code .prepare( site in files TS is pms-booking-publications.ts:16 db.prepare(referenceSelector); the statement text lives cross-owner at modules/pms/server/src/adapters/pms-booking.ts:283 (2 SELECT and 2 SELECT-space on one line, sole caller via public/pms-booking-publications.ts barrel). Sequence inside one claim: land the PMS-owned native read kind for published-booking publication ids, cut the pms-booking.ts caller to it, then delete the files prepare channel and barrel. Files second step already uses native kind RD_PMS_BOOKING_PUBLICATIONS with a JSON-array bind and stays unchanged. Proposed guard at claim: code .prepare( sites in modules/files/server/src/**/*.ts 1 before, 0 after (the native-lane-21/client.ts:518 mention is comment text and stays out of the count), PMS literal SELECT-space at pms-booking.ts:283 2 before, 0 after, strict audit staying 0. Lead adds claim and baseSha before editing; cross-owner paths need lead confirmation at claim time."
+        "nextAction": "Migrated Train R8-203 (impl cbb2803c10 W761/W778)"
       },
       {
         "goalId": "G4",
@@ -427333,20 +427345,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3505,
-      "migratedPackets": 3274,
+      "migratedPackets": 3275,
       "statusCounts": {
         "pending": 72,
-        "in_progress": 13,
+        "in_progress": 12,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3274,
+        "migrated": 3275,
         "blocked": 143,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:34:42.106Z",
+    "updatedAt": "2026-12-14T01:36:33.267Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
