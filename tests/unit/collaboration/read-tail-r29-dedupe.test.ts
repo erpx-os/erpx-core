@@ -58,9 +58,9 @@ describe('Collaboration read-tail r29 parameterized PMS post-source guard family
       .toContain("nativeCollaborationLock(database,'system',COLLABORATION_LOCK_WORK_TASK_SOCIAL_SOURCES)");
     // notification helpers untouched
     expect(readFileSync(resolve(adapters, 'staff-notifications.ts'), 'utf8')).toContain('legacy_rows AS');
-    // Web-push reads are now owner-planned: the adapter keeps no SELECT SQL,
+    // Web-push TS adapter deleted (webpush-tsdel): reads are owner-planned,
     // the retired literals live byte-identically in the native planner.
-    expect(readFileSync(resolve(adapters, 'web-push.ts'), 'utf8')).not.toContain('SELECT ');
+    expect(existsSync(resolve(adapters, 'web-push.ts'))).toBe(false);
     expect(readFileSync(resolve(adapters, 'notification_statement.rs'), 'utf8'))
       .toContain('"web_push_new_deliveries" => "SELECT d.id,d.delivered_at,e.category');
   });

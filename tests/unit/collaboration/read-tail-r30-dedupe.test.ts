@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 // W283 retired socialFollowPostExists: the follow fragments are planned by
@@ -104,7 +104,7 @@ describe('Collaboration read-tail r30 lock/notification isolation', () => {
     expect(messaging).not.toMatch(/LOCK TABLE|pg_advisory/);
     expect(messaging).toContain('nativeCollaborationLock(database,companyId,COLLABORATION_LOCK_MESSAGING_SOURCES)');
     expect(src('staff-notifications.ts')).toContain('legacy_rows AS');
-    expect(src('web-push.ts')).not.toContain('SELECT ');
+    expect(existsSync(resolve(adapters, 'web-push.ts'))).toBe(false);
     expect(src('notification_statement.rs')).toContain('"web_push_current_delivery" => "SELECT j.*,s.user_id');
   });
 });
