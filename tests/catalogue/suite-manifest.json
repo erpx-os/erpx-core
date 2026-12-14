@@ -182538,6 +182538,34 @@
       ]
     },
     {
+      "id": "files.native-portal-ticket-file-route-gone.unit",
+      "lane": "unit",
+      "owner": "files",
+      "modules": [
+        "learning"
+      ],
+      "files": [
+        "tests/unit/files/native-portal-ticket-file-route-gone.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Portal ticket-file preview is native-owned; the TS handler must never return a storage key or original private file."
+      },
+      "apps": [
+        "learn"
+      ],
+      "packages": [
+        "@erpx/files-server",
+        "@erpx/platform-runtime-server",
+        "@erpx/product-portal-ui"
+      ]
+    },
+    {
       "id": "files.attachment-link-status-route-gone.unit",
       "lane": "unit",
       "owner": "files",

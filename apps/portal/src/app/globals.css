@@ -394,7 +394,6 @@
 @source "../../../../products/portal/ui/src/public/native-portal-enrollment.ts";
 @source "../../../../products/portal/ui/src/routes/api/customer-portal/[holdingSlug]/quick-access/route.ts";
 @source "../../../../products/portal/ui/src/routes/api/customer-portal/[holdingSlug]/route.ts";
-@source "../../../../products/portal/ui/src/routes/api/customer-portal/[holdingSlug]/tickets/[bindingId]/files/[linkId]/content/route.ts";
 @source "../../../../products/portal/ui/src/routes/api/customer-portal/enroll/route.ts";
 @source "../../../../products/portal/ui/src/routes/customer-portal/[holdingSlug]/page.tsx";
 @source "../../../../products/portal/ui/src/routes/customer-portal/[holdingSlug]/tickets/page.tsx";
