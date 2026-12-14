@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41232,
+    "revision": 41238,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -425927,34 +425927,122 @@
         "dependsOn": [],
         "requiredPorts": [],
         "allowedPaths": [
+          "modules/pms/server/src/adapters/read-tail-fragments.json",
+          "modules/pms/server/src/adapters/read_tail_fragments.rs",
+          "modules/pms/server/src/public/read_tail_fragments.rs",
           "modules/pms/server/src/adapters/pms-read-tail-r20-sql.ts",
           "modules/pms/server/src/adapters/pms-read-tail-r22-sql.ts",
           "modules/pms/server/src/adapters/pms-read-tail-r27-sql.ts",
           "modules/pms/server/src/adapters/pms-read-tail-r31-sql.ts",
           "modules/pms/server/src/adapters/pms-read-tail-r39-sql.ts",
+          "modules/pms/server/src/adapters/mod.rs",
+          "modules/pms/server/src/public/mod.rs",
           "tests/unit/pms/**"
         ],
         "resources": [
           "owner:pms"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:41:28.165Z",
-          "heartbeatAt": "2026-12-14T02:10:16.814Z",
-          "expiresAt": "2026-12-14T02:40:16.814Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "status": "migrated",
+        "claim": null,
+        "baseSha": "da472229b35b24d09431b0071fadeef1d4bccb8d",
+        "implementedCommit": "109275c5d0e7ccacbf5df5e37fbf316166887af3",
+        "lastPushedSha": "109275c5d0e7ccacbf5df5e37fbf316166887af3",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/pms/server/src",
+            "result": "passed",
+            "sourceSha": "109275c5d0e7ccacbf5df5e37fbf316166887af3",
+            "before": 25,
+            "after": 18,
+            "residual": [
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r44-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.pms.next-read-family-16",
+                "removalCondition": "Bound to successor PMS read family; live fragment/source text frozen at segment grain per R8W788 census."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r45-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.next-read-family-16",
+                "removalCondition": "Bound to successor PMS read family; live fragment/source text frozen at segment grain per R8W788 census."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r49-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.next-read-family-16",
+                "removalCondition": "Bound to successor PMS read family; live fragment/source text frozen at segment grain per R8W788 census."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r50-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.next-read-family-16",
+                "removalCondition": "Bound to successor PMS read family; live fragment/source text frozen at segment grain per R8W788 census."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r53-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.next-read-family-16",
+                "removalCondition": "Bound to successor PMS read family; live fragment/source text frozen at segment grain per R8W788 census."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms/source.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.next-read-family-17",
+                "removalCondition": "Bound to successor PMS read family; live fragment/source text frozen at segment grain per R8W788 census."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms/source-query.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.next-read-family-17",
+                "removalCondition": "Bound to successor PMS read family; live fragment/source text frozen at segment grain per R8W788 census."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/finance-record-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.next-read-family-18",
+                "removalCondition": "Bound to successor PMS read family; live fragment/source text frozen at segment grain per R8W788 census."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.next-read-family-18",
+                "removalCondition": "Bound to successor PMS read family; live fragment/source text frozen at segment grain per R8W788 census."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/native-pms-read.ts",
+                "writes": 4,
+                "removalTaskId": "retire.pms.next-read-family-18",
+                "removalCondition": "Bound to successor PMS read family; live fragment/source text frozen at segment grain per R8W788 census."
+              }
+            ],
+            "note": "Bare ruler 25->18 (spaced 24->17); fam15 delta 7 across r20/r22/r27/r31/r39 into 8-key read-tail-fragments.json (R8W788). Residual fam16 8, fam17 4, fam18 6."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit tests/unit/pms (packet 38 files)",
+            "result": "passed",
+            "sourceSha": "109275c5d0e7ccacbf5df5e37fbf316166887af3",
+            "note": "211 tests worker packet; lead reran r39+r20 green (9 tests)."
+          },
+          {
+            "command": "cargo test -p erpx-pms-server --lib",
+            "result": "passed",
+            "sourceSha": "109275c5d0e7ccacbf5df5e37fbf316166887af3",
+            "note": "507 passed incl read_tail_fragments 4 (worker packet)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "handoff": null,
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T02:14:46.763Z",
+          "previousStatus": "in_progress",
+          "reason": "released with work preserved",
+          "nextAction": "Census R8W600 at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 7 SELECT occurrences on 7 lines in 5 file(s). Text-only exported heads (projections, recipient FROM, purchase-clock CTE, CRM reservation source, journal identity unions); each consumer keeps its own binds, guards and transaction. Census: r20 2/2, r22 1/1, r27 1/1, r31 1/1, r39 2/2. Proposed guard at claim: retirement:ts-statements -- ':(glob)modules/pms/server/src/**/*.ts' (owner total 53 occurrences; this family removes 7). Lead adds claim/baseSha before editing; no composition or register edits by worker."
+        },
         "scopeRefinementRequired": false,
-        "nextAction": "Census R8W600 at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 7 SELECT occurrences on 7 lines in 5 file(s). Text-only exported heads (projections, recipient FROM, purchase-clock CTE, CRM reservation source, journal identity unions); each consumer keeps its own binds, guards and transaction. Census: r20 2/2, r22 1/1, r27 1/1, r31 1/1, r39 2/2. Proposed guard at claim: retirement:ts-statements -- ':(glob)modules/pms/server/src/**/*.ts' (owner total 53 occurrences; this family removes 7). Lead adds claim/baseSha before editing; no composition or register edits by worker."
+        "nextAction": "Migrated at 109275c5d0e7ccacbf5df5e37fbf316166887af3; residual bound fam16/17/18."
       },
       {
         "id": "retire.pms.next-read-family-16",
@@ -428038,20 +428126,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3505,
-      "migratedPackets": 3291,
+      "migratedPackets": 3292,
       "statusCounts": {
         "pending": 62,
-        "in_progress": 7,
+        "in_progress": 6,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3291,
+        "migrated": 3292,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:14:14.262Z",
+    "updatedAt": "2026-12-14T02:15:06.073Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
