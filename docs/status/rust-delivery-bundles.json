@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41725,
+    "revision": 41730,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -432850,7 +432850,7 @@
         "owner": "brand",
         "title": "Brand executive-metric caller cutover to the owner projection port (runtime metrics rewire, zero TS SQL verbs)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -432865,21 +432865,72 @@
           "owner:brand",
           "owner:platform-runtime"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T03:43:40.627Z",
-          "heartbeatAt": "2026-12-14T03:48:15.553Z",
-          "expiresAt": "2026-12-14T04:18:15.553Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "be533419cbb13526636a3d07375b69e73393a4ab",
+        "lastPushedSha": "be533419cbb13526636a3d07375b69e73393a4ab",
+        "checks": [
+          {
+            "sourceSha": "be533419cbb13526636a3d07375b69e73393a4ab",
+            "command": "brand.executive-metric-caller",
+            "result": "passed",
+            "note": "W1181: executive readers map brand -> owner17 (new brand adapter executive-metric-projections + public barrel + 2 package exports); local TS brand reader deleted; Rust bridge/successor byte-identical. Brand unit suites 2 files/32 tests pass; cargo erpx-brand-server native_brand_metric 8 pass; TS SQL audit 0; brand package typecheck 0. Runtime package typecheck reds are other owners' parallel WT files (none on stamped paths). Separate support-lane hunk at metrics.ts:105 left unstaged in WT."
+          },
+          {
+            "sourceSha": "be533419cbb13526636a3d07375b69e73393a4ab",
+            "command": "brand.executive-metric-caller",
+            "result": "passed",
+            "note": "W1181: executive readers map brand -> owner17 (new brand adapter executive-metric-projections + public barrel + 2 package exports); local TS brand reader deleted; Rust bridge/successor byte-identical. Brand unit suites 2 files/32 tests pass; cargo erpx-brand-server native_brand_metric 8 pass; TS SQL audit 0; brand package typecheck 0. Runtime package typecheck reds are other owners' parallel WT files (none on stamped paths). Separate support-lane hunk at metrics.ts:105 left unstaged in WT."
+          },
+          {
+            "command": "retirement:ts-statements modules/brand/server/src",
+            "result": "passed",
+            "sourceSha": "be533419cbb13526636a3d07375b69e73393a4ab",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero TS SQL verbs before and after (split and word rulers, git grep at parent 6738af59c8 and be533419cb). Brand owner tree closed: all 22 owner:brand rows migrated/done."
+          },
+          {
+            "sourceSha": "be533419cbb13526636a3d07375b69e73393a4ab",
+            "command": "brand.executive-metric-caller",
+            "result": "passed",
+            "note": "W1181: executive readers map brand -> owner17 (new brand adapter executive-metric-projections + public barrel + 2 package exports); local TS brand reader deleted; Rust bridge/successor byte-identical. Brand unit suites 2 files/32 tests pass; cargo erpx-brand-server native_brand_metric 8 pass; TS SQL audit 0; brand package typecheck 0. Runtime package typecheck reds are other owners' parallel WT files (none on stamped paths). Separate support-lane hunk at metrics.ts:105 left unstaged in WT."
+          },
+          {
+            "command": "retirement:ts-statements modules/brand/server/src",
+            "result": "passed",
+            "sourceSha": "be533419cbb13526636a3d07375b69e73393a4ab",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero TS SQL verbs before and after (split and word rulers, git grep at parent 6738af59c8 and be533419cb). Brand owner tree closed: all 22 owner:brand rows migrated/done."
+          },
+          {
+            "sourceSha": "be533419cbb13526636a3d07375b69e73393a4ab",
+            "command": "brand.executive-metric-caller",
+            "result": "passed",
+            "note": "W1181: executive readers map brand -> owner17 (new brand adapter executive-metric-projections + public barrel + 2 package exports); local TS brand reader deleted; Rust bridge/successor byte-identical. Brand unit suites 2 files/32 tests pass; cargo erpx-brand-server native_brand_metric 8 pass; TS SQL audit 0; brand package typecheck 0. Runtime package typecheck reds are other owners' parallel WT files (none on stamped paths). Separate support-lane hunk at metrics.ts:105 left unstaged in WT."
+          },
+          {
+            "command": "retirement:ts-statements modules/brand/server/src",
+            "result": "passed",
+            "sourceSha": "be533419cbb13526636a3d07375b69e73393a4ab",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero TS SQL verbs before and after (split and word rulers, git grep at parent 6738af59c8 and be533419cb). Brand owner tree closed: all 22 owner:brand rows migrated/done."
+          },
+          {
+            "sourceSha": "be533419cbb13526636a3d07375b69e73393a4ab",
+            "command": "brand.executive-metric-caller",
+            "result": "passed",
+            "note": "W1181: executive readers map brand -> owner17 (new brand adapter executive-metric-projections + public barrel + 2 package exports); local TS brand reader deleted; Rust bridge/successor byte-identical. Brand unit suites 2 files/32 tests pass; cargo erpx-brand-server native_brand_metric 8 pass; TS SQL audit 0; brand package typecheck 0. Runtime package typecheck reds are other owners' parallel WT files (none on stamped paths). Separate support-lane hunk at metrics.ts:105 left unstaged in WT."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Prep R8W985 census at HEAD 1bf46fc74b121afde5f63c835779dd382243edb2 (ledger blob revision 41375, 4034 tasks; scoped diff 0 bytes against the R8W937 census HEAD and to the lane-end HEAD; lead re-derives at claim). No retire.brand row stands open and no cutover.brand.executive-metric-caller row exists, so the lead first adds the row from add-payload.json in this packet, then applies this refine (refine-allowed keys only) to that new unclaimed pending row. Held lead decisions at stamp: (1) cross-owner widening for platform/runtime/server/src/adapters/executive/metrics.ts plus resource owner:platform-runtime; if declined, keep the runtime-local reader, drop this row, and fall to the zero-guard alternate recorded in REPORT.md (single retained-bridges guard row over the 11 files, recommended against because it overlaps the six migrated families). (2) Source-callback parity: peer ports build snapshot sources through the public nativeMetricSources helper while the runtime-local brand reader uses the metrics.ts-local readMetricSources; the worker verifies output parity for the brand kinds at claim HEAD and stops on divergence. (3) Sequencing is clean: owner:brand is free (22 of 22 rows closed) and retire.runtime.next-read-family-4 paths are disjoint from metrics.ts. Packet: .scratch/dev/lanes/R8W985/REPORT.md. Close checks in sibling shape: bun run test:unit -- tests/unit/brand/brand-application.test.ts tests/unit/brand/read-tail-r1-dedupe.test.ts, cargo test -p erpx-brand-server --lib native_brand_metric, bun scripts/testing/ts-sql-execution-audit.ts (0 findings), retirement:ts-statements over modules/brand/server/src/**/*.ts before 0 after 0 flatZero with sourceSha at the implementing commit, plus typecheck for the brand-server and platform-runtime-server packages. If the claim-HEAD recount reads above 0, do not edit: hand off with the per-file recount and re-split per statement.",
+        "nextAction": "brand executive-metric caller cut over to owner17 (W1181)",
         "handoff": null,
         "scopeRefinementRequired": false,
         "scope": "Brand owner tree is fully partitioned and closed: all 22 owner:brand ledger rows read migrated or done at census HEAD 1bf46fc74b121afde5f63c835779dd382243edb2 (ledger blob revision 41375, 4034 tasks), including retire.brand.next-read-metric-port (migrated zero-residual, ledger commit 032e1ffb209a05d04186367f6ed232baa6a7611e) and retire.brand.next-read-domain-types (migrated zero-delta, R8W974). Census at HEAD over modules/brand/server/src/**/*.ts (11 files, 1279 lines, committed blobs; scoped diff against the R8W937 census HEAD 71a5e4a092ffe02ba58975d4e6580915969e971e is 0 bytes): word-boundary SELECT/INSERT/UPDATE/DELETE union 0, substring union 18 inside identifiers (selectHolding, selection, selects, updates, updated_at), executeCommand 0. The six next-read families partition the 11 files exactly once and every family is migrated, so a seventh zero-guard row over the same paths would only re-stamp migrated scope. The one held cross-owner consumer from R8W937 slice 1 remains live: platform/runtime/server/src/adapters/executive/metrics.ts imports executeBrandMetric at line 42, selects the kind and range in the runtime-local reader at lines 118-126, binds the call at line 124, and dispatches brand-profiles plus brand-profile-updates through the readers map at line 127 while every peer owner enters through its public executive-metric-projections port as ownerN (the owner17 slot between owner16 at line 41 and owner18 at line 43 is the gap; 26 owner modules carry public/executive-metric-projections.ts at HEAD, brand does not). This slice closes that gap in the peer shape (billing adapter as the template): add modules/brand/server/src/adapters/executive-metric-projections.ts exporting readExecutiveMetricProjection with the runtime-local kind matrix (brand_rd_metric_updates_branch or brand_rd_metric_updates_month for brand-profile-updates, brand_rd_metric_profiles_branch or brand_rd_metric_profiles_label otherwise, branch breakdown selecting the branch kinds), the same values provenance ([companyId, branchId, branchId] plus [Date.parse(from), Date.parse(to)+86400000] for updates only), the same executeBrandMetric(kind, a, range) call with optional branchId and updates range, and the same MetricSnapshot assembly (raw rows, referenceAtOverride null, source callback for owner brand, watermarks empty); add the one-line public barrel modules/brand/server/src/public/executive-metric-projections.ts and the two package.json export entries (adapters and public) in modules/brand/server/package.json; rewire platform/runtime/server/src/adapters/executive/metrics.ts to import the port as owner17, delete the runtime-local brand reader and its direct bridge import, and point the readers map brand entry at owner17, with the support reader and all other owner entries untouched. The TS bridge modules/brand/server/src/adapters/native-brand-read-ports.ts and its public barrel stay byte-identical (the new adapter is their sole production caller after the rewire, replacing the runtime consumer), and the Rust successor stays untouched (adapters/native_brand_metric domain/postgres/http/application, facade public/native_brand_metric.rs, route POST /api/v1/holdings/{holding_slug}/branding/executive-metric). Pins: tests/unit/brand/brand-application.test.ts flips exactly the consumer pin at lines 179-183 (metrics.ts no longer binds executeBrandMetric(kind, a directly; the brand adapter does, and the bridge export pin at line 183 stays); bridge behaviour pins (fail-closed near lines 365-382, kind selection near lines 442-459, 4xx surfacing near lines 463-469) stay green unchanged because the bridge is unchanged; tests/integration/shared.executive/executive-canvas.test.ts brand-profiles section near lines 1260-1283 is a corollary guard with no expected edit. Sequencing is by resources, not dependsOn (dependsOn stays empty, matching every sibling brand row): claim only after the lead adds and refines this row, with owner:brand plus owner:platform-runtime held; retire.runtime.next-read-family-4 stands in_progress under generation 356 at the census HEAD with disjoint paths (no metrics.ts entry), so the platform-runtime resource is the held widening decision recorded in the lane report. Re-derive every line anchor and the union recount at claim HEAD before editing; if the recount reads above 0, or if the public nativeMetricSources helper used by peer ports cannot reproduce the runtime-local source callback output for the brand kinds, stop and hand off with the recount instead of editing.",
@@ -432888,7 +432939,12 @@
           "platform/runtime executive metrics imports the brand port as owner17, drops the direct executeBrandMetric import and the runtime-local brand reader, and dispatches the brand readers-map entry to owner17; support and peer entries unchanged.",
           "Bridge native-brand-read-ports.ts, its public barrel, and the Rust native_brand_metric successor byte-identical; wire kind, range, headers, and route unchanged.",
           "brand-application consumer pin flips to the brand adapter; bridge behaviour pins and unrelated suites stay green; census rulers over modules/brand/server/src stay word 0 and executeCommand 0 (13 TS files after the add) with strict audit TS_SQL_EXECUTION_AUDIT:0."
-        ]
+        ],
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "id": "retire.marketing.next-read-family-5",
@@ -434462,20 +434518,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3553,
-      "migratedPackets": 3374,
+      "migratedPackets": 3375,
       "statusCounts": {
         "pending": 57,
-        "in_progress": 10,
+        "in_progress": 9,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3374,
+        "migrated": 3375,
         "blocked": 109,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T03:49:09.576Z",
+    "updatedAt": "2026-12-14T03:50:14.525Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
