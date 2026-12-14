@@ -1467,7 +1467,7 @@ pub(crate) async fn initial_count_transition_replayed<C: Clock + Sync>(
         evidence: None,
     };
     let mut ids = Ids;
-    let outcome = PgCommandLedger::new(company, connection, &mut authority, clock, &mut ids)
+    let outcome = PgCommandLedger::new(company.clone(), connection, &mut authority, clock, &mut ids)
         .replay(&request, &mut effects)
         .await?;
     Ok(outcome.is_some())
@@ -1509,7 +1509,7 @@ pub(crate) async fn execute_initial_count_transition_on_connection<C: Clock + Sy
         evidence: None,
     };
     let mut ids = Ids;
-    let outcome = PgCommandLedger::new(company, connection, &mut authority, clock, &mut ids)
+    let outcome = PgCommandLedger::new(company.clone(), connection, &mut authority, clock, &mut ids)
         .execute(&request, &mut effects)
         .await?;
     Ok(outcome.result)

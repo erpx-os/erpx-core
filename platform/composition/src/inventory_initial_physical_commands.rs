@@ -371,13 +371,13 @@ impl PgCountFlowNotificationSource for FlowAssignNotification<'_, '_> {
     }
 }
 
-struct FlowAssignEffects<'a, 'b, C> {
+struct FlowAssignEffects<'a, 'b> {
     owner: &'a FlowAssignOwner<'b>,
     notification_id: String,
     ledger_clock: CountCommandClock,
 }
 
-impl<C: Clock + Sync> PgOwnerCommandEffects for FlowAssignEffects<'_, '_, C> {
+impl PgOwnerCommandEffects for FlowAssignEffects<'_, '_> {
     async fn lock_sources(
         &mut self,
         connection: &mut PgConnection,
