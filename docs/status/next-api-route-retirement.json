@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "737a90a20da737edb454b0c5ac9a8c42933160ac",
-  "generatedAt": "2026-12-14T17:36:31Z",
+  "sourceSha": "5238c1e838a66873c8b7a5259c97adf58f3d0d0e",
+  "generatedAt": "2026-12-14T20:26:05Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 152,
-    "remaining": 96,
+    "retired": 153,
+    "remaining": 95,
     "deleteReady": 0,
     "catchAlls": 35,
     "R3-ts-read": 122,
@@ -7113,24 +7113,40 @@
       "class": "R2-native-exec",
       "catchAll": false,
       "deleteReady": false,
-      "rust": [],
+      "rust": [
+        {
+          "path": "/api/public/booking/{holding_slug}/{action}",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/booking/src/app/api/public/booking/[holdingSlug]/[action]/route.ts"
       ],
-      "blockers": [
-        "R2: Rust owner plans PMS read SQL but nativePmsReadAll binds/executes it in TS on the caller's DB unit",
-        "No Rust route exists for /api/public/booking/{holdingSlug}/{action}; public origin/rate-limit/Stripe/email semantics need special proof (R5 aspects)",
-        "Ledger retire.pms.pms-booking is blocked (27 TS write statements in adapters/pms-booking.ts); migrate.surface.booking is pending",
-        "No gateway entry and no retirement test proving the public booking Next route is gone"
+      "blockers": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/public/booking/{holdingSlug}/{action}",
+        "acme.jesadakorn.com|POST|/api/public/booking/{holdingSlug}/{action}",
+        "northstar.jesadakorn.com|GET|/api/public/booking/{holdingSlug}/{action}",
+        "northstar.jesadakorn.com|POST|/api/public/booking/{holdingSlug}/{action}",
+        "admin.jesadakorn.com|GET|/api/public/booking/{holdingSlug}/{action}",
+        "admin.jesadakorn.com|POST|/api/public/booking/{holdingSlug}/{action}",
+        "ezze-dev.jesadakorn.com|GET|/api/public/booking/{holdingSlug}/{action}",
+        "ezze-dev.jesadakorn.com|POST|/api/public/booking/{holdingSlug}/{action}",
+        "booking-dev-erpx.jesadakorn.com|GET|/api/public/booking/{holdingSlug}/{action}",
+        "booking-dev-erpx.jesadakorn.com|POST|/api/public/booking/{holdingSlug}/{action}"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "Port the full public booking read/command family to a Rust owner HTTP router that executes SQL itself",
         "Remove nativePmsReadAll/nativePmsReadFirst owner-plan bridges and TS fallbacks",
         "Rewire feature-pms browser clients to Rust/gateway, delete feature-booking handler and both app re-exports"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L10",
@@ -12757,9 +12773,9 @@
     }
   ],
   "routeFiles": {
-    "current": 457,
-    "app": 362,
-    "handlers": 95,
+    "current": 455,
+    "app": 361,
+    "handlers": 94,
     "baseline": {
       "app": 1044,
       "handlers": 181,

@@ -6,8 +6,7 @@
   "exports": {
     "./routes/book/[holdingSlug]/manage/page": "./src/routes/book/[holdingSlug]/manage/page.tsx",
     "./routes/book/[holdingSlug]/page": "./src/routes/book/[holdingSlug]/page.tsx",
-    "./routes/book/[holdingSlug]/[propertyId]/page": "./src/routes/book/[holdingSlug]/[propertyId]/page.tsx",
-    "./routes/api/public/booking/[holdingSlug]/[action]/route": "./src/routes/api/public/booking/[holdingSlug]/[action]/route.ts"
+    "./routes/book/[holdingSlug]/[propertyId]/page": "./src/routes/book/[holdingSlug]/[propertyId]/page.tsx"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",
