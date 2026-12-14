@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41551,
+    "revision": 41557,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -428242,24 +428242,63 @@
           "owner:crm",
           "owner:collaboration"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T03:11:08.134Z",
-          "heartbeatAt": "2026-12-14T03:26:24.637Z",
-          "expiresAt": "2026-12-14T03:56:24.637Z",
-          "generation": 356
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "957549b0b2f99df971ce93c8b3be5b40e5ee5d6c",
+        "lastPushedSha": "957549b0b2f99df971ce93c8b3be5b40e5ee5d6c",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/crm/server/src",
+            "result": "passed",
+            "sourceSha": "957549b0b2f99df971ce93c8b3be5b40e5ee5d6c",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Flat zero split/substring/executeCommand before and after on all 24 stamped files (W1094 census; crm glob 49 files 0-to-0); retired crmSourceReadScope name 0 hits across crm/collaboration/unit dirs."
+          },
+          {
+            "command": "crm19 suites + cargo + audit",
+            "result": "passed",
+            "sourceSha": "957549b0b2f99df971ce93c8b3be5b40e5ee5d6c",
+            "note": "crm dir 286 tests: 3 failed before and after (identical pre-existing identity-env set, stash-baseline diffed); flipped native-crm-read-plan oracle + r33 pass. Collaboration dir 622: 31 baseline -> 30 after pin refresh (r43 fixed, zero new; remainder pre-existing stale pins). Cargo erpx-crm-server lib 205 passed; TS SQL audit 0; typecheck 0 in stamped files (78 pre-existing elsewhere)."
+          },
+          {
+            "command": "retirement:ts-statements modules/crm/server/src",
+            "result": "passed",
+            "sourceSha": "957549b0b2f99df971ce93c8b3be5b40e5ee5d6c",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Flat zero split/substring/executeCommand before and after on all 24 stamped files (W1094 census; crm glob 49 files 0-to-0); retired crmSourceReadScope name 0 hits across crm/collaboration/unit dirs."
+          },
+          {
+            "command": "crm19 suites + cargo + audit",
+            "result": "passed",
+            "sourceSha": "957549b0b2f99df971ce93c8b3be5b40e5ee5d6c",
+            "note": "crm dir 286 tests: 3 failed before and after (identical pre-existing identity-env set, stash-baseline diffed); flipped native-crm-read-plan oracle + r33 pass. Collaboration dir 622: 31 baseline -> 30 after pin refresh (r43 fixed, zero new; remainder pre-existing stale pins). Cargo erpx-crm-server lib 205 passed; TS SQL audit 0; typecheck 0 in stamped files (78 pre-existing elsewhere)."
+          },
+          {
+            "command": "retirement:ts-statements modules/crm/server/src",
+            "result": "passed",
+            "sourceSha": "957549b0b2f99df971ce93c8b3be5b40e5ee5d6c",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Flat zero split/substring/executeCommand before and after on all 24 stamped files (W1094 census; crm glob 49 files 0-to-0); retired crmSourceReadScope name 0 hits across crm/collaboration/unit dirs."
+          },
+          {
+            "command": "crm19 suites + cargo + audit",
+            "result": "passed",
+            "sourceSha": "957549b0b2f99df971ce93c8b3be5b40e5ee5d6c",
+            "note": "crm dir 286 tests: 3 failed before and after (identical pre-existing identity-env set, stash-baseline diffed); flipped native-crm-read-plan oracle + r33 pass. Collaboration dir 622: 31 baseline -> 30 after pin refresh (r43 fixed, zero new; remainder pre-existing stale pins). Cargo erpx-crm-server lib 205 passed; TS SQL audit 0; typecheck 0 in stamped files (78 pre-existing elsewhere)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
         "scopeRefinementRequired": false,
-        "nextAction": "Refined R8W1024 at HEAD e0a98d2ffa9ee67743a7c5eac89f9ba91821a1f8 (working ledger revision 41362 at final read, committed-HEAD revision 41356, generation 356, run run-20261213-muse-lead-r8, validate true, strict audit 0; refreshes R8W916 draft at ce75d0336db99a579d06e598873ccd4d22c49691 with zero diff over the crm tree and both collaboration family files): task retire.crm.next-read-family-19 is pending and unclaimed at index 3984, dependsOn retire.crm.next-read-family-18 which is migrated at c19344f563c4e86011cd5a0b1363a8e98f09a4c8 (14 zero-bind kinds), so the edge is satisfied; resources owner:crm (free in both reads) plus owner:collaboration (occupant in the worktree is retire.collaboration.next-read-family-18 at index 4018, in_progress under muse-lead, sole resource owner:collaboration; this task claims only after collab18 lands and releases it). CRM TS census at HEAD over modules/crm/server/src (49 files, 3071 lines): split 0, word 0, substring 0, case-insensitive word 3 (prose only: analytics.ts:18, purchases.ts:156, leads.ts:19), String.fromCharCode 0, executeCommand 0; collaboration at committed HEAD 320 files split 0 word 2 substring 5 executeCommand 1 (comment :63), worktree copy word 1 substring 4 under collab18 WIP with inbox.ts staff-notifications.ts clean. Post-fam18 residue: record-purchases.ts is 33 lines; scopeArgs 19 binds at :14; crmSourceReadScope :15-19 plans crm_rd_source_scope_<surface> kind template at :17 and returns planned.sql at :18; crmLeadProjectionScope :22-26 plans at :24 and returns text plus 3 binds at :25. Consumers: inbox.ts import :8 use :168 scopes :173; staff-notifications.ts import :7 uses :133 (context-guarded) and :137 scopes :135,140; analytics.ts import :13 calls crmLeadProjectionScope at 30,38,41,44,45,47,48 reading only crm.args (gate 6, spreads 8, where reads 0; crm.args substring count 14 incl. length checks); workflow flow-work.ts:6,116 outside allowlist keeps filterCRMPurchasedWork export shape. Rust successors complete, no new bytes needed: native_read_sql.rs:52-78 registrations bind_count 0 (12 source-scope + 2 projection), record_source_scope.rs consts :128-155 and crm_records_source_scope :168 with registration test :317, purchase_row_projection.rs row macros :43-83, native_read_analytics_sql.rs macro :12 const :40, composition caller records_search.rs:914. Default plan: add mode-preserving crmScope helpers in both collaboration files following talentScope/manufacturingScope/benefitsScope in those files (inbox.ts:48-88, staff-notifications.ts:45-59,78+) over a dumb crm public fragment port in public/record-purchases.ts, keep scopes order and 19 binds; make crmLeadProjectionScope args-only (drop where and :24 fetch, keep mode/shadow and 3 binds, analytics sites unchanged); retire native-crm-read-plan.test.ts:639 and :642 where-oracle pins and read-tail-r33-dedupe.test.ts:72 pin (:71 stays, :661 stays). Removal condition: crmSourceReadScope has no hit under modules/collaboration, analytics.ts has no crm.where read, scoped gate and bind order unchanged, native-kind bind parity stays intact in tests/unit/crm and tests/unit/collaboration. Decisions for stamp: collaboration grain (fragment-port default vs args-only into collaboration Rust kinds needing extra Rust paths), retiring the crmSourceReadScope records arm name (default retire; composition Rust caller unaffected), and fam20 repoint (fam19 args-only satisfies the fam20 retained row for record-purchases.ts where field early; never claim fam19 and fam20 together, shared analytics.ts and record-purchases.ts). Re-derive symbol sites and test pins at claim HEAD after collab18 lands, since the collaboration tree is under active WIP now.",
+        "nextAction": "crm fam19 W1094",
         "scope": "R8W1024 successor prep for retire.crm.next-read-family-19 at HEAD e0a98d2ffa9ee67743a7c5eac89f9ba91821a1f8 (ledger index 3984, pending and unclaimed, scopeRefinementRequired true; worktree revision 41362, committed-HEAD revision 41356, generation 356, run run-20261213-muse-lead-r8; validate true, strict audit TS_SQL_EXECUTION_AUDIT:0). Refreshes R8W916 at HEAD ce75d0336db99a579d06e598873ccd4d22c49691: diff ce75d033..HEAD over modules/crm/server/src, both collaboration family files and the two crm test-pin files is empty, so every W916 symbol site re-derives unchanged and crmSourceReadScope/crmLeadProjectionScope/filterCRMPurchasedWork greps match byte for byte. Fam18 is migrated at c19344f563c4e86011cd5a0b1363a8e98f09a4c8 with 14 zero-bind Rust kinds, so the dependsOn edge is satisfied and no new Rust fragment bytes are needed. Census over modules/crm/server/src/**/*.ts at HEAD (49 files, 3071 newline-counted lines; crm tree clean in the worktree and identical by both routes): split SELECT-space 0, word SELECT 0, substring SELECT 0, case-insensitive word 3 (all prose: analytics.ts:18, purchases.ts:156, leads.ts:19), String.fromCharCode 0, executeCommand 0. Collaboration tree at committed HEAD (320 tracked TS files): split 0, word 2, substring 5, executeCommand 1 (comment at native-command-commit.ts:63), none in a fam19 file; the dirty worktree copy reads word 1 and substring 4 because collab18 WIP is present, while inbox.ts and staff-notifications.ts themselves are clean against HEAD. Residue is consumer shape only: record-purchases.ts (33 lines) returns planned Rust text from crmSourceReadScope at :15-19 (kind template :17, planned.sql :18, 19 scopeArgs binds :14) to collaboration inbox.ts import :8 use :168 scopes :173 and staff-notifications.ts import :7 uses :133,137 scopes :135,140; crmLeadProjectionScope at :22-26 fetches planned text at :24 that its only consumer analytics.ts never reads (calls at 30,38,41,44,45,47,48 read crm.args only: length gate 6 sites, spreads 8 sites, crm.where reads 0, header rule :17-18); filterCRMPurchasedWork :27-32 keeps its shape for workflow flow-work.ts:6,116 outside this allowlist. Rust successors complete: native_read_sql.rs:52-78 registers 12 source-scope kinds plus 2 lead-projection kinds at bind_count 0; record_source_scope.rs consts :128-150,153-155, renderer crm_records_source_scope :168 (19-bind doc :160-167), registration test :317 asserting :348-352; purchase_row_projection.rs row macros :43-83 composed by those consts; native_read_analytics_sql.rs crm_projection_scope macro :12 and CRM_PROJECTION_SCOPE :40; composition records caller platform/composition/src/records_search.rs:914. Resources: owner:crm free in both ledger reads; owner:collaboration occupant in the worktree ledger is retire.collaboration.next-read-family-18 (index 4018, in_progress, sole resource owner:collaboration), so this claim is the successor wait after collab18 lands and releases it.",
         "deliverables": [
           "Collaboration inbox.ts and staff-notifications.ts cut over from crmSourceReadScope to mode-preserving local crmScope helpers (disabled and shadow answered caller-side, shadow keeping the sales.crm purchased-access telemetry read; enforced delegating to a crm public fragment port over the existing zero-bind kind crm_rd_source_scope_<surface> variants) with NotificationScope order, 19 enforced binds and bind parity unchanged",
@@ -428269,9 +428308,9 @@
           "Lane REPORT with before and after census counts, symbol-grep closure evidence and bind-parity results recorded; SELECT rulers (split, word, substring) and the strict execution audit read 0 before and after"
         ],
         "cutover": {
-          "clientParity": false,
-          "routeAuthority": false,
-          "presenterParity": false
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
         }
       },
       {
@@ -429463,8 +429502,15 @@
         "resources": [
           "owner:identity_access"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T03:28:53.452Z",
+          "heartbeatAt": "2026-12-14T03:28:53.452Z",
+          "expiresAt": "2026-12-14T03:58:53.452Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -431328,17 +431374,11 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.finance.next-read-family-15",
         "owner": "finance",
-        "title": "Finance S4/S5 remainder to native kinds (commerce parties, CRM customer fragment, prose sweep)",
+        "title": "Finance prose sweep remainder (seven comment rewords and pin sweep)",
         "allowedPaths": [
-          "modules/finance/server/src/adapters/commerce-page-sources.ts",
-          "modules/finance/server/src/adapters/crm-purchase-sources.ts",
-          "modules/finance/server/src/adapters/native_finance_read_sql.rs",
-          "modules/finance/server/src/public/crm-purchase-sources.ts",
-          "modules/commerce/server/src/adapters/commerce-pages.ts",
-          "modules/commerce/server/src/adapters/commerce.ts",
           "modules/finance/server/src/adapters/attachment-read.ts",
           "modules/finance/server/src/adapters/service-no-charge-sources.ts",
           "modules/finance/server/src/adapters/native-lane-6/client.ts",
@@ -431346,15 +431386,24 @@
           "modules/finance/server/src/adapters/purchase-boundary.ts",
           "modules/finance/server/src/adapters/refund-purchases.ts",
           "modules/finance/server/src/application/workspace.ts",
-          "tests/unit/finance/**",
-          "tests/unit/sales/native-followup-source.test.ts"
+          "tests/unit/finance/**"
         ],
         "resources": [
-          "owner:finance",
-          "owner:commerce",
-          "owner:sales"
+          "owner:finance"
         ],
-        "nextAction": "Stamp-ready ADD payload from R8W981 at HEAD e0a98d2ffa9ee67743a7c5eac89f9ba91821a1f8 (ledger read read-only at revision 41356, 4030 tasks, moving during prep; retire.finance.next-read-family-15 absent, 0 rows and no dependsOn holders; fam1 unsuffixed plus fam2-fam13 migrated, fam14 pending). Sequence: retire.finance.read-tail-fragments-sql pending first (29 split: 28 true plus prose at document-purchases.ts:331), then retire.finance.next-read-family-14 pending on it (11 true in financeNotificationReadScope), then this family depends on fam14, since all three stamp native_finance_read_sql.rs and the finance pin suites under owner:finance. Census at HEAD over modules/finance/server/src/**/*.ts from committed blobs: 532 files, 28400 lines, split ruler (SELECT plus space) 46, word ruler 48, substring ruler 49, executeCommand 0; true executed 41, prose splits 5. Sequenced remainder for this family is split 6: S4 commerce-page-sources.ts:2 (1 true), S5 crm-purchase-sources.ts:6 (1 true), plus 4 prose splits (attachment-read.ts:36, service-no-charge-sources.ts:9, native-lane-6/client.ts:10, application/workspace.ts:88); word-only prose at purchase-boundary.ts:106 and refund-purchases.ts:65 and substring-only prose at native-lane-4/client.ts:8 join the reword sweep. S4: add kind finance_rd_commerce_parties_paged (bind_count 3) byte-equal to the parties text SELECT *,name AS page_key FROM finance_parties WHERE company_id=? AND kind IN ('customer','supplier') AND person_id IS NULL AND (?::text='' OR kind=?) with binds [companyId, partyKind, partyKind] (sha256 6e295e60190d4deba88ea61a8015ea5ea2d5bb1763b56c263d15db5872d7ac3e); RD_COMMERCE_ACTIVE_PARTIES at native_finance_read_sql.rs:6610 is a near miss (1 bind, ORDER BY name, no page_key or kind guard) and is not reused. Convert commerce-page-sources parties to an async planner over nativeFinanceReadStatement (bridge unchanged), await it at commerce-pages.ts:121 and map values to args for readListPage at :140; remove the dead commerce.ts:27 import and the zero-consumer orderPartyJoin. S5: add kind finance_rd_crm_customer_sources (bind_count 0) byte-equal to SELECT id,company_id,kind,status FROM finance_parties (sha256 20d0e6b81248ddaea658c41a30c3e61e27f40cb2cf8ecc51d78e40a14504c4c2); no production splice remains (crm purchases.ts imports only crmFinanceSourceReadLocks), so delete the TS fragment and its public barrel re-export and repoint tests/unit/sales/native-followup-source.test.ts:9,21 to the Rust registry text, keeping witness hashes 2d0c5dc88dae443e46e4b69f93030841ca94280049b76d57c81cd641f20b3b2f and afaf9a042df4f14a3e32856ac47f269bc9f76a99a8398d417ca9e34f6a1a305f. Registry READS.len() 1110 to 1112, pub const count 1332 to 1334. Stamp arithmetic sequenced after fragments and fam14: split 6 to 0, word 8 to 0, substring 9 to 0, true 2 to 0 (assuming fragments rewords the document-purchases.ts:331 prose; otherwise the floor is 1). Direct at HEAD for reference: split 46 to 40, word 48 to 40, substring 49 to 40. Pins at HEAD: 39 toBe(46) in 19 finance suites and 29 registry pins on 1110 in the plan suite; re-derive at claim HEAD (sequenced census pins read 6 before this family and 0 after). Rebind umbrella retire.finance.next-sql-residual (stale bound 79) to 0 when this family lands. Guards at claim: three rulers over modules/finance/server/src/**/*.ts before and after, cargo test -p erpx-finance-server --lib, finance plan and pin suites plus sales followup-source suite then the full tests/unit/finance set, bun run typecheck, bun run structure:check. Worker edits only stamped paths; no composition, register, ledger or Git writes."
+        "nextAction": "Refine-ready payload from prep R8W1119 at source HEAD 301de96864afd6eb2a30307fe67e357e46f02375 (finance tree census tip; lead rechecks revision, holders and finance diff at stamp). Settled chain: retire.finance.read-tail-fragments-sql landed at ec3ab7a85d (split 46 to 7, registry READS.len() 1110 to 1156, census pins expect(total).toBe(46) to toBe(7) x39 in 19 suites); retire.finance.next-read-family-14 pending refined owns S4/S5 only (2 true: commerce-page-sources.ts:2, crm-purchase-sources.ts:6) and lands 7 to 5 split, 9 to 7 word, 10 to 8 substring, true 2 to 0; this family depends on fam14 only. Census at this HEAD over modules/finance/server/src/**/*.ts from committed blobs: 523 files, 28344 lines, split 7, word 9, substring 10, executeCommand 0; cross-foot at pre-fragments c780890c: 532 files, split 46, word 48, substring 49, buckets fragments 39/39/39, fam14 2/2/2, this sweep 4/6/7, conditional comment 1/1/1. Fam15 entry after fam14 (conditional comment left, verified still present at document-purchases.ts:352 with text unchanged from :331 pre-landing): split 5, word 7, substring 8, true 0. This family rewords exactly seven comment sites and nothing else: attachment-read.ts:36 'No SELECT or owner snapshot' to 'No owner read or snapshot'; service-no-charge-sources.ts:9 'catalogue SELECT in' to 'catalogue read in'; native-lane-6/client.ts:10-11 backticked chart-list statement to 'the finance_charts chart-list read ordered by name and returns every column of every row'; application/workspace.ts:88 'no TypeScript SELECT remains' to 'no TypeScript statement remains'; purchase-boundary.ts:106 'advisory SELECT.' to 'advisory read.'; refund-purchases.ts:65 'snapshot/advisory SELECT.' to 'snapshot/advisory read.'; native-lane-4/client.ts:8 'three SELECTs' to 'three reads'. Effect: split 5 to 1, word 7 to 1, substring 8 to 1, true 0 to 0, then the fam16 conditional on document-purchases.ts:352. Branch: if that conditional comment is reworded before this claim, entry reads split 4, word 6, substring 7 and this family lands 0 on all rulers; re-derive all buckets at the claim base and stop-and-report on any extra or moved site. No native kind is added: registry delta 0 (READS.len() 1156 at census tip, assert native_finance_read_sql.rs:17879; sequenced 1158 after fam14 additions, re-derive at claim; 29 plan-suite pins on the sequenced value stay untouched by this family). Pins: 39 census pins in 19 finance suites read toBe(5) at entry after fam14 sweeps them from toBe(7); sweep to toBe(1) here (toBe(0) in the branch); paired toBeLessThan baseline guards stay valid unchanged. Guards at claim: three rulers over modules/finance/server/src/**/*.ts before and after, cargo test -p erpx-finance-server --lib, finance plan and pin suites plus native-lane-4, native-lane-6-chart-list, native-lane-5 and finance-workspace-services suites then the full tests/unit/finance set, bun run typecheck, bun run structure:check. Worker edits only stamped paths and only comment lines in the seven source files; no composition, register, ledger or Git writes; lead rebinds umbrella retire.finance.next-sql-residual (stale 79) in stamp records.",
+        "scope": "Prose sweep remainder after the fragments landing and the fam14 S4/S5 slice: reword seven comment-only sites in finance TS (4 split-rule sites, 2 word-only sites, 1 substring-only site) so every ruler drops by that site, sweep the shared finance census pins at entry to the fam15 landing value, add no native kind, and leave exactly the conditional document-purchases comment for fam16 (or land at zero if that comment is already reworded at claim).",
+        "deliverables": [
+          "Seven comment-only rewords (attachment-read.ts:36, service-no-charge-sources.ts:9, native-lane-6/client.ts:10-11, application/workspace.ts:88, purchase-boundary.ts:106, refund-purchases.ts:65, native-lane-4/client.ts:8) with no code-line edit; each replacement is token-free on all three rulers",
+          "Sequenced split 5 to 1, word 7 to 1, substring 8 to 1, true 0 to 0 (4/6/7 to 0/0/0 branch if the conditional comment is already gone), census pins swept toBe(1) (toBe(0) in branch) in the 19 finance suites, registry pins untouched (delta 0)",
+          "Claim guards green: three-ruler census before and after, cargo erpx-finance-server lib tests, plan/pin/lane/workspace finance suites then full finance unit set, typecheck and structure check",
+          "Stop-and-report evidence for any residual beyond the conditional document-purchases comment, for the lead umbrella rebind and fam16 conditional closeout"
+        ],
+        "cutover": {
+          "nativeReadAuthority": true,
+          "consumerParity": true,
+          "shapePreserved": true
+        }
       },
       {
         "goalId": "G4",
@@ -432135,7 +432184,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.pms.next-read-family-19",
         "title": "pms terminal word-ruler zero guard and comment-token closeout (family 19)",
         "kind": "migration",
@@ -432152,14 +432201,19 @@
         "resources": [
           "owner:pms"
         ],
-        "nextAction": "Add-payload for retire.pms.next-read-family-19, drafted by R8W1063 at HEAD 6739b615646a0665bd3d0e1c63aa0cd6d4180af6 (committed blobs; ledger revision 41447, 4041 tasks at read, moving under concurrent lead trains; lead re-reads at stamp and re-derives every count at claim base). No retire.pms.next-read-family-19 row exists at read (0 rows, no dependsOn holders). Sequence: fam16 migrated at ba94470a191db7bee0a5718bbbd32b101c1ffda9 (18 to 10 bare, 17 to 9 spaced, 18-key read-tail-fragments.json contract); fam18 (ledger index 3973, non-terminal unclaimed, dependsOn fam16) then fam17 (index 3972, non-terminal unclaimed, dependsOn fam16 and fam18) own the whole remaining SELECT census (bare 10, spaced 9, word 10 over 168 TS files, 13329 lines), so this family claims zero SELECT credit and sequences after fam17 on owner:pms. Fam19 owns only the residue no stamped family owns: 7 comment tokens (INSERT 1 at native-pms-read.ts:258; UPDATE 5 at attachments-finance-facts.ts:6 and pms-read-tail-r20-sql.ts:4, r22:4, r27:4, r29:4; executeCommand 1 at native-pms-command-ledger.ts:77), reworded to lowercase prose with no code, string or render change (precedent ea298742 JSDoc reword; e97d2fc8dc people word-guard 9-file reword plus guard assertions), and adds union zero guard assertions (word SELECT, INSERT, UPDATE, DELETE and executeCommand substring over modules/pms/server/src/**/*.ts read 0 after the rewords) to the KPI dedupe suites re-derived at claim (representative shapes pms-read-tail-r31-dedupe.test.ts:105-106, read-tail-r40-dedupe.test.ts:181-182 and read-tail-r44-dedupe.test.ts:164-165 at bare 10 / spaced 9 forms). Retained verify-only: lowercase prose select on 14 lines (3 comments, 11 user-facing error strings), the planner-reply .sql reads at native-pms-read.ts:156-157, tx.execute command-port calls, and read-tail-fragments.json stored text (18 keys, 20 SELECT occurrences, Rust-bound outside the TS glob). Lead adds this row, applies a refine packet on these 8 paths flipping scopeRefinementRequired, then claims owner:pms after fam17 stamps migrated. Worker edits only stamped paths; no composition, register, ledger or Git writes.",
-        "scope": "Terminal slice after retire.pms.next-read-family-16 (migrated, 18 to 10 bare), retire.pms.next-read-family-18 (6 bare / 5 spaced, refine-ready R8W948) and retire.pms.next-read-family-17 (4 bare / 4 spaced, refine-ready R8W1022): the fam15 residual frame binds exactly fam16 8 plus fam17 4 plus fam18 6 = 18 bare at its stamp, so no SELECT remainder is left for a successor and this family budgets none. It closes the two residue classes outside every stamped slice: uppercase write-verb and executeCommand tokens surviving only in comments (7 sites in 7 files), reworded without touching code, strings or renders; and the missing union guard, since KPI suites pin bare and spaced SELECT counts (63 exact assertions at the measurement HEAD in bare 10 / spaced 9 forms) but no suite pins word write-verbs or executeCommand at zero over the glob. Lowercase prose, planner-reply .sql reads, command-port calls and the JSON contract stay retained verify-only (see deliverables).",
+        "nextAction": "Refine-ready payload for retire.pms.next-read-family-19 (ledger index 4047, held unclaimed, no live claim on owner:pms), refreshed in R8W1126 at HEAD c780890c5d8fadd9f0aa14094cf5d6c06cd540c5 (committed ledger revision 41501, 4055 tasks; worktree revision 41506 with the pms rows identical). Census over modules/pms/server/src/**/*.ts at HEAD is unchanged from the R8W1063 pin 6739b61564 (empty diff over the pms server tree and tests/unit/pms): 168 TS files, 13329 lines, bare 10, spaced 9, word 10 in 5 files. Fam18 owns 6 bare / 5 spaced (finance-record-sources.ts:15, hospitality-owner-projection-sources.ts:9, native-pms-read.ts lines 23, 44, 45) and fam17 owns 4 bare / 4 spaced (pms/source.ts lines 39, 53; pms/source-query.ts lines 5, 9), so this family claims zero SELECT credit and sequences after fam17 on owner:pms, with fam18 first. Worker edits at claim base: reword the 7 comment tokens no stamped family owns (INSERT at native-pms-read.ts:258; UPDATE at attachments-finance-facts.ts:6 and pms-read-tail-r20-sql.ts:4, r22:4, r27:4, r29:4; executeCommand at native-pms-command-ledger.ts:77) to lowercase prose with no code, string or render change, and add union zero assertions (word SELECT, INSERT, UPDATE, DELETE, executeCommand substring over the glob read 0) beside the bare/spaced pin pair in tests/unit/pms/pms-read-tail-r31-dedupe.test.ts (lines 105-106 at measurement HEAD, expect(spaced).toBe(9) and expect(bare).toBe(10); fam18 and fam17 flip the 63 exact owner assertions, 28 bare-form at 10 and 35 spaced-form at 9 across 36 suites, to 0/0 first, so fam19 flips no KPI pin when sequenced correctly). Guard at claim, re-derived at baseSha: INSERT 1 to 0, UPDATE 5 to 0, DELETE 0, executeCommand 1 to 0, SELECT rulers 0/0/0 unchanged, no residual rows. Retained verify-only: lowercase word select on 3 comment lines, planner-reply .sql reads at native-pms-read.ts:156-157, tx.execute command-port calls (8 sites), and read-tail-fragments.json stored text (18 keys, 20 SELECT occurrences at measurement HEAD, 27 keys after fam18 and fam17 append 9). Lead flips scopeRefinementRequired with this packet in one call, confirms fam17 terminal and owner:pms free, then claims; no composition edit by the worker.",
+        "scope": "Terminal slice after retire.pms.next-read-family-16 (migrated, 18 to 10 bare), retire.pms.next-read-family-18 (6 bare / 5 spaced) and retire.pms.next-read-family-17 (4 bare / 4 spaced): the fam15 residual frame binds fam16 8 plus fam17 4 plus fam18 6 = 18 bare, so no SELECT remainder is left and this family budgets none. It closes the residue classes outside every stamped slice: uppercase write-verb and executeCommand tokens surviving only in comments (7 sites in 7 files), reworded without touching code, strings or renders; and the missing union guard, since KPI suites pin bare and spaced SELECT counts (63 exact assertions at measurement HEAD) but no suite pins word write-verbs or executeCommand at zero over the glob. Lowercase prose, planner-reply .sql reads, command-port calls and the JSON contract stay retained verify-only (see deliverables).",
         "deliverables": [
           "Seven comment tokens reworded to lowercase prose (INSERT at native-pms-read.ts:258; UPDATE at attachments-finance-facts.ts:6, pms-read-tail-r20-sql.ts:4, r22:4, r27:4, r29:4; executeCommand at native-pms-command-ledger.ts:77); no code line, string literal or rendered SQL changes.",
-          "Union zero guard in tests/unit/pms: word SELECT, INSERT, UPDATE, DELETE and executeCommand substring counts over modules/pms/server/src/**/*.ts assert 0, with KPI bare/spaced pins at their claim-time 0 / 0 values re-derived at baseSha.",
+          "Union zero guard in tests/unit/pms/pms-read-tail-r31-dedupe.test.ts: word SELECT, INSERT, UPDATE, DELETE and executeCommand substring counts over modules/pms/server/src/**/*.ts assert 0, with the KPI bare/spaced pins at their claim-time 0 / 0 values re-derived at baseSha.",
           "Census delta at claim (sequenced after fam17): INSERT 1 to 0, UPDATE 5 to 0, DELETE 0, executeCommand 1 to 0, SELECT rulers unchanged at 0 / 0 / 0; strict audit stays TS_SQL_EXECUTION_AUDIT:0.",
-          "Retained verify-only residue recorded in the stamp: lowercase prose select (14 lines), planner-reply .sql reads (native-pms-read.ts:156-157), tx.execute command-port calls, and read-tail-fragments.json (18 keys, 20 stored SELECT occurrences, Rust-bound outside the TS glob)."
-        ]
+          "Retained verify-only residue recorded in the stamp: lowercase word select (3 comment lines), planner-reply .sql reads (native-pms-read.ts:156-157), tx.execute command-port calls, and read-tail-fragments.json (18 keys, 20 stored SELECT occurrences at measurement HEAD, Rust-bound outside the TS glob)."
+        ],
+        "cutover": {
+          "clientParity": false,
+          "routeAuthority": false,
+          "presenterParity": false
+        }
       },
       {
         "goalId": "G4",
@@ -432896,20 +432950,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3552,
-      "migratedPackets": 3333,
+      "migratedPackets": 3334,
       "statusCounts": {
-        "pending": 65,
+        "pending": 64,
         "in_progress": 12,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3333,
+        "migrated": 3334,
         "blocked": 139,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T03:28:22.860Z",
+    "updatedAt": "2026-12-14T03:31:21.089Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
