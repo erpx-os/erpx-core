@@ -21,5 +21,5 @@ pub use crate::domain::sales_projection::{
     SalesOpenOpportunities, SalesOpenOpportunityRow, SalesOpportunityCountRow,
     SalesOpportunityCounts, SalesProjectionActor, SalesProjectionTier,
     validate_sales_open_opportunities, validate_sales_open_opportunity_rows,
-    validate_sales_opportunity_counts, validate_sales_opportunity_count_rows,
+    validate_sales_opportunity_count_rows, validate_sales_opportunity_counts,
 };

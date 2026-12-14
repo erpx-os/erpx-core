@@ -121,8 +121,7 @@ fn valid_customers(value: &str) -> bool {
         return false;
     }
     let ids: Vec<&str> = value.split(',').collect();
-    ids.len() <= CUSTOMERS_COUNT_LIMIT
-        && ids.iter().all(|id| valid_id(id) && !id.contains(','))
+    ids.len() <= CUSTOMERS_COUNT_LIMIT && ids.iter().all(|id| valid_id(id) && !id.contains(','))
 }
 
 fn customer_count(value: &str) -> usize {
@@ -151,7 +150,9 @@ pub struct SalesOpenOpportunities {
 
 /// Validate the bounded counts facts. The Company match against the
 /// actor is the application's check; everything here is shape only.
-pub fn validate_sales_opportunity_counts(facts: &SalesOpportunityCounts) -> Result<(), BusinessError> {
+pub fn validate_sales_opportunity_counts(
+    facts: &SalesOpportunityCounts,
+) -> Result<(), BusinessError> {
     if !valid_id(&facts.company_id)
         || !valid_optional_id(facts.branch_id.as_deref())
         || !valid_optional_id(facts.department_id.as_deref())
@@ -163,7 +164,9 @@ pub fn validate_sales_opportunity_counts(facts: &SalesOpportunityCounts) -> Resu
 }
 
 /// Validate the bounded open-opportunities facts.
-pub fn validate_sales_open_opportunities(facts: &SalesOpenOpportunities) -> Result<(), BusinessError> {
+pub fn validate_sales_open_opportunities(
+    facts: &SalesOpenOpportunities,
+) -> Result<(), BusinessError> {
     if !valid_id(&facts.company_id)
         || !valid_optional_id(facts.branch_id.as_deref())
         || !valid_optional_id(facts.department_id.as_deref())
@@ -258,7 +261,10 @@ mod tests {
         SalesProjectionActor {
             user_id: "user-1".to_owned(),
             company_id: CompanyId::new("company").expect("company"),
-            permissions: permissions.iter().map(|value| (*value).to_owned()).collect(),
+            permissions: permissions
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
             purchase_enforced,
             assignment_id: "assignment-1".to_owned(),
             role: "sales_manager".to_owned(),
@@ -341,16 +347,23 @@ mod tests {
     #[test]
     fn rows_are_validated_against_shape_and_bounds() {
         assert_eq!(
-            validate_sales_opportunity_count_rows(&counts(), vec![count_row()]).map(|rows| rows.len()),
+            validate_sales_opportunity_count_rows(&counts(), vec![count_row()])
+                .map(|rows| rows.len()),
             Ok(1)
         );
         let mut too_many = counts();
         too_many.customer_ids = "customer-1".to_owned();
-        assert!(validate_sales_opportunity_count_rows(&too_many, vec![count_row(), count_row()]).is_err());
+        assert!(
+            validate_sales_opportunity_count_rows(&too_many, vec![count_row(), count_row()])
+                .is_err()
+        );
         let mut invalid = count_row();
         invalid.count = -1;
         assert!(validate_sales_opportunity_count_rows(&counts(), vec![invalid]).is_err());
-        assert_eq!(validate_sales_open_opportunity_rows(vec![open_row()]).map(|rows| rows.len()), Ok(1));
+        assert_eq!(
+            validate_sales_open_opportunity_rows(vec![open_row()]).map(|rows| rows.len()),
+            Ok(1)
+        );
         let mut invalid = open_row();
         invalid.expected_minor = -1;
         assert!(validate_sales_open_opportunity_rows(vec![invalid]).is_err());

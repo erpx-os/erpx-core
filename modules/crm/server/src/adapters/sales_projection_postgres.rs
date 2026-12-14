@@ -12,9 +12,7 @@
 //! `native_read_records_sql.rs`; the purchase tier arrives as data
 //! from the application port and only selects the statement and its
 //! binds.
-use crate::application::sales_projection::{
-    SalesProjectionFuture, SalesProjectionRepository,
-};
+use crate::application::sales_projection::{SalesProjectionFuture, SalesProjectionRepository};
 use crate::domain::sales_projection::{
     SalesOpenOpportunities, SalesOpenOpportunityRow, SalesOpportunityCountRow,
     SalesOpportunityCounts, SalesProjectionActor, SalesProjectionTier,
@@ -202,17 +200,21 @@ impl<'a> PgSalesProjection<'a> {
         .bind(facts.department_id.as_deref())
         .bind(facts.department_id.as_deref());
         let rows = match tier {
-            SalesProjectionTier::Unenforced => prefix
-                .bind(&facts.customer_ids)
-                .fetch_all(&mut *self.connection)
-                .await?,
-            SalesProjectionTier::Scoped | SalesProjectionTier::Denied => prefix
-                .bind(&actor.assignment_id)
-                .bind(&actor.user_id)
-                .bind(&actor.role)
-                .bind(&facts.customer_ids)
-                .fetch_all(&mut *self.connection)
-                .await?,
+            SalesProjectionTier::Unenforced => {
+                prefix
+                    .bind(&facts.customer_ids)
+                    .fetch_all(&mut *self.connection)
+                    .await?
+            }
+            SalesProjectionTier::Scoped | SalesProjectionTier::Denied => {
+                prefix
+                    .bind(&actor.assignment_id)
+                    .bind(&actor.user_id)
+                    .bind(&actor.role)
+                    .bind(&facts.customer_ids)
+                    .fetch_all(&mut *self.connection)
+                    .await?
+            }
         };
         rows.iter().map(count_row).collect()
     }
@@ -240,17 +242,21 @@ impl<'a> PgSalesProjection<'a> {
         .bind(facts.department_id.as_deref())
         .bind(facts.department_id.as_deref());
         let rows = match tier {
-            SalesProjectionTier::Unenforced => prefix
-                .bind(&facts.customer_id)
-                .fetch_all(&mut *self.connection)
-                .await?,
-            SalesProjectionTier::Scoped | SalesProjectionTier::Denied => prefix
-                .bind(&actor.assignment_id)
-                .bind(&actor.user_id)
-                .bind(&actor.role)
-                .bind(&facts.customer_id)
-                .fetch_all(&mut *self.connection)
-                .await?,
+            SalesProjectionTier::Unenforced => {
+                prefix
+                    .bind(&facts.customer_id)
+                    .fetch_all(&mut *self.connection)
+                    .await?
+            }
+            SalesProjectionTier::Scoped | SalesProjectionTier::Denied => {
+                prefix
+                    .bind(&actor.assignment_id)
+                    .bind(&actor.user_id)
+                    .bind(&actor.role)
+                    .bind(&facts.customer_id)
+                    .fetch_all(&mut *self.connection)
+                    .await?
+            }
         };
         rows.iter().map(open_row).collect()
     }
@@ -284,7 +290,9 @@ mod tests {
 
     #[test]
     fn sales_projection_statements_are_the_exact_retired_owner_reads() {
-        assert!(COUNTS_SQL.starts_with("SELECT v.customer_id,COUNT(*) count FROM crm_opportunities v"));
+        assert!(
+            COUNTS_SQL.starts_with("SELECT v.customer_id,COUNT(*) count FROM crm_opportunities v")
+        );
         assert!(COUNTS_SQL.ends_with("GROUP BY v.customer_id"));
         assert_eq!(COUNTS_SQL.matches('$').count(), 6);
         assert_eq!(COUNTS_SCOPED_SQL.matches('$').count(), 9);

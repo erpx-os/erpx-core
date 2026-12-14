@@ -11,14 +11,13 @@ use crate::domain::sales_projection::{
     SalesOpenOpportunities, SalesOpenOpportunityRow, SalesOpportunityCountRow,
     SalesOpportunityCounts, SalesProjectionActor, SalesProjectionTier, request_invalid,
     validate_sales_open_opportunities, validate_sales_open_opportunity_rows,
-    validate_sales_opportunity_counts, validate_sales_opportunity_count_rows,
+    validate_sales_opportunity_count_rows, validate_sales_opportunity_counts,
 };
 use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
 use std::future::Future;
 use std::pin::Pin;
 
-pub type SalesProjectionFuture<'a, T, E> =
-    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+pub type SalesProjectionFuture<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
 /// Owner read port. The tier crosses the port as data (mirroring the
 /// `enforced` parameter of the workspace-detail repository port and
@@ -126,7 +125,10 @@ mod tests {
         SalesProjectionActor {
             user_id: "user-1".to_owned(),
             company_id: CompanyId::new("company").expect("company"),
-            permissions: permissions.iter().map(|value| (*value).to_owned()).collect(),
+            permissions: permissions
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
             purchase_enforced,
             assignment_id: "assignment-1".to_owned(),
             role: "sales_manager".to_owned(),
@@ -217,33 +219,39 @@ mod tests {
     #[test]
     fn use_cases_fail_closed_before_touching_the_repository() {
         let mut repo = fake();
-        assert!(run(crm_sales_opportunity_counts(
-            &actor(true, &["commerce.read"]),
-            &counts(),
-            &mut repo,
-            TimestampMillis::new(500),
-        ))
-        .is_err());
+        assert!(
+            run(crm_sales_opportunity_counts(
+                &actor(true, &["commerce.read"]),
+                &counts(),
+                &mut repo,
+                TimestampMillis::new(500),
+            ))
+            .is_err()
+        );
         assert_eq!(repo.calls, 0);
         let mut foreign = counts();
         foreign.company_id = "other-company".to_owned();
-        assert!(run(crm_sales_opportunity_counts(
-            &actor(true, &["commerce.read"]),
-            &foreign,
-            &mut repo,
-            TimestampMillis::new(100),
-        ))
-        .is_err());
+        assert!(
+            run(crm_sales_opportunity_counts(
+                &actor(true, &["commerce.read"]),
+                &foreign,
+                &mut repo,
+                TimestampMillis::new(100),
+            ))
+            .is_err()
+        );
         assert_eq!(repo.calls, 0);
         let mut foreign_open = open();
         foreign_open.company_id = "other-company".to_owned();
-        assert!(run(crm_sales_open_opportunities(
-            &actor(true, &["commerce.read"]),
-            &foreign_open,
-            &mut repo,
-            TimestampMillis::new(100),
-        ))
-        .is_err());
+        assert!(
+            run(crm_sales_open_opportunities(
+                &actor(true, &["commerce.read"]),
+                &foreign_open,
+                &mut repo,
+                TimestampMillis::new(100),
+            ))
+            .is_err()
+        );
         assert_eq!(repo.calls, 0);
     }
 }

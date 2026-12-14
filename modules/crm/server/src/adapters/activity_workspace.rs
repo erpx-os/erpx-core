@@ -18,10 +18,10 @@
 use crate::application::activity_workspace::{
     ActivityWorkspaceDirectory, ActivityWorkspaceFuture, ActivityWorkspaceRepository,
 };
+use crate::domain::activities_native::ActivityActor;
 use crate::domain::activity_workspace::{
     ActivityHistoryRow, ActivityRecipient, CrmActivityRow, CrmLeadRow,
 };
-use crate::domain::activities_native::ActivityActor;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::postgres::PgRow;

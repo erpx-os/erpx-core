@@ -13,9 +13,7 @@
 //! disabled enforcement mode) is inlined as `true`. Purchase and Hotel-history
 //! admission are composition facts checked by the application port, never by
 //! SQL here.
-use crate::application::guest_history::{
-    GuestHistoryFuture, GuestHistoryRepository,
-};
+use crate::application::guest_history::{GuestHistoryFuture, GuestHistoryRepository};
 use crate::domain::guest_history::{
     GuestContactRow, GuestHistoryActor, GuestHistorySource, GuestStayRow, request_invalid,
 };
@@ -44,8 +42,7 @@ pub const CONTACT_SQL: &str = concat!(
 
 /// Closed public Hotel projection SQL copied verbatim from the retained
 /// `commercial-owner-projection-sources` used by `identities.ts::stays`.
-pub const PMS_PROPERTIES_SQL: &str =
-    "SELECT id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at FROM pms_properties";
+pub const PMS_PROPERTIES_SQL: &str = "SELECT id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at FROM pms_properties";
 pub const PMS_RECORDS_SQL: &str =
     "SELECT id,property_id,kind,data_json,version,updated_at FROM pms_records";
 
@@ -85,15 +82,15 @@ async fn read_unit(connection: &mut PgConnection) -> Result<(), Error> {
 }
 
 fn valid_contact_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.encode_utf16().count() <= 200
-        && !value.chars().any(char::is_control)
+    !value.is_empty() && value.encode_utf16().count() <= 200 && !value.chars().any(char::is_control)
 }
 
 fn contact_row(row: &PgRow) -> Result<GuestContactRow, Error> {
     Ok(GuestContactRow {
         id: row.try_get("id")?,
-        name: row.try_get::<Option<String>, _>("name")?.unwrap_or_default(),
+        name: row
+            .try_get::<Option<String>, _>("name")?
+            .unwrap_or_default(),
         account_id: row.try_get("account_id")?,
     })
 }
@@ -183,9 +180,18 @@ mod tests {
             "LOCK TABLE",
             "crm_case_events",
         ] {
-            assert!(!upper.contains(&fragment.to_ascii_uppercase()), "{fragment}");
+            assert!(
+                !upper.contains(&fragment.to_ascii_uppercase()),
+                "{fragment}"
+            );
         }
-        for column in ["c.id", "c.name", "c.account_id", "acc.created_by", "l.contact_id=c.id"] {
+        for column in [
+            "c.id",
+            "c.name",
+            "c.account_id",
+            "acc.created_by",
+            "l.contact_id=c.id",
+        ] {
             assert!(CONTACT_SQL.contains(column), "missing {column}");
         }
         assert_eq!(CONTACT_SQL.matches('$').count(), 7);
@@ -196,8 +202,18 @@ mod tests {
     fn stays_statement_executes_the_exact_granted_guest_link_projection() {
         let upper = STAYS_SQL.to_ascii_uppercase();
         assert!(upper.starts_with("SELECT "));
-        for fragment in [" INSERT ", " UPDATE ", " DELETE ", "FOR UPDATE", "LOCK TABLE", "crm_case_events"] {
-            assert!(!upper.contains(&fragment.to_ascii_uppercase()), "{fragment}");
+        for fragment in [
+            " INSERT ",
+            " UPDATE ",
+            " DELETE ",
+            "FOR UPDATE",
+            "LOCK TABLE",
+            "crm_case_events",
+        ] {
+            assert!(
+                !upper.contains(&fragment.to_ascii_uppercase()),
+                "{fragment}"
+            );
         }
         for column in [
             "g.guest_id",

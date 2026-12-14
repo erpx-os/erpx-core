@@ -52,10 +52,8 @@ pub trait CrmAccountCommandHttpBackend: Send + Sync {
         &'a self,
         request: CrmAccountCommandHttpRequest<'a>,
     ) -> CommandHttpFuture<'a>;
-    fn link_guest<'a>(
-        &'a self,
-        request: CrmAccountCommandHttpRequest<'a>,
-    ) -> CommandHttpFuture<'a>;
+    fn link_guest<'a>(&'a self, request: CrmAccountCommandHttpRequest<'a>)
+    -> CommandHttpFuture<'a>;
     fn guest_sharing<'a>(
         &'a self,
         request: CrmAccountCommandHttpRequest<'a>,
@@ -364,12 +362,7 @@ mod tests {
         .unwrap()
     }
 
-    async fn serve_router(
-        router: Router,
-    ) -> (
-        std::net::SocketAddr,
-        tokio::task::JoinHandle<()>,
-    ) {
+    async fn serve_router(router: Router) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -391,16 +384,13 @@ mod tests {
             .and_then(|line| line.split_whitespace().nth(1))
             .and_then(|value| value.parse().ok())
             .unwrap();
-        (status, text.split("\r\n\r\n").nth(1).unwrap_or("").to_string())
+        (
+            status,
+            text.split("\r\n\r\n").nth(1).unwrap_or("").to_string(),
+        )
     }
 
-    fn post(
-        path: &str,
-        host: &str,
-        key: Option<&str>,
-        origin: Option<&str>,
-        body: &str,
-    ) -> String {
+    fn post(path: &str, host: &str, key: Option<&str>, origin: Option<&str>, body: &str) -> String {
         let mut request = format!(
             "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
             body.len()
@@ -419,10 +409,7 @@ mod tests {
     #[tokio::test]
     async fn exact_bodies_for_each_action_and_error_branch() {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let (addr, server) = serve_router(router(Arc::new(Probe {
-            seen: seen.clone(),
-        })))
-        .await;
+        let (addr, server) = serve_router(router(Arc::new(Probe { seen: seen.clone() }))).await;
 
         for (key, payload, expected) in [
             (
@@ -453,8 +440,13 @@ mod tests {
         ] {
             let (status, body) = http(
                 addr,
-                post(PATH, "acme.example.test", Some(key),
-                    Some("https://acme.example.test"), payload),
+                post(
+                    PATH,
+                    "acme.example.test",
+                    Some(key),
+                    Some("https://acme.example.test"),
+                    payload,
+                ),
             )
             .await;
             assert_eq!(status, 200, "{payload} -> {body}");
@@ -462,7 +454,13 @@ mod tests {
         }
         assert_eq!(
             seen.lock().unwrap().as_slice(),
-            ["create-account", "link-finance", "create-contact", "link-guest", "guest-sharing"]
+            [
+                "create-account",
+                "link-finance",
+                "create-contact",
+                "link-guest",
+                "guest-sharing"
+            ]
         );
 
         let valid = r#"{"action":"create-account","kind":"business","name":"Acme Pty Ltd"}"#;
@@ -477,78 +475,132 @@ mod tests {
                 "bad origin",
                 403,
                 r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the application origin."}}"#,
-                post(PATH, "acme.example.test", Some("key-err-1"),
-                    Some("https://evil.example.test"), valid),
+                post(
+                    PATH,
+                    "acme.example.test",
+                    Some("key-err-1"),
+                    Some("https://evil.example.test"),
+                    valid,
+                ),
             ),
             (
                 "unknown holding",
                 404,
                 r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
-                post("/api/v1/holdings/other/crm/identity/changes",
-                    "acme.example.test", Some("key-err-1"), None, valid),
+                post(
+                    "/api/v1/holdings/other/crm/identity/changes",
+                    "acme.example.test",
+                    Some("key-err-1"),
+                    None,
+                    valid,
+                ),
             ),
             (
                 "unknown action",
                 503,
                 r#"{"error":{"code":"CRM_IDENTITY_ACTION_NOT_NATIVE","message":"The CRM identity command is not native yet."}}"#,
-                post(PATH, "acme.example.test", Some("key-err-1"), None,
-                    r#"{"action":"delete-everything"}"#),
+                post(
+                    PATH,
+                    "acme.example.test",
+                    Some("key-err-1"),
+                    None,
+                    r#"{"action":"delete-everything"}"#,
+                ),
             ),
             (
                 "extra field",
                 422,
                 r#"{"error":{"code":"CRM_IDENTITY_REQUEST_INVALID","message":"Use one bounded CRM identity command."}}"#,
-                post(PATH, "acme.example.test", Some("key-err-1"), None,
-                    r#"{"action":"create-account","kind":"business","name":"Acme Pty Ltd","extra":true}"#),
+                post(
+                    PATH,
+                    "acme.example.test",
+                    Some("key-err-1"),
+                    None,
+                    r#"{"action":"create-account","kind":"business","name":"Acme Pty Ltd","extra":true}"#,
+                ),
             ),
             (
                 "bad kind",
                 422,
                 r#"{"error":{"code":"CRM_ACCOUNT_KIND_INVALID","message":"Choose a business or individual account kind."}}"#,
-                post(PATH, "acme.example.test", Some("key-err-1"), None,
-                    r#"{"action":"create-account","kind":"organization","name":"Acme Pty Ltd"}"#),
+                post(
+                    PATH,
+                    "acme.example.test",
+                    Some("key-err-1"),
+                    None,
+                    r#"{"action":"create-account","kind":"organization","name":"Acme Pty Ltd"}"#,
+                ),
             ),
             (
                 "short name",
                 422,
                 r#"{"error":{"code":"CRM_ACCOUNT_INPUT_INVALID","message":"Use a bounded CRM account name of 2 to 160 characters."}}"#,
-                post(PATH, "acme.example.test", Some("key-err-1"), None,
-                    r#"{"action":"create-account","kind":"business","name":"a"}"#),
+                post(
+                    PATH,
+                    "acme.example.test",
+                    Some("key-err-1"),
+                    None,
+                    r#"{"action":"create-account","kind":"business","name":"a"}"#,
+                ),
             ),
             (
                 "zero expected version",
                 422,
                 r#"{"error":{"code":"CRM_ACCOUNT_INPUT_INVALID","message":"Use a bounded Finance customer link with review evidence."}}"#,
-                post(PATH, "acme.example.test", Some("key-err-1"), None,
-                    r#"{"action":"link-finance","accountId":"a1","customerId":"c1","expectedVersion":0,"evidence":"Reviewed customer"}"#),
+                post(
+                    PATH,
+                    "acme.example.test",
+                    Some("key-err-1"),
+                    None,
+                    r#"{"action":"link-finance","accountId":"a1","customerId":"c1","expectedVersion":0,"evidence":"Reviewed customer"}"#,
+                ),
             ),
             (
                 "short contact detail",
                 422,
                 r#"{"error":{"code":"CRM_IDENTITY_INPUT_INVALID","message":"Use a bounded CRM identity command."}}"#,
-                post(PATH, "acme.example.test", Some("key-err-1"), None,
-                    r#"{"action":"create-contact","accountId":"a1","name":"Front Desk","detail":"ab"}"#),
+                post(
+                    PATH,
+                    "acme.example.test",
+                    Some("key-err-1"),
+                    None,
+                    r#"{"action":"create-contact","accountId":"a1","name":"Front Desk","detail":"ab"}"#,
+                ),
             ),
             (
                 "null sharing evidence",
                 422,
                 r#"{"error":{"code":"CRM_IDENTITY_REQUEST_INVALID","message":"Use one bounded CRM identity command."}}"#,
-                post(PATH, "acme.example.test", Some("key-err-1"), None,
-                    r#"{"action":"link-guest","contactId":"c1","guestId":"g1","propertyId":"p1","evidence":"Confirmed stay","sharingEvidence":null}"#),
+                post(
+                    PATH,
+                    "acme.example.test",
+                    Some("key-err-1"),
+                    None,
+                    r#"{"action":"link-guest","contactId":"c1","guestId":"g1","propertyId":"p1","evidence":"Confirmed stay","sharingEvidence":null}"#,
+                ),
             ),
             (
                 "pending sharing state",
                 422,
                 r#"{"error":{"code":"CRM_IDENTITY_INPUT_INVALID","message":"Use a bounded CRM identity command."}}"#,
-                post(PATH, "acme.example.test", Some("key-err-1"), None,
-                    r#"{"action":"guest-sharing","linkId":"l1","expectedVersion":1,"state":"pending","evidence":"Review completed"}"#),
+                post(
+                    PATH,
+                    "acme.example.test",
+                    Some("key-err-1"),
+                    None,
+                    r#"{"action":"guest-sharing","linkId":"l1","expectedVersion":1,"state":"pending","evidence":"Review completed"}"#,
+                ),
             ),
         ] {
             let (actual_status, body) = http(addr, raw).await;
             assert_eq!(actual_status, status, "{label}");
             assert_eq!(body, body_expected, "{label}");
         }
-        assert_eq!(seen.lock().unwrap().len(), 5, "errors must not reach backend");
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            5,
+            "errors must not reach backend"
+        );
 
         let (status, _) = http(
             addr,
@@ -564,8 +616,13 @@ mod tests {
         let (addr, server) = serve_router(router(Arc::new(Fail))).await;
         let (status, body) = http(
             addr,
-            post(PATH, "acme.example.test", Some("key-acc-1"), None,
-                r#"{"action":"create-account","kind":"business","name":"Acme Pty Ltd"}"#),
+            post(
+                PATH,
+                "acme.example.test",
+                Some("key-acc-1"),
+                None,
+                r#"{"action":"create-account","kind":"business","name":"Acme Pty Ltd"}"#,
+            ),
         )
         .await;
         assert_eq!(status, 409);

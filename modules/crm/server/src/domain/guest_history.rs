@@ -236,10 +236,7 @@ mod tests {
             company_id: CompanyId::new("company").expect("company"),
             branch_id: Some("branch-1".to_owned()),
             department_id: Some("dept-1".to_owned()),
-            permissions: vec![
-                "commerce.read".to_owned(),
-                "pms.read".to_owned(),
-            ],
+            permissions: vec!["commerce.read".to_owned(), "pms.read".to_owned()],
             modules: vec!["crm".to_owned()],
             crm_purchased: true,
             hotel_history: true,
@@ -288,7 +285,10 @@ mod tests {
         );
 
         assert_eq!(
-            actor().require_guest_history(TimestampMillis::new(501)).unwrap_err().code,
+            actor()
+                .require_guest_history(TimestampMillis::new(501))
+                .unwrap_err()
+                .code,
             "WORK_CONTEXT_CHANGED"
         );
 

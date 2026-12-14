@@ -220,11 +220,7 @@ async fn company_write(
 /// read registry, never the write statement registry, and carry no ledger key.
 fn read_command(value: Value) -> Result<NativeCommand, BusinessError> {
     let c: NativeCommand = serde_json::from_value(value).map_err(|_| invalid())?;
-    if c.kind.is_empty()
-        || c.kind.len() > 120
-        || c.values.is_empty()
-        || c.values.len() > 64
-    {
+    if c.kind.is_empty() || c.kind.len() > 120 || c.values.is_empty() || c.values.len() > 64 {
         return Err(invalid());
     }
     Ok(c)
@@ -250,8 +246,7 @@ async fn plan_read(
             .map_err(|_| invalid())?;
         let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         let command = read_command(value)?;
-        let (sql, values) =
-            planned_read(&command.kind, &command.values).ok_or_else(invalid)?;
+        let (sql, values) = planned_read(&command.kind, &command.values).ok_or_else(invalid)?;
         Ok(serde_json::json!({
             "statements": [{ "sql": sql, "values": values }]
         }))
@@ -280,16 +275,15 @@ async fn plan_lock(
         let bytes = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| invalid())?;
-        let command: NativeCommand =
-            serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        let command: NativeCommand = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         if !command.kind.starts_with("crm_lock_")
             || command.kind.len() > 120
             || command.values.len() > 64
         {
             return Err(invalid());
         }
-        let lock = crate::adapters::native_lock_sql::lock_statement(&command.kind)
-            .ok_or_else(invalid)?;
+        let lock =
+            crate::adapters::native_lock_sql::lock_statement(&command.kind).ok_or_else(invalid)?;
         if command.values.len() != lock.bind_count {
             return Err(invalid());
         }
@@ -313,8 +307,7 @@ async fn plan_lock(
 fn planned_read(kind: &str, values: &[Value]) -> Option<(&'static str, Vec<Value>)> {
     if crate::adapters::native_read_sql::is_enforcement_mode_kind(kind) {
         let mode = values.first()?.as_str()?;
-        let statement =
-            crate::adapters::native_read_sql::enforcement_mode_statement(kind, mode)?;
+        let statement = crate::adapters::native_read_sql::enforcement_mode_statement(kind, mode)?;
         if values.len() != statement.bind_count + 1 {
             return None;
         }
@@ -437,30 +430,55 @@ mod tests {
         // leading mode value — yielding the exact per-mode registered
         // SQL with the mode stripped from the executed binds.
         let pairs = [
-            ("crm_rd_lead_records", "crm_rd_lead_records_filtered", 7usize),
-            ("crm_rd_identity_accounts", "crm_rd_identity_accounts_filtered", 6),
-            ("crm_rd_identity_contacts", "crm_rd_identity_contacts_filtered", 6),
-            ("crm_rd_identity_guest_links", "crm_rd_identity_guest_links_filtered", 8),
+            (
+                "crm_rd_lead_records",
+                "crm_rd_lead_records_filtered",
+                7usize,
+            ),
+            (
+                "crm_rd_identity_accounts",
+                "crm_rd_identity_accounts_filtered",
+                6,
+            ),
+            (
+                "crm_rd_identity_contacts",
+                "crm_rd_identity_contacts_filtered",
+                6,
+            ),
+            (
+                "crm_rd_identity_guest_links",
+                "crm_rd_identity_guest_links_filtered",
+                8,
+            ),
         ];
         for (base, filtered_kind, count) in pairs {
-            let (sql, values) = planned_read(base, &with_mode("disabled", count))
-                .expect("disabled plan");
+            let (sql, values) =
+                planned_read(base, &with_mode("disabled", count)).expect("disabled plan");
             assert_eq!(sql, registered_sql(base), "{base} disabled bytes");
             assert_eq!(values, binds(count), "{base} disabled binds stripped");
             for mode in ["shadow", "enforced"] {
-                let (sql, values) = planned_read(base, &with_mode(mode, count))
-                    .expect("filtered plan");
+                let (sql, values) =
+                    planned_read(base, &with_mode(mode, count)).expect("filtered plan");
                 assert_eq!(sql, registered_sql(filtered_kind), "{base} {mode} bytes");
                 assert_eq!(values, binds(count), "{base} {mode} binds stripped");
             }
             // Missing mode, non-string mode, unknown mode and wrong
             // executed-bind counts never plan.
-            assert!(planned_read(base, &binds(count)).is_none(), "{base} no mode");
+            assert!(
+                planned_read(base, &binds(count)).is_none(),
+                "{base} no mode"
+            );
             assert!(planned_read(base, &[]).is_none(), "{base} empty");
             let mut numeric = vec![json!(1)];
             numeric.extend(binds(count));
-            assert!(planned_read(base, &numeric).is_none(), "{base} numeric mode");
-            assert!(planned_read(base, &with_mode("bogus", count)).is_none(), "{base} bogus mode");
+            assert!(
+                planned_read(base, &numeric).is_none(),
+                "{base} numeric mode"
+            );
+            assert!(
+                planned_read(base, &with_mode("bogus", count)).is_none(),
+                "{base} bogus mode"
+            );
             assert!(
                 planned_read(base, &with_mode("enforced", count - 1)).is_none(),
                 "{base} short binds"

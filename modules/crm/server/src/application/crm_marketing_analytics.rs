@@ -122,14 +122,23 @@ mod tests {
     impl MarketingAnalyticsRepository for Fake {
         type Error = BusinessError;
 
-        fn base_rows<'a>(&'a mut self, _f: &'a MarketingAnalyticsFilters) -> MarketingAnalyticsFuture<'a, Vec<MarketingLeadRow>, Self::Error> {
+        fn base_rows<'a>(
+            &'a mut self,
+            _f: &'a MarketingAnalyticsFilters,
+        ) -> MarketingAnalyticsFuture<'a, Vec<MarketingLeadRow>, Self::Error> {
             Box::pin(async move {
                 self.calls.push("base_rows");
-                Ok(vec![MarketingLeadRow { id: "lead-1".to_owned(), stage: Some("won".to_owned()) }])
+                Ok(vec![MarketingLeadRow {
+                    id: "lead-1".to_owned(),
+                    stage: Some("won".to_owned()),
+                }])
             })
         }
 
-        fn candidates<'a>(&'a mut self, _f: &'a MarketingAnalyticsFilters) -> MarketingAnalyticsFuture<'a, Vec<MarketingCandidateRow>, Self::Error> {
+        fn candidates<'a>(
+            &'a mut self,
+            _f: &'a MarketingAnalyticsFilters,
+        ) -> MarketingAnalyticsFuture<'a, Vec<MarketingCandidateRow>, Self::Error> {
             Box::pin(async move {
                 self.calls.push("candidates");
                 Ok(vec![MarketingCandidateRow {
@@ -141,7 +150,10 @@ mod tests {
             })
         }
 
-        fn touches<'a>(&'a mut self, _f: &'a MarketingAnalyticsFilters) -> MarketingAnalyticsFuture<'a, Vec<MarketingTouchRow>, Self::Error> {
+        fn touches<'a>(
+            &'a mut self,
+            _f: &'a MarketingAnalyticsFilters,
+        ) -> MarketingAnalyticsFuture<'a, Vec<MarketingTouchRow>, Self::Error> {
             Box::pin(async move {
                 self.calls.push("touches");
                 Ok(vec![MarketingTouchRow {
@@ -152,21 +164,33 @@ mod tests {
             })
         }
 
-        fn qualification_lead_ids<'a>(&'a mut self, _f: &'a MarketingAnalyticsFilters) -> MarketingAnalyticsFuture<'a, Vec<String>, Self::Error> {
+        fn qualification_lead_ids<'a>(
+            &'a mut self,
+            _f: &'a MarketingAnalyticsFilters,
+        ) -> MarketingAnalyticsFuture<'a, Vec<String>, Self::Error> {
             Box::pin(async move {
                 self.calls.push("qualification_lead_ids");
                 Ok(vec!["lead-1".to_owned()])
             })
         }
 
-        fn costs<'a>(&'a mut self, _f: &'a MarketingAnalyticsFilters) -> MarketingAnalyticsFuture<'a, Vec<MarketingCostRow>, Self::Error> {
+        fn costs<'a>(
+            &'a mut self,
+            _f: &'a MarketingAnalyticsFilters,
+        ) -> MarketingAnalyticsFuture<'a, Vec<MarketingCostRow>, Self::Error> {
             Box::pin(async move {
                 self.calls.push("costs");
-                Ok(vec![MarketingCostRow { campaign_id: "camp-1".to_owned(), amount_minor: 100 }])
+                Ok(vec![MarketingCostRow {
+                    campaign_id: "camp-1".to_owned(),
+                    amount_minor: 100,
+                }])
             })
         }
 
-        fn revenue<'a>(&'a mut self, _f: &'a MarketingAnalyticsFilters) -> MarketingAnalyticsFuture<'a, HashMap<String, i64>, Self::Error> {
+        fn revenue<'a>(
+            &'a mut self,
+            _f: &'a MarketingAnalyticsFilters,
+        ) -> MarketingAnalyticsFuture<'a, HashMap<String, i64>, Self::Error> {
             Box::pin(async move {
                 self.calls.push("revenue");
                 Ok(HashMap::from([("lead-1".to_owned(), 300_i64)]))
@@ -187,24 +211,42 @@ mod tests {
 
     #[tokio::test]
     async fn denied_families_are_never_fetched() {
-        let access = MarketingAnalyticsAccess { present: true, crm: false, costs: false };
+        let access = MarketingAnalyticsAccess {
+            present: true,
+            crm: false,
+            costs: false,
+        };
         let mut fake = Fake::default();
-        let report = crm_marketing_analytics(access, &filters(), &mut fake).await.unwrap();
+        let report = crm_marketing_analytics(access, &filters(), &mut fake)
+            .await
+            .unwrap();
         assert_eq!(fake.calls, vec!["candidates"]);
         assert_eq!(report["metrics"][3]["value"], Value::Null);
     }
 
     #[tokio::test]
     async fn granted_actor_fetches_every_family_once() {
-        let access = MarketingAnalyticsAccess { present: true, crm: true, costs: true };
+        let access = MarketingAnalyticsAccess {
+            present: true,
+            crm: true,
+            costs: true,
+        };
         let mut fake = Fake::default();
-        let report = crm_marketing_analytics(access, &filters(), &mut fake).await.unwrap();
+        let report = crm_marketing_analytics(access, &filters(), &mut fake)
+            .await
+            .unwrap();
         assert_eq!(
             fake.calls,
-            vec!["base_rows", "candidates", "touches", "qualification_lead_ids", "costs", "revenue"]
+            vec![
+                "base_rows",
+                "candidates",
+                "touches",
+                "qualification_lead_ids",
+                "costs",
+                "revenue"
+            ]
         );
         assert_eq!(report["metrics"][3]["value"], serde_json::json!(1));
         assert_eq!(report["firstTouch"][0]["roi"], serde_json::json!(2.0));
     }
 }
-

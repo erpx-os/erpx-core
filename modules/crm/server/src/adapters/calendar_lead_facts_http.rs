@@ -162,9 +162,7 @@ fn valid_scopes(value: &str) -> bool {
         return false;
     }
     match serde_json::from_str::<Vec<String>>(value) {
-        Ok(ids) => {
-            ids.len() <= SCOPES_COUNT_LIMIT && ids.iter().all(|id| valid_identifier(id))
-        }
+        Ok(ids) => ids.len() <= SCOPES_COUNT_LIMIT && ids.iter().all(|id| valid_identifier(id)),
         Err(_) => false,
     }
 }
@@ -303,12 +301,8 @@ fn lead_facts_query(request: &Request) -> Result<CalendarLeadFactsQuery, Busines
                 mode = Some(value)
             }
             "user" if user_id.is_none() && valid_identifier(&value) => user_id = Some(value),
-            "person" if person_id.is_none() && valid_identifier(&value) => {
-                person_id = Some(value)
-            }
-            "search" if search.is_none() && valid_text(&value, TEXT_LIMIT) => {
-                search = Some(value)
-            }
+            "person" if person_id.is_none() && valid_identifier(&value) => person_id = Some(value),
+            "search" if search.is_none() && valid_text(&value, TEXT_LIMIT) => search = Some(value),
             "limit" if limit.is_none() => limit = Some(parse_limit(&value)?),
             _ => return Err(malformed()),
         }
@@ -400,24 +394,30 @@ mod tests {
 
     #[test]
     fn router_accepts_exact_distinct_targets_only() {
-        assert!(calendar_lead_facts_http_router(vec![target(
-            "acme.jesadakorn.com",
-            "acme",
-            "https://acme.jesadakorn.com"
-        )])
-        .is_ok());
+        assert!(
+            calendar_lead_facts_http_router(vec![target(
+                "acme.jesadakorn.com",
+                "acme",
+                "https://acme.jesadakorn.com"
+            )])
+            .is_ok()
+        );
         assert!(calendar_lead_facts_http_router(vec![]).is_err());
-        assert!(calendar_lead_facts_http_router(vec![
-            target("acme.jesadakorn.com", "acme", "https://acme.jesadakorn.com"),
-            target("acme.jesadakorn.com", "acme", "https://acme.jesadakorn.com"),
-        ])
-        .is_err());
-        assert!(calendar_lead_facts_http_router(vec![target(
-            "acme.jesadakorn.com",
-            "acme",
-            "http://acme.jesadakorn.com"
-        )])
-        .is_err());
+        assert!(
+            calendar_lead_facts_http_router(vec![
+                target("acme.jesadakorn.com", "acme", "https://acme.jesadakorn.com"),
+                target("acme.jesadakorn.com", "acme", "https://acme.jesadakorn.com"),
+            ])
+            .is_err()
+        );
+        assert!(
+            calendar_lead_facts_http_router(vec![target(
+                "acme.jesadakorn.com",
+                "acme",
+                "http://acme.jesadakorn.com"
+            )])
+            .is_err()
+        );
     }
 
     struct NeverBackend;
@@ -438,8 +438,7 @@ mod tests {
     }
 
     const FULL: &str = "/crm/calendar-lead-facts?company=company&branch=branch-1&department=dept-1&scopes=%5B%22company%22%5D&from=2026-01-01&to=2026-02-01&mode=team&user=user-1&person=person-1&search=lead&limit=50";
-    const MINIMAL: &str =
-        "/crm/calendar-lead-facts?company=company&scopes=%5B%5D&from=2026-01-01&to=2026-02-01&mode=mine&user=user-1&search=&limit=0";
+    const MINIMAL: &str = "/crm/calendar-lead-facts?company=company&scopes=%5B%5D&from=2026-01-01&to=2026-02-01&mode=mine&user=user-1&search=&limit=0";
 
     #[test]
     fn query_accepts_bounded_facts_and_rejects_everything_else() {

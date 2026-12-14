@@ -116,14 +116,14 @@ fn row_json(row: &PgRow_) -> Result<Value, Error> {
             "INT2" | "INT4" | "INT8" => cell::<i64>(row, index)?.map(|value| json!(value)),
             "FLOAT4" | "FLOAT8" => cell::<f64>(row, index)?.map(|value| json!(value)),
             "JSON" | "JSONB" => cell::<Value>(row, index)?,
-            "DATE" => cell::<sqlx::types::time::Date>(row, index)?
-                .map(|value| json!(value.to_string())),
+            "DATE" => {
+                cell::<sqlx::types::time::Date>(row, index)?.map(|value| json!(value.to_string()))
+            }
             "TIMESTAMP" => cell::<sqlx::types::time::PrimitiveDateTime>(row, index)?
                 .map(|value| json!(value.to_string())),
             "TIMESTAMPTZ" => cell::<sqlx::types::time::OffsetDateTime>(row, index)?
                 .map(|value| json!(value.to_string())),
-            "UUID" => cell::<sqlx::types::Uuid>(row, index)?
-                .map(|value| json!(value.to_string())),
+            "UUID" => cell::<sqlx::types::Uuid>(row, index)?.map(|value| json!(value.to_string())),
             _ => cell::<String>(row, index)?.map(Value::String),
         };
         object.insert(column.name().to_owned(), value.unwrap_or(Value::Null));
@@ -250,7 +250,10 @@ impl CrmWorkspaceDetailRepository for PgCrmWorkspaceDetail<'_> {
         &'a mut self,
         company_id: &'a str,
     ) -> CrmWorkspaceDetailFuture<'a, Vec<Value>, Self::Error> {
-        Box::pin(async move { self.run(CRM_RD_LEAD_CAMPAIGN_OPTIONS, vec![text(company_id)]).await })
+        Box::pin(async move {
+            self.run(CRM_RD_LEAD_CAMPAIGN_OPTIONS, vec![text(company_id)])
+                .await
+        })
     }
 
     fn currency<'a>(
@@ -460,12 +463,8 @@ impl CrmWorkspaceDetailRepository for PgCrmWorkspaceDetail<'_> {
         scope: &'a CrmWorkspaceScope,
     ) -> CrmWorkspaceDetailFuture<'a, bool, Self::Error> {
         Box::pin(async move {
-            self.allowed(
-                CRM_RD_ASSIGNMENT_ALLOWED_COMMERCE_READ,
-                actor,
-                scope,
-            )
-            .await
+            self.allowed(CRM_RD_ASSIGNMENT_ALLOWED_COMMERCE_READ, actor, scope)
+                .await
         })
     }
 
@@ -493,10 +492,9 @@ impl CrmWorkspaceDetailRepository for PgCrmWorkspaceDetail<'_> {
             let rows = history.lead_events(lead_id).await?;
             let rows = validate_history(lead_id, rows)
                 .map_err(|error: BusinessError| -> Error { error.into() })?;
-            let value = serde_json::to_value(rows)
-                .map_err(|_| -> Error {
-                    PersistenceError::new("CRM_WORKSPACE_HISTORY_SERIALIZATION_FAILED").into()
-                })?;
+            let value = serde_json::to_value(rows).map_err(|_| -> Error {
+                PersistenceError::new("CRM_WORKSPACE_HISTORY_SERIALIZATION_FAILED").into()
+            })?;
             Ok(value.as_array().cloned().unwrap_or_default())
         })
     }
@@ -546,7 +544,10 @@ mod tests {
                 "{kind} binds convert cleanly"
             );
             let upper = statement.sql.to_ascii_uppercase();
-            assert!(upper.starts_with("SELECT") || upper.starts_with("WITH"), "{kind}");
+            assert!(
+                upper.starts_with("SELECT") || upper.starts_with("WITH"),
+                "{kind}"
+            );
         }
     }
 }

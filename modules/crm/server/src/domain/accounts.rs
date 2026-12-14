@@ -198,7 +198,9 @@ fn valid_text(value: &str, min: usize, max: usize) -> bool {
     (min..=max).contains(&units)
 }
 
-pub fn validate_contact_create(input: &ContactCreateInput) -> Result<ContactCreatePlan, BusinessError> {
+pub fn validate_contact_create(
+    input: &ContactCreateInput,
+) -> Result<ContactCreatePlan, BusinessError> {
     if input.action != "create-contact" {
         return Err(BusinessError::invalid(
             "CRM_IDENTITY_ACTION_INVALID",
@@ -207,7 +209,10 @@ pub fn validate_contact_create(input: &ContactCreateInput) -> Result<ContactCrea
     }
     let name = js_trim(&input.name).to_owned();
     let detail = js_trim(&input.detail).to_owned();
-    if !valid_ref(&input.account_id) || !valid_text(&name, 2, NAME_LIMIT) || !valid_text(&detail, 3, EVIDENCE_LIMIT) {
+    if !valid_ref(&input.account_id)
+        || !valid_text(&name, 2, NAME_LIMIT)
+        || !valid_text(&detail, 3, EVIDENCE_LIMIT)
+    {
         return Err(identity_input_invalid());
     }
     Ok(ContactCreatePlan {
@@ -251,7 +256,10 @@ pub fn validate_guest_link(input: &GuestLinkInput) -> Result<GuestLinkPlan, Busi
         ));
     }
     let evidence = js_trim(&input.evidence).to_owned();
-    let sharing_evidence = input.sharing_evidence.as_deref().map(|value| js_trim(value).to_owned());
+    let sharing_evidence = input
+        .sharing_evidence
+        .as_deref()
+        .map(|value| js_trim(value).to_owned());
     if !valid_ref(&input.contact_id)
         || !valid_ref(&input.guest_id)
         || !valid_ref(&input.property_id)
@@ -294,7 +302,9 @@ pub struct GuestSharingPlan {
     pub version: i64,
 }
 
-pub fn validate_guest_sharing(input: &GuestSharingInput) -> Result<GuestSharingPlan, BusinessError> {
+pub fn validate_guest_sharing(
+    input: &GuestSharingInput,
+) -> Result<GuestSharingPlan, BusinessError> {
     if input.action != "guest-sharing" {
         return Err(BusinessError::invalid(
             "CRM_IDENTITY_ACTION_INVALID",

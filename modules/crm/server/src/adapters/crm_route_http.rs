@@ -14,15 +14,13 @@
 //! the two existing backend ports; SQL stays in `PgGuestHistory` and
 //! `PgCrmWorkspaceDetail` (the `native_read_*_sql` plans). The router never
 //! mints an actor, reads a database or falls back to TypeScript.
-use crate::adapters::guest_history_http::{
-    GuestHistoryHttpBackend, GuestHistoryReadRequest,
-};
+use crate::adapters::guest_history_http::{GuestHistoryHttpBackend, GuestHistoryReadRequest};
 use crate::adapters::workspace_detail_http::{
     CrmWorkspaceDetailHttpBackend, CrmWorkspaceDetailHttpReadRequest,
 };
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode, body::to_bytes, header, routing::get, serde_json,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, body::to_bytes, header, routing::get, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::collections::BTreeMap;
@@ -247,7 +245,9 @@ pub fn crm_route_query(request: &Request) -> Result<CrmRouteQuery, BusinessError
         if !seen_view {
             return Err(guest_malformed());
         }
-        return contact_id.map(CrmRouteQuery::GuestHistory).ok_or_else(guest_malformed);
+        return contact_id
+            .map(CrmRouteQuery::GuestHistory)
+            .ok_or_else(guest_malformed);
     }
     let mut lead_id: Option<String> = None;
     let mut include_support = true;
@@ -275,9 +275,7 @@ pub fn crm_route_query(request: &Request) -> Result<CrmRouteQuery, BusinessError
     })
 }
 
-pub fn crm_route_http_router(
-    targets: Vec<CrmRouteHttpTarget>,
-) -> Result<Router, BusinessError> {
+pub fn crm_route_http_router(targets: Vec<CrmRouteHttpTarget>) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -294,10 +292,7 @@ pub fn crm_route_http_router(
         return Err(configuration_invalid());
     }
     Ok(Router::new()
-        .route(
-            "/api/v1/holdings/{holding_slug}/crm",
-            get(read_crm_route),
-        )
+        .route("/api/v1/holdings/{holding_slug}/crm", get(read_crm_route))
         .with_state(Arc::new(CrmRouteHttpState {
             targets: configured,
         })))
@@ -320,32 +315,28 @@ async fn read_crm_route(
             .await
             .map_err(|_| workspace_malformed())?;
         match query {
-            CrmRouteQuery::GuestHistory(contact_id) => {
-                guest_backend
-                    .read(GuestHistoryReadRequest {
-                        host: &host,
-                        holding_slug: &holding_slug,
-                        headers: &headers,
-                        contact_id: &contact_id,
-                    })
-                    .await
-                    .map(|reply| reply.value())
-            }
+            CrmRouteQuery::GuestHistory(contact_id) => guest_backend
+                .read(GuestHistoryReadRequest {
+                    host: &host,
+                    holding_slug: &holding_slug,
+                    headers: &headers,
+                    contact_id: &contact_id,
+                })
+                .await
+                .map(|reply| reply.value()),
             CrmRouteQuery::Workspace {
                 lead_id,
                 include_support,
-            } => {
-                workspace_backend
-                    .read(CrmWorkspaceDetailHttpReadRequest {
-                        host: &host,
-                        holding_slug: &holding_slug,
-                        headers: &headers,
-                        lead_id: lead_id.as_deref(),
-                        include_support,
-                    })
-                    .await
-                    .map(|reply| reply.value())
-            }
+            } => workspace_backend
+                .read(CrmWorkspaceDetailHttpReadRequest {
+                    host: &host,
+                    holding_slug: &holding_slug,
+                    headers: &headers,
+                    lead_id: lead_id.as_deref(),
+                    include_support,
+                })
+                .await
+                .map(|reply| reply.value()),
         }
     }
     .await;
@@ -358,9 +349,7 @@ async fn read_crm_route(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::guest_history_http::{
-        GuestHistoryHttpFuture, GuestHistoryHttpResponse,
-    };
+    use crate::adapters::guest_history_http::{GuestHistoryHttpFuture, GuestHistoryHttpResponse};
     use crate::adapters::workspace_detail_http::{
         CrmWorkspaceDetailHttpFuture, CrmWorkspaceDetailHttpResponse,
     };
@@ -398,24 +387,30 @@ mod tests {
 
     #[test]
     fn router_accepts_exact_distinct_targets_only() {
-        assert!(crm_route_http_router(vec![target(
-            "acme.jesadakorn.com",
-            "acme",
-            "https://acme.jesadakorn.com"
-        )])
-        .is_ok());
+        assert!(
+            crm_route_http_router(vec![target(
+                "acme.jesadakorn.com",
+                "acme",
+                "https://acme.jesadakorn.com"
+            )])
+            .is_ok()
+        );
         assert!(crm_route_http_router(vec![]).is_err());
-        assert!(crm_route_http_router(vec![
-            target("acme.jesadakorn.com", "acme", "https://acme.jesadakorn.com"),
-            target("acme.jesadakorn.com", "acme", "https://acme.jesadakorn.com"),
-        ])
-        .is_err());
-        assert!(crm_route_http_router(vec![target(
-            "acme.jesadakorn.com",
-            "acme",
-            "http://acme.jesadakorn.com"
-        )])
-        .is_err());
+        assert!(
+            crm_route_http_router(vec![
+                target("acme.jesadakorn.com", "acme", "https://acme.jesadakorn.com"),
+                target("acme.jesadakorn.com", "acme", "https://acme.jesadakorn.com"),
+            ])
+            .is_err()
+        );
+        assert!(
+            crm_route_http_router(vec![target(
+                "acme.jesadakorn.com",
+                "acme",
+                "http://acme.jesadakorn.com"
+            )])
+            .is_err()
+        );
     }
 
     #[test]
@@ -448,8 +443,7 @@ mod tests {
             }
         );
         assert_eq!(
-            crm_route_query(&request("/crm?view=guest-history&id=contact-1"))
-                .expect("guest"),
+            crm_route_query(&request("/crm?view=guest-history&id=contact-1")).expect("guest"),
             CrmRouteQuery::GuestHistory("contact-1".to_owned())
         );
         assert_eq!(
@@ -470,4 +464,3 @@ mod tests {
         assert!(crm_route_query(&request("/crm?other=1")).is_err());
     }
 }
-

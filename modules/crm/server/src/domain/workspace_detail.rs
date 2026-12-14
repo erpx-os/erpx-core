@@ -11,9 +11,7 @@
 //! the actor, the current purchase accesses and the serializable unit; this
 //! module mints none of them.
 use crate::domain::pipeline::{CrmForecastTotal, CrmPurchaseControls};
-use erpx_platform_shared_server::public::{
-    BusinessError, CompanyId, FailureKind, TimestampMillis,
-};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -210,13 +208,10 @@ impl CrmWorkspacePurchases {
         capability: CrmReferenceCapability,
     ) -> Result<&CrmPurchaseControls, BusinessError> {
         match capability {
-            CrmReferenceCapability::Marketing => self
-                .marketing
-                .as_ref()
-                .ok_or_else(entitlement_unproven),
-            CrmReferenceCapability::Hotel => {
-                self.hotel.as_ref().ok_or_else(entitlement_unproven)
+            CrmReferenceCapability::Marketing => {
+                self.marketing.as_ref().ok_or_else(entitlement_unproven)
             }
+            CrmReferenceCapability::Hotel => self.hotel.as_ref().ok_or_else(entitlement_unproven),
         }
     }
 
@@ -236,9 +231,7 @@ impl CrmWorkspacePurchases {
 /// `won` contributes only to `wonMinor`, and discovery/proposal/negotiation
 /// weight at 25/50/75 percent. Negative estimates and unknown stages are
 /// source errors; totals serialize as decimal strings.
-pub fn crm_forecast(
-    rows: &[Value],
-) -> Result<BTreeMap<String, CrmForecastTotal>, BusinessError> {
+pub fn crm_forecast(rows: &[Value]) -> Result<BTreeMap<String, CrmForecastTotal>, BusinessError> {
     let mut totals: BTreeMap<String, (i128, i128, i128)> = BTreeMap::new();
     for row in rows {
         if text_field(row, "opportunity_id").is_none_or(|value| value.is_empty()) {
@@ -248,9 +241,8 @@ pub fn crm_forecast(
         if stage.as_deref() == Some("lost") {
             continue;
         }
-        let value = integer_field(row, "expected_minor").ok_or_else(|| {
-            source_invalid("CRM estimates must be nonnegative.")
-        })?;
+        let value = integer_field(row, "expected_minor")
+            .ok_or_else(|| source_invalid("CRM estimates must be nonnegative."))?;
         if value < 0 {
             return Err(source_invalid("CRM estimates must be nonnegative."));
         }
@@ -321,10 +313,7 @@ mod tests {
             company_id: CompanyId::new("company").expect("company"),
             branch_id: Some("branch-1".to_owned()),
             department_id: None,
-            permissions: vec![
-                "commerce.read".to_owned(),
-                "commerce.sales".to_owned(),
-            ],
+            permissions: vec!["commerce.read".to_owned(), "commerce.sales".to_owned()],
             modules: vec!["crm".to_owned()],
             expires_at: 200,
         }
@@ -350,7 +339,10 @@ mod tests {
         );
 
         assert_eq!(
-            actor().require_read(TimestampMillis::new(200)).unwrap_err().code,
+            actor()
+                .require_read(TimestampMillis::new(200))
+                .unwrap_err()
+                .code,
             "WORK_CONTEXT_CHANGED"
         );
     }
@@ -376,17 +368,22 @@ mod tests {
 
     #[test]
     fn forecast_rejects_negative_unknown_stage_and_missing_amount() {
-        let negative = vec![serde_json::json!({"opportunity_id":"o1","stage":"won","currency":"THB","expected_minor":-1})];
+        let negative = vec![
+            serde_json::json!({"opportunity_id":"o1","stage":"won","currency":"THB","expected_minor":-1}),
+        ];
         assert_eq!(
             crm_forecast(&negative).unwrap_err().message,
             "CRM estimates must be nonnegative."
         );
-        let unknown = vec![serde_json::json!({"opportunity_id":"o1","stage":"closed","currency":"THB","expected_minor":1})];
+        let unknown = vec![
+            serde_json::json!({"opportunity_id":"o1","stage":"closed","currency":"THB","expected_minor":1}),
+        ];
         assert_eq!(
             crm_forecast(&unknown).unwrap_err().message,
             "Unknown CRM forecast stage."
         );
-        let missing = vec![serde_json::json!({"opportunity_id":"o1","stage":"won","currency":"THB"})];
+        let missing =
+            vec![serde_json::json!({"opportunity_id":"o1","stage":"won","currency":"THB"})];
         assert!(crm_forecast(&missing).is_err());
         assert!(crm_forecast(&[]).expect("empty").is_empty());
     }

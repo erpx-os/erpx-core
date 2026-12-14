@@ -503,11 +503,10 @@ mod tests {
             history: true,
         };
         let mut purchase = FixedPurchase::new(Ok(Some(draining)));
-        let visible: BTreeMap<(String, String), bool> = [
-            (("lead".to_owned(), "lead-1".to_owned()), true),
-        ]
-        .into_iter()
-        .collect();
+        let visible: BTreeMap<(String, String), bool> =
+            [(("lead".to_owned(), "lead-1".to_owned()), true)]
+                .into_iter()
+                .collect();
         let mut filter = FixedFilter::new(visible);
         let entries = block_on(crm_work_purchased(
             &mut fake,

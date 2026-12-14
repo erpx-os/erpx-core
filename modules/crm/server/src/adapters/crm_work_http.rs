@@ -24,8 +24,8 @@
 //! [`DenyingCrmWorkHttpBackend`] is safe but leaks no work.
 use crate::domain::crm_work::{CrmWorkEntry, source_invalid};
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode, body::to_bytes, header, routing::get, serde_json,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    StatusCode, body::to_bytes, header, routing::get, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Serialize;
@@ -85,10 +85,7 @@ fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
 fn malformed() -> BusinessError {
-    BusinessError::invalid(
-        "CRM_WORK_REQUEST_INVALID",
-        "Use one bounded CRM work read.",
-    )
+    BusinessError::invalid("CRM_WORK_REQUEST_INVALID", "Use one bounded CRM work read.")
 }
 fn configuration_invalid() -> BusinessError {
     BusinessError::invalid(
@@ -190,9 +187,7 @@ fn work_query(request: &Request) -> Result<(), BusinessError> {
     Ok(())
 }
 
-pub fn crm_work_http_router(
-    targets: Vec<CrmWorkHttpTarget>,
-) -> Result<Router, BusinessError> {
+pub fn crm_work_http_router(targets: Vec<CrmWorkHttpTarget>) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -209,10 +204,7 @@ pub fn crm_work_http_router(
         return Err(configuration_invalid());
     }
     Ok(Router::new()
-        .route(
-            "/api/v1/holdings/{holding_slug}/crm/work",
-            get(read_work),
-        )
+        .route("/api/v1/holdings/{holding_slug}/crm/work", get(read_work))
         .with_state(Arc::new(CrmWorkHttpState {
             targets: configured,
         })))
@@ -269,34 +261,42 @@ mod tests {
 
     #[test]
     fn router_accepts_exact_distinct_targets_only() {
-        assert!(crm_work_http_router(vec![target(
-            "acme.jesadakorn.com",
-            "acme",
-            "https://acme.jesadakorn.com"
-        )])
-        .is_ok());
+        assert!(
+            crm_work_http_router(vec![target(
+                "acme.jesadakorn.com",
+                "acme",
+                "https://acme.jesadakorn.com"
+            )])
+            .is_ok()
+        );
         assert!(crm_work_http_router(vec![]).is_err());
         assert_eq!(
             crm_work_http_router(vec![]).unwrap_err(),
             configuration_invalid()
         );
-        assert!(crm_work_http_router(vec![
-            target("acme.jesadakorn.com", "acme", "https://acme.jesadakorn.com"),
-            target("acme.jesadakorn.com", "acme", "https://acme.jesadakorn.com"),
-        ])
-        .is_err());
-        assert!(crm_work_http_router(vec![target(
-            "acme.jesadakorn.com",
-            "acme",
-            "http://acme.jesadakorn.com"
-        )])
-        .is_err());
-        assert!(crm_work_http_router(vec![target(
-            "acme.jesadakorn.com",
-            "Acme",
-            "https://acme.jesadakorn.com"
-        )])
-        .is_err());
+        assert!(
+            crm_work_http_router(vec![
+                target("acme.jesadakorn.com", "acme", "https://acme.jesadakorn.com"),
+                target("acme.jesadakorn.com", "acme", "https://acme.jesadakorn.com"),
+            ])
+            .is_err()
+        );
+        assert!(
+            crm_work_http_router(vec![target(
+                "acme.jesadakorn.com",
+                "acme",
+                "http://acme.jesadakorn.com"
+            )])
+            .is_err()
+        );
+        assert!(
+            crm_work_http_router(vec![target(
+                "acme.jesadakorn.com",
+                "Acme",
+                "https://acme.jesadakorn.com"
+            )])
+            .is_err()
+        );
     }
 
     #[test]
@@ -419,11 +419,9 @@ mod tests {
     const HOST: &str = "acme.example.test";
     const PATH: &str = "/api/v1/holdings/acme/crm/work";
     const EXPECTED: &str = r##"[{"id":"lead-1","type":"crm_lead","title":"Lead · Deal","detail":"Brief","href":"/crm/lead-1","status":"open","updatedAt":100,"queue":"todo","canAct":true,"responsibleQueue":"Owner Name","nextAction":"Qualify customer needs or record disqualification","dueAt":42,"blocker":null,"relationships":["assigned"]},{"id":"act-1","type":"crm_activity","title":"CRM activity · Call","detail":"Discuss","href":"/crm/lead-1#crm-activities","status":"open","updatedAt":2,"queue":"todo","responsibleQueue":"Owner Name","nextAction":"Call","dueAt":7,"blocker":null,"relationships":["assigned"]}]"##;
-    const ERR_MALFORMED: &str =
-        r#"{"error":{"code":"CRM_WORK_REQUEST_INVALID","message":"Use one bounded CRM work read."}}"#;
+    const ERR_MALFORMED: &str = r#"{"error":{"code":"CRM_WORK_REQUEST_INVALID","message":"Use one bounded CRM work read."}}"#;
     const ERR_NOT_FOUND: &str = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
-    const ERR_SOURCE: &str =
-        r#"{"error":{"code":"CRM_WORK_SOURCE_INVALID","message":"The CRM work source is not available."}}"#;
+    const ERR_SOURCE: &str = r#"{"error":{"code":"CRM_WORK_SOURCE_INVALID","message":"The CRM work source is not available."}}"#;
 
     async fn serve_backend(
         backend: Arc<dyn CrmWorkHttpBackend>,
@@ -517,7 +515,12 @@ mod tests {
                 422,
                 ERR_MALFORMED,
             ),
-            ("non-empty body", get(PATH, HOST, Some("x")), 422, ERR_MALFORMED),
+            (
+                "non-empty body",
+                get(PATH, HOST, Some("x")),
+                422,
+                ERR_MALFORMED,
+            ),
             (
                 "unknown host",
                 get(PATH, "unknown.example.test", None),
@@ -598,9 +601,7 @@ mod tests {
         duplicate.append(header::HOST, HeaderValue::from_static(HOST));
         duplicate.append(header::HOST, HeaderValue::from_static(HOST));
         assert_eq!(
-            unique_header(&duplicate, header::HOST)
-                .unwrap_err()
-                .code,
+            unique_header(&duplicate, header::HOST).unwrap_err().code,
             "CRM_WORK_REQUEST_INVALID"
         );
         let mut non_text = HeaderMap::new();

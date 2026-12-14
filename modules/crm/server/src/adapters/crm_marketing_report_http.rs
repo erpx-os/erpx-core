@@ -20,8 +20,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Native route mounted by composition for the reports/crm-marketing family.
-pub const CRM_MARKETING_REPORT_PATH: &str =
-    "/api/v1/holdings/{holding_slug}/reports/crm-marketing";
+pub const CRM_MARKETING_REPORT_PATH: &str = "/api/v1/holdings/{holding_slug}/reports/crm-marketing";
 
 const QUERY_LIMIT: usize = 4096;
 
@@ -75,9 +74,9 @@ fn valid_host(host: &str) -> bool {
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 128
-        && slug
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
 }
 
 fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, BusinessError> {
@@ -96,7 +95,9 @@ fn find_target<'a>(
     headers: &HeaderMap,
     slug: &str,
 ) -> Result<&'a CrmMarketingReportTarget, BusinessError> {
-    let host = unique_header(headers, "host")?.filter(|value| !value.is_empty()).ok_or_else(missing)?;
+    let host = unique_header(headers, "host")?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(missing)?;
     let target = targets
         .get(&(host.to_owned(), slug.to_owned()))
         .ok_or_else(missing)?;
@@ -232,9 +233,7 @@ mod tests {
             }
         }
         assert_eq!(
-            crm_marketing_report_router(vec![])
-                .unwrap_err()
-                .code,
+            crm_marketing_report_router(vec![]).unwrap_err().code,
             "CRM_MARKETING_REPORT_CONFIGURATION_INVALID"
         );
         let target = || CrmMarketingReportTarget {
@@ -275,7 +274,10 @@ mod tests {
         );
         let mut headers = HeaderMap::new();
         headers.insert("host", HeaderValue::from_static("acme.jesadakorn.com"));
-        headers.insert("origin", HeaderValue::from_static("https://other.example.com"));
+        headers.insert(
+            "origin",
+            HeaderValue::from_static("https://other.example.com"),
+        );
         let error = find_target(&targets, &headers, "acme")
             .err()
             .expect("origin mismatch is rejected");
@@ -316,20 +318,22 @@ mod tests {
         }
     }
 
-    async fn serve_probe(
-    ) -> (std::net::SocketAddr, Arc<Mutex<Vec<(String, Option<String>)>>>, tokio::task::JoinHandle<()>)
-    {
+    async fn serve_probe() -> (
+        std::net::SocketAddr,
+        Arc<Mutex<Vec<(String, Option<String>)>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let router = crm_marketing_report_router(vec![CrmMarketingReportTarget {
             host: HOST.to_owned(),
             holding_slug: "acme".to_owned(),
             origin: ORIGIN.to_owned(),
-            backend: Arc::new(Probe {
-                seen: seen.clone(),
-            }),
+            backend: Arc::new(Probe { seen: seen.clone() }),
         }])
         .expect("router");
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let addr = listener.local_addr().expect("addr");
         let server = tokio::spawn(async move {
             let _ = serve(listener, router).await;
@@ -390,8 +394,7 @@ mod tests {
     async fn error_bodies_are_exact_for_every_http_branch() {
         let (addr, _seen, server) = serve_probe().await;
         let not_found = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
-        let origin_forbidden =
-            r#"{"error":{"code":"REPORT_ORIGIN","message":"The report is available from its Holding origin."}}"#;
+        let origin_forbidden = r#"{"error":{"code":"REPORT_ORIGIN","message":"The report is available from its Holding origin."}}"#;
         let invalid = r#"{"error":{"code":"CRM_SALES_REPORT_REQUEST_INVALID","message":"Review the report filters and use valid ISO dates."}}"#;
         let cases: Vec<(String, u16, &str)> = vec![
             // Unknown target wins over a bad query (retired route resolves the
@@ -410,7 +413,11 @@ mod tests {
                 403,
                 origin_forbidden,
             ),
-            (get(REPORT_PATH, HOST, &[ORIGIN, ORIGIN]), 403, origin_forbidden),
+            (
+                get(REPORT_PATH, HOST, &[ORIGIN, ORIGIN]),
+                403,
+                origin_forbidden,
+            ),
             (
                 get(&format!("{REPORT_PATH}?wat=1"), HOST, &[ORIGIN]),
                 422,

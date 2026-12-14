@@ -16,10 +16,9 @@
 //! `link-guest`, whose retained receipt id is the contact id (the created
 //! guest-link row id stays `guest-link-{key}`).
 use crate::domain::accounts::{
-    AccountCreatePlan, AccountLinkFinancePlan, ContactCreatePlan, GuestLinkPlan,
-    GuestSharingPlan, CREATE_ACCOUNT_OPERATION, CREATE_CONTACT_OPERATION,
-    GUEST_SHARING_OPERATION, LINK_FINANCE_OPERATION, LINK_GUEST_OPERATION,
-    contact_record_id_for_key, record_id_for_key,
+    AccountCreatePlan, AccountLinkFinancePlan, CREATE_ACCOUNT_OPERATION, CREATE_CONTACT_OPERATION,
+    ContactCreatePlan, GUEST_SHARING_OPERATION, GuestLinkPlan, GuestSharingPlan,
+    LINK_FINANCE_OPERATION, LINK_GUEST_OPERATION, contact_record_id_for_key, record_id_for_key,
 };
 use crate::domain::leads_native::{
     LeadChangePlan, LeadChangeReceipt, LeadCreatePlan, canonical_lead_qualify_input,
@@ -172,15 +171,9 @@ impl IntakeDescriptor {
             purpose: CrmPurpose::NewWork,
             capabilities: vec!["sales.crm"],
             permissions: vec!["commerce.read", "commerce.sales"],
-            receipt_version: plan
-                .expected_version
-                .checked_add(1)
-                .ok_or_else(|| {
-                    BusinessError::invalid(
-                        "CRM_LEAD_INPUT_INVALID",
-                        "Lead version is too large.",
-                    )
-                })?,
+            receipt_version: plan.expected_version.checked_add(1).ok_or_else(|| {
+                BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "Lead version is too large.")
+            })?,
             opportunity_id: Some(format!("opportunity-{key}")),
             canonical_input: canonical_text(&canonical)?,
         })
@@ -458,9 +451,9 @@ pub fn require_selected_branch(
 mod tests {
     use super::*;
     use crate::domain::accounts::{
-        validate_account_create, validate_account_link_finance, validate_contact_create,
-        validate_guest_link, validate_guest_sharing, AccountLinkFinanceActor,
-        AccountLinkFinanceInput, ContactCreateInput, GuestLinkInput, GuestSharingInput,
+        AccountLinkFinanceActor, AccountLinkFinanceInput, ContactCreateInput, GuestLinkInput,
+        GuestSharingInput, validate_account_create, validate_account_link_finance,
+        validate_contact_create, validate_guest_link, validate_guest_sharing,
     };
     use crate::domain::leads_native::{
         LeadActor, LeadChangeInput, LeadChangeReceipt, validate_lead_change, validate_lead_create,

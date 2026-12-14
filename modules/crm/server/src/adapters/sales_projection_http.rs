@@ -262,7 +262,10 @@ fn percent_decode(value: &str) -> Result<String, BusinessError> {
 /// `customers` carries the comma-joined counts list; `customer`
 /// carries the single open-opportunities id. No other query
 /// parameters are admitted.
-fn sales_projection_query(request: &Request, counts: bool) -> Result<SalesProjectionQuery, BusinessError> {
+fn sales_projection_query(
+    request: &Request,
+    counts: bool,
+) -> Result<SalesProjectionQuery, BusinessError> {
     let Some(raw) = request.uri().query() else {
         return Err(malformed());
     };
@@ -289,14 +292,10 @@ fn sales_projection_query(request: &Request, counts: bool) -> Result<SalesProjec
             "department" if department_id.is_none() && valid_identifier(&value) => {
                 department_id = Some(value)
             }
-            "customers"
-                if counts && customer_ids.is_none() && valid_customers(&value) =>
-            {
+            "customers" if counts && customer_ids.is_none() && valid_customers(&value) => {
                 customer_ids = Some(value)
             }
-            "customer"
-                if !counts && customer_id.is_none() && valid_identifier(&value) =>
-            {
+            "customer" if !counts && customer_id.is_none() && valid_identifier(&value) => {
                 customer_id = Some(value)
             }
             _ => return Err(malformed()),
@@ -436,24 +435,30 @@ mod tests {
 
     #[test]
     fn router_accepts_exact_distinct_targets_only() {
-        assert!(sales_projection_http_router(vec![target(
-            "acme.jesadakorn.com",
-            "acme",
-            "https://acme.jesadakorn.com"
-        )])
-        .is_ok());
+        assert!(
+            sales_projection_http_router(vec![target(
+                "acme.jesadakorn.com",
+                "acme",
+                "https://acme.jesadakorn.com"
+            )])
+            .is_ok()
+        );
         assert!(sales_projection_http_router(vec![]).is_err());
-        assert!(sales_projection_http_router(vec![
-            target("acme.jesadakorn.com", "acme", "https://acme.jesadakorn.com"),
-            target("acme.jesadakorn.com", "acme", "https://acme.jesadakorn.com"),
-        ])
-        .is_err());
-        assert!(sales_projection_http_router(vec![target(
-            "acme.jesadakorn.com",
-            "acme",
-            "http://acme.jesadakorn.com"
-        )])
-        .is_err());
+        assert!(
+            sales_projection_http_router(vec![
+                target("acme.jesadakorn.com", "acme", "https://acme.jesadakorn.com"),
+                target("acme.jesadakorn.com", "acme", "https://acme.jesadakorn.com"),
+            ])
+            .is_err()
+        );
+        assert!(
+            sales_projection_http_router(vec![target(
+                "acme.jesadakorn.com",
+                "acme",
+                "http://acme.jesadakorn.com"
+            )])
+            .is_err()
+        );
     }
 
     struct NeverBackend;
@@ -483,8 +488,7 @@ mod tests {
     const COUNTS_FULL: &str = "/crm/sales-projection/opportunity-counts?company=company&branch=branch-1&department=dept-1&customers=customer-1%2Ccustomer-2";
     const COUNTS_MINIMAL: &str =
         "/crm/sales-projection/opportunity-counts?company=company&customers=customer-1";
-    const OPEN_FULL: &str =
-        "/crm/sales-projection/open-opportunities?company=company&branch=branch-1&customer=customer-1";
+    const OPEN_FULL: &str = "/crm/sales-projection/open-opportunities?company=company&branch=branch-1&customer=customer-1";
 
     #[test]
     fn query_accepts_bounded_facts_and_rejects_everything_else() {
@@ -501,17 +505,31 @@ mod tests {
         assert_eq!(open.customer_id.as_deref(), Some("customer-1"));
         assert!(open.customer_ids.is_none());
         for (uri, counts) in [
-            ("/x?company=company&customers=customer-1&customers=customer-2", true),
+            (
+                "/x?company=company&customers=customer-1&customers=customer-2",
+                true,
+            ),
             ("/x?company=company&customers=", true),
-            ("/x?company=company&customers=customer-1%2C%2Ccustomer-2", true),
-            ("/x?company=company&customers=customer-1&customer=customer-1", true),
-            ("/x?company=company&customer=customer-1&customers=customer-1", false),
+            (
+                "/x?company=company&customers=customer-1%2C%2Ccustomer-2",
+                true,
+            ),
+            (
+                "/x?company=company&customers=customer-1&customer=customer-1",
+                true,
+            ),
+            (
+                "/x?company=company&customer=customer-1&customers=customer-1",
+                false,
+            ),
             ("/x?company=company&customer=", false),
             ("/x?company=company&customer=customer-1&extra=x", false),
             ("/x?company=company&customers=customer-1", false),
         ] {
-            assert!(sales_projection_query(&request(uri), counts).is_err(), "{uri}");
+            assert!(
+                sales_projection_query(&request(uri), counts).is_err(),
+                "{uri}"
+            );
         }
     }
 }
-

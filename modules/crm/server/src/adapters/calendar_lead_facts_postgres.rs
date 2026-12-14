@@ -152,17 +152,21 @@ impl<'a> PgCalendarLeadFacts<'a> {
         .bind(&facts.search)
         .bind(&facts.search);
         let rows = match tier {
-            CalendarLeadFactsTier::Unenforced => prefix
-                .bind(facts.limit)
-                .fetch_all(&mut *self.connection)
-                .await?,
-            CalendarLeadFactsTier::Scoped | CalendarLeadFactsTier::Denied => prefix
-                .bind(&actor.assignment_id)
-                .bind(&actor.user_id)
-                .bind(&actor.role)
-                .bind(facts.limit)
-                .fetch_all(&mut *self.connection)
-                .await?,
+            CalendarLeadFactsTier::Unenforced => {
+                prefix
+                    .bind(facts.limit)
+                    .fetch_all(&mut *self.connection)
+                    .await?
+            }
+            CalendarLeadFactsTier::Scoped | CalendarLeadFactsTier::Denied => {
+                prefix
+                    .bind(&actor.assignment_id)
+                    .bind(&actor.user_id)
+                    .bind(&actor.role)
+                    .bind(facts.limit)
+                    .fetch_all(&mut *self.connection)
+                    .await?
+            }
         };
         rows.iter().map(lead_fact_row).collect()
     }
@@ -196,8 +200,12 @@ mod tests {
         assert_eq!(LEAD_FACTS_DENIED_SQL.matches('$').count(), 19);
         assert!(LEAD_FACTS_SCOPED_SQL.ends_with("ORDER BY due_date,l.id LIMIT $19"));
         assert!(LEAD_FACTS_DENIED_SQL.ends_with("ORDER BY due_date,l.id LIMIT $19"));
-        assert!(LEAD_FACTS_SCOPED_SQL.contains("crm_projection.id=l.id AND crm_projection.company_id=l.company_id AND TRUE AND EXISTS"));
-        assert!(LEAD_FACTS_DENIED_SQL.contains("crm_projection.id=l.id AND crm_projection.company_id=l.company_id AND FALSE AND EXISTS"));
+        assert!(LEAD_FACTS_SCOPED_SQL.contains(
+            "crm_projection.id=l.id AND crm_projection.company_id=l.company_id AND TRUE AND EXISTS"
+        ));
+        assert!(LEAD_FACTS_DENIED_SQL.contains(
+            "crm_projection.id=l.id AND crm_projection.company_id=l.company_id AND FALSE AND EXISTS"
+        ));
         assert_eq!(
             LEAD_FACTS_SCOPED_SQL.replacen("AND TRUE AND EXISTS", "AND FALSE AND EXISTS", 1),
             LEAD_FACTS_DENIED_SQL

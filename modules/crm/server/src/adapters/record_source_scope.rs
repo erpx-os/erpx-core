@@ -30,9 +30,8 @@ pub struct CrmRecordSourceActor {
 }
 
 use crate::adapters::purchase_row_projection::{
-    crm_account_rows, crm_activity_rows, crm_contact_rows, crm_guest_link_rows,
-    crm_lead_rows, crm_opportunity_exists_head, crm_opportunity_lead_head,
-    crm_opportunity_rows,
+    crm_account_rows, crm_activity_rows, crm_contact_rows, crm_guest_link_rows, crm_lead_rows,
+    crm_opportunity_exists_head, crm_opportunity_lead_head, crm_opportunity_rows,
 };
 
 fn has(actor: &CrmRecordSourceActor, permission: &str) -> bool {
@@ -73,7 +72,6 @@ macro_rules! crm_history_projection_sales { () => { r#"((EXISTS(SELECT 1 FROM (S
       UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=crm_projection.company_id AND retained_at<=crm_projection_clock.now_ms
         AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1)))"# }; }
 
-
 /// Assignment-scoped EXISTS guard over the `crm_authority` projection,
 /// retired from `purchases.ts` (family-18). Binds stay with the caller.
 macro_rules! crm_assignment_scope_exists { () => { concat!("EXISTS(SELECT 1 FROM (SELECT crm_source.company_id,COALESCE(crm_source.branch_id,?::text) branch_id,COALESCE(crm_source.department_id,?::text) department_id) crm_authority WHERE ", crm_assign_crm_authority!(), ")") }; }
@@ -84,7 +82,19 @@ macro_rules! crm_native_ids { () => { r#"SELECT id FROM crm_leads UNION ALL SELE
 pub const NATIVE_IDS: &str = crm_native_ids!();
 
 /// Valid-lead projection retired from `record-purchases.ts` (family-18).
-macro_rules! crm_valid_leads { () => { concat!("SELECT lead.* FROM (", crm_lead_rows!(), ") lead WHERE NOT EXISTS(", crm_opportunity_lead_head!(), "lead.id) OR EXISTS(", crm_opportunity_exists_head!(), "opportunity.id=lead.id AND opportunity.company_id=lead.company_id)") }; }
+macro_rules! crm_valid_leads {
+    () => {
+        concat!(
+            "SELECT lead.* FROM (",
+            crm_lead_rows!(),
+            ") lead WHERE NOT EXISTS(",
+            crm_opportunity_lead_head!(),
+            "lead.id) OR EXISTS(",
+            crm_opportunity_exists_head!(),
+            "opportunity.id=lead.id AND opportunity.company_id=lead.company_id)"
+        )
+    };
+}
 pub const VALID_LEADS: &str = crm_valid_leads!();
 
 /// Six-arm record-row union retired from `record-purchases.ts` (family-18).
@@ -93,11 +103,29 @@ pub const RECORD_ROWS: &str = crm_record_rows!();
 
 macro_rules! crm_case_tail { () => { concat!("\n AND CASE WHEN crm_source.kind IN ('lead','activity') THEN (?::text IS NULL OR crm_source.branch_id=?) AND (?::text IS NULL OR crm_source.department_id=?) ELSE (?::text IS NULL OR crm_source.created_by=? OR EXISTS(SELECT 1 FROM (", crm_valid_leads!(), ") scoped_lead JOIN crm_leads native ON native.id=scoped_lead.id WHERE scoped_lead.company_id=crm_source.company_id AND (native.account_id=crm_source.account_id OR native.contact_id=crm_source.contact_id) AND scoped_lead.branch_id=? AND (?::text IS NULL OR scoped_lead.department_id=?))) END\n AND ", crm_assignment_scope_exists!(), "\n AND (crm_source.kind<>'guest-link' OR (") }; }
 
+macro_rules! crm_guest_link_pms {
+    () => {
+        concat!(
+            "TRUE AND (?::text IS NULL OR crm_source.branch_id=?) AND ",
+            crm_history_crm_pms!(),
+            " AND ",
+            crm_assign_crm_source!(),
+            ")))"
+        )
+    };
+}
 
-macro_rules! crm_guest_link_pms { () => { concat!("TRUE AND (?::text IS NULL OR crm_source.branch_id=?) AND ", crm_history_crm_pms!(), " AND ", crm_assign_crm_source!(), ")))") }; }
-
-macro_rules! crm_guest_link_pms_denied { () => { concat!("FALSE AND (?::text IS NULL OR crm_source.branch_id=?) AND ", crm_history_crm_pms!(), " AND ", crm_assign_crm_source!(), ")))") }; }
-
+macro_rules! crm_guest_link_pms_denied {
+    () => {
+        concat!(
+            "FALSE AND (?::text IS NULL OR crm_source.branch_id=?) AND ",
+            crm_history_crm_pms!(),
+            " AND ",
+            crm_assign_crm_source!(),
+            ")))"
+        )
+    };
+}
 
 macro_rules! crm_visible_records { () => { concat!("EXISTS(WITH crm_clock", crm_clock_cte!(), " SELECT 1 FROM (", crm_record_rows!(), ") crm_source CROSS JOIN crm_clock WHERE crm_source.id=workspace_records.id AND crm_source.company_id=workspace_records.company_id AND TRUE AND ", crm_history_crm_sales!(), crm_case_tail!(), crm_guest_link_pms!()) }; }
 
@@ -123,15 +151,55 @@ macro_rules! crm_visible_inbox_read_denied { () => { concat!("EXISTS(WITH crm_cl
 
 macro_rules! crm_visible_inbox_read_denied_pms_denied { () => { concat!("EXISTS(WITH crm_clock", crm_clock_cte!(), " SELECT 1 FROM (", crm_record_rows!(), ") crm_source CROSS JOIN crm_clock WHERE crm_source.id=e.source_id AND crm_source.company_id=e.company_id AND FALSE AND ", crm_history_crm_sales!(), crm_case_tail!(), crm_guest_link_pms_denied!()) }; }
 
-
-macro_rules! crm_source_scope_records { () => { concat!("(NOT EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=workspace_records.id) OR ", crm_visible_records!(), ")") }; }
+macro_rules! crm_source_scope_records {
+    () => {
+        concat!(
+            "(NOT EXISTS(SELECT 1 FROM (",
+            crm_native_ids!(),
+            ") native_crm WHERE native_crm.id=workspace_records.id) OR ",
+            crm_visible_records!(),
+            ")"
+        )
+    };
+}
 pub const SOURCE_SCOPE_RECORDS: &str = crm_source_scope_records!();
-macro_rules! crm_source_scope_records_pms_denied { () => { concat!("(NOT EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=workspace_records.id) OR ", crm_visible_records_pms_denied!(), ")") }; }
+macro_rules! crm_source_scope_records_pms_denied {
+    () => {
+        concat!(
+            "(NOT EXISTS(SELECT 1 FROM (",
+            crm_native_ids!(),
+            ") native_crm WHERE native_crm.id=workspace_records.id) OR ",
+            crm_visible_records_pms_denied!(),
+            ")"
+        )
+    };
+}
 pub const SOURCE_SCOPE_RECORDS_PMS_DENIED: &str = crm_source_scope_records_pms_denied!();
-macro_rules! crm_source_scope_records_read_denied { () => { concat!("(NOT EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=workspace_records.id) OR ", crm_visible_records_read_denied!(), ")") }; }
+macro_rules! crm_source_scope_records_read_denied {
+    () => {
+        concat!(
+            "(NOT EXISTS(SELECT 1 FROM (",
+            crm_native_ids!(),
+            ") native_crm WHERE native_crm.id=workspace_records.id) OR ",
+            crm_visible_records_read_denied!(),
+            ")"
+        )
+    };
+}
 pub const SOURCE_SCOPE_RECORDS_READ_DENIED: &str = crm_source_scope_records_read_denied!();
-macro_rules! crm_source_scope_records_read_denied_pms_denied { () => { concat!("(NOT EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=workspace_records.id) OR ", crm_visible_records_read_denied_pms_denied!(), ")") }; }
-pub const SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED: &str = crm_source_scope_records_read_denied_pms_denied!();
+macro_rules! crm_source_scope_records_read_denied_pms_denied {
+    () => {
+        concat!(
+            "(NOT EXISTS(SELECT 1 FROM (",
+            crm_native_ids!(),
+            ") native_crm WHERE native_crm.id=workspace_records.id) OR ",
+            crm_visible_records_read_denied_pms_denied!(),
+            ")"
+        )
+    };
+}
+pub const SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED: &str =
+    crm_source_scope_records_read_denied_pms_denied!();
 macro_rules! crm_source_scope_staff { () => { concat!("(NOT (staff_notifications.record_type IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=staff_notifications.record_id)) OR ", crm_visible_staff!(), ")") }; }
 pub const SOURCE_SCOPE_STAFF: &str = crm_source_scope_staff!();
 macro_rules! crm_source_scope_staff_pms_denied { () => { concat!("(NOT (staff_notifications.record_type IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=staff_notifications.record_id)) OR ", crm_visible_staff_pms_denied!(), ")") }; }
@@ -139,7 +207,8 @@ pub const SOURCE_SCOPE_STAFF_PMS_DENIED: &str = crm_source_scope_staff_pms_denie
 macro_rules! crm_source_scope_staff_read_denied { () => { concat!("(NOT (staff_notifications.record_type IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=staff_notifications.record_id)) OR ", crm_visible_staff_read_denied!(), ")") }; }
 pub const SOURCE_SCOPE_STAFF_READ_DENIED: &str = crm_source_scope_staff_read_denied!();
 macro_rules! crm_source_scope_staff_read_denied_pms_denied { () => { concat!("(NOT (staff_notifications.record_type IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=staff_notifications.record_id)) OR ", crm_visible_staff_read_denied_pms_denied!(), ")") }; }
-pub const SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED: &str = crm_source_scope_staff_read_denied_pms_denied!();
+pub const SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED: &str =
+    crm_source_scope_staff_read_denied_pms_denied!();
 macro_rules! crm_source_scope_inbox { () => { concat!("(NOT (e.source_type IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=e.source_id)) OR ", crm_visible_inbox!(), ")") }; }
 pub const SOURCE_SCOPE_INBOX: &str = crm_source_scope_inbox!();
 macro_rules! crm_source_scope_inbox_pms_denied { () => { concat!("(NOT (e.source_type IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=e.source_id)) OR ", crm_visible_inbox_pms_denied!(), ")") }; }
@@ -147,7 +216,8 @@ pub const SOURCE_SCOPE_INBOX_PMS_DENIED: &str = crm_source_scope_inbox_pms_denie
 macro_rules! crm_source_scope_inbox_read_denied { () => { concat!("(NOT (e.source_type IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=e.source_id)) OR ", crm_visible_inbox_read_denied!(), ")") }; }
 pub const SOURCE_SCOPE_INBOX_READ_DENIED: &str = crm_source_scope_inbox_read_denied!();
 macro_rules! crm_source_scope_inbox_read_denied_pms_denied { () => { concat!("(NOT (e.source_type IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM (", crm_native_ids!(), ") native_crm WHERE native_crm.id=e.source_id)) OR ", crm_visible_inbox_read_denied_pms_denied!(), ")") }; }
-pub const SOURCE_SCOPE_INBOX_READ_DENIED_PMS_DENIED: &str = crm_source_scope_inbox_read_denied_pms_denied!();
+pub const SOURCE_SCOPE_INBOX_READ_DENIED_PMS_DENIED: &str =
+    crm_source_scope_inbox_read_denied_pms_denied!();
 
 macro_rules! crm_lead_projection_scope { () => { concat!("EXISTS(WITH crm_projection_clock", crm_clock_cte!(), " SELECT 1 FROM (", crm_valid_leads!(), ") crm_projection CROSS JOIN crm_projection_clock WHERE crm_projection.id=l.id AND crm_projection.company_id=l.company_id AND TRUE AND ", crm_assign_projection!(), " AND ", crm_history_projection_sales!(), ")") }; }
 pub const LEAD_PROJECTION_SCOPE: &str = crm_lead_projection_scope!();
@@ -319,16 +389,25 @@ mod tests {
             (SOURCE_SCOPE_RECORDS, "workspace_records.id"),
             (SOURCE_SCOPE_RECORDS_READ_DENIED, "workspace_records.id"),
             (SOURCE_SCOPE_RECORDS_PMS_DENIED, "workspace_records.id"),
-            (SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED, "workspace_records.id"),
+            (
+                SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED,
+                "workspace_records.id",
+            ),
             (SOURCE_SCOPE_STAFF, "staff_notifications.record_id"),
-            (SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED, "staff_notifications.record_id"),
+            (
+                SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED,
+                "staff_notifications.record_id",
+            ),
             (SOURCE_SCOPE_INBOX, "e.source_id"),
             (SOURCE_SCOPE_INBOX_READ_DENIED, "e.source_id"),
             (SOURCE_SCOPE_INBOX_PMS_DENIED, "e.source_id"),
         ];
         for (sql, id_expr) in scopes {
             assert_eq!(sql.matches('?').count(), 19, "{id_expr}");
-            assert!(sql.contains(&format!("crm_source.id={id_expr}")), "{id_expr}");
+            assert!(
+                sql.contains(&format!("crm_source.id={id_expr}")),
+                "{id_expr}"
+            );
             assert!(sql.starts_with("(NOT "), "{id_expr}");
             assert!(balanced(sql), "{id_expr}");
         }
@@ -340,16 +419,49 @@ mod tests {
         assert_eq!(LEAD_PROJECTION_SCOPE.matches('?').count(), 3);
         assert_eq!(LEAD_PROJECTION_SCOPE_READ_DENIED.matches('?').count(), 3);
         assert!(LEAD_PROJECTION_SCOPE.contains("crm_projection.id=l.id AND crm_projection.company_id=l.company_id AND TRUE AND EXISTS(SELECT 1 FROM assignments g"));
-        assert!(LEAD_PROJECTION_SCOPE_READ_DENIED.contains("AND FALSE AND EXISTS(SELECT 1 FROM assignments g"));
+        assert!(
+            LEAD_PROJECTION_SCOPE_READ_DENIED
+                .contains("AND FALSE AND EXISTS(SELECT 1 FROM assignments g")
+        );
         assert!(balanced(LEAD_PROJECTION_SCOPE));
-        assert_eq!(CLOCK_CTE, " AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)");
-        assert!(VALID_LEADS.starts_with("SELECT lead.* FROM (SELECT lead.id,lead.company_id,lead.branch_id,lead.department_id,"));
+        assert_eq!(
+            CLOCK_CTE,
+            " AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)"
+        );
+        assert!(VALID_LEADS.starts_with(
+            "SELECT lead.* FROM (SELECT lead.id,lead.company_id,lead.branch_id,lead.department_id,"
+        ));
         assert!(RECORD_ROWS.contains("UNION ALL SELECT activity.id,'activity'"));
-        assert_eq!(read_statement("crm_rd_source_scope_records").expect("registered").bind_count, 0);
-        assert_eq!(read_statement("crm_rd_source_scope_staff_read_denied_pms_denied").expect("registered").sql, SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED);
-        assert_eq!(read_statement("crm_rd_source_scope_inbox").expect("registered").sql, SOURCE_SCOPE_INBOX);
-        assert_eq!(read_statement("crm_rd_lead_projection_scope").expect("registered").sql, LEAD_PROJECTION_SCOPE);
-        assert_eq!(read_statement("crm_rd_lead_projection_scope_read_denied").expect("registered").sql, LEAD_PROJECTION_SCOPE_READ_DENIED);
+        assert_eq!(
+            read_statement("crm_rd_source_scope_records")
+                .expect("registered")
+                .bind_count,
+            0
+        );
+        assert_eq!(
+            read_statement("crm_rd_source_scope_staff_read_denied_pms_denied")
+                .expect("registered")
+                .sql,
+            SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED
+        );
+        assert_eq!(
+            read_statement("crm_rd_source_scope_inbox")
+                .expect("registered")
+                .sql,
+            SOURCE_SCOPE_INBOX
+        );
+        assert_eq!(
+            read_statement("crm_rd_lead_projection_scope")
+                .expect("registered")
+                .sql,
+            LEAD_PROJECTION_SCOPE
+        );
+        assert_eq!(
+            read_statement("crm_rd_lead_projection_scope_read_denied")
+                .expect("registered")
+                .sql,
+            LEAD_PROJECTION_SCOPE_READ_DENIED
+        );
     }
 
     #[test]

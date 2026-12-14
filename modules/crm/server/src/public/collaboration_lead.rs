@@ -6,15 +6,11 @@
 //! owner-owned and have no TypeScript plan/execute fallback.
 pub use crate::adapters::collaboration_lead_http::{
     CollaborationLeadHttpBackend, CollaborationLeadHttpFuture, CollaborationLeadHttpResponse,
-    CollaborationLeadHttpTarget, CollaborationLeadReadRequest,
-    collaboration_lead_http_router,
+    CollaborationLeadHttpTarget, CollaborationLeadReadRequest, collaboration_lead_http_router,
 };
-pub use crate::adapters::collaboration_lead_postgres::{
-    LEAD_SQL, PgCollaborationLead,
-};
+pub use crate::adapters::collaboration_lead_postgres::{LEAD_SQL, PgCollaborationLead};
 pub use crate::application::collaboration_lead::{
-    CollaborationLeadFuture, CollaborationLeadRepository,
-    crm_collaboration_notification_lead,
+    CollaborationLeadFuture, CollaborationLeadRepository, crm_collaboration_notification_lead,
 };
 pub use crate::domain::collaboration_lead::{
     CollaborationLeadActor, CollaborationLeadRow, validate_lead,

@@ -14,8 +14,8 @@ use erpx_crm_server::public::guest_history::{
     GuestHistoryReadRequest,
 };
 use erpx_crm_server::public::workspace_detail::{
-    CrmWorkspaceDetailHttpBackend, CrmWorkspaceDetailHttpFuture,
-    CrmWorkspaceDetailHttpReadRequest, CrmWorkspaceDetailHttpResponse,
+    CrmWorkspaceDetailHttpBackend, CrmWorkspaceDetailHttpFuture, CrmWorkspaceDetailHttpReadRequest,
+    CrmWorkspaceDetailHttpResponse,
 };
 use erpx_platform_runtime_server::public::http_support::{serde_json, serve};
 use std::sync::{Arc, Mutex};
@@ -91,9 +91,7 @@ async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Valu
 }
 
 fn get(path: &str, host: &str) -> String {
-    format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-    )
+    format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
 }
 
 const HOST: &str = "acme.example.test";
@@ -102,9 +100,7 @@ const PATH: &str = "/api/v1/holdings/acme/crm";
 #[tokio::test]
 async fn exact_crm_get_dispatches_guest_detail_and_workspace() {
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let probe = Arc::new(Probe {
-        seen: seen.clone(),
-    });
+    let probe = Arc::new(Probe { seen: seen.clone() });
     let router = crm_route_http_router(vec![CrmRouteHttpTarget {
         host: HOST.into(),
         holding_slug: "acme".into(),
@@ -195,7 +191,11 @@ fn router_requires_exact_distinct_registered_targets() {
             &'a self,
             _: GuestHistoryReadRequest<'a>,
         ) -> GuestHistoryHttpFuture<'a, GuestHistoryHttpResponse> {
-            Box::pin(async { Err(erpx_platform_shared_server::public::BusinessError::invalid("X", "x")) })
+            Box::pin(async {
+                Err(erpx_platform_shared_server::public::BusinessError::invalid(
+                    "X", "x",
+                ))
+            })
         }
     }
     impl CrmWorkspaceDetailHttpBackend for Never {
@@ -203,7 +203,11 @@ fn router_requires_exact_distinct_registered_targets() {
             &'a self,
             _: CrmWorkspaceDetailHttpReadRequest<'a>,
         ) -> CrmWorkspaceDetailHttpFuture<'a, CrmWorkspaceDetailHttpResponse> {
-            Box::pin(async { Err(erpx_platform_shared_server::public::BusinessError::invalid("X", "x")) })
+            Box::pin(async {
+                Err(erpx_platform_shared_server::public::BusinessError::invalid(
+                    "X", "x",
+                ))
+            })
         }
     }
     let backend = Arc::new(Never);

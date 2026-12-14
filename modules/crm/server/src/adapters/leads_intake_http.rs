@@ -264,7 +264,10 @@ mod tests {
             .unwrap_err(),
         ] {
             assert_eq!(bad.code, "CRM_LEAD_INTAKE_CONFIGURATION_INVALID");
-            assert_eq!(bad.message, "Use exact distinct registered Holding targets.");
+            assert_eq!(
+                bad.message,
+                "Use exact distinct registered Holding targets."
+            );
             assert_eq!(bad.kind, FailureKind::InvalidInput);
         }
     }
@@ -308,10 +311,16 @@ mod tests {
         (status, body, head)
     }
 
-    async fn serve_probe() -> (std::net::SocketAddr, Arc<Probe>, tokio::task::JoinHandle<()>) {
+    async fn serve_probe() -> (
+        std::net::SocketAddr,
+        Arc<Probe>,
+        tokio::task::JoinHandle<()>,
+    ) {
         let (probe, targets) = probe();
         let router = crm_lead_intake_http_router(targets).expect("router");
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let addr = listener.local_addr().expect("addr");
         let server = tokio::spawn(async move {
             let _ = serve(listener, router).await;
@@ -345,7 +354,13 @@ mod tests {
 
         let (status, body, head) = roundtrip(
             addr,
-            post(QUALIFY_PATH, "acme.example.test", Some("key-qualify"), None, QUALIFY),
+            post(
+                QUALIFY_PATH,
+                "acme.example.test",
+                Some("key-qualify"),
+                None,
+                QUALIFY,
+            ),
         )
         .await;
         assert_eq!(status, 200);
@@ -452,8 +467,7 @@ mod tests {
     #[tokio::test]
     async fn transport_boundaries_are_exact() {
         let (addr, probe, server) = serve_probe().await;
-        let malformed_body =
-            r#"{"error":{"code":"CRM_LEAD_INTAKE_REQUEST_INVALID","message":"Use one bounded CRM lead command."}}"#;
+        let malformed_body = r#"{"error":{"code":"CRM_LEAD_INTAKE_REQUEST_INVALID","message":"Use one bounded CRM lead command."}}"#;
 
         // Unknown Host: generic 404, never a fallback target.
         let (status, body, _) = roundtrip(
@@ -462,12 +476,21 @@ mod tests {
         )
         .await;
         assert_eq!(status, 404);
-        assert_eq!(body, r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#);
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#
+        );
 
         // Qualify with malformed JSON: same bounded-command error as create.
         let (status, body, _) = roundtrip(
             addr,
-            post(QUALIFY_PATH, "acme.example.test", Some("key-qbad"), None, "{"),
+            post(
+                QUALIFY_PATH,
+                "acme.example.test",
+                Some("key-qbad"),
+                None,
+                "{",
+            ),
         )
         .await;
         assert_eq!(status, 422);
@@ -498,7 +521,13 @@ mod tests {
         );
         let (status, body, _) = roundtrip(
             addr,
-            post(CREATE, "acme.example.test", Some("key-oversized"), None, &oversized),
+            post(
+                CREATE,
+                "acme.example.test",
+                Some("key-oversized"),
+                None,
+                &oversized,
+            ),
         )
         .await;
         assert_eq!(status, 422);

@@ -95,7 +95,13 @@ pub struct MarketingSourceRows {
     pub revenue_minor: HashMap<String, i64>,
 }
 
-fn definition(f: &MarketingAnalyticsFilters, id: &str, unit: &str, formula: &str, source: &str) -> Value {
+fn definition(
+    f: &MarketingAnalyticsFilters,
+    id: &str,
+    unit: &str,
+    formula: &str,
+    source: &str,
+) -> Value {
     json!({"id":id,"unit":unit,"formula":formula,"source":source,"from":f.from,"to":f.to,"timezone":TIMEZONE})
 }
 
@@ -190,20 +196,26 @@ pub fn marketing_report(
         .collect();
     let mut by_lead: HashMap<&str, Vec<&MarketingTouchRow>> = HashMap::new();
     for touch in &touches {
-        by_lead.entry(touch.lead_id.as_str()).or_default().push(touch);
+        by_lead
+            .entry(touch.lead_id.as_str())
+            .or_default()
+            .push(touch);
     }
     let linked: Vec<&MarketingCandidateRow> = candidates
         .iter()
         .copied()
-        .filter(|candidate| candidate.crm_lead_id.as_deref().is_some_and(|id| !id.is_empty()))
+        .filter(|candidate| {
+            candidate
+                .crm_lead_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty())
+        })
         .collect();
     let mut seen_leads: HashSet<&str> = HashSet::new();
     let linked_leads: Vec<&MarketingCandidateRow> = linked
         .iter()
         .copied()
-        .filter(|candidate| {
-            seen_leads.insert(candidate.crm_lead_id.as_deref().unwrap_or_default())
-        })
+        .filter(|candidate| seen_leads.insert(candidate.crm_lead_id.as_deref().unwrap_or_default()))
         .collect();
     let qualified_ids: HashSet<&str> = source
         .qualification_lead_ids
@@ -257,7 +269,10 @@ pub fn marketing_report(
                 None => "No evidence".to_owned(),
             };
             let is_won = won_lead_ids.contains(lead_id);
-            match groups.iter_mut().find(|group| group.campaign_id == campaign) {
+            match groups
+                .iter_mut()
+                .find(|group| group.campaign_id == campaign)
+            {
                 Some(group) => {
                     if group.source != source_label {
                         group.source = "Multiple sources".to_owned();
@@ -310,7 +325,13 @@ pub fn marketing_report(
                     touch.campaign_id.as_deref() == group.campaign_id.as_deref()
                 });
                 if relevant {
-                    recognized += i128::from(source.revenue_minor.get(lead_id).copied().unwrap_or_default());
+                    recognized += i128::from(
+                        source
+                            .revenue_minor
+                            .get(lead_id)
+                            .copied()
+                            .unwrap_or_default(),
+                    );
                     candidate_ids.push(candidate.id.as_str());
                     lead_ids.push(lead_id);
                 }
@@ -348,9 +369,10 @@ pub fn marketing_report(
         Ok(rows)
     };
 
-    let count = |id: &str, label: &str, value: usize, formula: &str, source: &str, drilldown: Vec<&str>| {
-        metric(filters, id, label, json!(value), formula, source, drilldown)
-    };
+    let count =
+        |id: &str, label: &str, value: usize, formula: &str, source: &str, drilldown: Vec<&str>| {
+            metric(filters, id, label, json!(value), formula, source, drilldown)
+        };
     let unattributed_leads: Vec<&MarketingCandidateRow> = if can_crm {
         linked_leads
             .iter()
@@ -417,7 +439,11 @@ mod tests {
     }
 
     fn granted() -> MarketingAnalyticsAccess {
-        MarketingAnalyticsAccess { present: true, crm: true, costs: true }
+        MarketingAnalyticsAccess {
+            present: true,
+            crm: true,
+            costs: true,
+        }
     }
 
     fn fixture() -> MarketingSourceRows {
@@ -426,30 +452,79 @@ mod tests {
         revenue.insert("lead-2".to_owned(), 500_i64);
         MarketingSourceRows {
             leads: vec![
-                MarketingLeadRow { id: "lead-1".to_owned(), stage: Some("won".to_owned()) },
-                MarketingLeadRow { id: "lead-2".to_owned(), stage: Some("open".to_owned()) },
-                MarketingLeadRow { id: "lead-3".to_owned(), stage: Some("open".to_owned()) },
+                MarketingLeadRow {
+                    id: "lead-1".to_owned(),
+                    stage: Some("won".to_owned()),
+                },
+                MarketingLeadRow {
+                    id: "lead-2".to_owned(),
+                    stage: Some("open".to_owned()),
+                },
+                MarketingLeadRow {
+                    id: "lead-3".to_owned(),
+                    stage: Some("open".to_owned()),
+                },
             ],
             candidates: vec![
-                MarketingCandidateRow { id: "cand-1".to_owned(), crm_lead_id: Some("lead-1".to_owned()), status: "handed_off".to_owned(), attribution_json: None },
-                MarketingCandidateRow { id: "cand-2".to_owned(), crm_lead_id: Some("lead-2".to_owned()), status: "handed_off".to_owned(), attribution_json: None },
-                MarketingCandidateRow { id: "cand-3".to_owned(), crm_lead_id: Some("lead-3".to_owned()), status: "handed_off".to_owned(), attribution_json: None },
-                MarketingCandidateRow { id: "cand-4".to_owned(), crm_lead_id: None, status: "pending".to_owned(), attribution_json: Some(json!({"campaignId":"camp-1"})) },
+                MarketingCandidateRow {
+                    id: "cand-1".to_owned(),
+                    crm_lead_id: Some("lead-1".to_owned()),
+                    status: "handed_off".to_owned(),
+                    attribution_json: None,
+                },
+                MarketingCandidateRow {
+                    id: "cand-2".to_owned(),
+                    crm_lead_id: Some("lead-2".to_owned()),
+                    status: "handed_off".to_owned(),
+                    attribution_json: None,
+                },
+                MarketingCandidateRow {
+                    id: "cand-3".to_owned(),
+                    crm_lead_id: Some("lead-3".to_owned()),
+                    status: "handed_off".to_owned(),
+                    attribution_json: None,
+                },
+                MarketingCandidateRow {
+                    id: "cand-4".to_owned(),
+                    crm_lead_id: None,
+                    status: "pending".to_owned(),
+                    attribution_json: Some(json!({"campaignId":"camp-1"})),
+                },
             ],
             touches: vec![
-                MarketingTouchRow { lead_id: "lead-1".to_owned(), campaign_id: Some("camp-1".to_owned()), source_kind: Some("form".to_owned()) },
-                MarketingTouchRow { lead_id: "lead-1".to_owned(), campaign_id: Some("camp-2".to_owned()), source_kind: Some("staff".to_owned()) },
-                MarketingTouchRow { lead_id: "lead-2".to_owned(), campaign_id: Some("camp-1".to_owned()), source_kind: Some("form".to_owned()) },
+                MarketingTouchRow {
+                    lead_id: "lead-1".to_owned(),
+                    campaign_id: Some("camp-1".to_owned()),
+                    source_kind: Some("form".to_owned()),
+                },
+                MarketingTouchRow {
+                    lead_id: "lead-1".to_owned(),
+                    campaign_id: Some("camp-2".to_owned()),
+                    source_kind: Some("staff".to_owned()),
+                },
+                MarketingTouchRow {
+                    lead_id: "lead-2".to_owned(),
+                    campaign_id: Some("camp-1".to_owned()),
+                    source_kind: Some("form".to_owned()),
+                },
             ],
             qualification_lead_ids: vec!["lead-1".to_owned()],
-            costs: vec![MarketingCostRow { campaign_id: "camp-1".to_owned(), amount_minor: 1000 }],
+            costs: vec![MarketingCostRow {
+                campaign_id: "camp-1".to_owned(),
+                amount_minor: 1000,
+            }],
             revenue_minor: revenue,
         }
     }
 
     fn metric_value(report: &Value, id: &str) -> Value {
-        report["metrics"].as_array().unwrap().iter()
-            .find(|metric| metric["id"] == id).unwrap()["value"].clone()
+        report["metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|metric| metric["id"] == id)
+            .unwrap()["value"]
+            .clone()
     }
 
     #[test]
@@ -464,7 +539,10 @@ mod tests {
         assert_eq!(report["unattributedCandidateIds"], json!(["cand-3"]));
 
         let first = report["firstTouch"].as_array().unwrap();
-        let camp1 = first.iter().find(|row| row["campaignId"] == "camp-1").unwrap();
+        let camp1 = first
+            .iter()
+            .find(|row| row["campaignId"] == "camp-1")
+            .unwrap();
         assert_eq!(camp1["leads"], json!(2));
         assert_eq!(camp1["wins"], json!(1));
         assert_eq!(camp1["source"], json!("form"));
@@ -475,22 +553,35 @@ mod tests {
         assert_eq!(camp1["leadIds"], json!(["lead-1", "lead-2"]));
 
         let last = report["lastTouch"].as_array().unwrap();
-        let camp2 = last.iter().find(|row| row["campaignId"] == "camp-2").unwrap();
+        let camp2 = last
+            .iter()
+            .find(|row| row["campaignId"] == "camp-2")
+            .unwrap();
         assert_eq!(camp2["leads"], json!(1));
         assert_eq!(camp2["wins"], json!(1));
         assert_eq!(camp2["costMinor"], Value::Null);
         assert_eq!(camp2["roi"], Value::Null);
-        assert_eq!(camp2["roiReason"], json!("No explicitly linked posted Finance cost."));
+        assert_eq!(
+            camp2["roiReason"],
+            json!("No explicitly linked posted Finance cost.")
+        );
         // The no-touch lead groups as unattributed but never joins its rows.
         let unattributed = last.iter().find(|row| row["campaignId"].is_null()).unwrap();
         assert_eq!(unattributed["source"], json!("No evidence"));
         assert_eq!(unattributed["candidateIds"], json!([]));
-        assert_eq!(unattributed["roiReason"], json!("No campaign touch evidence."));
+        assert_eq!(
+            unattributed["roiReason"],
+            json!("No campaign touch evidence.")
+        );
     }
 
     #[test]
     fn denied_crm_read_nulls_outcomes_and_views() {
-        let access = MarketingAnalyticsAccess { present: true, crm: false, costs: true };
+        let access = MarketingAnalyticsAccess {
+            present: true,
+            crm: false,
+            costs: true,
+        };
         let report = marketing_report(&filters(None), access, fixture()).unwrap();
         assert_eq!(metric_value(&report, "qualified"), Value::Null);
         assert_eq!(metric_value(&report, "won"), Value::Null);
@@ -501,14 +592,25 @@ mod tests {
 
     #[test]
     fn denied_costs_explain_the_roi_gap() {
-        let access = MarketingAnalyticsAccess { present: true, crm: true, costs: false };
+        let access = MarketingAnalyticsAccess {
+            present: true,
+            crm: true,
+            costs: false,
+        };
         let mut source = fixture();
         source.costs.clear();
         let report = marketing_report(&filters(None), access, source).unwrap();
-        let camp1 = report["firstTouch"].as_array().unwrap().iter()
-            .find(|row| row["campaignId"] == "camp-1").unwrap();
+        let camp1 = report["firstTouch"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["campaignId"] == "camp-1")
+            .unwrap();
         assert_eq!(camp1["costMinor"], Value::Null);
-        assert_eq!(camp1["roiReason"], json!("Finance cost history is unavailable under current access."));
+        assert_eq!(
+            camp1["roiReason"],
+            json!("Finance cost history is unavailable under current access.")
+        );
     }
 
     #[test]
@@ -524,6 +626,3 @@ mod tests {
         assert_eq!(last[0]["campaignId"], json!("camp-2"));
     }
 }
-
-
-

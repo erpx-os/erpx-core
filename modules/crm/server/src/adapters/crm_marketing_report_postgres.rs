@@ -15,13 +15,13 @@ use crate::adapters::native_read_analytics_sql::{
     CRM_RD_ANALYTICS_BASE_ROWS_SCOPED_HOTEL_DENIED, CRM_RD_ANALYTICS_BASE_ROWS_SCOPED_PMS_DENIED,
     CRM_RD_ANALYTICS_BASE_ROWS_SCOPED_RECORDS_DENIED,
     CRM_RD_ANALYTICS_BASE_ROWS_SCOPED_RECORDS_DENIED_HOTEL_DENIED,
-    CRM_RD_ANALYTICS_BASE_ROWS_SCOPED_RECORDS_DENIED_PMS_DENIED,
-    CRM_RD_ANALYTICS_BASE_ROWS_SHADOW, CRM_RD_ANALYTICS_BASE_ROWS_SHADOW_HOTEL_DENIED,
-    CRM_RD_ANALYTICS_CANDIDATES, CRM_RD_ANALYTICS_CANDIDATES_ENFORCED, CRM_RD_ANALYTICS_COSTS,
-    CRM_RD_ANALYTICS_COSTS_ENFORCED, CRM_RD_ANALYTICS_COSTS_SHADOW,
-    CRM_RD_ANALYTICS_QUALIFICATION_EVENTS, CRM_RD_ANALYTICS_QUALIFICATION_EVENTS_SCOPED,
-    CRM_RD_ANALYTICS_REVENUE, CRM_RD_ANALYTICS_REVENUE_SCOPED,
-    CRM_RD_ANALYTICS_REVENUE_SCOPED_HOTEL_DENIED, CRM_RD_ANALYTICS_REVENUE_SCOPED_SALES_DENIED,
+    CRM_RD_ANALYTICS_BASE_ROWS_SCOPED_RECORDS_DENIED_PMS_DENIED, CRM_RD_ANALYTICS_BASE_ROWS_SHADOW,
+    CRM_RD_ANALYTICS_BASE_ROWS_SHADOW_HOTEL_DENIED, CRM_RD_ANALYTICS_CANDIDATES,
+    CRM_RD_ANALYTICS_CANDIDATES_ENFORCED, CRM_RD_ANALYTICS_COSTS, CRM_RD_ANALYTICS_COSTS_ENFORCED,
+    CRM_RD_ANALYTICS_COSTS_SHADOW, CRM_RD_ANALYTICS_QUALIFICATION_EVENTS,
+    CRM_RD_ANALYTICS_QUALIFICATION_EVENTS_SCOPED, CRM_RD_ANALYTICS_REVENUE,
+    CRM_RD_ANALYTICS_REVENUE_SCOPED, CRM_RD_ANALYTICS_REVENUE_SCOPED_HOTEL_DENIED,
+    CRM_RD_ANALYTICS_REVENUE_SCOPED_SALES_DENIED,
     CRM_RD_ANALYTICS_REVENUE_SCOPED_SALES_DENIED_HOTEL_DENIED, CRM_RD_ANALYTICS_REVENUE_SHADOW,
     CRM_RD_ANALYTICS_REVENUE_SHADOW_HOTEL_DENIED, CRM_RD_ANALYTICS_TOUCHES,
     CRM_RD_ANALYTICS_TOUCHES_ENFORCED, CRM_RD_ANALYTICS_TOUCHES_ENFORCED_PMS_DENIED,
@@ -111,20 +111,23 @@ fn base_rows_plan(
         CRM_RD_ANALYTICS_BASE_ROWS_SCOPED_RECORDS_DENIED_PMS_DENIED
     };
     let sales_scope = &scope.sales;
-    let mut binds = chain(chain(sales, hotel), vec![
-        text(&sales_scope.company_id),
-        opt(&sales_scope.branch_id),
-        opt(&sales_scope.branch_id),
-        opt(&sales_scope.department_id),
-        opt(&sales_scope.department_id),
-        opt(&filters.branch_id),
-        opt(&filters.branch_id),
-        opt(&filters.owner_id),
-        opt(&filters.owner_id),
-        opt(&filters.property_id),
-        opt(&filters.property_id),
-        opt(&filters.campaign_id),
-    ]);
+    let mut binds = chain(
+        chain(sales, hotel),
+        vec![
+            text(&sales_scope.company_id),
+            opt(&sales_scope.branch_id),
+            opt(&sales_scope.branch_id),
+            opt(&sales_scope.department_id),
+            opt(&sales_scope.department_id),
+            opt(&filters.branch_id),
+            opt(&filters.branch_id),
+            opt(&filters.owner_id),
+            opt(&filters.owner_id),
+            opt(&filters.property_id),
+            opt(&filters.property_id),
+            opt(&filters.campaign_id),
+        ],
+    );
     binds = chain(binds, touch);
     binds.push(opt(&filters.campaign_id));
     binds = chain(binds, crm);
@@ -182,17 +185,20 @@ fn candidates_plan(
         CRM_RD_ANALYTICS_CANDIDATES_ENFORCED
     };
     let sales_scope = &scope.sales;
-    let binds = chain(marketing, vec![
-        text(&sales_scope.company_id),
-        opt(&sales_scope.branch_id),
-        opt(&sales_scope.branch_id),
-        opt(&sales_scope.department_id),
-        opt(&sales_scope.department_id),
-        opt(&filters.branch_id),
-        opt(&filters.branch_id),
-        Bind::Int(start),
-        Bind::Int(end),
-    ]);
+    let binds = chain(
+        marketing,
+        vec![
+            text(&sales_scope.company_id),
+            opt(&sales_scope.branch_id),
+            opt(&sales_scope.branch_id),
+            opt(&sales_scope.department_id),
+            opt(&sales_scope.department_id),
+            opt(&filters.branch_id),
+            opt(&filters.branch_id),
+            Bind::Int(start),
+            Bind::Int(end),
+        ],
+    );
     (kind, binds)
 }
 
@@ -212,10 +218,7 @@ fn touches_plan(scope: &CrmMarketingReportScope) -> (&'static str, Vec<Bind>) {
 }
 
 /// Qualification-events plan selection and binds.
-fn qualification_plan(
-    scope: &CrmMarketingReportScope,
-    end: i64,
-) -> (&'static str, Vec<Bind>) {
+fn qualification_plan(scope: &CrmMarketingReportScope, end: i64) -> (&'static str, Vec<Bind>) {
     let crm = texts(scope.crm_args());
     let kind = if crm.is_empty() {
         CRM_RD_ANALYTICS_QUALIFICATION_EVENTS
@@ -240,11 +243,14 @@ fn costs_plan(
     } else {
         CRM_RD_ANALYTICS_COSTS_ENFORCED
     };
-    let mut binds = chain(marketing, vec![
-        text(&scope.sales.company_id),
-        text(&filters.from),
-        text(&filters.to),
-    ]);
+    let mut binds = chain(
+        marketing,
+        vec![
+            text(&scope.sales.company_id),
+            text(&filters.from),
+            text(&filters.to),
+        ],
+    );
     if scope.present {
         binds.extend([
             opt(&scope.sales.branch_id),
@@ -311,7 +317,12 @@ async fn date_window(
             "The start date must not follow the end date.",
         )));
     }
-    Ok((row.try_get("from_date")?, row.try_get("to_date")?, start, end))
+    Ok((
+        row.try_get("from_date")?,
+        row.try_get("to_date")?,
+        start,
+        end,
+    ))
 }
 
 fn non_empty(value: &Option<String>) -> Option<String> {
@@ -398,18 +409,15 @@ impl MarketingAnalyticsRepository for PgCrmMarketingReport<'_> {
             if self.scope.present && !self.scope.sales.access.marketing {
                 return Ok(Vec::new());
             }
-            let (kind, binds) =
-                candidates_plan(&self.scope, filters, self.start, self.end);
+            let (kind, binds) = candidates_plan(&self.scope, filters, self.start, self.end);
             let mut candidates = Vec::new();
             for row in self.run(kind, binds).await? {
-                let attribution: Option<String> =
-                    row.try_get("attribution_json")?;
+                let attribution: Option<String> = row.try_get("attribution_json")?;
                 candidates.push(MarketingCandidateRow {
                     id: row.try_get("id")?,
                     crm_lead_id: row.try_get("crm_lead_id")?,
                     status: row.try_get("status")?,
-                    attribution_json: attribution
-                        .and_then(|text| serde_json::from_str(&text).ok()),
+                    attribution_json: attribution.and_then(|text| serde_json::from_str(&text).ok()),
                 });
             }
             Ok(candidates)
@@ -475,10 +483,7 @@ impl MarketingAnalyticsRepository for PgCrmMarketingReport<'_> {
             for row in self.run(kind, binds).await? {
                 let lead_id: String = row.try_get("lead_id")?;
                 let amount: String = row.try_get("amount")?;
-                revenue.insert(
-                    lead_id,
-                    amount.trim().parse::<i64>().unwrap_or(0),
-                );
+                revenue.insert(lead_id, amount.trim().parse::<i64>().unwrap_or(0));
             }
             Ok(revenue)
         })
@@ -501,9 +506,8 @@ pub async fn read_crm_marketing_report(
     query.validate().map_err(Error::Business)?;
     match query.kind() {
         CrmMarketingReportKind::Crm => {
-            let read =
-                read_sales_report(connection, &scope.sales, query.sales_report_query(), now)
-                    .await?;
+            let read = read_sales_report(connection, &scope.sales, query.sales_report_query(), now)
+                .await?;
             Ok(read.report)
         }
         CrmMarketingReportKind::Marketing => {
@@ -519,8 +523,7 @@ pub async fn read_crm_marketing_report(
             let campaign_id = non_empty(&query.campaign_id);
             let owner_id = non_empty(&query.owner_id);
             if scope.present
-                && (property_id.is_some() && !access.hotel
-                    || owner_id.is_some() && !access.crm)
+                && (property_id.is_some() && !access.hotel || owner_id.is_some() && !access.crm)
             {
                 return Err(Error::Business(scope_denied(
                     "REPORT_FILTER_UNAVAILABLE",
@@ -550,8 +553,7 @@ pub async fn read_crm_marketing_report(
                 crm: access.crm,
                 costs: access.costs,
             };
-            let mut repository =
-                PgCrmMarketingReport::new(connection, scope.clone(), start, end);
+            let mut repository = PgCrmMarketingReport::new(connection, scope.clone(), start, end);
             crm_marketing_analytics(domain_access, &filters, &mut repository).await
         }
     }
@@ -574,7 +576,11 @@ mod tests {
         }
     }
 
-    fn report_scope(present: bool, enforced: bool, access: SalesReportAccess) -> CrmMarketingReportScope {
+    fn report_scope(
+        present: bool,
+        enforced: bool,
+        access: SalesReportAccess,
+    ) -> CrmMarketingReportScope {
         CrmMarketingReportScope {
             sales: SalesReportScope {
                 company_id: "company-1".to_owned(),
@@ -629,9 +635,15 @@ mod tests {
     #[test]
     fn legacy_unscoped_scope_uses_open_plans() {
         let scope = report_scope(false, false, access(false, false, false, false));
-        assert_eq!(base_rows_plan(&scope, &filters()).0, CRM_RD_ANALYTICS_BASE_ROWS);
+        assert_eq!(
+            base_rows_plan(&scope, &filters()).0,
+            CRM_RD_ANALYTICS_BASE_ROWS
+        );
         assert_eq!(revenue_plan(&scope, &filters()).0, CRM_RD_ANALYTICS_REVENUE);
-        assert_eq!(candidates_plan(&scope, &filters(), 0, 1).0, CRM_RD_ANALYTICS_CANDIDATES);
+        assert_eq!(
+            candidates_plan(&scope, &filters(), 0, 1).0,
+            CRM_RD_ANALYTICS_CANDIDATES
+        );
         assert_eq!(touches_plan(&scope).0, CRM_RD_ANALYTICS_TOUCHES);
         assert_eq!(costs_plan(&scope, &filters()).0, CRM_RD_ANALYTICS_COSTS);
         assert_all_plans(&scope);
@@ -640,9 +652,18 @@ mod tests {
     #[test]
     fn shadow_scope_uses_shadow_plans() {
         let granted = report_scope(true, false, access(true, true, true, true));
-        assert_eq!(base_rows_plan(&granted, &filters()).0, CRM_RD_ANALYTICS_BASE_ROWS_SHADOW);
-        assert_eq!(revenue_plan(&granted, &filters()).0, CRM_RD_ANALYTICS_REVENUE_SHADOW);
-        assert_eq!(costs_plan(&granted, &filters()).0, CRM_RD_ANALYTICS_COSTS_SHADOW);
+        assert_eq!(
+            base_rows_plan(&granted, &filters()).0,
+            CRM_RD_ANALYTICS_BASE_ROWS_SHADOW
+        );
+        assert_eq!(
+            revenue_plan(&granted, &filters()).0,
+            CRM_RD_ANALYTICS_REVENUE_SHADOW
+        );
+        assert_eq!(
+            costs_plan(&granted, &filters()).0,
+            CRM_RD_ANALYTICS_COSTS_SHADOW
+        );
         assert_all_plans(&granted);
 
         let denied = report_scope(true, false, access(true, true, false, true));
@@ -660,8 +681,14 @@ mod tests {
     #[test]
     fn enforced_scope_uses_scoped_plans() {
         let scope = report_scope(true, true, access(true, true, true, true));
-        assert_eq!(base_rows_plan(&scope, &filters()).0, CRM_RD_ANALYTICS_BASE_ROWS_SCOPED);
-        assert_eq!(revenue_plan(&scope, &filters()).0, CRM_RD_ANALYTICS_REVENUE_SCOPED);
+        assert_eq!(
+            base_rows_plan(&scope, &filters()).0,
+            CRM_RD_ANALYTICS_BASE_ROWS_SCOPED
+        );
+        assert_eq!(
+            revenue_plan(&scope, &filters()).0,
+            CRM_RD_ANALYTICS_REVENUE_SCOPED
+        );
         assert_eq!(
             candidates_plan(&scope, &filters(), 0, 1).0,
             CRM_RD_ANALYTICS_CANDIDATES_ENFORCED
@@ -671,7 +698,10 @@ mod tests {
             qualification_plan(&scope, 1).0,
             CRM_RD_ANALYTICS_QUALIFICATION_EVENTS_SCOPED
         );
-        assert_eq!(costs_plan(&scope, &filters()).0, CRM_RD_ANALYTICS_COSTS_ENFORCED);
+        assert_eq!(
+            costs_plan(&scope, &filters()).0,
+            CRM_RD_ANALYTICS_COSTS_ENFORCED
+        );
         assert_all_plans(&scope);
     }
 
@@ -680,7 +710,10 @@ mod tests {
         // No PMS permission (hotel history cannot be granted without it).
         let mut scope = report_scope(true, true, access(true, true, false, true));
         scope.pms_read = false;
-        assert_eq!(touches_plan(&scope).0, CRM_RD_ANALYTICS_TOUCHES_ENFORCED_PMS_DENIED);
+        assert_eq!(
+            touches_plan(&scope).0,
+            CRM_RD_ANALYTICS_TOUCHES_ENFORCED_PMS_DENIED
+        );
         assert_all_plans(&scope);
         // No records/marketing module.
         let mut scope = report_scope(true, true, access(true, true, true, true));

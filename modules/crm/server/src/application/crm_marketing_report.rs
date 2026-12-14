@@ -7,7 +7,12 @@ use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;
 
-pub type CrmMarketingReportFuture<'a, T> =
-    Pin<Box<dyn Future<Output = Result<T, erpx_platform_shared_server::public::BusinessError>> + Send + 'a>>;
+pub type CrmMarketingReportFuture<'a, T> = Pin<
+    Box<
+        dyn Future<Output = Result<T, erpx_platform_shared_server::public::BusinessError>>
+            + Send
+            + 'a,
+    >,
+>;
 
 pub type CrmMarketingReportPayload = Value;

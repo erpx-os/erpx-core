@@ -182,10 +182,7 @@ pub trait CrmSupportSourcePort: Send {
 /// so the detail read never needs two simultaneous connection borrows.
 pub trait CrmWorkspaceDetailPorts: CrmWorkspaceDetailRepository + CrmSupportSourcePort {}
 
-impl<T> CrmWorkspaceDetailPorts for T where
-    T: CrmWorkspaceDetailRepository + CrmSupportSourcePort
-{
-}
+impl<T> CrmWorkspaceDetailPorts for T where T: CrmWorkspaceDetailRepository + CrmSupportSourcePort {}
 
 type DomainResult<T, E> = Result<T, E>;
 
@@ -243,15 +240,16 @@ fn reference_controls(
     marketing: bool,
     hotel: bool,
 ) -> Result<Value, BusinessError> {
-    let gated = |allowed: bool, access: Option<&CrmPurchaseControls>| -> Result<Value, BusinessError> {
-        let access = access.ok_or_else(entitlement_unproven)?;
-        Ok(json!({
-            "newWork": allowed && access.new_work,
-            "settleExisting": allowed && access.settle_existing,
-            "history": allowed && access.history,
-            "revision": access.revision,
-        }))
-    };
+    let gated =
+        |allowed: bool, access: Option<&CrmPurchaseControls>| -> Result<Value, BusinessError> {
+            let access = access.ok_or_else(entitlement_unproven)?;
+            Ok(json!({
+                "newWork": allowed && access.new_work,
+                "settleExisting": allowed && access.settle_existing,
+                "history": allowed && access.history,
+                "revision": access.revision,
+            }))
+        };
     Ok(json!({
         "marketing": gated(marketing, purchases.marketing.as_ref())?,
         "hotel": gated(hotel, purchases.hotel.as_ref())?,
@@ -337,13 +335,8 @@ where
         "canCreate": actor.can_sales(),
     });
     if purchases.enforced {
-        let hotel = reference_history(
-            repository,
-            &purchases,
-            actor,
-            CrmReferenceCapability::Hotel,
-        )
-        .await?;
+        let hotel =
+            reference_history(repository, &purchases, actor, CrmReferenceCapability::Hotel).await?;
         let fields = purchase_fields(&purchases, marketing, hotel)?;
         view.as_object_mut()
             .expect("workspace view")
@@ -386,9 +379,7 @@ where
                 source_not_found().into()
             })?;
         if ports.opportunity_lead_exists(lead_id).await?
-            && !ports
-                .purchase_opportunity_exists(lead_id, company)
-                .await?
+            && !ports.purchase_opportunity_exists(lead_id, company).await?
         {
             return Err(source_not_found().into());
         }
@@ -396,13 +387,17 @@ where
         purchase_gate(ports, &purchases, actor, &scope).await?;
     }
     let row = ports
-        .records(company, branch, department, Some(lead_id), purchases.enforced)
+        .records(
+            company,
+            branch,
+            department,
+            Some(lead_id),
+            purchases.enforced,
+        )
         .await?
         .into_iter()
         .next()
-        .ok_or_else(|| -> <R as CrmWorkspaceDetailRepository>::Error {
-            lead_not_found().into()
-        })?;
+        .ok_or_else(|| -> <R as CrmWorkspaceDetailRepository>::Error { lead_not_found().into() })?;
     let recipients = ports.recipients(company, lead_id).await?;
     let customers = ports.customers(company).await?;
     let quotes = match text_field(&row, "customer_id") {
@@ -427,12 +422,13 @@ where
         .await?
         .and_then(|row| text_field(&row, "currency"))
         .unwrap_or_else(|| "Company currency not configured".to_owned());
-    let guest_candidates =
-        if actor.can_pms() && reference_history(ports, &purchases, actor, CrmReferenceCapability::Hotel).await? {
-            ports.guest_candidates(company, branch).await?
-        } else {
-            Vec::new()
-        };
+    let guest_candidates = if actor.can_pms()
+        && reference_history(ports, &purchases, actor, CrmReferenceCapability::Hotel).await?
+    {
+        ports.guest_candidates(company, branch).await?
+    } else {
+        Vec::new()
+    };
     let reservations = if actor.can_pms() {
         match text_field(&row, "contact_id") {
             Some(contact_id)
@@ -491,15 +487,10 @@ where
         "canManage": can_manage,
     });
     if purchases.enforced {
-        let marketing = reference_history(
-            ports,
-            &purchases,
-            actor,
-            CrmReferenceCapability::Marketing,
-        )
-        .await?;
-        let hotel = reference_history(ports, &purchases, actor, CrmReferenceCapability::Hotel)
-            .await?;
+        let marketing =
+            reference_history(ports, &purchases, actor, CrmReferenceCapability::Marketing).await?;
+        let hotel =
+            reference_history(ports, &purchases, actor, CrmReferenceCapability::Hotel).await?;
         let fields = purchase_fields(&purchases, marketing, hotel)?;
         view.as_object_mut()
             .expect("detail view")
@@ -954,7 +945,9 @@ mod tests {
             support_cases: vec![json!({"id":"ticket-1"})],
             history: vec![json!({"id":"event-1","action":"create"})],
             currency: Some(json!({"currency":"THB"})),
-            source: Some(json!({"company_id":"company","branch_id":"branch-1","department_id":"department-1"})),
+            source: Some(
+                json!({"company_id":"company","branch_id":"branch-1","department_id":"department-1"}),
+            ),
             assignment_allowed: true,
             reference_allowed: true,
             ..Fake::default()
@@ -999,7 +992,9 @@ mod tests {
         });
         let mut fake = Fake {
             items: vec![bare],
-            source: Some(json!({"company_id":"company","branch_id":"branch-1","department_id":null})),
+            source: Some(
+                json!({"company_id":"company","branch_id":"branch-1","department_id":null}),
+            ),
             assignment_allowed: true,
             reference_allowed: true,
             support_cases: vec![json!({"id":"ticket-1"})],
@@ -1018,7 +1013,12 @@ mod tests {
         assert!(view["quotes"].as_array().expect("quotes").is_empty());
         assert!(view["sales"].as_array().expect("sales").is_empty());
         assert!(view["sourceOrders"].as_array().expect("orders").is_empty());
-        assert!(view["sourceSupport"].as_array().expect("support").is_empty());
+        assert!(
+            view["sourceSupport"]
+                .as_array()
+                .expect("support")
+                .is_empty()
+        );
         assert_eq!(view["canAct"], false);
         assert_eq!(fake.quotes_calls, 0);
         assert_eq!(fake.sales_calls, 0);
@@ -1047,7 +1047,9 @@ mod tests {
 
         // Source present but opportunity witness missing: same 404.
         let mut fake = Fake {
-            source: Some(json!({"company_id":"company","branch_id":"branch-1","department_id":null})),
+            source: Some(
+                json!({"company_id":"company","branch_id":"branch-1","department_id":null}),
+            ),
             opportunity_exists: true,
             purchase_opportunity_exists: false,
             assignment_allowed: true,
@@ -1066,7 +1068,9 @@ mod tests {
 
         // History not entitled: PACKAGE_REQUIRED.
         let mut fake = Fake {
-            source: Some(json!({"company_id":"company","branch_id":"branch-1","department_id":null})),
+            source: Some(
+                json!({"company_id":"company","branch_id":"branch-1","department_id":null}),
+            ),
             assignment_allowed: true,
             ..Fake::default()
         };

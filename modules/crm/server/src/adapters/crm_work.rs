@@ -13,8 +13,7 @@
 use crate::adapters::activity_workspace::PgActivityWorkspace;
 use crate::adapters::native_read_analytics_sql::{
     CRM_RD_ANALYTICS_WORK_FILTER, CRM_RD_ANALYTICS_WORK_FILTER_PMS_DENIED,
-    CRM_RD_ANALYTICS_WORK_FILTER_READ_DENIED,
-    CRM_RD_ANALYTICS_WORK_FILTER_READ_DENIED_PMS_DENIED,
+    CRM_RD_ANALYTICS_WORK_FILTER_READ_DENIED, CRM_RD_ANALYTICS_WORK_FILTER_READ_DENIED_PMS_DENIED,
     CRM_RD_ANALYTICS_WORK_FILTER_SALES_DENIED,
     CRM_RD_ANALYTICS_WORK_FILTER_SALES_DENIED_PMS_DENIED,
     CRM_RD_ANALYTICS_WORK_FILTER_SALES_DENIED_READ_DENIED,
@@ -189,9 +188,7 @@ pub fn work_filter_kind(can_sales: bool, has_read: bool, can_pms_read: bool) -> 
         (false, true, true) => CRM_RD_ANALYTICS_WORK_FILTER_SALES_DENIED,
         (false, true, false) => CRM_RD_ANALYTICS_WORK_FILTER_SALES_DENIED_PMS_DENIED,
         (false, false, true) => CRM_RD_ANALYTICS_WORK_FILTER_SALES_DENIED_READ_DENIED,
-        (false, false, false) => {
-            CRM_RD_ANALYTICS_WORK_FILTER_SALES_DENIED_READ_DENIED_PMS_DENIED
-        }
+        (false, false, false) => CRM_RD_ANALYTICS_WORK_FILTER_SALES_DENIED_READ_DENIED_PMS_DENIED,
     }
 }
 
@@ -369,7 +366,10 @@ mod tests {
 
     #[test]
     fn work_filter_kind_selects_all_eight_retained_variants() {
-        assert_eq!(work_filter_kind(true, true, true), CRM_RD_ANALYTICS_WORK_FILTER);
+        assert_eq!(
+            work_filter_kind(true, true, true),
+            CRM_RD_ANALYTICS_WORK_FILTER
+        );
         assert_eq!(
             work_filter_kind(true, true, false),
             CRM_RD_ANALYTICS_WORK_FILTER_PMS_DENIED
@@ -452,11 +452,25 @@ mod tests {
         assert_eq!(
             binds[7..],
             [
-                some("branch"), some("branch"), some("dept"), some("dept"),
-                some("branch"), some("owner"), some("branch"), some("dept"),
-                some("dept"), some("branch"), some("dept"), some("assignment"),
-                some("owner"), some("sales"), some("branch"), some("branch"),
-                some("assignment"), some("owner"), some("sales"),
+                some("branch"),
+                some("branch"),
+                some("dept"),
+                some("dept"),
+                some("branch"),
+                some("owner"),
+                some("branch"),
+                some("dept"),
+                some("dept"),
+                some("branch"),
+                some("dept"),
+                some("assignment"),
+                some("owner"),
+                some("sales"),
+                some("branch"),
+                some("branch"),
+                some("assignment"),
+                some("owner"),
+                some("sales"),
             ]
         );
         let wide = ActivityActor {

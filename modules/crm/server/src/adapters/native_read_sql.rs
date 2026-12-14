@@ -50,33 +50,93 @@ const READ_SELECT_BODY_HEAD: NativeReadStatement = NativeReadStatement {
 /// positional values (19 for a source scope, 3 for a projection scope);
 /// the statements themselves carry no binds at plan time.
 pub const CRM_RD_SOURCE_SCOPE_RECORDS: &str = "crm_rd_source_scope_records";
-const READ_SOURCE_SCOPE_RECORDS: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_RECORDS, sql: super::record_source_scope::SOURCE_SCOPE_RECORDS, bind_count: 0 };
+const READ_SOURCE_SCOPE_RECORDS: NativeReadStatement = NativeReadStatement {
+    kind: CRM_RD_SOURCE_SCOPE_RECORDS,
+    sql: super::record_source_scope::SOURCE_SCOPE_RECORDS,
+    bind_count: 0,
+};
 pub const CRM_RD_SOURCE_SCOPE_RECORDS_READ_DENIED: &str = "crm_rd_source_scope_records_read_denied";
-const READ_SOURCE_SCOPE_RECORDS_READ_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_RECORDS_READ_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_RECORDS_READ_DENIED, bind_count: 0 };
+const READ_SOURCE_SCOPE_RECORDS_READ_DENIED: NativeReadStatement = NativeReadStatement {
+    kind: CRM_RD_SOURCE_SCOPE_RECORDS_READ_DENIED,
+    sql: super::record_source_scope::SOURCE_SCOPE_RECORDS_READ_DENIED,
+    bind_count: 0,
+};
 pub const CRM_RD_SOURCE_SCOPE_RECORDS_PMS_DENIED: &str = "crm_rd_source_scope_records_pms_denied";
-const READ_SOURCE_SCOPE_RECORDS_PMS_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_RECORDS_PMS_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_RECORDS_PMS_DENIED, bind_count: 0 };
-pub const CRM_RD_SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED: &str = "crm_rd_source_scope_records_read_denied_pms_denied";
-const READ_SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED, bind_count: 0 };
+const READ_SOURCE_SCOPE_RECORDS_PMS_DENIED: NativeReadStatement = NativeReadStatement {
+    kind: CRM_RD_SOURCE_SCOPE_RECORDS_PMS_DENIED,
+    sql: super::record_source_scope::SOURCE_SCOPE_RECORDS_PMS_DENIED,
+    bind_count: 0,
+};
+pub const CRM_RD_SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED: &str =
+    "crm_rd_source_scope_records_read_denied_pms_denied";
+const READ_SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED: NativeReadStatement = NativeReadStatement {
+    kind: CRM_RD_SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED,
+    sql: super::record_source_scope::SOURCE_SCOPE_RECORDS_READ_DENIED_PMS_DENIED,
+    bind_count: 0,
+};
 pub const CRM_RD_SOURCE_SCOPE_STAFF: &str = "crm_rd_source_scope_staff";
-const READ_SOURCE_SCOPE_STAFF: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_STAFF, sql: super::record_source_scope::SOURCE_SCOPE_STAFF, bind_count: 0 };
+const READ_SOURCE_SCOPE_STAFF: NativeReadStatement = NativeReadStatement {
+    kind: CRM_RD_SOURCE_SCOPE_STAFF,
+    sql: super::record_source_scope::SOURCE_SCOPE_STAFF,
+    bind_count: 0,
+};
 pub const CRM_RD_SOURCE_SCOPE_STAFF_READ_DENIED: &str = "crm_rd_source_scope_staff_read_denied";
-const READ_SOURCE_SCOPE_STAFF_READ_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_STAFF_READ_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_STAFF_READ_DENIED, bind_count: 0 };
+const READ_SOURCE_SCOPE_STAFF_READ_DENIED: NativeReadStatement = NativeReadStatement {
+    kind: CRM_RD_SOURCE_SCOPE_STAFF_READ_DENIED,
+    sql: super::record_source_scope::SOURCE_SCOPE_STAFF_READ_DENIED,
+    bind_count: 0,
+};
 pub const CRM_RD_SOURCE_SCOPE_STAFF_PMS_DENIED: &str = "crm_rd_source_scope_staff_pms_denied";
-const READ_SOURCE_SCOPE_STAFF_PMS_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_STAFF_PMS_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_STAFF_PMS_DENIED, bind_count: 0 };
-pub const CRM_RD_SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED: &str = "crm_rd_source_scope_staff_read_denied_pms_denied";
-const READ_SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED, bind_count: 0 };
+const READ_SOURCE_SCOPE_STAFF_PMS_DENIED: NativeReadStatement = NativeReadStatement {
+    kind: CRM_RD_SOURCE_SCOPE_STAFF_PMS_DENIED,
+    sql: super::record_source_scope::SOURCE_SCOPE_STAFF_PMS_DENIED,
+    bind_count: 0,
+};
+pub const CRM_RD_SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED: &str =
+    "crm_rd_source_scope_staff_read_denied_pms_denied";
+const READ_SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED: NativeReadStatement = NativeReadStatement {
+    kind: CRM_RD_SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED,
+    sql: super::record_source_scope::SOURCE_SCOPE_STAFF_READ_DENIED_PMS_DENIED,
+    bind_count: 0,
+};
 pub const CRM_RD_SOURCE_SCOPE_INBOX: &str = "crm_rd_source_scope_inbox";
-const READ_SOURCE_SCOPE_INBOX: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_INBOX, sql: super::record_source_scope::SOURCE_SCOPE_INBOX, bind_count: 0 };
+const READ_SOURCE_SCOPE_INBOX: NativeReadStatement = NativeReadStatement {
+    kind: CRM_RD_SOURCE_SCOPE_INBOX,
+    sql: super::record_source_scope::SOURCE_SCOPE_INBOX,
+    bind_count: 0,
+};
 pub const CRM_RD_SOURCE_SCOPE_INBOX_READ_DENIED: &str = "crm_rd_source_scope_inbox_read_denied";
-const READ_SOURCE_SCOPE_INBOX_READ_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_INBOX_READ_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_INBOX_READ_DENIED, bind_count: 0 };
+const READ_SOURCE_SCOPE_INBOX_READ_DENIED: NativeReadStatement = NativeReadStatement {
+    kind: CRM_RD_SOURCE_SCOPE_INBOX_READ_DENIED,
+    sql: super::record_source_scope::SOURCE_SCOPE_INBOX_READ_DENIED,
+    bind_count: 0,
+};
 pub const CRM_RD_SOURCE_SCOPE_INBOX_PMS_DENIED: &str = "crm_rd_source_scope_inbox_pms_denied";
-const READ_SOURCE_SCOPE_INBOX_PMS_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_INBOX_PMS_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_INBOX_PMS_DENIED, bind_count: 0 };
-pub const CRM_RD_SOURCE_SCOPE_INBOX_READ_DENIED_PMS_DENIED: &str = "crm_rd_source_scope_inbox_read_denied_pms_denied";
-const READ_SOURCE_SCOPE_INBOX_READ_DENIED_PMS_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_SOURCE_SCOPE_INBOX_READ_DENIED_PMS_DENIED, sql: super::record_source_scope::SOURCE_SCOPE_INBOX_READ_DENIED_PMS_DENIED, bind_count: 0 };
+const READ_SOURCE_SCOPE_INBOX_PMS_DENIED: NativeReadStatement = NativeReadStatement {
+    kind: CRM_RD_SOURCE_SCOPE_INBOX_PMS_DENIED,
+    sql: super::record_source_scope::SOURCE_SCOPE_INBOX_PMS_DENIED,
+    bind_count: 0,
+};
+pub const CRM_RD_SOURCE_SCOPE_INBOX_READ_DENIED_PMS_DENIED: &str =
+    "crm_rd_source_scope_inbox_read_denied_pms_denied";
+const READ_SOURCE_SCOPE_INBOX_READ_DENIED_PMS_DENIED: NativeReadStatement = NativeReadStatement {
+    kind: CRM_RD_SOURCE_SCOPE_INBOX_READ_DENIED_PMS_DENIED,
+    sql: super::record_source_scope::SOURCE_SCOPE_INBOX_READ_DENIED_PMS_DENIED,
+    bind_count: 0,
+};
 pub const CRM_RD_LEAD_PROJECTION_SCOPE: &str = "crm_rd_lead_projection_scope";
-const READ_LEAD_PROJECTION_SCOPE: NativeReadStatement = NativeReadStatement { kind: CRM_RD_LEAD_PROJECTION_SCOPE, sql: super::record_source_scope::LEAD_PROJECTION_SCOPE, bind_count: 0 };
-pub const CRM_RD_LEAD_PROJECTION_SCOPE_READ_DENIED: &str = "crm_rd_lead_projection_scope_read_denied";
-const READ_LEAD_PROJECTION_SCOPE_READ_DENIED: NativeReadStatement = NativeReadStatement { kind: CRM_RD_LEAD_PROJECTION_SCOPE_READ_DENIED, sql: super::record_source_scope::LEAD_PROJECTION_SCOPE_READ_DENIED, bind_count: 0 };
+const READ_LEAD_PROJECTION_SCOPE: NativeReadStatement = NativeReadStatement {
+    kind: CRM_RD_LEAD_PROJECTION_SCOPE,
+    sql: super::record_source_scope::LEAD_PROJECTION_SCOPE,
+    bind_count: 0,
+};
+pub const CRM_RD_LEAD_PROJECTION_SCOPE_READ_DENIED: &str =
+    "crm_rd_lead_projection_scope_read_denied";
+const READ_LEAD_PROJECTION_SCOPE_READ_DENIED: NativeReadStatement = NativeReadStatement {
+    kind: CRM_RD_LEAD_PROJECTION_SCOPE_READ_DENIED,
+    sql: super::record_source_scope::LEAD_PROJECTION_SCOPE_READ_DENIED,
+    bind_count: 0,
+};
 
 const READS: &[NativeReadStatement] = &[
     READ_COLLAB_NOTIFICATION_LEAD,
@@ -145,15 +205,12 @@ pub fn is_enforcement_mode_kind(kind: &str) -> bool {
 /// the caller executes the remaining binds. Filtered kinds stay
 /// directly resolvable through [`read_statement`] for owner-internal
 /// consumers.
-pub fn enforcement_mode_statement(
-    kind: &str,
-    mode: &str,
-) -> Option<&'static NativeReadStatement> {
+pub fn enforcement_mode_statement(kind: &str, mode: &str) -> Option<&'static NativeReadStatement> {
     let filtered = enforcement_filtered(mode)?;
     match kind {
-        crate::adapters::native_read_records_sql::CRM_RD_LEAD_RECORDS => Some(
-            crate::adapters::native_read_records_sql::lead_records_statement(filtered),
-        ),
+        crate::adapters::native_read_records_sql::CRM_RD_LEAD_RECORDS => {
+            Some(crate::adapters::native_read_records_sql::lead_records_statement(filtered))
+        }
         crate::adapters::native_read_identity_sql::CRM_RD_IDENTITY_ACCOUNTS
         | crate::adapters::native_read_identity_sql::CRM_RD_IDENTITY_CONTACTS
         | crate::adapters::native_read_identity_sql::CRM_RD_IDENTITY_GUEST_LINKS => {
@@ -174,16 +231,20 @@ pub struct NativeWriteStatement {
     pub bind_count: usize,
 }
 
-pub const CRM_WRITE_ATTACHMENT_ACCOUNT_VERSION_STEP: &str = "crm_write_attachment_account_version_step";
-const SQL_WRITE_ATTACHMENT_ACCOUNT_VERSION_STEP: &str = r#"UPDATE crm_accounts SET version=version+1,updated_at=? WHERE id=? AND version=?"#;
+pub const CRM_WRITE_ATTACHMENT_ACCOUNT_VERSION_STEP: &str =
+    "crm_write_attachment_account_version_step";
+const SQL_WRITE_ATTACHMENT_ACCOUNT_VERSION_STEP: &str =
+    r#"UPDATE crm_accounts SET version=version+1,updated_at=? WHERE id=? AND version=?"#;
 const WRITE_ATTACHMENT_ACCOUNT_VERSION_STEP: NativeWriteStatement = NativeWriteStatement {
     kind: CRM_WRITE_ATTACHMENT_ACCOUNT_VERSION_STEP,
     sql: SQL_WRITE_ATTACHMENT_ACCOUNT_VERSION_STEP,
     bind_count: 3,
 };
 
-pub const CRM_WRITE_ATTACHMENT_OPPORTUNITY_VERSION_STEP: &str = "crm_write_attachment_opportunity_version_step";
-const SQL_WRITE_ATTACHMENT_OPPORTUNITY_VERSION_STEP: &str = r#"UPDATE crm_opportunities SET version=version+1,updated_at=? WHERE id=? AND version=?"#;
+pub const CRM_WRITE_ATTACHMENT_OPPORTUNITY_VERSION_STEP: &str =
+    "crm_write_attachment_opportunity_version_step";
+const SQL_WRITE_ATTACHMENT_OPPORTUNITY_VERSION_STEP: &str =
+    r#"UPDATE crm_opportunities SET version=version+1,updated_at=? WHERE id=? AND version=?"#;
 const WRITE_ATTACHMENT_OPPORTUNITY_VERSION_STEP: NativeWriteStatement = NativeWriteStatement {
     kind: CRM_WRITE_ATTACHMENT_OPPORTUNITY_VERSION_STEP,
     sql: SQL_WRITE_ATTACHMENT_OPPORTUNITY_VERSION_STEP,
@@ -192,7 +253,8 @@ const WRITE_ATTACHMENT_OPPORTUNITY_VERSION_STEP: NativeWriteStatement = NativeWr
 
 /// Native successor of the workflow command-assertion cleanup statement.
 pub const CRM_WRITE_COMMAND_ASSERTION_CLEAR: &str = "crm_write_command_assertion_clear";
-const SQL_WRITE_COMMAND_ASSERTION_CLEAR: &str = r#"DELETE FROM command_assertions WHERE command_id=?"#;
+const SQL_WRITE_COMMAND_ASSERTION_CLEAR: &str =
+    r#"DELETE FROM command_assertions WHERE command_id=?"#;
 const WRITE_COMMAND_ASSERTION_CLEAR: NativeWriteStatement = NativeWriteStatement {
     kind: CRM_WRITE_COMMAND_ASSERTION_CLEAR,
     sql: SQL_WRITE_COMMAND_ASSERTION_CLEAR,
@@ -242,7 +304,11 @@ mod tests {
         assert!(is_read(CRM_RD_SELECT_BODY_HEAD));
         // Composition identity: head plus body reproduces the retired
         // `crmSelectBodySql(body)` rendering byte for byte.
-        for body in ["1 FROM crm_leads", "lead.* FROM crm_leads lead", "DISTINCT id FROM assignments"] {
+        for body in [
+            "1 FROM crm_leads",
+            "lead.* FROM crm_leads lead",
+            "DISTINCT id FROM assignments",
+        ] {
             assert_eq!(format!("{}{body}", read.sql), format!("SELECT {body}"));
         }
     }
@@ -268,7 +334,10 @@ mod tests {
         let cases = [
             (
                 "opportunity owner guard",
-                projection_from_sql("1", "crm_opportunities o JOIN crm_leads l ON l.id=o.lead_id WHERE o.id=?"),
+                projection_from_sql(
+                    "1",
+                    "crm_opportunities o JOIN crm_leads l ON l.id=o.lead_id WHERE o.id=?",
+                ),
                 "SELECT 1 FROM crm_opportunities o JOIN crm_leads l ON l.id=o.lead_id WHERE o.id=?",
             ),
             (
@@ -310,7 +379,12 @@ mod tests {
         // `crmGuestLinkReservationSourceSql` and `crmCaseEventLeadReadSql`
         // delegate on this identity; columns, joins, binds and order tails stay verbatim.
         let select_body = |body: &str| format!("SELECT {body}");
-        let guest = |columns: &str, properties: &str, records: &str, stay: &str, tail: &str, nl: &str| {
+        let guest = |columns: &str,
+                     properties: &str,
+                     records: &str,
+                     stay: &str,
+                     tail: &str,
+                     nl: &str| {
             select_body(&format!(
                 "{columns}{nl}FROM crm_guest_links g JOIN ({properties}) p ON p.id=g.property_id AND p.company_id=g.company_id{nl}JOIN ({records}) r ON r.property_id=p.id AND r.kind='reservation' AND r.data_json::jsonb->>'guestId'=g.guest_id{stay}{nl}WHERE g.sharing_state='granted' AND g.contact_id=? AND g.company_id=? AND (?::text IS NULL OR p.branch_id=?){tail}"
             ))
@@ -321,10 +395,46 @@ mod tests {
             ))
         };
         let cases = [
-            ("guest reservation source", guest("r.id,r.state", "PROPERTIES", "RECORDS", "", " ORDER BY r.updated_at DESC", " ")),
-            ("guest stay source", guest("g.guest_id,r.id", "PROPERTIES", "RECORDS", " JOIN STAYS s ON s.id=r.id", " ORDER BY r.updated_at", "\n  ")),
-            ("case event read", events("event.lead_id,event.action", "event.created_at<=?", "SCOPE", " ORDER BY event.created_at,event.id")),
-            ("qualification events", events("DISTINCT event.lead_id", "event.action='qualify'", "SCOPE", "")),
+            (
+                "guest reservation source",
+                guest(
+                    "r.id,r.state",
+                    "PROPERTIES",
+                    "RECORDS",
+                    "",
+                    " ORDER BY r.updated_at DESC",
+                    " ",
+                ),
+            ),
+            (
+                "guest stay source",
+                guest(
+                    "g.guest_id,r.id",
+                    "PROPERTIES",
+                    "RECORDS",
+                    " JOIN STAYS s ON s.id=r.id",
+                    " ORDER BY r.updated_at",
+                    "\n  ",
+                ),
+            ),
+            (
+                "case event read",
+                events(
+                    "event.lead_id,event.action",
+                    "event.created_at<=?",
+                    "SCOPE",
+                    " ORDER BY event.created_at,event.id",
+                ),
+            ),
+            (
+                "qualification events",
+                events(
+                    "DISTINCT event.lead_id",
+                    "event.action='qualify'",
+                    "SCOPE",
+                    "",
+                ),
+            ),
         ];
         for (name, rendered) in cases {
             assert_eq!(rendered.matches("SELECT ").count(), 1, "{name}");
@@ -346,14 +456,26 @@ mod tests {
         let select_body = |body: &str| format!("SELECT {body}");
         let bare = |projection: &str, tail: &str| select_body(&format!("{projection}{tail}"));
         let cases = [
-            ("policy read", "account.company_id,account.version", "\n    FROM crm_accounts account\n    WHERE account.id=? AND account.company_id=?"),
-            ("image read", "account.finance_party_id customer_id", " FROM crm_accounts account WHERE account.id=? AND account.company_id=?"),
+            (
+                "policy read",
+                "account.company_id,account.version",
+                "\n    FROM crm_accounts account\n    WHERE account.id=? AND account.company_id=?",
+            ),
+            (
+                "image read",
+                "account.finance_party_id customer_id",
+                " FROM crm_accounts account WHERE account.id=? AND account.company_id=?",
+            ),
         ];
         for (name, projection, tail) in cases {
             let rendered = bare(projection, tail);
             assert_eq!(rendered, format!("SELECT {projection}{tail}"), "{name}");
             assert_eq!(rendered.matches("SELECT ").count(), 1, "{name}");
-            assert_eq!(format!("EXISTS({rendered})"), format!("EXISTS(SELECT {projection}{tail})"), "{name} exists wrapper");
+            assert_eq!(
+                format!("EXISTS({rendered})"),
+                format!("EXISTS(SELECT {projection}{tail})"),
+                "{name} exists wrapper"
+            );
             let upper = rendered.to_ascii_uppercase();
             assert!(!upper.contains("INSERT"), "{name}");
             assert!(!upper.contains("UPDATE"), "{name}");
@@ -371,10 +493,18 @@ mod tests {
         // the canonical select-body renderer; the clock CTE, id/company
         // expressions and caller tail stay verbatim.
         let select_one = |body: &str| format!("SELECT 1 FROM {body}");
-        let clocked = |clock: &str, cte: &str, source: &str, alias: &str, id: &str, company: &str, tail: &str| {
+        let clocked = |clock: &str,
+                       cte: &str,
+                       source: &str,
+                       alias: &str,
+                       id: &str,
+                       company: &str,
+                       tail: &str| {
             format!(
                 "EXISTS(WITH {clock}{cte} {}",
-                select_one(&format!("({source}) {alias} CROSS JOIN {clock} WHERE {alias}.id={id} AND {alias}.company_id={company} AND {tail}"))
+                select_one(&format!(
+                    "({source}) {alias} CROSS JOIN {clock} WHERE {alias}.id={id} AND {alias}.company_id={company} AND {tail}"
+                ))
             )
         };
         let rendered = clocked(
@@ -419,7 +549,9 @@ mod tests {
             let rendered = journal(id_alias, source);
             assert_eq!(
                 rendered,
-                format!("SELECT l.id{id_alias},journal.primary_journal_id,journal.revenue_minor FROM crm_leads l JOIN crm_opportunities opportunity ON opportunity.lead_id=l.id JOIN ({source}) source ON "),
+                format!(
+                    "SELECT l.id{id_alias},journal.primary_journal_id,journal.revenue_minor FROM crm_leads l JOIN crm_opportunities opportunity ON opportunity.lead_id=l.id JOIN ({source}) source ON "
+                ),
                 "{name}"
             );
             assert_eq!(rendered.matches("SELECT ").count(), 1, "{name}");
@@ -440,13 +572,30 @@ mod tests {
         // witness and join tail stay verbatim.
         let select_body = |body: &str| format!("SELECT {body}");
         let row = |alias: &str, branch: &str, department: &str| {
-            select_body(&format!("{alias}.id,{alias}.company_id,{branch},{department},"))
+            select_body(&format!(
+                "{alias}.id,{alias}.company_id,{branch},{department},"
+            ))
         };
         let cases = [
-            ("account", "account", "NULL::text branch_id", "NULL::text department_id"),
+            (
+                "account",
+                "account",
+                "NULL::text branch_id",
+                "NULL::text department_id",
+            ),
             ("lead", "lead", "lead.branch_id", "lead.department_id"),
-            ("activity", "activity", "lead.branch_id", "lead.department_id"),
-            ("guest link", "link", "guest.branch_id", "NULL::text department_id"),
+            (
+                "activity",
+                "activity",
+                "lead.branch_id",
+                "lead.department_id",
+            ),
+            (
+                "guest link",
+                "link",
+                "guest.branch_id",
+                "NULL::text department_id",
+            ),
         ];
         for (name, alias, branch, department) in cases {
             let rendered = row(alias, branch, department);
@@ -475,13 +624,35 @@ mod tests {
             select_body(&format!("{assignment}{tail} allowed FROM {scope} {alias}"))
         };
         let cases = [
-            ("report scope with module", "ASSIGN", "SCOPE", "report_scope", " AND MOD?::text)))"),
-            ("report scope without module", "ASSIGN", "SCOPE", "report_scope", " "),
-            ("metric scope", "ASSIGN", "SCOPE", "crm_metric_scope", " AND assign_module_ok"),
+            (
+                "report scope with module",
+                "ASSIGN",
+                "SCOPE",
+                "report_scope",
+                " AND MOD?::text)))",
+            ),
+            (
+                "report scope without module",
+                "ASSIGN",
+                "SCOPE",
+                "report_scope",
+                " ",
+            ),
+            (
+                "metric scope",
+                "ASSIGN",
+                "SCOPE",
+                "crm_metric_scope",
+                " AND assign_module_ok",
+            ),
         ];
         for (name, assignment, scope, alias, tail) in cases {
             let rendered = allowed(assignment, scope, alias, tail);
-            assert_eq!(rendered, format!("SELECT {assignment}{tail} allowed FROM {scope} {alias}"), "{name}");
+            assert_eq!(
+                rendered,
+                format!("SELECT {assignment}{tail} allowed FROM {scope} {alias}"),
+                "{name}"
+            );
             assert_eq!(rendered.matches("SELECT ").count(), 1, "{name}");
             let upper = rendered.to_ascii_uppercase();
             assert!(!upper.contains("INSERT"), "{name}");
@@ -503,12 +674,26 @@ mod tests {
             select_body(&format!("{label} label,{value} value{tail}"))
         };
         let cases = [
-            ("opportunity pipeline", "v.stage", "sum(v.expected_minor)::text", " FROM crm_opportunities v GROUP BY 1 ORDER BY 1"),
-            ("overdue followups", "c.status", "count(*)::text", " FROM (PURCHASED) c GROUP BY 1 ORDER BY 1"),
+            (
+                "opportunity pipeline",
+                "v.stage",
+                "sum(v.expected_minor)::text",
+                " FROM crm_opportunities v GROUP BY 1 ORDER BY 1",
+            ),
+            (
+                "overdue followups",
+                "c.status",
+                "count(*)::text",
+                " FROM (PURCHASED) c GROUP BY 1 ORDER BY 1",
+            ),
         ];
         for (name, label, value, tail) in cases {
             let rendered = breakdown(label, value, tail);
-            assert_eq!(rendered, format!("SELECT {label} label,{value} value{tail}"), "{name}");
+            assert_eq!(
+                rendered,
+                format!("SELECT {label} label,{value} value{tail}"),
+                "{name}"
+            );
             assert_eq!(rendered.matches("SELECT ").count(), 1, "{name}");
             let upper = rendered.to_ascii_uppercase();
             assert!(!upper.contains("INSERT"), "{name}");
@@ -527,9 +712,21 @@ mod tests {
         let select_body = |body: &str| format!("SELECT {body}");
         let clocked = |clock: &str, body: &str| format!("WITH {clock} {}", select_body(body));
         let cases = [
-            ("property options", "report_clock AS MATERIALIZED(... now_ms)", "property.id,property.name FROM pms_properties property CROSS JOIN report_clock WHERE property.company_id=? ORDER BY property.name"),
-            ("costs", "report_clock AS MATERIALIZED(... now_ms)", "cost.campaign_id,COALESCE(SUM(line.debit_minor-line.credit_minor),0) amount FROM (COST_SOURCES) cost GROUP BY cost.campaign_id"),
-            ("multiline body", "report_clock AS MATERIALIZED(... now_ms)", "l.id,l.account_id,\n     CASE WHEN v.win_source='pms' THEN r.id IS NOT NULL ELSE TRUE END source_visible,\n     FROM crm_leads l CROSS JOIN report_clock"),
+            (
+                "property options",
+                "report_clock AS MATERIALIZED(... now_ms)",
+                "property.id,property.name FROM pms_properties property CROSS JOIN report_clock WHERE property.company_id=? ORDER BY property.name",
+            ),
+            (
+                "costs",
+                "report_clock AS MATERIALIZED(... now_ms)",
+                "cost.campaign_id,COALESCE(SUM(line.debit_minor-line.credit_minor),0) amount FROM (COST_SOURCES) cost GROUP BY cost.campaign_id",
+            ),
+            (
+                "multiline body",
+                "report_clock AS MATERIALIZED(... now_ms)",
+                "l.id,l.account_id,\n     CASE WHEN v.win_source='pms' THEN r.id IS NOT NULL ELSE TRUE END source_visible,\n     FROM crm_leads l CROSS JOIN report_clock",
+            ),
         ];
         for (name, clock, body) in cases {
             let rendered = clocked(clock, body);
@@ -555,13 +752,29 @@ mod tests {
             format!("({})", select_body(&format!("{projection} FROM {body}")))
         };
         let cases = [
-            ("owner name", "legal_name", "(hr_people) hr_people WHERE company_id=l.company_id AND user_id=l.owner_id LIMIT 1"),
-            ("organization display name", "n.display_name", "(organization_nodes) n WHERE n.id=l.account_id AND n.company_id=l.company_id"),
-            ("journal line id", "journal_id", "finance_journal_lines WHERE id=cost.journal_line_id"),
+            (
+                "owner name",
+                "legal_name",
+                "(hr_people) hr_people WHERE company_id=l.company_id AND user_id=l.owner_id LIMIT 1",
+            ),
+            (
+                "organization display name",
+                "n.display_name",
+                "(organization_nodes) n WHERE n.id=l.account_id AND n.company_id=l.company_id",
+            ),
+            (
+                "journal line id",
+                "journal_id",
+                "finance_journal_lines WHERE id=cost.journal_line_id",
+            ),
         ];
         for (name, projection, body) in cases {
             let rendered = scalar(projection, body);
-            assert_eq!(rendered, format!("(SELECT {projection} FROM {body})"), "{name}");
+            assert_eq!(
+                rendered,
+                format!("(SELECT {projection} FROM {body})"),
+                "{name}"
+            );
             assert_eq!(rendered.matches("SELECT ").count(), 1, "{name}");
             let upper = rendered.to_ascii_uppercase();
             assert!(!upper.contains("INSERT"), "{name}");
@@ -581,7 +794,11 @@ mod tests {
         let company_scope = |tail: &str| select_body(&format!("?::text company_id{tail}"));
         let cases = [
             ("obligation scope CTE", "", "SELECT ?::text company_id"),
-            ("actor scope row", ",?::text branch_id,?::text department_id", "SELECT ?::text company_id,?::text branch_id,?::text department_id"),
+            (
+                "actor scope row",
+                ",?::text branch_id,?::text department_id",
+                "SELECT ?::text company_id,?::text branch_id,?::text department_id",
+            ),
         ];
         for (name, tail, expected) in cases {
             let rendered = company_scope(tail);
@@ -605,8 +822,16 @@ mod tests {
         let aggregate = |body: &str| select_body(&format!("jsonb_agg(to_jsonb({body}"));
         let cases = [
             ("empty prefix", "", "SELECT jsonb_agg(to_jsonb("),
-            ("native-image witness", "native)) FROM (ROWS) native WHERE PRED", "SELECT jsonb_agg(to_jsonb(native)) FROM (ROWS) native WHERE PRED"),
-            ("related-image aggregate", "a) ORDER BY a.id) FROM F", "SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM F"),
+            (
+                "native-image witness",
+                "native)) FROM (ROWS) native WHERE PRED",
+                "SELECT jsonb_agg(to_jsonb(native)) FROM (ROWS) native WHERE PRED",
+            ),
+            (
+                "related-image aggregate",
+                "a) ORDER BY a.id) FROM F",
+                "SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM F",
+            ),
         ];
         for (name, body, expected) in cases {
             let rendered = aggregate(body);
@@ -630,8 +855,16 @@ mod tests {
         let select_expr = |body: &str| select_body(&format!("({body}"));
         let cases = [
             ("empty witness", "", "SELECT ("),
-            ("attachment target witness", "CRM_SOURCE_QUERY) witness", "SELECT (CRM_SOURCE_QUERY) witness"),
-            ("marketing assignment guard", "jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> jsonb_build_array('marketing'::text)) allowed FROM assignments WHERE id=?", "SELECT (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> jsonb_build_array('marketing'::text)) allowed FROM assignments WHERE id=?"),
+            (
+                "attachment target witness",
+                "CRM_SOURCE_QUERY) witness",
+                "SELECT (CRM_SOURCE_QUERY) witness",
+            ),
+            (
+                "marketing assignment guard",
+                "jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> jsonb_build_array('marketing'::text)) allowed FROM assignments WHERE id=?",
+                "SELECT (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> jsonb_build_array('marketing'::text)) allowed FROM assignments WHERE id=?",
+            ),
         ];
         for (name, body, expected) in cases {
             let rendered = select_expr(body);
@@ -654,13 +887,26 @@ mod tests {
         let select_body = |body: &str| format!("SELECT {body}");
         let materialized = |body: &str| format!("AS MATERIALIZED({})", select_body(body));
         let cases = [
-            ("clock fact", "floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms"),
-            ("marketing candidate scope", "candidate.* FROM (CANDIDATES) candidate,scope WHERE candidate.company_id=scope.company_id"),
-            ("sales lead scope", "l.* FROM crm_leads l,scope WHERE l.company_id=scope.company_id"),
+            (
+                "clock fact",
+                "floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms",
+            ),
+            (
+                "marketing candidate scope",
+                "candidate.* FROM (CANDIDATES) candidate,scope WHERE candidate.company_id=scope.company_id",
+            ),
+            (
+                "sales lead scope",
+                "l.* FROM crm_leads l,scope WHERE l.company_id=scope.company_id",
+            ),
         ];
         for (name, body) in cases {
             let rendered = materialized(body);
-            assert_eq!(rendered, format!("AS MATERIALIZED(SELECT {body})"), "{name}");
+            assert_eq!(
+                rendered,
+                format!("AS MATERIALIZED(SELECT {body})"),
+                "{name}"
+            );
             assert_eq!(rendered.matches("SELECT ").count(), 1, "{name}");
             let upper = rendered.to_ascii_uppercase();
             assert!(!upper.contains("INSERT"), "{name}");
@@ -679,9 +925,18 @@ mod tests {
         let select_body = |body: &str| format!("SELECT {body}");
         let union_all = |body: &str| format!("UNION ALL {}", select_body(body));
         let cases = [
-            ("sales history fact", "'create',event.id,to_jsonb(event),false FROM crm_case_events event"),
-            ("record activity arm", "activity.id,'activity',activity.id,activity.company_id FROM crm_lead_activities activity"),
-            ("marketing attribution arm", "'attribution',touch.id,to_jsonb(touch),false FROM marketing_touches touch"),
+            (
+                "sales history fact",
+                "'create',event.id,to_jsonb(event),false FROM crm_case_events event",
+            ),
+            (
+                "record activity arm",
+                "activity.id,'activity',activity.id,activity.company_id FROM crm_lead_activities activity",
+            ),
+            (
+                "marketing attribution arm",
+                "'attribution',touch.id,to_jsonb(touch),false FROM marketing_touches touch",
+            ),
         ];
         for (name, body) in cases {
             let rendered = union_all(body);
@@ -703,16 +958,34 @@ mod tests {
         // body. The TS buyer in purchases.ts composes this identity directly.
         let select_one = |body: &str| format!("SELECT 1 FROM {body}");
         let assignment_exists = |alias: &str, suffix: &str| {
-            let q = if alias.is_empty() { String::new() } else { format!("{alias}.") };
+            let q = if alias.is_empty() {
+                String::new()
+            } else {
+                format!("{alias}.")
+            };
             let body = format!(
                 "assignments{} WHERE {q}id=? AND (jsonb_array_length({q}modules_json::jsonb)=0 OR {q}modules_json::jsonb @> jsonb_build_array({suffix}",
-                if alias.is_empty() { String::new() } else { format!(" {alias}") }
+                if alias.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {alias}")
+                }
             );
             format!("EXISTS({}", select_one(&body))
         };
         let cases = [
-            ("bare metric guard", "", "'crm'::text)))", "EXISTS(SELECT 1 FROM assignments WHERE id=? AND (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> jsonb_build_array('crm'::text)))"),
-            ("aliased purchase prefix", "selected", "", "EXISTS(SELECT 1 FROM assignments selected WHERE selected.id=? AND (jsonb_array_length(selected.modules_json::jsonb)=0 OR selected.modules_json::jsonb @> jsonb_build_array("),
+            (
+                "bare metric guard",
+                "",
+                "'crm'::text)))",
+                "EXISTS(SELECT 1 FROM assignments WHERE id=? AND (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> jsonb_build_array('crm'::text)))",
+            ),
+            (
+                "aliased purchase prefix",
+                "selected",
+                "",
+                "EXISTS(SELECT 1 FROM assignments selected WHERE selected.id=? AND (jsonb_array_length(selected.modules_json::jsonb)=0 OR selected.modules_json::jsonb @> jsonb_build_array(",
+            ),
         ];
         for (name, alias, suffix, expected) in cases {
             let rendered = assignment_exists(alias, suffix);
@@ -733,17 +1006,32 @@ mod tests {
         // bare select-body plan over `${projection} FROM ${from}`. The TS
         // `crmProjectionFromSql` delegates to `crmSelectBodySql` on this identity.
         let select_body = |body: &str| format!("SELECT {body}");
-        let projection_from = |projection: &str, from: &str| {
-            select_body(&format!("{projection} FROM {from}"))
-        };
+        let projection_from =
+            |projection: &str, from: &str| select_body(&format!("{projection} FROM {from}"));
         let cases = [
-            ("opportunity owner guard", "1", "crm_opportunities o JOIN crm_leads l ON l.id=o.lead_id WHERE o.id=?"),
-            ("contact account read", "c.id,c.name", "crm_contacts c JOIN crm_accounts a ON a.id=c.account_id WHERE c.id=?"),
-            ("owned-source list", "id", "(ROWS) actual WHERE id=? AND company_id=?"),
+            (
+                "opportunity owner guard",
+                "1",
+                "crm_opportunities o JOIN crm_leads l ON l.id=o.lead_id WHERE o.id=?",
+            ),
+            (
+                "contact account read",
+                "c.id,c.name",
+                "crm_contacts c JOIN crm_accounts a ON a.id=c.account_id WHERE c.id=?",
+            ),
+            (
+                "owned-source list",
+                "id",
+                "(ROWS) actual WHERE id=? AND company_id=?",
+            ),
         ];
         for (name, projection, from) in cases {
             let rendered = projection_from(projection, from);
-            assert_eq!(rendered, format!("SELECT {projection} FROM {from}"), "{name}");
+            assert_eq!(
+                rendered,
+                format!("SELECT {projection} FROM {from}"),
+                "{name}"
+            );
             assert_eq!(rendered.matches("SELECT ").count(), 1, "{name}");
             let upper = rendered.to_ascii_uppercase();
             assert!(!upper.contains("INSERT"), "{name}");
@@ -763,8 +1051,16 @@ mod tests {
         let select_one = |body: &str| format!("SELECT 1 FROM {body}");
         let lead_select = |tail: &str| select_one(&format!("crm_leads {tail}"));
         let cases = [
-            ("creator scope", "l WHERE l.contact_id=c.id AND l.branch_id=?", "SELECT 1 FROM crm_leads l WHERE l.contact_id=c.id AND l.branch_id=?"),
-            ("eligible owner", "l WHERE l.id=? AND l.version=? AND l.owner_id=?", "SELECT 1 FROM crm_leads l WHERE l.id=? AND l.version=? AND l.owner_id=?"),
+            (
+                "creator scope",
+                "l WHERE l.contact_id=c.id AND l.branch_id=?",
+                "SELECT 1 FROM crm_leads l WHERE l.contact_id=c.id AND l.branch_id=?",
+            ),
+            (
+                "eligible owner",
+                "l WHERE l.id=? AND l.version=? AND l.owner_id=?",
+                "SELECT 1 FROM crm_leads l WHERE l.id=? AND l.version=? AND l.owner_id=?",
+            ),
         ];
         for (name, tail, expected) in cases {
             let rendered = lead_select(tail);
@@ -784,7 +1080,9 @@ mod tests {
         let cases = [
             (
                 "scoped descending list",
-                select_body_sql("g.id,g.version FROM crm_guest_links g ORDER BY g.created_at DESC LIMIT 200"),
+                select_body_sql(
+                    "g.id,g.version FROM crm_guest_links g ORDER BY g.created_at DESC LIMIT 200",
+                ),
                 "SELECT g.id,g.version FROM crm_guest_links g ORDER BY g.created_at DESC LIMIT 200",
             ),
             (
@@ -812,8 +1110,16 @@ mod tests {
     #[test]
     fn attachment_version_steps_match_retired_owner_statements() {
         for (kind, sql, binds) in [
-            (CRM_WRITE_ATTACHMENT_ACCOUNT_VERSION_STEP, SQL_WRITE_ATTACHMENT_ACCOUNT_VERSION_STEP, 3usize),
-            (CRM_WRITE_ATTACHMENT_OPPORTUNITY_VERSION_STEP, SQL_WRITE_ATTACHMENT_OPPORTUNITY_VERSION_STEP, 3usize),
+            (
+                CRM_WRITE_ATTACHMENT_ACCOUNT_VERSION_STEP,
+                SQL_WRITE_ATTACHMENT_ACCOUNT_VERSION_STEP,
+                3usize,
+            ),
+            (
+                CRM_WRITE_ATTACHMENT_OPPORTUNITY_VERSION_STEP,
+                SQL_WRITE_ATTACHMENT_OPPORTUNITY_VERSION_STEP,
+                3usize,
+            ),
         ] {
             let write = write_statement(kind).expect("write kind");
             assert_eq!(write.sql, sql, "{kind}");
@@ -847,10 +1153,26 @@ mod tests {
             assert_eq!(enforcement_filtered(mode), None, "{mode:?}");
         }
         let pairs = [
-            ("crm_rd_lead_records", "crm_rd_lead_records_filtered", 7usize),
-            ("crm_rd_identity_accounts", "crm_rd_identity_accounts_filtered", 6),
-            ("crm_rd_identity_contacts", "crm_rd_identity_contacts_filtered", 6),
-            ("crm_rd_identity_guest_links", "crm_rd_identity_guest_links_filtered", 8),
+            (
+                "crm_rd_lead_records",
+                "crm_rd_lead_records_filtered",
+                7usize,
+            ),
+            (
+                "crm_rd_identity_accounts",
+                "crm_rd_identity_accounts_filtered",
+                6,
+            ),
+            (
+                "crm_rd_identity_contacts",
+                "crm_rd_identity_contacts_filtered",
+                6,
+            ),
+            (
+                "crm_rd_identity_guest_links",
+                "crm_rd_identity_guest_links_filtered",
+                8,
+            ),
         ];
         for (base, filtered_kind, binds) in pairs {
             assert!(is_enforcement_mode_kind(base), "{base}");
@@ -870,7 +1192,10 @@ mod tests {
                 assert_eq!(selected.bind_count, binds, "{base} {mode} binds");
                 assert_eq!(selected.sql.matches('?').count(), binds, "{base} {mode}");
             }
-            assert!(enforcement_mode_statement(base, "bogus").is_none(), "{base}");
+            assert!(
+                enforcement_mode_statement(base, "bogus").is_none(),
+                "{base}"
+            );
             // The filtered kind remains directly resolvable for
             // owner-internal consumers that plan it by name.
             assert!(read_statement(filtered_kind).is_some(), "{filtered_kind}");
@@ -883,11 +1208,13 @@ mod tests {
     #[test]
     fn command_assertion_clear_matches_retired_owner_statement() {
         let write = write_statement(CRM_WRITE_COMMAND_ASSERTION_CLEAR).expect("write kind");
-        assert_eq!(write.sql, "DELETE FROM command_assertions WHERE command_id=?");
+        assert_eq!(
+            write.sql,
+            "DELETE FROM command_assertions WHERE command_id=?"
+        );
         assert_eq!(write.bind_count, 1);
         assert_eq!(write.sql.matches('?').count(), 1);
         assert!(is_write(CRM_WRITE_COMMAND_ASSERTION_CLEAR));
         assert!(read_statement(CRM_WRITE_COMMAND_ASSERTION_CLEAR).is_none());
     }
-
 }

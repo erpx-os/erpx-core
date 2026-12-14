@@ -129,7 +129,12 @@ pub trait IdentityFamilyRepository: Send {
     ) -> AccountsFuture<'a, (), Self::Error>;
 }
 
-fn bounded_identity_actor(actor_user_id: &str, company_id: &str, command_key: &str, now: i64) -> Result<(), BusinessError> {
+fn bounded_identity_actor(
+    actor_user_id: &str,
+    company_id: &str,
+    command_key: &str,
+    now: i64,
+) -> Result<(), BusinessError> {
     if actor_user_id.is_empty() || company_id.is_empty() || command_key.is_empty() || now < 0 {
         return Err(identity_actor_invalid());
     }
@@ -179,7 +184,14 @@ where
     let link_id = crate::domain::accounts::guest_link_record_id_for_key(command_key);
     let sharing_event_id = crate::domain::accounts::sharing_event_id_for_key(command_key);
     repository
-        .link_guest(company_id, &link_id, &sharing_event_id, actor_user_id, &plan, now)
+        .link_guest(
+            company_id,
+            &link_id,
+            &sharing_event_id,
+            actor_user_id,
+            &plan,
+            now,
+        )
         .await?;
     Ok(plan)
 }
