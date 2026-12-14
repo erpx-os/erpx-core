@@ -40,28 +40,51 @@ import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
 
 /** Allow-listed commerce ten-site batch kinds (run-20261209-g5-lead-r2). */
 
-/** Scheduled-fragment contract shared byte-for-byte with
- * `COMMERCE_SCHEDULED_FEATURE_*` in `native_commerce_read_sql.rs`
- * (PMS `PMS_SCHEDULED_FEATURE_*` precedent; retire.commerce.posting-builteng-recent).
- * The posting-entry gates receive PMS-rendered scheduled fragments and must
- * dispatch them to exactly one Rust planner form: the fixed production
- * scheduled kind, the built kind (release stamp substituted in Rust) or the
- * engineering kind (compact literals reconstructed in Rust). Validation is
- * exact-shape — head prefix, tail suffix, single rollout occurrence, no
- * foreign acceptance/engineering segments — never substring presence, and
- * any other shape fails closed (the caller rejects with 503). */
-const COMMERCE_SCHEDULED_FRAGMENT_CONTRACT = Object.freeze({
-  existsHead: 'EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id={company} AND f.module_id=\'{module}\' AND ',
-  engPrefix: '(SELECT (',
-  engTail: 'FROM (SELECT {company}::text company_id) engineering_subject)',
-  prodTail: 'AND FALSE)) END))',
-});
+/** Scheduled-fragment contract (retire.commerce.next-read-family-26;
+ * PMS `PMS_SCHEDULED_FEATURE_*` precedent): the head/tail texts are the
+ * Rust-owned `commerce_rd_scheduled_feature_*` fragments
+ * (`COMMERCE_SCHEDULED_FEATURE_*` in `native_commerce_read_sql.rs`),
+ * planned once through the owner command-plan route and cached; a rejected
+ * plan evicts so the next call retries. The posting-entry gates receive
+ * PMS-rendered scheduled fragments and must dispatch them to exactly one
+ * Rust planner form: the fixed production scheduled kind, the built kind
+ * (release stamp substituted in Rust) or the engineering kind (compact
+ * literals reconstructed in Rust). Validation is exact-shape — head
+ * prefix, tail suffix, single rollout occurrence, no foreign
+ * acceptance/engineering segments — never substring presence, and any
+ * other shape fails closed (the caller rejects with 503). No fragment
+ * literal lives in TypeScript. */
+type ScheduledFragmentContract = Readonly<{
+  existsHead: string;
+  engPrefix: string;
+  engTail: string;
+  prodTail: string;
+}>;
+let scheduledCache: Promise<ScheduledFragmentContract> | undefined;
+function scheduledFragmentContract(): Promise<ScheduledFragmentContract> {
+  if (!scheduledCache) {
+    scheduledCache = Promise.all([
+      plan('commerce_rd_scheduled_feature_exists_head', []),
+      plan('commerce_rd_scheduled_feature_eng_prefix', []),
+      plan('commerce_rd_scheduled_feature_eng_tail', []),
+      plan('commerce_rd_scheduled_feature_prod_tail', []),
+    ]).then(([existsHead, engPrefix, engTail, prodTail]) => Object.freeze({
+      existsHead: existsHead.sql,
+      engPrefix: engPrefix.sql,
+      engTail: engTail.sql,
+      prodTail: prodTail.sql,
+    }));
+    scheduledCache.catch(() => { scheduledCache = undefined; });
+  }
+  return scheduledCache;
+}
 
 /** Rollout EXISTS head for one posting-entry module scope, filled
  * single-pass from the contract so a placeholder-like company/module value
  * is never re-substituted. Callers pass only fixed scope literals. */
-export function commerceRolloutHead(companyExpression: string, moduleId: string): string {
-  return COMMERCE_SCHEDULED_FRAGMENT_CONTRACT.existsHead.replace(/\{([a-z]+)\}/g, (_slot, name: string) =>
+export async function commerceRolloutHead(companyExpression: string, moduleId: string): Promise<string> {
+  const contract = await scheduledFragmentContract();
+  return contract.existsHead.replace(/\{([a-z]+)\}/g, (_slot, name: string) =>
     name === 'company' ? companyExpression : name === 'module' ? moduleId : _slot);
 }
 function rolloutOccurrences(fragment: string): number {
@@ -69,9 +92,10 @@ function rolloutOccurrences(fragment: string): number {
 }
 /** Production unbuilt scheduled form: exact rollout head, exact FALSE
  * acceptance tail, no stamped acceptance and no engineering attestation. */
-export function isCommerceProdScheduledFragment(fragment: string, head: string): boolean {
+export async function isCommerceProdScheduledFragment(fragment: string, head: string): Promise<boolean> {
+  const contract = await scheduledFragmentContract();
   return fragment.startsWith(head)
-    && fragment.endsWith(COMMERCE_SCHEDULED_FRAGMENT_CONTRACT.prodTail)
+    && fragment.endsWith(contract.prodTail)
     && rolloutOccurrences(fragment) === 1
     && !fragment.includes('company_release_acceptances')
     && !fragment.includes('engineering_verification_contexts');
@@ -85,12 +109,13 @@ export function commerceBuiltStamp(fragment: string, head: string): string | und
   const stamp = fragment.match(/release\.software_version='([^']+)'/)?.[1];
   return stamp?.startsWith('release-') ? stamp : undefined;
 }
-/** Engineering scheduled form: the `(SELECT (<accepted> OR <engineering>)
- * FROM (SELECT <company>::text company_id) engineering_subject)` wrap,
- * exact prefix and company-scoped tail, attestation segment present. */
-export function isCommerceEngScheduledFragment(fragment: string, companyExpression: string): boolean {
-  const tail = COMMERCE_SCHEDULED_FRAGMENT_CONTRACT.engTail.replace('{company}', companyExpression);
-  return fragment.startsWith(COMMERCE_SCHEDULED_FRAGMENT_CONTRACT.engPrefix)
+/** Engineering scheduled form: the accepted-or-engineering wrap over the
+ * company-scoped engineering subject, exact prefix and company-scoped
+ * tail, attestation segment present. */
+export async function isCommerceEngScheduledFragment(fragment: string, companyExpression: string): Promise<boolean> {
+  const contract = await scheduledFragmentContract();
+  const tail = contract.engTail.replace('{company}', companyExpression);
+  return fragment.startsWith(contract.engPrefix)
     && fragment.endsWith(tail)
     && rolloutOccurrences(fragment) <= 1
     && fragment.includes('engineering_verification_contexts');

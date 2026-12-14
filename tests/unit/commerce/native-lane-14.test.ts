@@ -218,13 +218,16 @@ describe('native Commerce lane 14 workflow order reads', () => {
     // -6 since retire.commerce.next-read-family-24: the source-scope EXISTS
     // templates in record-purchases.ts and the dead read-source constants
     // in entrypoint-facts.ts now resolve through native fragments/reads.
+    // -5 since retire.commerce.next-read-family-26: the scheduled-fragment
+    // contract literals (3 code + 2 doc) in native-commerce-read.ts now
+    // resolve through the commerce_rd_scheduled_feature_* Rust fragments.
     const dir = path.join(root, 'modules/commerce/server/src/adapters');
     const files = fs.readdirSync(dir).filter(name => name.endsWith('.ts'));
     let count = 0;
     for (const file of files) {
       count += fs.readFileSync(path.join(dir, file), 'utf8').split('SELECT ').length - 1;
     }
-    expect(count).toBe(11);
+    expect(count).toBe(6);
   });
 
   it('composes executive metrics from registered kinds and the C360 timeline planner', () => {

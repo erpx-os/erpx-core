@@ -129,7 +129,7 @@ describe('Commerce read-tail r25 settlement line-head native fragment cutover', 
       }
     };
     walk(src);
-    expect(total).toBe(11);
+    expect(total).toBe(6);
     expect((read('sales-package-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
     expect((read('supply-package-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
     expect(existsSync(resolve(adapters, 'read-tail-r25-dedupe-sql.ts'))).toBe(false);

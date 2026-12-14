@@ -1184,7 +1184,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
       );
     }
     expect(plans).toContain('fn executive_projection_fragments_keep_their_exact_literals()');
-    expect(plans).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 67);');
+    expect(plans).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 71);');
     // The TS embedder plans the four fragments natively; no literal remains.
     const source = await readFile(adapters('inventory-executive-owner-projections.ts'), 'utf8');
     expect(source).toContain('inventoryExecutiveOwnerProjectionsAsync');

@@ -938,6 +938,10 @@ pub const SOURCE_FRAGMENTS: &[NativeCommerceReadStatement] = &[
     READ_MANUFACTURING_POSTING_RECEIPT_ROWS,
     READ_SERVICE_PARTS_POSTING_SOURCE_ROWS,
     READ_SALES_GOODS_POSTING_SOURCES,
+    READ_SCHEDULED_FEATURE_EXISTS_HEAD,
+    READ_SCHEDULED_FEATURE_ENG_PREFIX,
+    READ_SCHEDULED_FEATURE_ENG_TAIL,
+    READ_SCHEDULED_FEATURE_PROD_TAIL,
 ];
 
 /// Resolve an owner source fragment by kind. Unregistered kinds fail closed.
@@ -945,19 +949,54 @@ pub fn source_fragment(kind: &str) -> Option<&'static NativeCommerceReadStatemen
     SOURCE_FRAGMENTS.iter().find(|statement| statement.kind == kind)
 }
 
-/// Scheduled-fragment contract shared byte-for-byte with
-/// `COMMERCE_SCHEDULED_FRAGMENT_CONTRACT` in `native-commerce-read.ts`
-/// (PMS `PMS_SCHEDULED_FEATURE_*` precedent). The TypeScript posting-entry
-/// gates validate the PMS-rendered scheduled fragments against these heads
-/// and tails exactly (prefix/suffix, single rollout occurrence, no foreign
-/// acceptance/engineering segments) before dispatching to the scheduled,
-/// built or engineering planner kinds; anything else fails closed.
+/// Scheduled-fragment contract (PMS `PMS_SCHEDULED_FEATURE_*` precedent).
+/// The TypeScript posting-entry gates planned these heads through the
+/// `RD_SCHEDULED_FEATURE_*` kinds below and validate the PMS-rendered
+/// scheduled fragments against them exactly (prefix/suffix, single rollout
+/// occurrence, no foreign acceptance/engineering segments) before
+/// dispatching to the scheduled, built or engineering planner kinds;
+/// anything else fails closed. Sole owner since
+/// retire.commerce.next-read-family-26: the TypeScript bridge carries no
+/// fragment literals.
 pub const COMMERCE_SCHEDULED_FEATURE_EXISTS_HEAD: &str =
     "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id={company} AND f.module_id='{module}' AND ";
 pub const COMMERCE_SCHEDULED_FEATURE_ENG_PREFIX: &str = "(SELECT (";
 pub const COMMERCE_SCHEDULED_FEATURE_ENG_TAIL: &str =
     "FROM (SELECT {company}::text company_id) engineering_subject)";
 pub const COMMERCE_SCHEDULED_FEATURE_PROD_TAIL: &str = "AND FALSE)) END))";
+
+/// Family-26 scheduled-fragment plan kinds: byte-exact successors of the
+/// retired `COMMERCE_SCHEDULED_FRAGMENT_CONTRACT` fields in
+/// `native-commerce-read.ts`. Zero binds; the `{company}`/`{module}` slots
+/// are filled single-pass in TypeScript after planning.
+pub const RD_SCHEDULED_FEATURE_EXISTS_HEAD: &str = "commerce_rd_scheduled_feature_exists_head";
+const READ_SCHEDULED_FEATURE_EXISTS_HEAD: NativeCommerceReadStatement =
+    NativeCommerceReadStatement {
+        kind: RD_SCHEDULED_FEATURE_EXISTS_HEAD,
+        sql: COMMERCE_SCHEDULED_FEATURE_EXISTS_HEAD,
+        bind_count: 0,
+    };
+pub const RD_SCHEDULED_FEATURE_ENG_PREFIX: &str = "commerce_rd_scheduled_feature_eng_prefix";
+const READ_SCHEDULED_FEATURE_ENG_PREFIX: NativeCommerceReadStatement =
+    NativeCommerceReadStatement {
+        kind: RD_SCHEDULED_FEATURE_ENG_PREFIX,
+        sql: COMMERCE_SCHEDULED_FEATURE_ENG_PREFIX,
+        bind_count: 0,
+    };
+pub const RD_SCHEDULED_FEATURE_ENG_TAIL: &str = "commerce_rd_scheduled_feature_eng_tail";
+const READ_SCHEDULED_FEATURE_ENG_TAIL: NativeCommerceReadStatement =
+    NativeCommerceReadStatement {
+        kind: RD_SCHEDULED_FEATURE_ENG_TAIL,
+        sql: COMMERCE_SCHEDULED_FEATURE_ENG_TAIL,
+        bind_count: 0,
+    };
+pub const RD_SCHEDULED_FEATURE_PROD_TAIL: &str = "commerce_rd_scheduled_feature_prod_tail";
+const READ_SCHEDULED_FEATURE_PROD_TAIL: NativeCommerceReadStatement =
+    NativeCommerceReadStatement {
+        kind: RD_SCHEDULED_FEATURE_PROD_TAIL,
+        sql: COMMERCE_SCHEDULED_FEATURE_PROD_TAIL,
+        bind_count: 0,
+    };
 
 /// Native successor of the r15 Billing test-finance schema-ready probe. The
 /// owner table literal is fixed; the caller sends no binds.
@@ -5677,7 +5716,7 @@ mod tests {
             assert_eq!(routed.sql, statement.sql);
             assert_eq!(routed.bind_count, 0);
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 67);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 71);
         assert!(source_fragment("commerce_rd_unknown").is_none());
     }
 
@@ -5822,7 +5861,7 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 67);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 71);
         assert!(SQL_ECOMMERCE_SETTLEMENT_ORDERS.contains("native.id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)"));
         assert!(SQL_ECOMMERCE_SETTLEMENT_RETURN_LOTS.contains("SELECT id FROM (SELECT line.* FROM commerce_return_lines line JOIN commerce_returns returned ON returned.id=line.return_id LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') line WHERE line.return_id IN (SELECT id FROM (SELECT native.* FROM"));
     }
@@ -5855,7 +5894,7 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 67);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 71);
     }
 
     /// Landed-cost receipt-source fragment keeps the retired TypeScript
@@ -5878,7 +5917,7 @@ mod tests {
         let routed = read_statement(RD_LANDED_COST_RECEIPT_SOURCES).expect("fragment route");
         assert_eq!(routed.sql, SQL_LANDED_COST_RECEIPT_SOURCES);
         assert_eq!(routed.bind_count, 0);
-        assert_eq!(SOURCE_FRAGMENTS.len(), 67);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 71);
         let receipt = read_statement(RD_LANDED_COST_RECEIPT).expect("receipt read");
         assert_eq!(receipt.sql, SQL_LANDED_COST_RECEIPT);
         assert_eq!(receipt.bind_count, 4);
@@ -5928,7 +5967,7 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 67);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 71);
         assert!(source_fragment(RD_SOURCE_SCOPE_STAFF).is_some());
         assert!(SQL_SOURCE_SCOPE_STAFF.contains("o.id=staff_notifications.record_id AND o.company_id=staff_notifications.company_id"));
         assert!(SQL_SOURCE_SCOPE_INBOX.contains("o.id=e.source_id AND o.company_id=e.company_id"));
@@ -5963,7 +6002,7 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 67);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 71);
         assert!(SQL_SALES_GOODS_POSTING_SOURCES.starts_with("SELECT f.id,f.invoice_id,o.company_id "));
         assert!(SQL_SALES_GOODS_POSTING_SOURCES.ends_with(SQL_DEDUPE_SALES_FULFILLMENT_FROM));
     }
@@ -5999,7 +6038,7 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 67);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 71);
         assert_ne!(SQL_DEDUPE_PRODUCTS, SQL_PROJECTION_PRODUCTS);
         assert_ne!(SQL_DEDUPE_ORDER_LINES, SQL_PROJECTION_ORDER_LINES);
         let guarded = read_statement(RD_DEDUPE_RETURNS_PENDING_REFUND_COUNT).expect("guarded read");
@@ -6041,8 +6080,9 @@ mod tests {
 
     /// Validated fragment channel + scheduled-fragment contract heads:
     /// every SOURCE_FRAGMENTS kind resolves through read_statement with zero
-    /// binds and byte-identical SQL; unknown kinds fail closed. The contract
-    /// consts are pinned byte-for-byte against the TS mirror by
+    /// binds and byte-identical SQL; unknown kinds fail closed. The family-26
+    /// contract consts are pinned byte-for-byte against the retired
+    /// TypeScript literals here and by
     /// tests/unit/commerce/native-commerce-posting-fragments.test.ts.
     #[test]
     fn source_fragments_route_with_exact_zero_binds_and_contract_heads_hold() {
@@ -6054,13 +6094,30 @@ mod tests {
             assert!(!routed.sql.contains(';'), "{}", fragment.kind);
         }
         assert!(read_statement("commerce_rd_projection_unknown").is_none());
-        assert!(COMMERCE_SCHEDULED_FEATURE_EXISTS_HEAD.contains("{company}"));
-        assert!(COMMERCE_SCHEDULED_FEATURE_EXISTS_HEAD.contains("{module}"));
-        assert!(COMMERCE_SCHEDULED_FEATURE_EXISTS_HEAD.starts_with("EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id="));
+        // Byte pins: the exact retired TS COMMERCE_SCHEDULED_FRAGMENT_CONTRACT
+        // fields (existsHead / engPrefix / engTail / prodTail).
+        assert_eq!(
+            COMMERCE_SCHEDULED_FEATURE_EXISTS_HEAD,
+            "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id={company} AND f.module_id='{module}' AND "
+        );
         assert_eq!(COMMERCE_SCHEDULED_FEATURE_ENG_PREFIX, "(SELECT (");
-        assert!(COMMERCE_SCHEDULED_FEATURE_ENG_TAIL.contains("{company}"));
-        assert!(COMMERCE_SCHEDULED_FEATURE_ENG_TAIL.ends_with("engineering_subject)"));
+        assert_eq!(
+            COMMERCE_SCHEDULED_FEATURE_ENG_TAIL,
+            "FROM (SELECT {company}::text company_id) engineering_subject)"
+        );
         assert_eq!(COMMERCE_SCHEDULED_FEATURE_PROD_TAIL, "AND FALSE)) END))");
+        for (kind, sql) in [
+            (RD_SCHEDULED_FEATURE_EXISTS_HEAD, COMMERCE_SCHEDULED_FEATURE_EXISTS_HEAD),
+            (RD_SCHEDULED_FEATURE_ENG_PREFIX, COMMERCE_SCHEDULED_FEATURE_ENG_PREFIX),
+            (RD_SCHEDULED_FEATURE_ENG_TAIL, COMMERCE_SCHEDULED_FEATURE_ENG_TAIL),
+            (RD_SCHEDULED_FEATURE_PROD_TAIL, COMMERCE_SCHEDULED_FEATURE_PROD_TAIL),
+        ] {
+            let routed = read_statement(kind).expect("scheduled fragment route");
+            assert_eq!(routed.sql, sql, "{kind}");
+            assert_eq!(routed.bind_count, 0, "{kind}");
+            let fragment = source_fragment(kind).expect("scheduled fragment");
+            assert_eq!(fragment.sql, sql, "{kind}");
+        }
     }
 
     /// The two r26 attachment source-image reads share a byte-exact head and

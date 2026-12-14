@@ -105,7 +105,7 @@ export async function commercePostingSetupProductEntry(database:SqlDatabase,scop
   // PMS-rendered fragment must match its exact contract shape - rollout
   // head, segment tail, single rollout, no foreign segments - before it
   // dispatches to a planner kind. Anything else fails closed below.
-  const rolloutHeads=['procurement','finance'].map(moduleId=>commerceRolloutHead('posting_entry_scope.company_id',moduleId));
+  const rolloutHeads=await Promise.all(['procurement','finance'].map(moduleId=>commerceRolloutHead('posting_entry_scope.company_id',moduleId)));
   const purchasesValid=purchases!==null&&purchases.every(fragment=>fragment.startsWith('(')&&fragment.includes('company_package_history_rights'));
   // Production scheduled form: no engineering attestation and the
   // unbuilt-artifact FALSE acceptance segments.
@@ -119,7 +119,8 @@ export async function commercePostingSetupProductEntry(database:SqlDatabase,scop
   // planner reconstructs each wrapped segment (request stays far under the
   // plan-route cap). Unbuilt artifacts fail closed in the planner.
   const engContext=process.env.NODE_ENV==='production'?engineeringVerificationContext():null;
-  const scheduledEng=engContext!==null&&scheduled.every(fragment=>isCommerceEngScheduledFragment(fragment,'posting_entry_scope.company_id'))&&purchasesValid;
+  const engFragments=engContext!==null?await Promise.all(scheduled.map(fragment=>isCommerceEngScheduledFragment(fragment,'posting_entry_scope.company_id'))):[];
+  const scheduledEng=engContext!==null&&engFragments.every(Boolean)&&purchasesValid;
 const entryBinds=[scope.companyId,scope.assignmentId,scope.userId,scope.role,scope.assignmentVersion,scope.assignmentId,scope.userId,scope.role,scope.assignmentId,scope.userId,scope.role,scope.assignmentId,scope.userId,scope.role];
  const engValues=engContext?[...entryBinds,engContext.run,engContext.sourceFingerprint,engContext.fileManifestSha256,engContext.nativeRoster?'roster':'db',...(engContext.nativeRoster?[engContext.nativeRoster.postmasterStartedMs,engContext.nativeRoster.entries.filter(e=>/^H00[1-3]_DB$/.test(e.binding)).map(e=>`${e.token}:${e.oid}`).join(',')]:[])]:entryBinds;
  const current=scheduledTrue?await nativeCommerceReadFirst<Record<string,unknown>>('commerce_rd_posting_setup_product_entry',entryBinds,database):scheduledProd?await nativeCommerceReadFirst<Record<string,unknown>>('commerce_rd_posting_setup_product_entry_scheduled',entryBinds,database):scheduledBuilt?await nativeCommerceReadFirst<Record<string,unknown>>('commerce_rd_posting_setup_product_entry_built',entryBinds,database):scheduledEng?await nativeCommerceReadFirst<Record<string,unknown>>('commerce_rd_posting_setup_product_entry_eng',engValues,database):await Promise.reject(new ApiError(503,'COMMERCE_POSTING_ENTRY_UNAVAILABLE','The posting setup entry could not be planned.'));
