@@ -85,7 +85,7 @@ describe('crm read-tail r35 byte-identical read heads', () => {
     expect(identities).not.toContain('.bind(contactId,a.companyId');
     expect(metric).toContain('[actor.assignmentId,actor.userId,actor.role,actor.assignmentId,actor.companyId,actor.branchId,actor.departmentId],database)');
     expect(metric).not.toContain('crmAssignmentModuleExists');
-    expect(metric).toContain('return {sql:"",args:[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]};');
+    expect(metric).toContain('return {args:[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]};');
     expect(src('analytics-purchases.ts')).toContain('crm_rd_analytics_current_records_marketing');
     expect(purchases).not.toContain(BUYER);
   });

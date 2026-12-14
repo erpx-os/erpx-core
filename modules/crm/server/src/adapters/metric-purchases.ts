@@ -20,9 +20,9 @@ export async function crmOverdueFollowupMetricSource(database:SqlDatabase,actor:
 /** Both consumers dispatch native kinds on args length only (0 legacy,
  * 4 enforced); composed sql was dead, as on the overdue path above. */
 export async function crmMetricSource(database:SqlDatabase,actor:WorkContext,id:string){
- if(id==="overdue-followups")return {sql:"",args:(await crmOverdueFollowupMetricSource(database,actor)).args};
+ if(id==="overdue-followups")return {args:(await crmOverdueFollowupMetricSource(database,actor)).args};
  if(id!=="opportunity-pipeline")throw new ApiError(422,"METRIC_UNSUPPORTED","This CRM metric has no original owner source.");
  if(!(await crmMetricHistoryAccess(database,actor))[id])throw new ApiError(403,"METRIC_SOURCE_UNAVAILABLE","Original CRM history and current source authority are required.");
- if(await commercePackageEnforcementMode()!=="enforced")return {sql:"",args:[] as unknown[]};
- return {sql:"",args:[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]};
+ if(await commercePackageEnforcementMode()!=="enforced")return {args:[] as unknown[]};
+ return {args:[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]};
 }

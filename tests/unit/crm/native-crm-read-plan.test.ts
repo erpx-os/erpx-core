@@ -667,6 +667,7 @@ describe('native CRM analytics scope read registry', () => {
     expect(metric).not.toContain('salesFollowupMetricSource');
     expect(metric).toContain('salesFollowupMetricHistoryAccess');
     expect(metric).toContain('export async function crmOverdueFollowupMetricSource');
+    expect(metric).not.toContain('sql:""');
     expect(projections).toContain('crmOverdueFollowupMetricSource(sourceDb,a)');
     expect(projections).toContain('!overdue?.enforced');
     expect(projections).toContain('overdue?crmOverdueFollowupMetricSource(sourceDb,a):crmMetricSource(sourceDb,a,id)');

@@ -86,13 +86,13 @@ describe('crm purchase opportunity witness read family', () => {
     expect(metric).not.toContain(prefix);
     expect(analytics).not.toContain(prefix);
     // Both current-authority guards are native reads now; the metric source
-    // returns sql:"" (both consumers dispatch on args length only).
+    // returns args only (both consumers dispatch on args length only).
     expect(metric).not.toContain('crmAssignmentModuleExists');
     expect(analytics).not.toContain('crmAssignmentModuleExists');
     expect(metric).toContain('crm_rd_metric_scope_allowed');
     expect(metric).not.toContain('crmSelectBodySql');
-    expect(metric).toContain('if(await commercePackageEnforcementMode()!=="enforced")return {sql:"",args:[] as unknown[]};');
-    expect(metric).toContain('return {sql:"",args:[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]};');
+    expect(metric).toContain('if(await commercePackageEnforcementMode()!=="enforced")return {args:[] as unknown[]};');
+    expect(metric).toContain('return {args:[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]};');
     expect(metric.match(/SELECT /g) ?? []).toHaveLength(0);
     expect(crmSelectBodySql('* FROM crm_leads')).toBe('SELECT * FROM crm_leads');
     expect(analytics).toContain('crm_rd_analytics_current_records_marketing');
