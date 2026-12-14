@@ -5,6 +5,7 @@ export type NativeApiPathsConfig = {
   holdingPaths?: { method: string; path: string }[];
   platform?: { host: string; method: string; path: string }[];
   platformPrefixes?: { host: string; path: string }[];
+  platformPages?: { host: string; method: string; path: string }[];
   rewrites?: string[];
 };
 
@@ -33,6 +34,11 @@ export function expandNativeApiPaths(config: NativeApiPathsConfig, hosts: readon
   for (const entry of config.platformPrefixes ?? []) {
     if (!entry.host || !entry.path.startsWith("/api/") || entry.path.includes("|") || entry.path.includes(",")) throw new Error("INVALID_NATIVE_PLATFORM_PREFIX");
     entries.push(`${entry.host}|${entry.path}`);
+  }
+  for (const entry of config.platformPages ?? []) {
+    const cleaned = entry.path.replace(/^\/+/, "").replace(/\/+$/, "");
+    if (!entry.host || !/^[A-Z]+$/.test(entry.method) || !entry.path.startsWith("/") || entry.path.startsWith("/api/") || /[{}|,]/.test(entry.path) || !cleaned || cleaned.split("/").some(part => !part || part === "." || part === "..")) throw new Error("INVALID_NATIVE_PLATFORM_PAGE");
+    entries.push(`${entry.host}|${entry.method}|${entry.path}`);
   }
   return {
     paths: entries.join(","),

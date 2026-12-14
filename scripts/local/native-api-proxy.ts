@@ -58,7 +58,6 @@ export async function proxyOperatorReadiness(
 }
 
 function matchesNativeTemplate(template: string, path: string): boolean {
-  if (!template.startsWith("/api/")) return false;
   const pattern = template.split("/");
   const segments = path.split("/");
   return pattern.length === segments.length && pattern.every((part, index) => {

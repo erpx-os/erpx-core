@@ -13668,6 +13668,13 @@ async fn assemble_checked(
                 )
                 .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
             );
+            let legal_portal_page_source = Arc::new(
+                erpx_legal_server::public::native_r3_legal_portal_enroll::PgPortalEnrollmentRecheck::with_predicate(
+                    portal_pools.clone(),
+                    predicate.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
+            );
             router = router.merge(
                 erpx_legal_server::public::native_r3_legal_portal::router_with_snapshot(
                     legal_portal_targets,
@@ -13754,6 +13761,38 @@ async fn assemble_checked(
                     legal_portal_continue_targets,
                     legal_portal_authority,
                     legal_portal_continue_source,
+                )
+                .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
+            );
+            let legal_portal_product_origin = config
+                .policy
+                .products
+                .iter()
+                .find(|product| product.audience == "legal-portal")
+                .map(|product| product.origin.clone());
+            // REPORT §4C branch gate: holding-routed deployments
+            // take the mapped holding-UI handoff branch. Confirm
+            // at smoke before pinning; see REPORT §8 step 6.
+            let legal_continuation_handoff: Arc<
+                dyn erpx_legal_server::public::legal_enrollment_continuation::ContinuationHandoff,
+            > = Arc::new(
+                erpx_legal_server::public::legal_enrollment_continuation::ProductOriginHandoff::new(
+                    legal_portal_product_origin,
+                ),
+            );
+            router = router.merge(
+                erpx_legal_server::public::legal_enrollment_continuation::continuation_page_router(
+                    erpx_legal_server::public::legal_enrollment_continuation::ContinuationPageConfig {
+                        account_origin: config.policy.account_origin.clone(),
+                    },
+                    Arc::new(crate::legal_portal_authority::LegalContinuationAuthority::new(
+                        pools[0].clone(),
+                        config.policy.clone(),
+                        config.holdings_registry.clone(),
+                        clock.clone(),
+                    )),
+                    legal_continuation_handoff,
+                    legal_portal_page_source,
                 )
                 .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
             );

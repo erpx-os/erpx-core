@@ -37,6 +37,8 @@ pub(crate) mod legal_access_sources;
 pub(crate) mod legal_approval_sources;
 pub(crate) mod legal_attachment_facts_sources;
 pub(crate) mod legal_canonical_attachment_sources;
+pub(crate) mod legal_enrollment_continuation;
+pub(crate) mod legal_enrollment_continuation_http;
 pub(crate) mod legal_http;
 pub(crate) mod legal_http_auxiliary;
 pub(crate) mod legal_http_retention;

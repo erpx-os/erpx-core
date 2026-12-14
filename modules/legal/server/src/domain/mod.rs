@@ -2,6 +2,7 @@ pub(crate) mod auxiliary;
 pub(crate) mod citation_purchase_policy;
 pub(crate) mod document_extraction;
 pub(crate) mod document_processing;
+pub(crate) mod legal_enrollment_continuation;
 pub(crate) mod legal_portal_quick_access;
 pub(crate) mod legal_records;
 pub(crate) mod legal_wave3;

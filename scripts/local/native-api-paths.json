@@ -2469,6 +2469,18 @@
       "path": "/api/public/booking/{holdingSlug}/{action}"
     }
   ],
+  "platformPages": [
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/legal-portal/continue"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/legal-portal/continue"
+    }
+  ],
   "platformPrefixes": [
     {
       "host": "admin.jesadakorn.com",
