@@ -46,66 +46,66 @@ vi.mock('../../../modules/people-payroll/server/src/adapters/native-people-payro
 // Retired TS composition oracle for the three record-purchase scope builders,
 // kept here so the Rust-owned JSON contracts stay byte-identical to the
 // builders they froze. Borrowed fragments stay live helper calls on both sides.
-function expAuthority(actor: Actor, company: string, branch = 'NULL::text', department = 'NULL::text', permission?: string): Frag {
+async function expAuthority(actor: Actor, company: string, branch = 'NULL::text', department = 'NULL::text', permission?: string): Promise<Frag> {
   if (permission && !hasPermission(actor, permission)) return { where: 'FALSE', args: [] };
   const scope = `(SELECT ${company} company_id,${branch} branch_id,${department} department_id) payroll_actor_scope`;
-  const assignment = permission ? assignmentReadSql('payroll_actor_scope', permission) : `EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=payroll_actor_scope.company_id AND iam_assignment_active(g.id,${packageClockSql}) AND iam_principal_active(g.user_id,g.company_id,${packageClockSql}) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active') AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=payroll_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=payroll_actor_scope.department_id))`;
+  const assignment = permission ? await assignmentReadSql('payroll_actor_scope', permission) : `EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=payroll_actor_scope.company_id AND iam_assignment_active(g.id,${packageClockSql}) AND iam_principal_active(g.user_id,g.company_id,${packageClockSql}) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active') AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=payroll_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=payroll_actor_scope.department_id))`;
   return { where: `(SELECT ${assignment} FROM ${scope}) AND (?::text IS NULL OR ${branch}=?) AND (?::text IS NULL OR ${department}=?)`, args: [actor.assignmentId, actor.userId, actor.role, actor.branchId, actor.branchId, actor.departmentId, actor.departmentId] };
 }
-function expCompanyAuthority(actor: Actor, company: string, permission: string): Frag {
+async function expCompanyAuthority(actor: Actor, company: string, permission: string): Promise<Frag> {
   return actor.branchId || actor.departmentId ? { where: 'FALSE', args: [] } : expAuthority(actor, company, 'NULL::text', 'NULL::text', permission);
 }
 const payTables = { run: 'hr_payroll_runs', correction: 'hr_payroll_corrections', advance: 'hr_payroll_advances', 'final-pay': 'hr_payroll_final_pay_preparations', payment: 'hr_payment_batches' } as const;
 type PayKind = keyof typeof payTables;
 const payKinds = Object.keys(payTables) as PayKind[];
-function expPayrollSource(actor: Actor, kind: PayKind, id: string, company: string, purchased: boolean) {
+async function expPayrollSource(actor: Actor, kind: PayKind, id: string, company: string, purchased: boolean) {
   const purchase = purchased ? purchasedCapabilityPredicate('s.company_id', 'people.payroll', 'history', 'payroll_source_clock.now_ms') : 'TRUE';
   let from = `${payTables[kind]} s`, target = 's.id', policy: Frag;
   if (kind === 'advance') {
     from += ' JOIN hr_engagements payroll_engagement ON payroll_engagement.id=s.engagement_id AND payroll_engagement.company_id=s.company_id JOIN hr_people p ON p.id=s.person_id AND p.id=payroll_engagement.person_id AND p.company_id=s.company_id';
-    const self = expAuthority(actor, 's.company_id', 'payroll_engagement.branch_id', 'payroll_engagement.department_id'), privileged = expCompanyAuthority(actor, 's.company_id', 'payroll.read');
+    const self = await expAuthority(actor, 's.company_id', 'payroll_engagement.branch_id', 'payroll_engagement.department_id'), privileged = await expCompanyAuthority(actor, 's.company_id', 'payroll.read');
     policy = { where: `((p.user_id=? AND ${self.where}) OR (${privileged.where}))`, args: [actor.userId, ...self.args, ...privileged.args] };
   } else if (kind === 'final-pay') {
     from += ' JOIN people_preparation_tasks t ON t.id=s.task_id AND t.company_id=s.company_id JOIN hr_engagements e ON e.id=s.engagement_id AND e.company_id=s.company_id JOIN hr_payroll_runs r ON r.id=s.run_id AND r.company_id=s.company_id';
-    const documents = expCompanyAuthority(actor, 's.company_id', 'payroll.documents.read'), preparer = expCompanyAuthority(actor, 's.company_id', 'payroll.prepare');
+    const documents = await expCompanyAuthority(actor, 's.company_id', 'payroll.documents.read'), preparer = await expCompanyAuthority(actor, 's.company_id', 'payroll.prepare');
     policy = { where: `t.clearance_type='payroll' AND (t.assignee_id=? OR t.completed_by=?) AND ${documents.where} AND ${preparer.where}`, args: [actor.userId, actor.userId, ...documents.args, ...preparer.args] };
   } else {
     if (kind === 'correction') { from += ' JOIN hr_payroll_runs r ON r.id=s.run_id AND r.company_id=s.company_id'; target = 's.run_id'; }
     if (kind === 'payment') from += ' JOIN hr_payroll_runs r ON r.id=s.source_id AND r.company_id=s.company_id';
-    policy = expCompanyAuthority(actor, 's.company_id', kind === 'payment' ? 'payroll.payment.read' : 'payroll.read');
+    policy = await expCompanyAuthority(actor, 's.company_id', kind === 'payment' ? 'payroll.payment.read' : 'payroll.read');
   }
   return { sql: `SELECT ${target} target_id FROM ${from} CROSS JOIN payroll_source_clock WHERE s.id=${id} AND s.company_id=${company}${kind === 'payment' ? " AND s.source_type='payroll'" : ''} AND (${policy.where}) AND ${purchase}`, args: policy.args };
 }
-function expPayrollVisible(actor: Actor, kinds: readonly PayKind[], id: string, company: string, purchased: boolean) {
-  const queries = kinds.map((kind) => expPayrollSource(actor, kind, id, company, purchased));
+async function expPayrollVisible(actor: Actor, kinds: readonly PayKind[], id: string, company: string, purchased: boolean) {
+  const queries = await Promise.all(kinds.map((kind) => expPayrollSource(actor, kind, id, company, purchased)));
   return { sql: `WITH payroll_source_clock AS MATERIALIZED ${PP_RD21_CLOCK_NOW_MS_SQL} ${queries.map((q) => q.sql).join(' UNION ALL ')}`, args: queries.flatMap((q) => q.args) };
 }
 const expActualSource = (id: string) => payKinds.map((kind) => ppRd28SourceExistsByIdSql(payTables[kind], id, kind === 'payment' ? " AND s.source_type='payroll'" : '')).join(' OR ');
-function expPayrollBase(actor: Actor, surface: 'records' | 'staff' | 'inbox'): Frag {
+async function expPayrollBase(actor: Actor, surface: 'records' | 'staff' | 'inbox'): Promise<Frag> {
   if (surface === 'records') {
-    const query = expPayrollVisible(actor, payKinds, 'workspace_records.id', 'workspace_records.company_id', true);
+    const query = await expPayrollVisible(actor, payKinds, 'workspace_records.id', 'workspace_records.company_id', true);
     return { where: `(NOT (module_id='people_payroll' AND (${expActualSource('workspace_records.id')})) OR EXISTS(${query.sql}))`, args: query.args };
   }
   const type = surface === 'staff' ? 'staff_notifications.record_type' : 'e.source_type', id = surface === 'staff' ? 'staff_notifications.record_id' : 'e.source_id', company = surface === 'staff' ? 'staff_notifications.company_id' : 'e.company_id';
-  const correction = expPayrollVisible(actor, ['correction'], id, company, true), advance = expPayrollVisible(actor, ['advance'], id, company, true);
+  const correction = await expPayrollVisible(actor, ['correction'], id, company, true), advance = await expPayrollVisible(actor, ['advance'], id, company, true);
   return { where: `(${type} NOT IN ('payroll_correction','payroll_advance') OR (${type}='payroll_correction' AND EXISTS(${correction.sql})) OR (${type}='payroll_advance' AND EXISTS(${advance.sql})))`, args: [...correction.args, ...advance.args] };
 }
-function expExpense(actor: Actor, surface: 'records' | 'staff' | 'inbox'): Frag {
+async function expExpense(actor: Actor, surface: 'records' | 'staff' | 'inbox'): Promise<Frag> {
   const id = surface === 'records' ? 'workspace_records.id' : surface === 'staff' ? 'staff_notifications.record_id' : 'e.source_id', company = surface === 'records' ? 'workspace_records.company_id' : surface === 'staff' ? 'staff_notifications.company_id' : 'e.company_id';
   const actual = (i: string, c: string) => `SELECT claim.* FROM finance_expenses claim WHERE claim.company_id=${c} AND (claim.id=${i} OR EXISTS(SELECT 1 FROM expense_payment_drafts payment WHERE payment.id=${i} AND payment.expense_id=claim.id AND payment.company_id=claim.company_id))`;
   const recordScope: Frag = surface === 'records' ? { where: 'FALSE', args: [] } : { where: 'TRUE', args: [] };
-  const current = currentAssignmentReadScope(actor, 'workforce_actor_scope'), purchase = purchasedCapabilityPredicate('expense_source.company_id', 'people.expenses', 'history', 'expense_source_clock.now_ms');
+  const current = await currentAssignmentReadScope(actor, 'workforce_actor_scope'), purchase = purchasedCapabilityPredicate('expense_source.company_id', 'people.expenses', 'history', 'expense_source_clock.now_ms');
   return { where: `(NOT EXISTS(${actual(id, company)}) OR EXISTS(WITH expense_source_clock AS MATERIALIZED${PP_RD21_CLOCK_NOW_MS_SQL} SELECT 1 FROM (${actual(id, company)}) expense_source CROSS JOIN expense_source_clock CROSS JOIN LATERAL(SELECT expense_source.company_id,expense_source.branch_id,expense_source.department_id) workforce_actor_scope WHERE ${purchase} AND ${current.where} AND ${recordScope.where}))`, args: [...current.args, ...recordScope.args] };
 }
-function expPayrollScope(actor: Actor, surface: 'records' | 'staff' | 'inbox'): Frag {
-  const payroll = expPayrollBase(actor, surface), expenses = expExpense(actor, surface);
+async function expPayrollScope(actor: Actor, surface: 'records' | 'staff' | 'inbox'): Promise<Frag> {
+  const payroll = await expPayrollBase(actor, surface), expenses = await expExpense(actor, surface);
   return { where: `(${payroll.where}) AND (${expenses.where})`, args: [...payroll.args, ...expenses.args] };
 }
 const peopleTables = { person: 'hr_people', engagement: 'hr_engagements', compensation: 'hr_compensation_revisions', lifecycle: 'people_lifecycle_cases', clearance: 'people_preparation_tasks' } as const;
 type PeopleKind = keyof typeof peopleTables;
 const peopleKinds = Object.keys(peopleTables) as PeopleKind[];
 function expBaseActual(id: string) { return peopleKinds.map((kind) => ppRd28SourceExistsByIdSql(peopleTables[kind], id, kind === 'clearance' ? ' AND s.clearance_type IS NOT NULL' : '')).join(' OR '); }
-function expBaseSource(actor: Actor, kind: PeopleKind, id: string, company: string, purchased: boolean, work = false) {
+async function expBaseSource(actor: Actor, kind: PeopleKind, id: string, company: string, purchased: boolean, work = false) {
   const capability = kind === 'lifecycle' || kind === 'clearance' ? 'people.lifecycle' : 'people.directory';
   let from = `${peopleTables[kind]} s`, branch = 'NULL::text', department = 'NULL::text', policy: Frag;
   if (kind === 'person') from += ' LEFT JOIN LATERAL(SELECT x.branch_id,x.department_id FROM hr_engagements x WHERE x.person_id=s.id AND x.company_id=s.company_id ORDER BY CASE WHEN x.status IN (\'active\',\'onboarding\',\'suspended\') THEN 0 ELSE 1 END,x.start_date DESC,x.id LIMIT 1) people_engagement ON TRUE';
@@ -115,39 +115,39 @@ function expBaseSource(actor: Actor, kind: PeopleKind, id: string, company: stri
   if (kind === 'engagement') { branch = 's.branch_id'; department = 's.department_id'; } else { branch = 'people_engagement.branch_id'; department = 'people_engagement.department_id'; }
   const ownerCompany = kind === 'compensation' ? 'people_engagement.company_id' : 's.company_id';
   if (kind === 'compensation') {
-    const reader = expAuthority(actor, ownerCompany, branch, department, 'people.compensation.read'), payroll = expAuthority(actor, ownerCompany, branch, department, 'people.compensation.payroll');
+    const reader = await expAuthority(actor, ownerCompany, branch, department, 'people.compensation.read'), payroll = await expAuthority(actor, ownerCompany, branch, department, 'people.compensation.payroll');
     policy = { where: `((${reader.where}) OR (${payroll.where}))`, args: [...reader.args, ...payroll.args] };
   } else if (kind === 'clearance') {
     const required: Record<string, string | undefined> = { hr: 'people.manage', handover: undefined, equipment: undefined, directory: 'iam.directory.manage', payroll: 'payroll.prepare', finance: 'finance.write' };
-    const scopes = Object.entries(required).map(([k, permission]) => { const access = ['payroll', 'finance', 'directory'].includes(k) && Boolean(actor.branchId || actor.departmentId) ? { where: 'FALSE', args: [] } : expAuthority(actor, ownerCompany, branch, department, permission); return { where: `(s.clearance_type='${k}' AND ${access.where})`, args: access.args }; });
-    const hr = expAuthority(actor, ownerCompany, branch, department, 'people.manage');
+    const scopes = await Promise.all(Object.entries(required).map(async ([k, permission]) => { const access = ['payroll', 'finance', 'directory'].includes(k) && Boolean(actor.branchId || actor.departmentId) ? { where: 'FALSE', args: [] } : await expAuthority(actor, ownerCompany, branch, department, permission); return { where: `(s.clearance_type='${k}' AND ${access.where})`, args: access.args }; }));
+    const hr = await expAuthority(actor, ownerCompany, branch, department, 'people.manage');
     policy = work ? { where: `s.clearance_type IS NOT NULL AND ((s.assignee_id=? AND (${scopes.map((s) => s.where).join(' OR ')})) OR (${hr.where}) OR (${scopes.filter((_s, index) => Object.values(required)[index] !== undefined).map((s) => s.where).join(' OR ')}))`, args: [actor.userId, ...scopes.flatMap((s) => s.args), ...hr.args, ...scopes.filter((_s, index) => Object.values(required)[index] !== undefined).flatMap((s) => s.args)] } : { where: `s.clearance_type IS NOT NULL AND (s.assignee_id=? OR s.completed_by=?) AND (${scopes.map((s) => s.where).join(' OR ')})`, args: [actor.userId, actor.userId, ...scopes.flatMap((s) => s.args)] };
   } else if (work && kind === 'lifecycle') {
-    const hr = expAuthority(actor, ownerCompany, branch, department, 'people.manage'), it = expAuthority(actor, ownerCompany, branch, department, 'iam.read');
+    const hr = await expAuthority(actor, ownerCompany, branch, department, 'people.manage'), it = await expAuthority(actor, ownerCompany, branch, department, 'iam.read');
     policy = { where: `((${hr.where}) OR (${it.where}))`, args: [...hr.args, ...it.args] };
-  } else policy = expAuthority(actor, ownerCompany, branch, department, 'people.manage');
+  } else policy = await expAuthority(actor, ownerCompany, branch, department, 'people.manage');
   const purchase = purchased ? purchasedCapabilityPredicate(ownerCompany, capability, 'history', 'people_source_clock.now_ms') : 'TRUE';
   return { sql: `SELECT s.id target_id FROM ${from} CROSS JOIN people_source_clock WHERE s.id=${id} AND ${ownerCompany}=${company} AND (${policy.where}) AND ${purchase}`, args: policy.args, policy };
 }
-function expBaseVisible(actor: Actor, kinds: readonly PeopleKind[], id: string, company: string, purchased: boolean, work = false) {
-  const queries = kinds.map((kind) => expBaseSource(actor, kind, id, company, purchased, work));
+async function expBaseVisible(actor: Actor, kinds: readonly PeopleKind[], id: string, company: string, purchased: boolean, work = false) {
+  const queries = await Promise.all(kinds.map((kind) => expBaseSource(actor, kind, id, company, purchased, work)));
   return { sql: `WITH people_source_clock AS MATERIALIZED${PP_RD21_CLOCK_NOW_MS_SQL} ${queries.map((q) => q.sql).join(' UNION ALL ')}`, args: queries.flatMap((q) => q.args) };
 }
-function expPeopleScope(actor: Actor, surface: 'records' | 'staff' | 'inbox'): Frag {
+async function expPeopleScope(actor: Actor, surface: 'records' | 'staff' | 'inbox'): Promise<Frag> {
   if (surface === 'records') {
-    const visible = expBaseVisible(actor, peopleKinds, 'workspace_records.id', 'workspace_records.company_id', true);
+    const visible = await expBaseVisible(actor, peopleKinds, 'workspace_records.id', 'workspace_records.company_id', true);
     return { where: `(NOT(module_id='people_payroll' AND (${expBaseActual('workspace_records.id')})) OR EXISTS(${visible.sql}))`, args: visible.args };
   }
-  const type = surface === 'staff' ? 'staff_notifications.record_type' : 'e.source_type', id = surface === 'staff' ? 'staff_notifications.record_id' : 'e.source_id', company = surface === 'staff' ? 'staff_notifications.company_id' : 'e.company_id', visible = expBaseVisible(actor, ['clearance'], id, company, true);
+  const type = surface === 'staff' ? 'staff_notifications.record_type' : 'e.source_type', id = surface === 'staff' ? 'staff_notifications.record_id' : 'e.source_id', company = surface === 'staff' ? 'staff_notifications.company_id' : 'e.company_id', visible = await expBaseVisible(actor, ['clearance'], id, company, true);
   return { where: `(${type}<>'retirement_clearance' OR EXISTS(${visible.sql}))`, args: visible.args };
 }
-function expPeopleWork(actor: Actor, ids: readonly string[]) {
+async function expPeopleWork(actor: Actor, ids: readonly string[]) {
   const now = 'people_source_clock.now_ms';
-  const lifecycle = expBaseSource(actor, 'lifecycle', 'people_work_input.id', 'people_work_input.company_id', true, true);
-  const clearance = expBaseSource(actor, 'clearance', 'people_work_input.id', 'people_work_input.company_id', true, true);
+  const lifecycle = await expBaseSource(actor, 'lifecycle', 'people_work_input.id', 'people_work_input.company_id', true, true);
+  const clearance = await expBaseSource(actor, 'clearance', 'people_work_input.id', 'people_work_input.company_id', true, true);
   lifecycle.sql = lifecycle.sql.replace('SELECT s.id target_id', `SELECT s.id target_id,CASE WHEN s.kind IN ('offboarding','suspend') THEN ${purchasedCapabilityPredicate('s.company_id', 'people.lifecycle', 'settle-existing', now)} ELSE ${purchasedCapabilityPredicate('s.company_id', 'people.lifecycle', 'new-work', now)} END can_act`);
   clearance.sql = clearance.sql.replace('SELECT s.id target_id', `SELECT s.id target_id,${purchasedCapabilityPredicate('s.company_id', 'people.lifecycle', 'settle-existing', now)} can_act`);
-  const foundation = expAuthority(actor, 's.company_id', 'COALESCE(p.branch_id,ce.branch_id)', 'COALESCE(p.department_id,ce.department_id)', 'iam.read'), hr = expAuthority(actor, 's.company_id', 'COALESCE(p.branch_id,ce.branch_id)', 'COALESCE(p.department_id,ce.department_id)', 'people.manage'), organization = expAuthority(actor, 's.company_id', 'COALESCE(p.branch_id,ce.branch_id)', 'COALESCE(p.department_id,ce.department_id)', 'organization.manage'), review = expCompanyAuthority(actor, 's.company_id', 'iam.review'), directory = expCompanyAuthority(actor, 's.company_id', 'iam.read');
+  const foundation = await expAuthority(actor, 's.company_id', 'COALESCE(p.branch_id,ce.branch_id)', 'COALESCE(p.department_id,ce.department_id)', 'iam.read'), hr = await expAuthority(actor, 's.company_id', 'COALESCE(p.branch_id,ce.branch_id)', 'COALESCE(p.department_id,ce.department_id)', 'people.manage'), organization = await expAuthority(actor, 's.company_id', 'COALESCE(p.branch_id,ce.branch_id)', 'COALESCE(p.department_id,ce.department_id)', 'organization.manage'), review = await expCompanyAuthority(actor, 's.company_id', 'iam.review'), directory = await expCompanyAuthority(actor, 's.company_id', 'iam.read');
   const foundationHistory = purchasedCapabilityPredicate('s.company_id', 'foundation.identity', 'history', now), foundationSettle = purchasedCapabilityPredicate('s.company_id', 'foundation.identity', 'settle-existing', now), lifecycleHistory = purchasedCapabilityPredicate('s.company_id', 'people.lifecycle', 'history', now), lifecycleNew = purchasedCapabilityPredicate('s.company_id', 'people.lifecycle', 'new-work', now);
   const preparation = `SELECT s.id target_id,CASE WHEN s.case_id IS NULL THEN ${foundationSettle} WHEN c.kind IN ('offboarding','suspend') THEN ${purchasedCapabilityPredicate('s.company_id', 'people.lifecycle', 'settle-existing', now)} ELSE ${lifecycleNew} END can_act FROM people_preparation_tasks s LEFT JOIN people_lifecycle_cases c ON c.id=s.case_id AND c.company_id=s.company_id LEFT JOIN organization_positions p ON p.id=s.position_id AND p.company_id=s.company_id LEFT JOIN hr_engagements ce ON ce.id=c.engagement_id AND ce.company_id=c.company_id CROSS JOIN people_source_clock WHERE s.id=people_work_input.id AND s.company_id=people_work_input.company_id AND s.clearance_type IS NULL AND ((s.case_id IS NULL AND ${foundationHistory}) OR (c.id IS NOT NULL AND ${lifecycleHistory})) AND ((${foundation.where}) OR (${hr.where}) OR (${organization.where}))`;
   const reviews = `SELECT s.id target_id,CASE WHEN c.kind IN ('offboarding','suspend') THEN ${purchasedCapabilityPredicate('s.company_id', 'people.lifecycle', 'settle-existing', now)} ELSE ${lifecycleNew} END can_act FROM iam_reviews s JOIN people_lifecycle_cases c ON c.id=s.payload->>'caseId' AND c.company_id=s.company_id CROSS JOIN people_source_clock WHERE s.id=people_work_input.id AND s.company_id=people_work_input.company_id AND s.kind LIKE 'people.lifecycle.%' AND ${review.where} AND ${lifecycleHistory}`;
@@ -163,14 +163,14 @@ function expPeopleWork(actor: Actor, ids: readonly string[]) {
 const wfTables = { time: 'hr_time_entries', leave: 'leave_requests', overtime: 'overtime_requests' } as const;
 type WfKind = keyof typeof wfTables;
 const wfKinds = Object.keys(wfTables) as WfKind[];
-function expWfSource(actor: Actor, kind: WfKind, id: string, company: string, purchased = true) {
-  const leave = kind === 'leave', time = kind === 'time', scope = time ? 'workforce_engagement' : 'workforce_native', current = currentAssignmentReadScope(actor, 'workforce_actor_scope');
+async function expWfSource(actor: Actor, kind: WfKind, id: string, company: string, purchased = true) {
+  const leave = kind === 'leave', time = kind === 'time', scope = time ? 'workforce_engagement' : 'workforce_native', current = await currentAssignmentReadScope(actor, 'workforce_actor_scope');
   let policy: Frag;
   if (time) {
-    const permissions = (['people.time.manage', 'people.compensation.read', 'people.compensation.payroll'] as const).map((permission) => currentAssignmentReadScope(actor, 'workforce_actor_scope', permission));
+    const permissions = await Promise.all((['people.time.manage', 'people.compensation.read', 'people.compensation.payroll'] as const).map((permission) => currentAssignmentReadScope(actor, 'workforce_actor_scope', permission)));
     policy = { where: `(workforce_person.user_id=? OR workforce_native.submitted_by=? OR ${permissions.map((p) => `(${p.where})`).join(' OR ')})`, args: [actor.userId, actor.userId, ...permissions.flatMap((p) => p.args)] };
   } else if (leave) {
-    const evidence = currentAssignmentReadScope(actor, 'workforce_actor_scope', 'leave.evidence.read');
+    const evidence = await currentAssignmentReadScope(actor, 'workforce_actor_scope', 'leave.evidence.read');
     policy = { where: `(workforce_native.created_by=? OR workforce_native.decided_by=? OR ${participantSql('leave', 'workforce_native', '?', '?')} OR ${participantSql('leave_cancellation', 'workforce_native', '?', '?')} OR (${evidence.where}))`, args: [actor.userId, actor.userId, actor.userId, actor.assignmentId, actor.userId, actor.assignmentId, ...evidence.args] };
   } else policy = { where: `(workforce_native.created_by=? OR ${participantSql('overtime', 'workforce_native', '?', '?')})`, args: [actor.userId, actor.userId, actor.assignmentId] };
   const state = time ? 'workforce_native.status' : 'workforce_native.state';
@@ -189,8 +189,8 @@ function expWfSource(actor: Actor, kind: WfKind, id: string, company: string, pu
     current, policy,
   };
 }
-function expWfQueries(actor: Actor, selected: WfKind[], id: string, company: string, purchased = true) {
-  const values = selected.map((kind) => expWfSource(actor, kind, id, company, purchased));
+async function expWfQueries(actor: Actor, selected: WfKind[], id: string, company: string, purchased = true) {
+  const values = await Promise.all(selected.map((kind) => expWfSource(actor, kind, id, company, purchased)));
   return { sql: `WITH workforce_source_clock AS MATERIALIZED${PP_RD21_CLOCK_NOW_MS_SQL} ${values.map((v) => v.sql).join(' UNION ALL ')}`, args: values.flatMap((v) => v.args) };
 }
 function expWfActual(id: string) { return wfKinds.map((kind) => `EXISTS(SELECT 1 FROM ${wfTables[kind]} actual_workforce WHERE actual_workforce.id=${id})`).join(' OR '); }
@@ -198,11 +198,11 @@ async function expWfScope(actor: Actor, surface: 'records' | 'staff' | 'inbox'):
   const { rosterNotificationReadScope } = await import('../../../modules/people-payroll/server/src/adapters/roster-notification-purchases');
   const id = surface === 'records' ? 'workspace_records.id' : surface === 'staff' ? 'staff_notifications.record_id' : 'e.source_id', company = surface === 'records' ? 'workspace_records.company_id' : surface === 'staff' ? 'staff_notifications.company_id' : 'e.company_id';
   if (surface === 'records') {
-    const visible = expWfQueries(actor, wfKinds, id, company);
+    const visible = await expWfQueries(actor, wfKinds, id, company);
     return { where: `(NOT(module_id='people_payroll' AND (${expWfActual(id)})) OR EXISTS(${visible.sql}))`, args: visible.args };
   }
-  const roster = rosterNotificationReadScope(actor, surface);
-  const type = surface === 'staff' ? 'staff_notifications.record_type' : 'e.source_type', leave = expWfQueries(actor, ['leave'], id, company), overtime = expWfQueries(actor, ['overtime'], id, company), time = expWfQueries(actor, ['time'], id, company);
+  const roster = await rosterNotificationReadScope(actor, surface);
+  const type = surface === 'staff' ? 'staff_notifications.record_type' : 'e.source_type', leave = await expWfQueries(actor, ['leave'], id, company), overtime = await expWfQueries(actor, ['overtime'], id, company), time = await expWfQueries(actor, ['time'], id, company);
   return { where: `(${type} NOT IN ('leave','leave_cancellation','overtime','time_entry') OR (${type} IN ('leave','leave_cancellation') AND EXISTS(${leave.sql})) OR (${type}='overtime' AND EXISTS(${overtime.sql})) OR (${type}='time_entry' AND EXISTS(${time.sql}))) AND ${roster.where}`, args: [...leave.args, ...overtime.args, ...time.args, ...roster.args] };
 }
 const ALL_PERMS = ['payroll.read', 'payroll.documents.read', 'payroll.prepare', 'payroll.payment.read', 'people.compensation.read', 'people.compensation.payroll', 'people.manage', 'iam.read', 'iam.review', 'iam.directory.manage', 'organization.manage', 'people.time.manage', 'leave.evidence.read', 'finance.write'];
@@ -242,9 +242,9 @@ describe('People Payroll read-tail r72 record purchase scopes', () => {
   test('payroll, people, expense and workforce scopes render byte-identical to the retired composition', async () => {
     for (const actor of ACTORS) {
       for (const surface of ['records', 'staff', 'inbox'] as const) {
-        expect(await payrollSourceReadScope(DB, actor, surface), `payroll ${surface}`).toEqual(expPayrollScope(actor, surface));
-        expect(await peopleSourceReadScope(DB, actor, surface), `people ${surface}`).toEqual(expPeopleScope(actor, surface));
-        expect(await expenseSourceReadScope(DB, actor, surface), `expense ${surface}`).toEqual(expExpense(actor, surface));
+        expect(await payrollSourceReadScope(DB, actor, surface), `payroll ${surface}`).toEqual(await expPayrollScope(actor, surface));
+        expect(await peopleSourceReadScope(DB, actor, surface), `people ${surface}`).toEqual(await expPeopleScope(actor, surface));
+        expect(await expenseSourceReadScope(DB, actor, surface), `expense ${surface}`).toEqual(await expExpense(actor, surface));
         expect(await workforceSourceReadScope(DB, actor, surface), `workforce ${surface}`).toEqual(await expWfScope(actor, surface));
       }
     }
@@ -259,7 +259,7 @@ describe('People Payroll read-tail r72 record purchase scopes', () => {
         const readKind = kind === 'correction' ? (privileged ? 'people_payroll_rd_payroll_notification_correction_authorized' : 'people_payroll_rd_payroll_notification_correction_denied') : (privileged ? 'people_payroll_rd_payroll_notification_advance_authorized' : 'people_payroll_rd_payroll_notification_advance_denied');
         expect(cap).toHaveLength(1);
         expect(cap[0]!.kind).toBe(readKind);
-        expect(cap[0]!.values).toEqual(['pid1', actor.companyId, ...expPayrollVisible(actor, [kind], 'payroll_input.id', 'payroll_input.company_id', true).args]);
+        expect(cap[0]!.values).toEqual(['pid1', actor.companyId, ...(await expPayrollVisible(actor, [kind], 'payroll_input.id', 'payroll_input.company_id', true)).args]);
       }
     }
   });
@@ -268,7 +268,7 @@ describe('People Payroll read-tail r72 record purchase scopes', () => {
     for (const actor of ACTORS) {
       cap.length = 0;
       await filterPeopleLifecycleWork(DB, actor, [{ type: 'people_lifecycle', id: 'w1' } as never]);
-      const exp = expPeopleWork(actor, ['w1']);
+      const exp = await expPeopleWork(actor, ['w1']);
       expect(cap, 'peoplework').toHaveLength(1);
       expect(cap[0]!.kind).toBe(exp.kind);
       expect(cap[0]!.values).toEqual(exp.values);
@@ -281,7 +281,7 @@ describe('People Payroll read-tail r72 record purchase scopes', () => {
       for (const kind of ['leave', 'overtime'] as const) {
         cap.length = 0;
         await filterWorkforceWork(DB, actor, [{ type: kind, id: 'f1' } as never]).catch(() => []);
-        const src0 = expWfSource(actor, kind, 'workforce_input.id', 'workforce_input.company_id', true);
+        const src0 = await expWfSource(actor, kind, 'workforce_input.id', 'workforce_input.company_id', true);
         const call = cap.find((c) => c.values[0] === 'f1' && (c.values as unknown[]).length === 1 + 1 + src0.args.length && JSON.stringify(c.values.slice(2)) === JSON.stringify(src0.args));
         expect(call, `workforce ${kind}`).toBeDefined();
         expect(call!.predicate).toBe(`${src0.current.where}) AND (${src0.policy.where}`);
@@ -332,12 +332,12 @@ describe('People Payroll read-tail r72 record purchase scopes', () => {
   AND NOT EXISTS(SELECT 1 FROM (${workflowAssignSources.approval_instances}) i JOIN (${workflowAssignSources.approval_steps}) s ON s.instance_id=i.id
    WHERE i.record_type='expense' AND i.record_id=${alias}.id AND i.company_id=${alias}.company_id AND s.state='approved' AND iam_same_person(s.approver_user_id,a.user_id,a.company_id)
     AND i.cycle=(SELECT MAX(cycle) FROM (${workflowAssignSources.approval_instances}) WHERE record_type='expense' AND record_id=${alias}.id AND company_id=${alias}.company_id)))`;
-  const expOrgChannel = (node: string, user: string) => `EXISTS(SELECT 1 FROM hr_people op JOIN hr_engagements oe ON oe.person_id=op.id AND oe.company_id=op.company_id
+  const expOrgChannel = async (node: string, user: string) => `EXISTS(SELECT 1 FROM hr_people op JOIN hr_engagements oe ON oe.person_id=op.id AND oe.company_id=op.company_id
     WHERE op.company_id=${node}.company_id AND op.user_id=${user} AND op.status='active' AND op.merged_into_id IS NULL
     AND oe.status='active' AND oe.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (oe.end_date IS NULL OR oe.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))
     AND (SELECT count(*) FROM hr_engagements other WHERE other.person_id=op.id AND other.company_id=op.company_id AND other.status='active' AND other.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (other.end_date IS NULL OR other.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))=1
     AND (${node}.kind='company' OR (${node}.kind='branch' AND oe.branch_id=${node}.id) OR (${node}.kind='department' AND oe.department_id=${node}.id))
-    AND ${organizationChannelAssignmentSql})`;
+    AND ${await organizationChannelAssignmentSql})`;
   test('expense payment cancellation and treasury fragments render byte-identical to the retired composition', () => {
     expect(expensePaymentCancellations).toBe(expCancellations);
     expect(expensePaymentCancellations).toContain(`JOIN (${recordAttachmentVersionSteps}) binding`);
@@ -349,13 +349,14 @@ describe('People Payroll read-tail r72 record purchase scopes', () => {
     expect(() => expensePaymentTreasurySql('z' as never)).toThrow('EXPENSE_OWNER_ALIAS_REQUIRED');
     expect(() => expensePaymentTreasurySql('' as never)).toThrow('EXPENSE_OWNER_ALIAS_REQUIRED');
   });
-  test('owner projection fragments render byte-identical to the retired composition', () => {
+  test('owner projection fragments render byte-identical to the retired composition', async () => {
     expect(commercialOwnerProjectionSources.finance_expenses).toBe('SELECT "id","company_id","employee_id","expense_date","merchant","currency","amount_minor","tax_minor","category_account_id","status","journal_id","evidence_json","version","created_by","approved_by","created_at","updated_at","branch_id","department_id","engagement_id","business_purpose","receipt_reference","rejection_reason","prepared_by","submitted_at","posted_at","reimbursed_at","cancelled_at","invoice_id","reversal_journal_id","claimant_user_id","claimant_name","workflow_version","workflow_stage","accounting_json","request_kind","payee_party_id" FROM finance_expenses');
     expect(Object.keys(commercialOwnerProjectionSources).sort()).toEqual(['finance_expenses', 'hr_engagements', 'hr_people']);
+    const assignmentSql = await organizationChannelAssignmentSql;
     for (const [node, user] of [['n', 'u'], ['organization_nodes', 'op.user_id'], ['sentinel_node', 'sentinel_user'], ['x', '?']] as const) {
-      const got = organizationChannelEngagementSql(node, user);
-      expect(got, `org ${node}/${user}`).toBe(expOrgChannel(node, user));
-      expect(got).toContain(`AND ${organizationChannelAssignmentSql})`);
+      const got = await organizationChannelEngagementSql(node, user);
+      expect(got, `org ${node}/${user}`).toBe(await expOrgChannel(node, user));
+      expect(got).toContain(`AND ${assignmentSql})`);
       expect(got).not.toContain('{node}');
       expect(got).not.toContain('{user}');
       expect(got).not.toContain('{assignment}');

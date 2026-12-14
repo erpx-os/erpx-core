@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { packageClockSql } from '@erpx/commercial-server/public/purchased-capability-sql';
 import {
@@ -8,6 +8,18 @@ import { rosterNotificationReadScope } from '../../../modules/people-payroll/ser
 import { currentAssignmentReadScope } from '@erpx/identity-access-server/public/record-source-authority';
 import { rosterCoverageGapSql, rosterNotificationDepartmentScope, rosterNotificationDepartmentSource } from '@erpx/organization-server/public/roster-source-scope';
 import { purchasedCapabilityPredicate } from '@erpx/commercial-server/public/purchased-capability-sql';
+
+// The roster scope borrows identity control-read fragments at call time;
+// pin that seam to a fixed projection so both the live builder and this
+// oracle compose the same borrowed bytes without a native fixture.
+vi.mock('../../../modules/identity-access/server/src/adapters/native-control-read-plan', async (importOriginal) => {
+  const orig = await importOriginal() as Record<string, unknown>;
+  return {
+    ...orig,
+    identitySourceSql: () => '(SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments)',
+    planIdentityControlRead: () => new Promise(() => {}),
+  };
+});
 
 // Retired fragments now owned by the Rust registries. Byte-identity oracles only.
 const ACTIVE_STAFF_HEAD = (() => {
@@ -95,7 +107,7 @@ describe('People Payroll read-tail r21 byte-identical dedupe', () => {
     expect(s).not.toContain('WITH scope AS(SELECT ?::text company_id');
   });
 
-  test('roster notification scope renders byte-identical to the retired TS composition', () => {
+  test('roster notification scope renders byte-identical to the retired TS composition', async () => {
     const base = { companyId: 'co1', userId: 'u1', branchId: 'b1', departmentId: 'd1', assignmentId: 'a1', role: 'manager', holdingId: 'h1' };
     const actors = [
       { ...base },
@@ -108,7 +120,7 @@ describe('People Payroll read-tail r21 byte-identical dedupe', () => {
     for (const actor of actors) {
       for (const surface of ['staff', 'inbox'] as const) {
         for (const coverageAsOf of [undefined, 1700000000000] as const) {
-          expect(rosterNotificationReadScope(actor, surface, coverageAsOf)).toEqual(expectedRosterScope(actor, surface, coverageAsOf));
+          expect(await rosterNotificationReadScope(actor, surface, coverageAsOf)).toEqual(await expectedRosterScope(actor, surface, coverageAsOf));
         }
       }
     }
@@ -153,21 +165,21 @@ describe('People Payroll read-tail r21 byte-identical dedupe', () => {
 // Retired TS composition oracle for rosterNotificationReadScope (HEAD
 // roster-notification-purchases.ts), kept here so the Rust-owned contract
 // templates stay byte-identical to the builders they froze.
-function expectedRosterScope(actor: Parameters<typeof rosterNotificationReadScope>[0], surface: 'staff' | 'inbox', coverageAsOf?: number) {
+async function expectedRosterScope(actor: Parameters<typeof rosterNotificationReadScope>[0], surface: 'staff' | 'inbox', coverageAsOf?: number) {
   const type = surface === 'staff' ? 'staff_notifications.record_type' : 'e.source_type';
   const id = surface === 'staff' ? 'staff_notifications.record_id' : 'e.source_id';
   const company = surface === 'staff' ? 'staff_notifications.company_id' : 'e.company_id';
-  const source = (kind: 'week' | 'request' | 'coverage') => {
+  const source = async (kind: 'week' | 'request' | 'coverage') => {
     const department = rosterNotificationDepartmentScope(actor);
-    const current = currentAssignmentReadScope(actor, 'workforce_actor_scope');
-    const permissions = (['roster.read', 'roster.manage', 'roster.approve'] as const).map((permission) => currentAssignmentReadScope(actor, 'workforce_actor_scope', permission));
+    const current = await currentAssignmentReadScope(actor, 'workforce_actor_scope');
+    const permissions = await Promise.all((['roster.read', 'roster.manage', 'roster.approve'] as const).map((permission) => currentAssignmentReadScope(actor, 'workforce_actor_scope', permission)));
     const manager = `(${permissions.map((permission) => `(${permission.where})`).join(' OR ')})`;
     let parameter = 0;
     const staff = ACTIVE_STAFF_HEAD.replace(/\?/g, () => (parameter++ === 0 ? '?' : '(SELECT now_ms FROM roster_source_clock)'));
     const cte = `WITH roster_source_clock AS MATERIALIZED${PP_RD21_CLOCK_NOW_MS_SQL},roster_actor_candidates AS MATERIALIZED(${staff} AND p.user_id=?),roster_self AS(SELECT person_id,department_id FROM roster_actor_candidates WHERE (SELECT count(*) FROM roster_actor_candidates)=1)`;
     let from: string, policy: string, policyArgs: (string | number | null)[];
     if (kind === 'coverage') {
-      const manage = currentAssignmentReadScope(actor, 'workforce_actor_scope', 'roster.manage');
+      const manage = await currentAssignmentReadScope(actor, 'workforce_actor_scope', 'roster.manage');
       from = `(SELECT parsed.parts[1] department_id,CASE WHEN pg_input_is_valid(parsed.parts[2],'date') THEN parsed.parts[2]::date::text END week_start,parsed.parts[3] person_id,${company} company_id FROM(SELECT regexp_match(${id},'^(.*):([0-9]{4}-[0-9]{2}-[0-9]{2}):([^:]+)$') parts)parsed) coverage_input JOIN(${rosterNotificationDepartmentSource()})roster_department ON roster_department.id=coverage_input.department_id AND roster_department.company_id=coverage_input.company_id CROSS JOIN LATERAL(SELECT coverage_input.*,roster_department.branch_id)roster_source`;
       const coverageClock = coverageAsOf === undefined ? 'to_timestamp((SELECT now_ms FROM roster_source_clock)::double precision/1000.0)' : 'to_timestamp(?::double precision/1000.0)';
       const localWeek = `date_trunc('week',${coverageClock} AT TIME ZONE 'Asia/Bangkok')`;
@@ -187,7 +199,7 @@ function expectedRosterScope(actor: Parameters<typeof rosterNotificationReadScop
       args: [actor.companyId, actor.userId, actor.branchId, actor.departmentId, ...current.args, ...department.args, ...policyArgs],
     };
   };
-  const queries = (['week', 'request', 'coverage'] as const).map((kind) => source(kind));
+  const queries = await Promise.all((['week', 'request', 'coverage'] as const).map((kind) => source(kind)));
   return {
     where: `(${type} NOT IN('roster_week','roster_request','roster_coverage') OR ${queries.map((query, index) => `(${type}='roster_${(['week', 'request', 'coverage'] as const)[index]}' AND EXISTS(${query.sql}))`).join(' OR ')})`,
     args: queries.flatMap((query) => query.args),
