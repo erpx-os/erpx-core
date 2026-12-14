@@ -55,5 +55,29 @@
     "reviewed_by",
     "created_at"
   ],
-  "lastAuditCampaignCostTable": "marketing_campaign_costs"
+  "lastAuditCampaignCostTable": "marketing_campaign_costs",
+  "recordScopeWhere": "EXISTS({frame}marketing_source.id={id} AND marketing_source.company_id={company} AND {visible} AND (marketing_source.branch_id IS NULL OR ?::text IS NULL OR marketing_source.branch_id=?) AND (marketing_source.department_id IS NULL OR ?::text IS NULL OR marketing_source.department_id=?) AND {history}\n AND {authority} AND EXISTS({member}))",
+  "recordScopeSurfaces": {
+    "records": {
+      "id": "workspace_records.id",
+      "company": "workspace_records.company_id",
+      "type": "e.source_type"
+    },
+    "staff": {
+      "id": "staff_notifications.record_id",
+      "company": "staff_notifications.company_id",
+      "type": "staff_notifications.record_type"
+    },
+    "inbox": {
+      "id": "e.source_id",
+      "company": "e.company_id",
+      "type": "e.source_type"
+    }
+  },
+  "relevantSourceTypes": [
+    "marketing_asset",
+    "marketing_candidate",
+    "marketing_campaign",
+    "marketing_campaign_cost"
+  ]
 }

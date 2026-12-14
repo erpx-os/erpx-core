@@ -99,7 +99,7 @@ describe('marketing materialized clocked report frame dedupe (r41)', () => {
       "marketingClockedReportFrameSql('marketing_metric_clock',' ', 'marketing_metric_owned.*', crmMarketingCandidateSources, 'marketing_metric_owned')",
     );
     expect(record).toContain(
-      "EXISTS(${marketingClockedReportFrameSql('marketing_clock','', '1', rows, 'marketing_source')}marketing_source.id=${id}",
+      "fill(contract.recordScopeWhere,{frame:marketingClockedReportFrameSql('marketing_clock','', '1', rows, 'marketing_source'),id,company,",
     );
   });
 
@@ -112,8 +112,8 @@ describe('marketing materialized clocked report frame dedupe (r41)', () => {
     expect(analytics).toContain("kind==='touch'?`AND (marketing_report.source_kind<>'pms'");
     expect(metric).toContain('"marketing_metric_clock.now_ms"');
     expect(record).toContain("'marketing_clock.now_ms'");
-    expect(record).toContain('EXISTS(${marketingClockedReportFrameSql(');
-    expect(record).toContain("EXISTS(${marketingModuleMemberSql('selected')}))`");
+    expect(record).toContain('fill(contract.recordScopeWhere,{frame:');
+    expect(record).toContain("member:marketingModuleMemberSql('selected')}");
   });
 });
 

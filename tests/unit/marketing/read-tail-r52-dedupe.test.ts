@@ -135,7 +135,7 @@ describe('marketing read-tail r52 dedupe', () => {
       "marketingClockedReportFrameSql('marketing_metric_clock',' ', 'marketing_metric_owned.*', crmMarketingCandidateSources, 'marketing_metric_owned')",
     );
     expect(record).toContain(
-      "EXISTS(${marketingClockedReportFrameSql('marketing_clock','', '1', rows, 'marketing_source')}marketing_source.id=${id}",
+      "fill(contract.recordScopeWhere,{frame:marketingClockedReportFrameSql('marketing_clock','', '1', rows, 'marketing_source'),id,company,",
     );
     expect(analytics).toContain("'pms.reservations','history','marketing_report_clock.now_ms'");
     expect(metric).toContain('"marketing_metric_clock.now_ms"');

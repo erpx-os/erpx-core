@@ -1,4 +1,5 @@
 import 'server-only';
+import contract from './marketing-select-head.json' with {type:'json'};
 import {hasPermission} from '@erpx/platform-contracts/permissions';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
@@ -21,14 +22,20 @@ const rows=marketingPurchaseUnionSql([
   ["id,'campaign',company_id,NULL,NULL",'marketing_campaigns'],
   ["cost.id,'campaign-cost',cost.company_id,NULL,NULL",'marketing_campaign_costs cost JOIN marketing_campaigns campaign ON campaign.id=cost.campaign_id AND campaign.company_id=cost.company_id'],
 ]);
+/** Fam4: the EXISTS scope-where template lives in the native owner
+ * contract beside the fam3 segments; this module fills the frame, id,
+ * company, visible, history, authority and member slots only. The
+ * clocked frame call, the source-row guard, the purchase-union rows,
+ * the NOT wrapper and the non-enforced TRUE branch stay in place. */
+const fill = (template: string, values: Record<string, string>): string =>
+  template.replace(/\{([A-Za-z]+)\}/g, (_match, key: string) => values[key] ?? _match);
 function scope(actor:WorkContext,id:string,company:string){
  const history=purchasedCapabilityPredicate('marketing_source.company_id','sales.marketing','history','marketing_clock.now_ms');
- return {where:`EXISTS(${marketingClockedReportFrameSql('marketing_clock','', '1', rows, 'marketing_source')}marketing_source.id=${id} AND marketing_source.company_id=${company} AND ${hasPermission(actor,'records.read')&&actor.modules.includes('marketing')?'TRUE':'FALSE'} AND (marketing_source.branch_id IS NULL OR ?::text IS NULL OR marketing_source.branch_id=?) AND (marketing_source.department_id IS NULL OR ?::text IS NULL OR marketing_source.department_id=?) AND ${history}
- AND ${marketingRecordScopeAuthoritySql('marketing_source','marketing_authority')} AND EXISTS(${marketingModuleMemberSql('selected')}))`,args:[actor.branchId,actor.branchId,actor.departmentId,actor.departmentId,actor.branchId,actor.departmentId,actor.assignmentId,actor.userId,actor.role,actor.assignmentId]};
+ return {where:fill(contract.recordScopeWhere,{frame:marketingClockedReportFrameSql('marketing_clock','', '1', rows, 'marketing_source'),id,company,visible:hasPermission(actor,'records.read')&&actor.modules.includes('marketing')?'TRUE':'FALSE',history,authority:marketingRecordScopeAuthoritySql('marketing_source','marketing_authority'),member:marketingModuleMemberSql('selected')}),args:[actor.branchId,actor.branchId,actor.departmentId,actor.departmentId,actor.branchId,actor.departmentId,actor.assignmentId,actor.userId,actor.role,actor.assignmentId]};
 }
 export async function marketingSourceReadScope(database:SqlDatabase,actor:WorkContext,surface:'records'|'staff'|'inbox'){
  const mode=await commercePackageEnforcementMode();if(mode!=='enforced'){if(mode==='shadow')await readPurchasedAccesses(database,mode,actor.companyId,['sales.marketing']);return {where:'TRUE',args:[] as unknown[]};}
- const id=surface==='records'?'workspace_records.id':surface==='staff'?'staff_notifications.record_id':'e.source_id',company=surface==='records'?'workspace_records.company_id':surface==='staff'?'staff_notifications.company_id':'e.company_id',type=surface==='staff'?'staff_notifications.record_type':'e.source_type',actual=`${marketingSourceRowGuardSql('('+nativeIds+') native_marketing','native_marketing.id='+id)}`,relevant=surface==='records'?actual:`(${type} IN ('marketing_asset','marketing_candidate','marketing_campaign','marketing_campaign_cost') OR ${actual})`,source=scope(actor,id,company);
+ const spec=contract.recordScopeSurfaces[surface],id=spec.id,company=spec.company,type=spec.type,actual=`${marketingSourceRowGuardSql('('+nativeIds+') native_marketing','native_marketing.id='+id)}`,relevant=surface==='records'?actual:`(${type} IN ('${contract.relevantSourceTypes.join("','")}') OR ${actual})`,source=scope(actor,id,company);
  return {where:`(NOT ${relevant} OR ${source.where})`,args:source.args};
 }
 export async function filterMarketingPurchasedWork(database:SqlDatabase,actor:WorkContext,items:WorkItem[]){

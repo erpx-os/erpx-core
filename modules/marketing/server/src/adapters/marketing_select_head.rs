@@ -15,6 +15,14 @@
 //! purchase-rows variant spec, and the two fixed owner projections) beside
 //! `selectHead` in the same contract. TypeScript modules read segments
 //! under their existing exported names, so every render stays byte-identical.
+//!
+//! Fam4 appends the record-purchases scope segments formerly authored
+//! inline in `record-purchases.ts`: the EXISTS scope-where template
+//! (frame, id, company, visible, history, authority and membership
+//! tokens, newline before the authority arm preserved), the per-surface
+//! id/company/type descriptors and the relevant source-type list. The
+//! TypeScript adapter fills the template tokens under its existing
+//! exported names, so every render and bind order stays byte-identical.
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -64,6 +72,12 @@ pub struct MarketingSelectHead {
     pub last_audit_campaign_cost_columns: Vec<String>,
     #[serde(rename = "lastAuditCampaignCostTable")]
     pub last_audit_campaign_cost_table: String,
+    #[serde(rename = "recordScopeWhere")]
+    pub record_scope_where: String,
+    #[serde(rename = "recordScopeSurfaces")]
+    pub record_scope_surfaces: BTreeMap<String, RecordScopeSurfaceSpec>,
+    #[serde(rename = "relevantSourceTypes")]
+    pub relevant_source_types: Vec<String>,
 }
 
 /// One closed purchase-rows variant spec held in the shared contract.
@@ -72,6 +86,15 @@ pub struct PurchaseRowsSpec {
     pub scope: String,
     pub witness: String,
     pub source: String,
+}
+
+/// One closed record-scope surface descriptor held in the shared contract.
+#[derive(Clone, Debug, Deserialize)]
+pub struct RecordScopeSurfaceSpec {
+    pub id: String,
+    pub company: String,
+    #[serde(rename = "type")]
+    pub source_type: String,
 }
 
 static HEAD: OnceLock<MarketingSelectHead> = OnceLock::new();
@@ -118,13 +141,19 @@ pub fn marketing_purchase_rows(variant: &str) -> Option<&'static PurchaseRowsSpe
     marketing_select_head().purchase_rows.get(variant)
 }
 
+/// Segment accessor for one closed record-scope surface (`records`,
+/// `staff`, or `inbox`).
+pub fn marketing_record_scope_surface(surface: &str) -> Option<&'static RecordScopeSurfaceSpec> {
+    marketing_select_head().record_scope_surfaces.get(surface)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn contract_is_byte_exact_and_read_only() {
-        assert_eq!(MARKETING_SELECT_HEAD_JSON.len(), 2873);
+        assert_eq!(MARKETING_SELECT_HEAD_JSON.len(), 3825);
         assert_eq!(marketing_select_head().select_head, "SELECT {head}{tail}");
         let template = &marketing_select_head().select_head;
         for write in [
@@ -277,5 +306,33 @@ mod tests {
             "id,company_id,campaign_id,journal_line_id,evidence,reviewed_by,created_at"
         );
         assert_eq!(c.last_audit_campaign_cost_table, "marketing_campaign_costs");
+    }
+
+    /// Fam4 segments: the record-purchases scope-where template, the
+    /// per-surface descriptors and the relevant source-type list.
+    #[test]
+    fn fam4_segments_are_byte_exact() {
+        let c = marketing_select_head();
+        assert_eq!(
+            c.record_scope_where,
+            "EXISTS({frame}marketing_source.id={id} AND marketing_source.company_id={company} AND {visible} AND (marketing_source.branch_id IS NULL OR ?::text IS NULL OR marketing_source.branch_id=?) AND (marketing_source.department_id IS NULL OR ?::text IS NULL OR marketing_source.department_id=?) AND {history}\n AND {authority} AND EXISTS({member}))"
+        );
+        let records = marketing_record_scope_surface("records").expect("records spec");
+        assert_eq!(records.id, "workspace_records.id");
+        assert_eq!(records.company, "workspace_records.company_id");
+        assert_eq!(records.source_type, "e.source_type");
+        let staff = marketing_record_scope_surface("staff").expect("staff spec");
+        assert_eq!(staff.id, "staff_notifications.record_id");
+        assert_eq!(staff.company, "staff_notifications.company_id");
+        assert_eq!(staff.source_type, "staff_notifications.record_type");
+        let inbox = marketing_record_scope_surface("inbox").expect("inbox spec");
+        assert_eq!(inbox.id, "e.source_id");
+        assert_eq!(inbox.company, "e.company_id");
+        assert_eq!(inbox.source_type, "e.source_type");
+        assert!(marketing_record_scope_surface("unknown").is_none());
+        assert_eq!(
+            c.relevant_source_types.join(","),
+            "marketing_asset,marketing_candidate,marketing_campaign,marketing_campaign_cost"
+        );
     }
 }
