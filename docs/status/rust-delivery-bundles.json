@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41454,
+    "revision": 41461,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -426021,22 +426021,46 @@
       {
         "goalId": "G4",
         "owner": "learning",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:35:10.216Z",
-          "heartbeatAt": "2026-12-14T03:02:11.503Z",
-          "expiresAt": "2026-12-14T03:32:11.503Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "8199a6901422a23bc0181cea5f50ee019af9d3c5",
+        "lastPushedSha": "8199a6901422a23bc0181cea5f50ee019af9d3c5",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/learning/server/src",
+            "result": "passed",
+            "sourceSha": "8199a6901422a23bc0181cea5f50ee019af9d3c5",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Flat zero split/word rulers (W995 census 34 files): assembled SEL sites 10->0 via Rust plan_kind_compiled + learning_http branch; bridge 21->5 held sync sites (unstamped sync consumers benefits/files/people-payroll named in report)."
+          },
+          {
+            "command": "cargo learning tests + vitest lane-31/transport/talent-services + audit",
+            "result": "passed",
+            "sourceSha": "8199a6901422a23bc0181cea5f50ee019af9d3c5",
+            "note": "Cargo learning_http 6/6, lib 54/54, domain 27/27; vitest native-lane-31 27/27, transport 21/21, talent-services 136/136; audit 0; structure pass; 0 typecheck errors in stamped files. r10/r11 failures pre-existing fam1/fam2 staleness proven at HEAD."
+          },
+          {
+            "command": "retirement:ts-statements modules/learning/server/src",
+            "result": "passed",
+            "sourceSha": "8199a6901422a23bc0181cea5f50ee019af9d3c5",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Flat zero split/word rulers (W995 census 34 files): assembled SEL sites 10->0 via Rust plan_kind_compiled + learning_http branch; bridge 21->5 held sync sites (unstamped sync consumers benefits/files/people-payroll named in report)."
+          },
+          {
+            "command": "cargo learning tests + vitest lane-31/transport/talent-services + audit",
+            "result": "passed",
+            "sourceSha": "8199a6901422a23bc0181cea5f50ee019af9d3c5",
+            "note": "Cargo learning_http 6/6, lib 54/54, domain 27/27; vitest native-lane-31 27/27, transport 21/21, talent-services 136/136; audit 0; structure pass; 0 typecheck errors in stamped files. r10/r11 failures pre-existing fam1/fam2 staleness proven at HEAD."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -426071,7 +426095,7 @@
         "resources": [
           "owner:learning"
         ],
-        "nextAction": "Refined by R8W932 census at a07b5eb21ae19f4fdcbf52b7a6717b3b5fa0ff07 (fam2 migrated at 1d72d6cdca56; evidence .scratch/dev/lanes/R8W932/census.json). Census modules/learning/server/src/**/*.ts: 34 files, 2924 lines, split 0, word 0, substring 0, executeCommand 0; fam3 residual is delivery shape only: 21 bridge invocation sites across 9 adapters plus 6 bridge definitions (native-learning-plan.ts:278,295,303,314,326,336), 10 assembled SEL sites (definition :89, interpolations :102 twice, :153, :155, :161, :168 three times, people-evaluation-facts.ts:42), 66 distinct kind literals with 64 full names in learning-plan-sources.json (103 keys, 864 stored SELECT; the JSON stays bound into Rust by native_plan_sql.rs include_str!). Design: extend learning_http.rs plan_read_body (:539, route :580, handler :671; today sourceScope-only via plan_source_scope :496, generic kind body rejected at internal test :1486) with a {kind, values} branch routed by prefix to native_plan_sql statement resolvers (:32-63) and scheduled planners plan_learning_scheduled_compiled / plan_people_evaluation_scheduled_compiled (:709-722, eng validator :493), replying in the fam2 {statements:[{sql, values}]} shape; replace planning in native-learning-plan.ts with a thin owner-transport client mirroring record-purchases.ts:20-115 (ERPX_NATIVE_LEARNING_OWNER_READ_CONFIG, fail-closed 503, strict reply checks) while execution stays on the caller unit (executeNativeFirst/All, assertionPlan, nativeStatement); delete the TS validator span and nativeLearningPlan (no production caller; only negative pin tests/unit/learning/native-lane-31.test.ts:493); cut the 9 adapters per consumer keeping exported shapes (SensitiveAttachmentLearningFacts, peopleEvaluationLearningFacts, learningPurchaseControls); delete bridge and 8 barrels only when all consumers cut. Pins: flip tests/unit/learning/native-learning-plan-literals.test.ts (per-consumer literals, dispatch containment, bridge scheduled pins retire with the bridge), extend tests/unit/learning/rust-learning-http.test.rs:1074 and learning_http.rs internal tests :1434/:1460/:1491 with kind-plan cases. Guards at claim: split/word/substring/executeCommand 0 to 0, assembled SEL 10 to 0, bridge 21+6 to 0, ts-sql-execution-audit global 0, cargo test learning_http and native_plan_sql, vitest tests/unit/learning, typecheck, structure:check. Held: people-evaluation built-kind pick at :40-42 (keep TS artifact segment construction unless lead chooses Rust-side pick); empty-string bind parity (TS planned() admits, native_plan_sql.rs:554 rejects; mirror TS or record divergence with pin); error parity (TS 500 LEARNING_NATIVE_PLAN_INVALID vs transport 503; record mapping in pins); evaluation-source-policy.ts (0 bridge sites) deletes only if its people-evaluation caller cuts over; cross-owner callers (files, people-payroll, workplace) keep wrapper signatures in this slice, resources stay owner:learning. Re-derive counts at claim HEAD. Worker: no composition, register, ledger or Git edits."
+        "nextAction": "closed learning fam3 compiled plan kinds"
       },
       {
         "goalId": "G4",
@@ -429595,24 +429619,48 @@
       {
         "goalId": "G4",
         "owner": "ecommerce",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.ecommerce.next-read-family-2"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:33:00.562Z",
-          "heartbeatAt": "2026-12-14T03:02:11.503Z",
-          "expiresAt": "2026-12-14T03:32:11.503Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "00ab9ea21a0bfde1e5091893ded9704ff2cabd49",
+        "lastPushedSha": "00ab9ea21a0bfde1e5091893ded9704ff2cabd49",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/ecommerce/server/src",
+            "result": "passed",
+            "sourceSha": "00ab9ea21a0bfde1e5091893ded9704ff2cabd49",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Flat zero rulers (W977 census 27->25 files): both sync bridges + both JSON contracts deleted, Rust inline consts own listing statements; census stays 0/0/2 (2 comment-only substring)."
+          },
+          {
+            "command": "cargo erpx-ecommerce-server + 11 flipped suites + composition check",
+            "result": "passed",
+            "sourceSha": "00ab9ea21a0bfde1e5091893ded9704ff2cabd49",
+            "note": "Cargo lib 111 passed (6 new command-plan tests); 11 flipped suites green (87 tests); cargo check composition private-development-api exit 0 after mount (W1050 patch applied by lead) + gateway pin ecommerce/command-plan added."
+          },
+          {
+            "command": "retirement:ts-statements modules/ecommerce/server/src",
+            "result": "passed",
+            "sourceSha": "00ab9ea21a0bfde1e5091893ded9704ff2cabd49",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Flat zero rulers (W977 census 27->25 files): both sync bridges + both JSON contracts deleted, Rust inline consts own listing statements; census stays 0/0/2 (2 comment-only substring)."
+          },
+          {
+            "command": "cargo erpx-ecommerce-server + 11 flipped suites + composition check",
+            "result": "passed",
+            "sourceSha": "00ab9ea21a0bfde1e5091893ded9704ff2cabd49",
+            "note": "Cargo lib 111 passed (6 new command-plan tests); 11 flipped suites green (87 tests); cargo check composition private-development-api exit 0 after mount (W1050 patch applied by lead) + gateway pin ecommerce/command-plan added."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -429645,7 +429693,7 @@
         "resources": [
           "owner:ecommerce"
         ],
-        "nextAction": "Stamp-ready ADD payload from R8W928 at HEAD a07b5eb21ae19f4fdcbf52b7a6717b3b5fa0ff07 (ledger read read-only in prep; revision 41270, 4018 tasks at final read, moving during prep; retire.ecommerce.next-read-family-3 absent, 0 rows; dependsOn entry retire.ecommerce.next-read-family-2 migrated, implemented and pushed 47a20b9a78baa5472bc469a44ace1076c7bfcc3f, deletion commit 82653a8479b217080f546a9c866dbd906723f6ab; fam1 index 2406 migrated 7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0; ecommerce owner 42 tasks, 40 migrated, 1 done, 1 not migrated, no owner:ecommerce claim holder). Census at HEAD over modules/ecommerce/server/src/**/*.ts: 27 files, 2294 lines, SELECT-space (split) 0, word SELECT 0, substring SELECT 2 (SELECTs in comments only, native-detail-links/client.ts:7 and native-lane-39/client.ts:7), executeCommand 0, INSERT INTO 0, DELETE FROM 0, UPDATE-set 0, .prepare( 0, audit substring 5 in attachment-read.ts only, TS_SQL_EXECUTION_AUDIT 0. This family retires the listing-evidence sync bridges beside the zero census: ecommerce-read-tail-r16-sources.ts (64 lines; RD_LISTING_WITNESS/RD_LISTING_IMAGE/RD_LISTING_CHANNEL_ROW/GD_LISTING_VERSION kinds, binds 2/2/2/3; ecommerceNativeListingRead at :45, ecommerceNativeListingGuard at :56) plus its JSON contract (4 entries) and ecommerce-read-tail-r32-sources.ts (12 lines; ecommerceAttachmentVersionStep at :11, JSON import :2) plus its JSON contract (1 entry, 3 binds). Internal calls: r16 read at attachment-purchases.ts:26, attachment-read.ts:18, attachments-operational-facts.ts:41; r16 guard at attachment-purchases.ts:46 and attachments-operational-facts.ts:19-23; r32 step at attachments-operational-facts.ts:36. External production callers of the three exports and four kind consts: 0 files outside the three consumer files, their definitions and tests (HEAD sweep); neither bridge has a package.json export entry. Rust successors already exist: ecommerce_read_tail_r16::plan/is_read/is_guard (adapters consts from line 55, plan at :62) with public re-export, and ecommerce_read_tail_r32::attachment_version_step with public re-export, already production-called Rust-side at the platform composition generic_bind_family_versions ecommerce_listing arm. Removal condition: sweep for ecommerceNativeListingRead/ecommerceNativeListingGuard/ecommerceAttachmentVersionStep and the four kind const names returns 0 production hits outside deletions; no TS file imports either sources JSON; reads served through the seam the lead stamps (held item 1: no ecommerce command-plan route is mounted at HEAD, unlike benefits) with binds, lock order and transaction scope unchanged; guard and version-step descriptors keep byte-identical SQL and binds under held item 2. Pin flips: read-tail-r16 direct suite, read-tail-r25, read-tail-r31 (in native-ecommerce-catalog-transport suite), read-tail-r30 contract lines, ecommerce-read-tail-r14/r15/r18/r9, native-ecommerce-plan versionStep call, plus conditional kind-token suites r12/r20 if const names leave call sites. Census guard at claim: SELECT rulers stay 0/0/2-comment-only, executeCommand 0, sync bridge exports 3-to-0, TS readers of either JSON 1-to-0 each. Widening if producer shapes change instead of being retained: modules/files/server/src/adapters/attachments/remaining-operational-policy.ts (sync chain at line 21) and modules/files/server/src/public/contracts/attachments-operational.ts plus owner:files; widening if a composition plan route is stamped: the route file the lead names, lead-side. Async native clients (native-wave2, native-detail-links/client, native-exec-metric/client, native-lane-39/client) and the r3/r33 bridges stay out of this family. Re-derive all counts at claim HEAD."
+        "nextAction": "closed ecom fam3 bridge retirement + command-plan mount"
       },
       {
         "goalId": "G4",
@@ -430861,6 +430909,36 @@
         "procedureRef": "executionPlan.sliceProcedure",
         "scope": "Residual beyond retire.quality.customer-return-hold-descriptor (migrated at 1bf46fc74b121afde5f63c835779dd382243edb2; prep packet .scratch/dev/lanes/R8W990/REPORT.md; census snapshot HEAD 7aee31b2eda321aa113fb337424a46cfdcae4a4d, re-verified at pin cdfca5db70032dee2aef94e3ebbc15e403c98d12 (packet .scratch/dev/lanes/R8W1054/REPORT.md; quality scope diff snapshot-to-pin empty; probe /tmp/r8w1054/probe.py run twice identical) over git show HEAD blobs — re-derive sha-pinned at claim HEAD before editing; quality scope byte-stable since the W965 commit, diff empty at snapshot and at pin). Owner TS at snapshot: 49 files, split SELECT/INSERT/UPDATE/DELETE 0/0/0/0, executeCommand 0, nativeStatement( 1 (bridge lock use only). Registry: plan_statement 55 arms at native_quality_read_sql.rs:1264, data_statement 3 arms at :1328, 58 RD kinds. Zero-guard shape: no guard or write descriptor is added; the last TypeScript-composed SQL fragments move to the Rust registry as bind-free plan-only kinds, mirroring the records surface precedent in the same function. Current state in modules/quality/server/src/adapters/record-purchases.ts (18 lines): qualitySourceReadScope plans quality_rd_record_source_relevant_records for the records surface (line 12, registry SQL 308 bytes, sha256 f8de6e73ff0707f1293a2666674a2141603d9ec981b2ce099e2b212769fd6583, bind_count 0 at registry lines 1230-1234), but composes the staff and inbox relevant fragments inline as TS template literals at lines 11 (type local) and 12 (relevant ternary): staff_notifications.record_type IN ('quality_hold','inventory_quality_hold','quality_alert','inventory_quality_alert','inventory_quality_spec') (143 bytes, sha256 e9c9e10423c5e97022df815a3a71d9064e87773e740441abaf91ff405b2c1713) and e.source_type IN ('quality_hold','inventory_quality_hold','quality_alert','inventory_quality_alert','inventory_quality_spec') (125 bytes, sha256 2d22193ab1a1d3e74ee286f449a052ca7ae6614ba938c3316977e00cf888e79e); both carry zero placeholders. Steps in this one task: (1) registry first — add RD_RECORD_SOURCE_RELEVANT_STAFF (quality_rd_record_source_relevant_staff) and RD_RECORD_SOURCE_RELEVANT_INBOX (quality_rd_record_source_relevant_inbox) SQL constants byte-identical to the two templates above, READ_* entries with bind_count 0, and plan_statement arms only (never data_statement); add a dedicated cargo exact test in the purchase-source-rows pin shape (kind, bind_count 0, placeholder count 0, full SQL equality, sha256, data_statement refusal) and extend the domain rejection list at native_quality_read/domain.rs:140-149 with the two new consts. (2) TS second — record-purchases.ts qualitySourceReadScope plans the relevant kind per surface via the existing nativeQualityReadSql import (staff/inbox/records), deletes both template literals and the type local, and keeps the return shape {where, args} and the NOT/visible composition byte-identical; public re-export, bridge file, and both collaboration consumers stay untouched. (3) pins last in existing suites only — final-head-audit digest pins for the two fragments mirroring the purchase-source-rows pin, and re-derived containment pins in the dedupe/native suites that read record-purchases.ts. Tradeoff recorded for the lead: staff and inbox scope resolution gains one bind-free plan call per invocation (records already pays one; staff/inbox pay none for the relevant fragment today at zero retained calls in the enforced path — the visible-kind plan already runs there when permission holds). Removal condition: no IN-list SQL template remains in record-purchases.ts, both kinds registered plan-only with exact hashes, cargo lib tests and quality unit suites green, TS SQL execution audit 0. Planned checks to record with actual results and sourceShas at stamp (add contract carries checks empty; lead stamps actuals): cargo test -p erpx-quality-server --lib, bun scripts/testing/test.ts unit --suite=quality.final-head-audit.unit, bun scripts/testing/ts-sql-execution-audit.ts, bun run typecheck, bun run structure:check, bun run test:catalogue. Separate lead ledger bookkeeping at stamp, not worker paths: the fam3 retainedLegacy entries on retire.quality.next-read-family-3 (removal condition met at snapshot: sync symbols zero in production TS, audit-enforced) and the fam4 retainedLegacy entry on retire.quality.next-read-family-4 (path deleted by W965) are stale and removable by ledger edit when this task or the next quality stamp lands.",
         "nextAction": "Prep R8W990 at snapshot HEAD 7aee31b2eda321aa113fb337424a46cfdcae4a4d, re-verified R8W1054 at pin cdfca5db70032dee2aef94e3ebbc15e403c98d12 (packets .scratch/dev/lanes/R8W990/REPORT.md and .scratch/dev/lanes/R8W1054/REPORT.md; executionPlan.revision 41426 at pin, zero pending quality rows, so this is an add not a refine). Lead: decide the recorded tradeoff (one extra bind-free plan call per staff/inbox scope resolution vs registry single-source fragments) and whether the stale fam3/fam4 retainedLegacy removals bundle into this stamp; then insert .scratch/dev/lanes/R8W1054/add-payload.json via the add path (blocker null already carried in this copy to match ledger validator shape; payload carries baseSha null and checks empty per the add contract), re-check claim conflicts, validate, and claim. Re-run the sha-pinned census at the claim HEAD before editing (fragment bytes and hashes, registry arm lines 1264/1328, record-purchases.ts lines, domain rejection list, pin lines in r9/r13/r20/r26/r28/r33/final-head-audit); never copy W924 or R8W990 numbers without re-derivation. Sequence: registry kinds plus cargo exact pins first, TS template deletion second, existing-suite pin updates last in the same task. Record checks with actual results and sourceShas: cargo test -p erpx-quality-server --lib, bun scripts/testing/test.ts unit --suite=quality.final-head-audit.unit, bun scripts/testing/ts-sql-execution-audit.ts, bun run typecheck, bun run structure:check, bun run test:catalogue."
+      },
+      {
+        "goalId": "G4",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.records.maintenance-smoke-headers-fix",
+        "owner": "records",
+        "title": "records maintenance smoke headers-scope fix (P3 gate)",
+        "allowedPaths": [
+          "modules/records/server/src/adapters/source-record-policy.ts",
+          "tests/integration/maintenance/maintenance-preventive.test.ts",
+          "tests/support/helpers/native-records-plumbing.ts"
+        ],
+        "resources": [
+          "owner:records",
+          "owner:maintenance"
+        ],
+        "nextAction": "Wrap headers() at source-record-policy.ts:72,235,292 into typed 503 for non-request callers; mock next/headers in maintenance-preventive test via rich wrapper in native-records-plumbing.ts; route lines 177,179,182 through wrapper; re-run smoke suite maintenance.maintenance-preventive.integration. Root cause R8W1088."
       }
     ],
     "migrationProgress": {
@@ -430869,21 +430947,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3534,
-      "migratedPackets": 3319,
+      "totalPackets": 3535,
+      "migratedPackets": 3321,
       "statusCounts": {
-        "pending": 62,
-        "in_progress": 10,
+        "pending": 63,
+        "in_progress": 8,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3319,
+        "migrated": 3321,
         "blocked": 140,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T03:04:22.829Z",
+    "updatedAt": "2026-12-14T03:07:43.068Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
