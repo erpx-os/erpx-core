@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41481,
+    "revision": 41484,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -31049,18 +31049,11 @@
           "owner:identity_access",
           "resource:composition"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T03:02:12.733Z",
-          "heartbeatAt": "2026-12-14T03:09:45.165Z",
-          "expiresAt": "2026-12-14T03:39:45.165Z",
-          "generation": 356
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": "764d0f1f39d562432bf74a10e6ce2ed96ec57b3d",
-        "implementedCommit": "77b57db71c7d58608a71d7155a21a0dcc32c30b5",
-        "lastPushedSha": "77b57db71c7d58608a71d7155a21a0dcc32c30b5",
+        "implementedCommit": "738808545357c2330638419ce318988e24908b43",
+        "lastPushedSha": "738808545357c2330638419ce318988e24908b43",
         "checks": [
           {
             "command": "git grep -I -o -E 'INSERT INTO|DELETE FROM|UPDATE [a-z\\_]+ SET' HEAD -- ':(glob)packages/server-inventory/src/**/*.ts' | wc -l",
@@ -31169,27 +31162,41 @@
             "result": "passed",
             "sourceSha": "77b57db71c7d58608a71d7155a21a0dcc32c30b5",
             "note": "115 passed on WIP after TS allocation-only test was replaced; shared historical TS-generated oracle and Node comparison remain under recorded removal task."
-          }
-        ],
-        "retainedLegacy": [
-          {
-            "path": "packages/server-inventory/src/adapters/commerce-stock-owner-effects.ts",
-            "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
-            "removalCondition": "Bind current IAM person aliases in native landed-cost approval, prove composed HTTP request and response parity and native-seeded regression, retire TS landed-cost writer and export; retire other live stock effects independently."
           },
           {
-            "path": "scripts/testing/fixtures/generate-inventory-rust-oracle.ts",
-            "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
-            "removalCondition": "Replace landed-cost allocation historical TypeScript oracle assertions with native-seeded behavior and split shared transit/reorder/consumption corpus before removing generator dependency; preserve checksum-protected historical evidence."
+            "command": "retirement:ts-statements modules/inventory/server/src",
+            "result": "passed",
+            "sourceSha": "738808545357c2330638419ce318988e24908b43",
+            "before": 32,
+            "after": 0,
+            "residual": [],
+            "note": "Before 32 at owner KPI pin 4b1723460963f08f7c236e7fb223b3c1d56d269f (W1038/W1052 packets); oracle repoint landed at 92685abc line, TS census on remaining inventory paths 0."
           },
           {
-            "path": "packages/server-inventory/src/adapters/inventory-landed-costs.ts",
-            "removalTaskId": "retire.reads.inventory",
-            "removalCondition": "Move landed-cost GET and presenter reads to a full-payload native read authority, migrate their TS oracle and delete remaining adapter/export."
+            "command": "inventory.rust-stock-receipt.unit + cargo stock_receipt",
+            "result": "passed",
+            "sourceSha": "738808545357c2330638419ce318988e24908b43",
+            "note": "TS suite 9 passed incl legacy-oracle quarantine case; cargo erpx-inventory-server lib stock_receipt 8 passed incl reworked inline pin (ab accepted, blank rejected)."
+          },
+          {
+            "command": "retirement:ts-statements modules/inventory/server/src",
+            "result": "passed",
+            "sourceSha": "738808545357c2330638419ce318988e24908b43",
+            "before": 32,
+            "after": 0,
+            "residual": [],
+            "note": "Before 32 at owner KPI pin 4b1723460963f08f7c236e7fb223b3c1d56d269f (W1038/W1052 packets); oracle repoint landed at 92685abc line, TS census on remaining inventory paths 0."
+          },
+          {
+            "command": "inventory.rust-stock-receipt.unit + cargo stock_receipt",
+            "result": "passed",
+            "sourceSha": "738808545357c2330638419ce318988e24908b43",
+            "note": "TS suite 9 passed incl legacy-oracle quarantine case; cargo erpx-inventory-server lib stock_receipt 8 passed incl reworked inline pin (ab accepted, blank rejected)."
           }
         ],
+        "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Implement per-kind canonical command-key serializer matching the Zod-normalized ordered payload; add compatibility for existing landed-cost receipt keys and native replay revalidation; then repair rust-stock-receipt.test.rs, rerun suites and record KPI. Do not orphan pre-fix receipts.",
+        "nextAction": "closed inventory commerce-stock predecessor",
         "handoff": {
           "runId": "run-20261122-d",
           "agentId": "lead",
@@ -31200,7 +31207,12 @@
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false,
-        "pathPolicy": "Shared product shells/app routes, root Cargo/lock, contracts, composition and catalogue need exact lead integration. Refine/add bounded tasks before editing; do not grant an entire sibling product shell."
+        "pathPolicy": "Shared product shells/app routes, root Cargo/lock, contracts, composition and catalogue need exact lead integration. Refine/add bounded tasks before editing; do not grant an entire sibling product shell.",
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "id": "retire.legal.service",
@@ -431240,20 +431252,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3540,
-      "migratedPackets": 3323,
+      "migratedPackets": 3324,
       "statusCounts": {
         "pending": 65,
-        "in_progress": 8,
+        "in_progress": 7,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3323,
+        "migrated": 3324,
         "blocked": 141,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T03:11:08.143Z",
+    "updatedAt": "2026-12-14T03:13:13.310Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
