@@ -1,6 +1,7 @@
 //! Owner-local HTTP router tests for native Projects attachment intake.
 use erpx_projects_server::public::project_attachment_intake_http::{
-    ProjectAttachmentCompleteHttpRequest, ProjectAttachmentIntakeHttpBackend,
+    ProjectAttachmentCompleteHttpRequest, ProjectAttachmentCompleteSetHttpRequest,
+    ProjectAttachmentIntakeHttpBackend,
     ProjectAttachmentIntakeHttpFuture, ProjectAttachmentIntakeHttpResponse,
     ProjectAttachmentIntakeHttpTarget, ProjectAttachmentReserveHttpRequest,
     ProjectAttachmentSetCreateHttpRequest, ProjectAttachmentUploadStatusHttpRequest,
@@ -122,6 +123,32 @@ impl ProjectAttachmentIntakeHttpBackend for Probe {
                         "definitionUpdatedAt": null,
                         "scannedAt": null,
                     },
+                    "replay": false,
+                }),
+                context: context(),
+            })
+        })
+    }
+
+    fn complete_set<'a>(
+        &'a self,
+        request: ProjectAttachmentCompleteSetHttpRequest<'a>,
+    ) -> ProjectAttachmentIntakeHttpFuture<'a, ProjectAttachmentIntakeHttpResponse> {
+        Box::pin(async move {
+            self.failure()?;
+            self.seen.lock().unwrap().push(format!(
+                "complete_set:{}:{}:{}:{}",
+                request.set_id,
+                request.upload_id,
+                request.content_type,
+                request.bytes.len()
+            ));
+            Ok(ProjectAttachmentIntakeHttpResponse {
+                data: serde_json::json!({
+                    "uploadIntentId": request.upload_id,
+                    "attachmentSetId": request.set_id,
+                    "state": "quarantined",
+                    "status": "scan_pending",
                     "replay": false,
                 }),
                 context: context(),
