@@ -50,7 +50,7 @@ describe('Inventory read-tail r33 parameterized scoped-field dedupe', () => {
     const shared = src('read-tail-sql.ts');
     for (const helper of [
        'singleCountLineMarkerSql', 'initialPhysicalCountJournalSql',
-      'childJsonAggSql', 'childJoinJsonAggSql', 'terminalReceiptMatchSql', 'reservedStockAggSql',
+      'childJsonAggSql', 'childJoinJsonAggSql', 'terminalReceiptMatchSql', 
       'sourceScopeRowsSql', 
        
         ]) expect(shared).toContain(`export const ${helper}`);

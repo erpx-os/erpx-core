@@ -92,7 +92,7 @@ describe('Inventory read-tail r44 head dedupe', () => {
       'countCreateMarkedRowsSql', 'countMarkedJournalSql', 'allInitialPhysicalStockMarkedRowsSql',
       'countInitialMarkedExistsSql', 'initialPhysicalCountJournalSql', 
       'childJsonAggSql', 'childJoinJsonAggSql', 'terminalReceiptMatchSql', 
-      'reservedStockAggSql',  
+        
       'sourceRowsExistsSql',
         'journalLineSumSql',
       'nativeRecordExistsSql', 'branchScopeTupleSql',  'journalAccountLineExistsSql',

@@ -39,10 +39,8 @@ describe('Inventory read-tail r41 clock-CTE dedupe', () => {
   test('helper template carries exactly one SELECT token and is defined once', () => {
     const shared = src('read-tail-sql.ts');
     expect(shared.split('export const clockCteSql').length - 1).toBe(1);
-    const from = shared.indexOf('export const clockCteSql');
-    const rest = shared.slice(from);
-    const end = rest.search(/\nexport const |\n\/\*\*/);
-    const block = end === -1 ? rest : rest.slice(0, end);
+    // fam8 W154: the segment literal lives in the JSON contract.
+    const block = (JSON.parse(src('read-tail-sql.json')) as { clockCteSql: string[] }).clockCteSql.join('${packageClockSql}');
     expect(selectCount(block)).toBe(1);
     expect(block).not.toMatch(lockRe);
   });
@@ -97,7 +95,7 @@ describe('Inventory read-tail r41 clock-CTE dedupe', () => {
       'countCreateMarkedRowsSql', 'countMarkedJournalSql', 'allInitialPhysicalStockMarkedRowsSql',
       'countInitialMarkedExistsSql', 'initialPhysicalCountJournalSql', 
       'childJsonAggSql', 'childJoinJsonAggSql', 'terminalReceiptMatchSql', 
-      'reservedStockAggSql',  
+        
       'sourceRowsExistsSql',
         'journalLineSumSql',
       'nativeRecordExistsSql', 'branchScopeTupleSql',  'journalAccountLineExistsSql',
@@ -106,7 +104,7 @@ describe('Inventory read-tail r41 clock-CTE dedupe', () => {
        
       
           ]) expect(shared).toContain(`export const ${helper}`);
-    expect(shared).toContain('WITH ${alias}_clock AS MATERIALIZED (SELECT ${packageClockSql} now_ms)');
+    expect((JSON.parse(src('read-tail-sql.json')) as { clockScopedPurchaseExistsSql: string[] }).clockScopedPurchaseExistsSql.map((s, i) => s + (i === 0 ? '${alias}' : i === 1 ? '${packageClockSql}' : '')).join('')).toContain('WITH ${alias}_clock AS MATERIALIZED (SELECT ${packageClockSql} now_ms)'); // fam8 W154: template lives in the JSON contract
     for (const f of [
       'initial-physical-stock-count-source-sql.ts',
       'manufacturing-initial-physical-stock-count-source-sql.ts',

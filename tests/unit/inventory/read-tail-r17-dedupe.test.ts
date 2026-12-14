@@ -1,9 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import {
-  reservedStockAggSql,
-} from '../../../modules/inventory/server/src/adapters/read-tail-sql';
 
 const srcRoot = resolve(__dirname, '../../../modules/inventory/server/src');
 const adapterDir = resolve(srcRoot, 'adapters');
@@ -25,19 +22,17 @@ const qualityOwners: readonly (readonly [string, number])[] = [];
 const imageOwners = [] as const;
 
 describe('Inventory read-tail r17 parameterized agg/EXISTS-family dedupe', () => {
-  test('canonical helpers render the exact byte-identical SQL and stay read-only', () => {
-    expect(reservedStockAggSql('r.warehouse_id=s.warehouse_id AND r.product_id=s.product_id'))
-      .toBe('COALESCE((SELECT SUM(r.quantity_milli) FROM inventory_active_reservations r WHERE r.warehouse_id=s.warehouse_id AND r.product_id=s.product_id),0)');
-    expect(reservedStockAggSql('r.order_line_id=l.id'))
-      .toBe('COALESCE((SELECT SUM(r.quantity_milli) FROM inventory_active_reservations r WHERE r.order_line_id=l.id),0)');
-    for (const sql of [
-      reservedStockAggSql('r.order_line_id=l.id'),
-    ]) readOnly(sql);
+  test('reserved-stock aggregate is retired everywhere (fam8 W154)', () => {
+    // Zero production callers at retirement: the TS helper and its literal are
+    // deleted; the axum owner plans the reserved-stock reads natively.
+    expect(src('read-tail-sql.ts')).not.toContain('export const reservedStockAggSql');
+    expect(src('read-tail-sql.json')).not.toContain('SUM(r.quantity_milli) FROM inventory_active_reservations');
   });
 
   test('each r17 helper literal is defined exactly once in the canonical owner', () => {
     const shared = src('read-tail-sql.ts');
-    expect(shared.split('COALESCE((SELECT SUM(r.quantity_milli) FROM inventory_active_reservations r WHERE ${predicate}),0)')).toHaveLength(2);
+    expect(shared).not.toContain('export const reservedStockAggSql'); // fam8 W154: deleted with its zero production callers
+    expect(src('read-tail-sql.json')).not.toContain('SUM(r.quantity_milli) FROM inventory_active_reservations');
     expect(shared).not.toContain('export const qualityHeldExistsSql'); // retired to native plans
     expect(shared).not.toContain('export const initialPhysicalCountImageSql'); // retired to INVENTORY_RD_*_COUNT_SOURCE_IMAGE plans
   });
@@ -50,9 +45,8 @@ describe('Inventory read-tail r17 parameterized agg/EXISTS-family dedupe', () =>
     expect(page).not.toContain('SELECT m.*');
     expect(page).not.toContain('reservedStockAggSql');
     expect(selectCount(page)).toBe(0);
-    // The shared helper literal stays in its canonical owner for the
-    // retained read tail; only the commerce page call site retired.
-    expect(src('read-tail-sql.ts')).toContain('export const reservedStockAggSql');
+    // Fam8 W154 retired the caller-free helper and its literal outright.
+    expect(src('read-tail-sql.ts')).not.toContain('export const reservedStockAggSql');
   });
 
   test('active-reservation SUM is composed, never inlined, in every named adapter', () => {

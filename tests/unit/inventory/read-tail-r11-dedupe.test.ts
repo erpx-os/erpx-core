@@ -39,14 +39,14 @@ describe('Inventory read-tail r11 byte-identical dedupe', () => {
       expect(text, name).not.toContain(singleCountLineMarkerSql);
       expect(text.match(/singleCountLineMarkerSql/g) ?? [], name).toHaveLength(2);
     }
-    expect(src('read-tail-sql.ts').split(singleCountLineMarkerSql)).toHaveLength(2);
+    expect(src('read-tail-sql.json').split(singleCountLineMarkerSql)).toHaveLength(2); // fam8 W154: literal lives in the JSON contract
   });
 
-  test('posted-count journal tail is one local literal composed three times', () => {
+  test('posted-count journal tail is one contract literal composed three times', () => {
     const text = src('finance-record-sources.ts');
-    expect(text.match(/initialPhysicalCountJournalTail/g) ?? []).toHaveLength(4);
+    expect(text.match(/initialPhysicalCountJournalSql\([^)]*initialPhysicalCountJournalTail/g) ?? []).toHaveLength(3); // fam7 JSON contract W1157: tail arg composed at the three posted variants
     const tail = ' WHERE c.net_value_minor>0 AND c.net_value_minor=(SELECT sum(line.counted_value_minor-line.snapshot_value_minor) FROM inventory_count_lines line WHERE line.count_id=c.id)';
-    expect(text.split(tail)).toHaveLength(2);
+    expect(src('finance-record-head-sources.json').split(tail)).toHaveLength(2);
   });
 
   test('manufacturing posting-state read uses the native kind, no local SQL', () => {

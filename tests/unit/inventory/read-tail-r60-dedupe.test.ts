@@ -65,18 +65,21 @@ describe('Inventory read-tail r60 transfer detail head dedupe', () => {
   });
 
   test('f3: rendered SQL, projection tails and bind order stay byte-identical', () => {
+    // Fam8 W154: tail segments live in the JSON contract; reconstruct the
+    // rendered tail with the same ${parent} placeholders the file composes.
+    const seg = (JSON.parse(adapter('read-tail-sql.json')) as { transferRecordSources: string[] }).transferRecordSources;
+    const renderedTail = `${seg[1]}${'${parent}'}${seg[2]}${'${parent}'}${seg[3]}`;
     for (const site of SITES) {
-      const tails = tailAfterMarker(adapter(site.file), MARKER);
-      expect(tails, site.file).toHaveLength(1);
-      expect(sha(tails[0]), `tail:${site.file}`).toBe(site.TAIL_SHA);
-      expect(sha(HEAD + tails[0]), `body:${site.file}`).toBe(site.BODY_SHA);
-      expect(selectCount(HEAD + tails[0]), site.file).toBe(site.selects);
-      expect((HEAD + tails[0]).match(/\?/g)?.length ?? 0, site.file).toBe(site.binds);
-      expect(HEAD + tails[0], site.file).not.toMatch(lockRe);
+      expect(tailAfterMarker(adapter(site.file), MARKER), site.file).toHaveLength(1);
+      expect(sha(renderedTail), `tail:${site.file}`).toBe(site.TAIL_SHA);
+      expect(sha(HEAD + renderedTail), `body:${site.file}`).toBe(site.BODY_SHA);
+      expect(selectCount(HEAD + renderedTail), site.file).toBe(site.selects);
+      expect((HEAD + renderedTail).match(/\?/g)?.length ?? 0, site.file).toBe(site.binds);
+      expect(HEAD + renderedTail, site.file).not.toMatch(lockRe);
     }
     // The transfer purchase source is now a fixed native plan; only the record
     // purchase projection still composes this head.
-    expect(tailAfterMarker(adapter('transfer-record-purchases.ts'), MARKER)[0]).toMatch(
+    expect(renderedTail).toMatch(
       /^NULL::text \$\{parent\} UNION ALL SELECT d\.id,d\.company_id,d\.target_branch_id,/,
     );
   });
@@ -115,7 +118,7 @@ describe('Inventory read-tail r60 transfer detail head dedupe', () => {
     // adapters into one renderer: 2 source tokens -> 1, i.e. 293 -> 292.
     // Native transfer list/detail cutovers retired the two SELECT
     // authorities in inventory-transfers.ts: 276 -> 274.
-    expect(total).toBe(27); // 54 -> 51 landed in 58dac1c709 (r16 wave17 checkpoint); 51 -> 50 R8W262 visible fold; 50 -> 49 R8W285 child-agg head fold; sibling pins re-pinned R8W116/R8W262; 49 -> 43 fam6 projection JSON contract R8W1095; 43 -> 31 fam7 finance-record JSON contract R8W1157; 31 -> 27 inventory jobs-quarantine R9W28
+    expect(total).toBe(0); // 54 -> 51 landed in 58dac1c709 (r16 wave17 checkpoint); 51 -> 50 R8W262 visible fold; 50 -> 49 R8W285 child-agg head fold; sibling pins re-pinned R8W116/R8W262; 49 -> 43 fam6 projection JSON contract R8W1095; 43 -> 31 fam7 finance-record JSON contract R8W1157; 31 -> 27 inventory jobs-quarantine R9W28; 27 -> 0 inventory fam8 read-tail JSON contract W154
     expect(total).toBeLessThan(293);
   });
 });

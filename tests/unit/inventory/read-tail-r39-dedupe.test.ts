@@ -53,13 +53,13 @@ describe('Inventory read-tail r39 dedupe', () => {
     const shared = src('read-tail-sql.ts');
     for (const helper of [
        'singleCountLineMarkerSql', 'initialPhysicalCountJournalSql',
-      'childJsonAggSql', 'childJoinJsonAggSql', 'terminalReceiptMatchSql', 'reservedStockAggSql',
+      'childJsonAggSql', 'childJoinJsonAggSql', 'terminalReceiptMatchSql', 
       'sourceScopeRowsSql', 
        
         'clockScopedPurchaseExistsSql',  
        
     ]) expect(shared).toContain(`export const ${helper}`);
-    expect(shared).toContain('WITH ${alias}_clock AS MATERIALIZED (SELECT ${packageClockSql} now_ms)');
+    expect((JSON.parse(src('read-tail-sql.json')) as { clockScopedPurchaseExistsSql: string[] }).clockScopedPurchaseExistsSql.map((s, i) => s + (i === 0 ? '${alias}' : i === 1 ? '${packageClockSql}' : '')).join('')).toContain('WITH ${alias}_clock AS MATERIALIZED (SELECT ${packageClockSql} now_ms)'); // fam8 W154: template lives in the JSON contract
     expect(src('count-record-purchases.ts')).toContain("clockCteSql('count_source_clock')");
     for (const f of [
       'initial-physical-stock-count-source-sql.ts',

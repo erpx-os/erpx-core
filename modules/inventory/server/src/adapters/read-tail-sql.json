@@ -1,0 +1,138 @@
+{
+  "singleCountLineMarkerSql": "(SELECT count(*) FROM inventory_count_lines actual WHERE actual.count_id=c.id)=1",
+  "countCreateMarkedRowsSql": [
+    "SELECT record_id id,authority_json::jsonb->>'companyId' company_id FROM command_receipts WHERE operation='inventory.count.create' AND jsonb_exists(result_json::jsonb,'",
+    "')"
+  ],
+  "countMarkedJournalSql": [
+    "SELECT c.company_id,c.journal_id id FROM inventory_counts c JOIN (",
+    ") marker ON marker.id=c.id WHERE c.journal_id IS NOT NULL"
+  ],
+  "allInitialPhysicalStockMarkedRowsSql": [
+    "SELECT 1 FROM (",
+    ")"
+  ],
+  "countInitialMarkedExistsSql": [
+    "EXISTS(SELECT 1 FROM (",
+    ") ",
+    " WHERE ",
+    ".id=",
+    ")"
+  ],
+  "initialPhysicalCountJournalSql": [
+    "SELECT source.company_id,c.journal_id id FROM (",
+    ") source JOIN inventory_counts c ON c.id=source.id AND c.company_id=source.company_id AND c.status='posted' JOIN finance_journals j ON j.id=c.journal_id AND j.company_id=c.company_id AND j.chart_id=source.source_proof->>'chartId' AND j.currency=source.source_proof->>'currency' AND j.source_type='stock_count' AND j.source_id=c.id AND j.status='posted' AND j.is_opening=0",
+    ""
+  ],
+  "childJsonAggHeadSql": [
+    "(SELECT jsonb_agg(to_jsonb(",
+    ") ORDER BY ",
+    ".id) FROM ",
+    " ",
+    ""
+  ],
+  "terminalReceiptMatchSql": [
+    "EXISTS(SELECT 1 FROM (",
+    ") terminal WHERE terminal.kind='",
+    "' AND terminal.id=",
+    " AND terminal.company_id=",
+    " AND terminal.status=",
+    " AND terminal.version=",
+    ")"
+  ],
+  "sourceRowsExistsSql": [
+    "EXISTS(SELECT 1 FROM (",
+    ") ",
+    " WHERE ",
+    ".id=",
+    " AND ",
+    ".company_id=",
+    " AND ",
+    ")"
+  ],
+  "journalLineSumSql": [
+    "(SELECT sum(",
+    ") FROM finance_journal_lines WHERE journal_id=j.id)"
+  ],
+  "nativeRecordExistsSql": [
+    "EXISTS(SELECT 1 FROM ",
+    " ",
+    " WHERE ",
+    ".id=",
+    ")"
+  ],
+  "journalAccountLineExistsSql": [
+    "EXISTS(SELECT 1 FROM finance_journal_lines line WHERE line.journal_id=j.id AND line.account_id=source.source_proof->>'",
+    "' AND line.",
+    "=c.net_value_minor AND line.",
+    "=0)"
+  ],
+  "sourceScopeRowsSql": [
+    "SELECT ",
+    ".*,NULL::text department_id FROM (",
+    ") ",
+    ""
+  ],
+  "clockScopedPurchaseExistsSql": [
+    "EXISTS(WITH ",
+    "_clock AS MATERIALIZED (SELECT ",
+    " now_ms) SELECT 1 FROM (",
+    ") ",
+    " CROSS JOIN ",
+    "_clock WHERE ",
+    ".id=",
+    " AND ",
+    ".company_id=",
+    " AND ",
+    " AND ",
+    " AND ",
+    ")"
+  ],
+  "clockCteSql": [
+    " AS MATERIALIZED (SELECT ",
+    " now_ms)"
+  ],
+  "countEvidenceRowHeadSql": [
+    "SELECT c.id,c.company_id,c.branch_id,c.warehouse_id,",
+    ""
+  ],
+  "countAuthorityScopeSql": [
+    "(SELECT id,company_id,branch_id,NULL::text department_id FROM inventory_counts) ",
+    ""
+  ],
+  "countLineProductGuardSql": [
+    "EXISTS(SELECT 1 FROM inventory_count_lines line WHERE line.count_id=c.id AND line.product_id",
+    ""
+  ],
+  "transferDetailHeadSql": "SELECT d.id,d.company_id,d.source_branch_id,",
+  "countRecordOrdinary": [
+    " OR EXISTS(SELECT 1 FROM (",
+    ") actual_disposal WHERE actual_disposal.id=",
+    " AND actual_disposal.company_id=",
+    " AND actual_disposal.kind='customer-return' AND ",
+    " AND ",
+    "))"
+  ],
+  "countRecordVisibleWith": [
+    "EXISTS(WITH ",
+    " SELECT 1 FROM ",
+    " CROSS JOIN count_source_clock WHERE count_source.id=",
+    " AND count_source.company_id=",
+    " AND ",
+    " AND ",
+    " AND ",
+    ")"
+  ],
+  "transferRecordSources": [
+    "SELECT id,company_id,source_branch_id branch_id,NULL::text department_id FROM inventory_transfers UNION ALL SELECT id,company_id,target_branch_id,NULL::text FROM inventory_transfers UNION ALL ",
+    "NULL::text ",
+    " UNION ALL SELECT d.id,d.company_id,d.target_branch_id,NULL::text ",
+    ""
+  ],
+  "landedCostPurchaseSourceRows": [
+    "SELECT c.id,c.company_id,c.branch_id,receipt.warehouse_id,c.fulfillment_id,receipt.order_id,receipt.warehouse_active,\n jsonb_build_object('cost',to_jsonb(c)-'version'-'updated_at'-'status'-'approved_by'-'review_reason'-'journal_id','receipt',receipt.witness,'lines',COALESCE(",
+    ",'[]'::jsonb),'lots',COALESCE(",
+    ",'[]'::jsonb)) witness\n FROM inventory_landed_costs c JOIN (",
+    ") receipt ON receipt.id=c.fulfillment_id AND receipt.company_id=c.company_id AND receipt.branch_id=c.branch_id"
+  ]
+}

@@ -36,7 +36,7 @@ describe('Inventory read-tail r34 parameterized clock-scoped purchase dedupe', (
       expect(selectCount(sql)).toBe(selectCount(expected));
       // The helper template itself carries exactly two SELECT tokens; the rest
       // come from the shared clock/assignment SQL constants at both sites.
-      expect(selectCount(src('read-tail-sql.ts').split('clockScopedPurchaseExistsSql =')[1].split('\n')[1])).toBe(2);
+      expect(selectCount((JSON.parse(src('read-tail-sql.json')) as { clockScopedPurchaseExistsSql: string[] }).clockScopedPurchaseExistsSql.join(''))).toBe(2); // fam8 W154: template segments live in the JSON contract
       expect(sql).not.toMatch(lockRe);
     }
   });
@@ -75,7 +75,7 @@ describe('Inventory read-tail r34 parameterized clock-scoped purchase dedupe', (
     const shared = src('read-tail-sql.ts');
     for (const helper of [
        'singleCountLineMarkerSql', 'initialPhysicalCountJournalSql',
-      'childJsonAggSql', 'childJoinJsonAggSql', 'terminalReceiptMatchSql', 'reservedStockAggSql',
+      'childJsonAggSql', 'childJoinJsonAggSql', 'terminalReceiptMatchSql', 
       'sourceScopeRowsSql', 
        
         ]) expect(shared).toContain(`export const ${helper}`);

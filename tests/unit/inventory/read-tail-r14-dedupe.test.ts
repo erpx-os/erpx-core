@@ -21,8 +21,13 @@ describe('Inventory read-tail r14 byte-identical dedupe', () => {
 
   test('each r14 literal is defined exactly once in the canonical owner', () => {
     const shared = src('read-tail-sql.ts');
-    expect(shared.split('EXISTS(SELECT 1 FROM (${rows}) ${alias} WHERE ${alias}.id=${id})')).toHaveLength(2);
-    expect(shared.split('SELECT source.company_id,c.journal_id id FROM (${rows}) source JOIN inventory_counts c ON c.id=source.id')).toHaveLength(2);
+    const contract = JSON.parse(src('read-tail-sql.json')) as Record<string, string[]>;
+    const joinSeg = (segs: string[], ...vals: string[]) => segs.map((s, i) => s + (vals[i] ?? '')).join('');
+    // fam8 W154: literals live in the JSON contract; TS exports delegate once.
+    expect(joinSeg(contract.countInitialMarkedExistsSql, '${rows}', '${alias}', '${alias}', '${id}')).toBe('EXISTS(SELECT 1 FROM (${rows}) ${alias} WHERE ${alias}.id=${id})');
+    expect(joinSeg(contract.initialPhysicalCountJournalSql, '${rows}', '${tail}')).toContain('SELECT source.company_id,c.journal_id id FROM (${rows}) source JOIN inventory_counts c ON c.id=source.id');
+    expect(shared.split('export const countInitialMarkedExistsSql').length - 1).toBe(1);
+    expect(shared.split('export const initialPhysicalCountJournalSql').length - 1).toBe(1);
     expect(shared).not.toContain('export const initialPhysicalCountFinanceImagesSql'); // retired with the FinanceImages exports
   });
 
@@ -39,7 +44,7 @@ describe('Inventory read-tail r14 byte-identical dedupe', () => {
     const text = src('finance-record-sources.ts');
     expect(text.match(/initialPhysicalCountJournalSql/g) ?? []).toHaveLength(5); // import + 4 callers (r46 adds sales)
     expect(text.match(/initialPhysicalCountFinanceImagesSql/g) ?? []).toHaveLength(0); // retired with the FinanceImages exports
-    expect(text.match(/initialPhysicalCountJournalTail/g) ?? []).toHaveLength(4); // definition + 3 args
+    expect(text.match(/initialPhysicalCountJournalSql\([^)]*initialPhysicalCountJournalTail/g) ?? []).toHaveLength(3); // fam7 JSON contract W1157: tail arg composed at the three posted variants
     expect(text).not.toContain('`SELECT source.company_id,c.journal_id id FROM (${manufacturingInitialPhysicalStockCountSourceRows})');
     expect(text).not.toContain('`SELECT source.company_id,source.journal_id id,source.image FROM (${posInitialPhysicalStockSourceImages})');
   });

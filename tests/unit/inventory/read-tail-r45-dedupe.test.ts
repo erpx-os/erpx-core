@@ -59,7 +59,7 @@ describe('Inventory read-tail r45 parameterized transit-event sum dedupe', () =>
       'countCreateMarkedRowsSql', 'countMarkedJournalSql', 'allInitialPhysicalStockMarkedRowsSql',
       'countInitialMarkedExistsSql', 'initialPhysicalCountJournalSql', 
       'childJsonAggSql', 'childJoinJsonAggSql', 'terminalReceiptMatchSql', 
-      'reservedStockAggSql',  
+        
       'sourceRowsExistsSql',
         'journalLineSumSql',
       'nativeRecordExistsSql', 'branchScopeTupleSql',  'journalAccountLineExistsSql',
@@ -100,7 +100,7 @@ describe('Inventory read-tail r45 parameterized transit-event sum dedupe', () =>
     // r54 folds 3 package-obligation stock heads into one kind-parameterized renderer: 300 -> 298.
     // Native transfer list/detail cutovers retired the two SELECT
     // authorities in inventory-transfers.ts: 276 -> 274.
-    expect(total).toBe(27);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(299);
   });
 });

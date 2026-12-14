@@ -126,7 +126,7 @@ describe('Inventory read-tail r36 dedupe', () => {
     const shared = src('read-tail-sql.ts');
     for (const helper of [
        'singleCountLineMarkerSql', 'initialPhysicalCountJournalSql',
-      'childJsonAggSql', 'childJoinJsonAggSql', 'terminalReceiptMatchSql', 'reservedStockAggSql',
+      'childJsonAggSql', 'childJoinJsonAggSql', 'terminalReceiptMatchSql', 
       'sourceScopeRowsSql', 
        
         'clockScopedPurchaseExistsSql', 

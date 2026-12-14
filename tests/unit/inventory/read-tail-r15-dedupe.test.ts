@@ -33,7 +33,10 @@ describe('Inventory read-tail r15 parameterized-family dedupe', () => {
   test('each helper literal is defined exactly once in the canonical owner', () => {
     const shared = src('read-tail-sql.ts');
     // fam1 (R8W285): both helpers delegate to the one shared head literal.
-    expect(shared.match(/\(SELECT jsonb_agg\(to_jsonb\(\$\{alias\}\) ORDER BY \$\{alias\}\.id\) FROM \$\{table\} \$\{alias\}/g)).toHaveLength(1);
+    const contract = JSON.parse(src('read-tail-sql.json')) as Record<string, string[]>;
+    const joinSeg = (segs: string[], ...vals: string[]) => segs.map((s, i) => s + (vals[i] ?? '')).join('');
+    // fam8 W154: head literal lives in the JSON contract, defined once.
+    expect(joinSeg(contract.childJsonAggHeadSql, '${alias}', '${alias}', '${table}', '${alias}')).toBe('(SELECT jsonb_agg(to_jsonb(${alias}) ORDER BY ${alias}.id) FROM ${table} ${alias}');
     expect(shared).toContain('const childJsonAggHeadSql=');
     expect(shared.split('${childJsonAggHeadSql(table,alias)} WHERE ${where})')).toHaveLength(2);
     expect(shared.split('${childJsonAggHeadSql(table,alias)} JOIN ${join} WHERE ${where})')).toHaveLength(2);

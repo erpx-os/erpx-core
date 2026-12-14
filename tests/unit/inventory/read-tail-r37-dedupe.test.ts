@@ -56,7 +56,7 @@ describe('Inventory read-tail r37 attachment-owner version guards', () => {
     const shared = src('read-tail-sql.ts');
     for (const helper of [
        'singleCountLineMarkerSql', 'initialPhysicalCountJournalSql',
-      'childJsonAggSql', 'childJoinJsonAggSql', 'terminalReceiptMatchSql', 'reservedStockAggSql',
+      'childJsonAggSql', 'childJoinJsonAggSql', 'terminalReceiptMatchSql', 
       'sourceScopeRowsSql', 
        
         'clockScopedPurchaseExistsSql',  

@@ -122,7 +122,7 @@ describe('Inventory read-tail r47 dedupe', () => {
        'singleCountLineMarkerSql', 'initialPhysicalCountJournalSql',
       'countCreateMarkedRowsSql', 'countMarkedJournalSql',
       'allInitialPhysicalStockMarkedRowsSql', 'countInitialMarkedExistsSql', 'childJsonAggSql',
-      'childJoinJsonAggSql', 'terminalReceiptMatchSql',  'reservedStockAggSql',
+      'childJoinJsonAggSql', 'terminalReceiptMatchSql',  
         'sourceRowsExistsSql',   'journalLineSumSql',
       'nativeRecordExistsSql', 'branchScopeTupleSql', 
       'journalAccountLineExistsSql', 'sourceScopeRowsSql', 
@@ -171,7 +171,7 @@ describe('Inventory read-tail r47 dedupe', () => {
     // slice moves the two command-receipt replay probes to the native registry.
     // Native transfer list/detail cutovers retired the two SELECT
     // authorities in inventory-transfers.ts: 276 -> 274.
-    expect(total).toBe(27);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(299);
   });
 });

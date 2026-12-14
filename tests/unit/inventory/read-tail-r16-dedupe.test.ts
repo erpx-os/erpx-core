@@ -38,7 +38,10 @@ describe('Inventory read-tail r16 parameterized-EXISTS-family dedupe', () => {
 
   test('each r16 literal is defined exactly once in the canonical owner', () => {
     const shared = src('read-tail-sql.ts');
-    expect(shared.split('EXISTS(SELECT 1 FROM (${rows}) terminal WHERE terminal.kind=\'${kind}\' AND terminal.id=${id} AND terminal.company_id=${company} AND terminal.status=${status} AND terminal.version=${version})')).toHaveLength(2);
+    const contract = JSON.parse(src('read-tail-sql.json')) as Record<string, string[]>;
+    const joinSeg = (segs: string[], ...vals: string[]) => segs.map((s, i) => s + (vals[i] ?? '')).join('');
+    // fam8 W154: literal lives in the JSON contract.
+    expect(joinSeg(contract.terminalReceiptMatchSql, '${rows}', '${kind}', '${id}', '${company}', '${status}', '${version}')).toBe('EXISTS(SELECT 1 FROM (${rows}) terminal WHERE terminal.kind=\'${kind}\' AND terminal.id=${id} AND terminal.company_id=${company} AND terminal.status=${status} AND terminal.version=${version})');
     expect(shared).not.toContain('export const transitLossDecisionPendingSql'); // retired to INVENTORY_RD_TRANSIT_* plans
   });
 

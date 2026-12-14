@@ -40,8 +40,8 @@ describe('Inventory read-tail r43 dedupe', () => {
   test('f2: the head helper owns one SELECT and no lock, and every former site delegates to it', () => {
     const shared = adapter('read-tail-sql.ts');
     expect(shared.split('export const countEvidenceRowHeadSql').length - 1).toBe(1);
-    const from = shared.indexOf('export const countEvidenceRowHeadSql');
-    const block = shared.slice(from, shared.indexOf('\n\n', from));
+    // fam8 W154: the head segment lives in the JSON contract.
+    const block = (JSON.parse(adapter('read-tail-sql.json')) as { countEvidenceRowHeadSql: string[] }).countEvidenceRowHeadSql.join('');
     expect(selectCount(block)).toBe(1);
     expect(block).not.toMatch(lockRe);
     for (const file of HEAD_FILES) {
@@ -96,7 +96,7 @@ describe('Inventory read-tail r43 dedupe', () => {
       'countCreateMarkedRowsSql', 'countMarkedJournalSql', 'allInitialPhysicalStockMarkedRowsSql',
       'countInitialMarkedExistsSql', 'initialPhysicalCountJournalSql', 
       'childJsonAggSql', 'childJoinJsonAggSql', 'terminalReceiptMatchSql', 
-      'reservedStockAggSql',  
+        
       'sourceRowsExistsSql',
         'journalLineSumSql',
       'nativeRecordExistsSql', 'branchScopeTupleSql',  'journalAccountLineExistsSql',

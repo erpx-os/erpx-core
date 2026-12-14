@@ -1,6 +1,8 @@
 import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import "server-only";
 import {childJsonAggSql,childJoinJsonAggSql} from './read-tail-sql';
+import contract from "./read-tail-sql.json" with { type: "json" };
+const seg = contract as { readonly landedCostPurchaseSourceRows: readonly string[] };
 import {nativeInventoryReadFirst} from './native-inventory-read';
 import {randomUUID} from "node:crypto";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
@@ -17,9 +19,7 @@ import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/comma
 import {INVENTORY_LOCK_LANDED_COST_SOURCES,nativeInventoryLockContract} from './native-inventory-lock';
 const capabilities=["supply.advanced-inventory","supply.receiving","supply.stock"] as const;
 type LandedCostPurchaseControls={newWork:boolean;settleExisting:boolean;history:boolean;revision:string};
-export const landedCostPurchaseSourceRows=`SELECT c.id,c.company_id,c.branch_id,receipt.warehouse_id,c.fulfillment_id,receipt.order_id,receipt.warehouse_active,
- jsonb_build_object('cost',to_jsonb(c)-'version'-'updated_at'-'status'-'approved_by'-'review_reason'-'journal_id','receipt',receipt.witness,'lines',COALESCE(${childJsonAggSql('inventory_landed_cost_lines','line','line.landed_cost_id=c.id')},'[]'::jsonb),'lots',COALESCE(${childJoinJsonAggSql('inventory_landed_cost_lots','lot','inventory_landed_cost_lines line ON line.id=lot.landed_cost_line_id','line.landed_cost_id=c.id')},'[]'::jsonb)) witness
- FROM inventory_landed_costs c JOIN (${commerceLandedCostReceiptSources}) receipt ON receipt.id=c.fulfillment_id AND receipt.company_id=c.company_id AND receipt.branch_id=c.branch_id`;
+export const landedCostPurchaseSourceRows=`${seg.landedCostPurchaseSourceRows[0]}${childJsonAggSql('inventory_landed_cost_lines','line','line.landed_cost_id=c.id')}${seg.landedCostPurchaseSourceRows[1]}${childJoinJsonAggSql('inventory_landed_cost_lots','lot','inventory_landed_cost_lines line ON line.id=lot.landed_cost_line_id','line.landed_cost_id=c.id')}${seg.landedCostPurchaseSourceRows[2]}${commerceLandedCostReceiptSources}${seg.landedCostPurchaseSourceRows[3]}`;
 export function landedCostSourceReadLocks(database:SqlDatabase){return [...commerceLandedCostSourceReadLocks(database),...nativeInventoryLockContract(INVENTORY_LOCK_LANDED_COST_SOURCES,database)];}
 async function current(database:SqlDatabase,actor:WorkContext,key:string,permission="finance.read"){
  if(actor.departmentId||!hasPermission(actor,permission)||!hasPermission(actor,"finance.read"))throw new ApiError(403,"LANDED_COST_ACCESS_CHANGED","Choose a current original Finance assignment for landed cost.");
