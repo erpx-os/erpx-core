@@ -110,6 +110,24 @@ describe('quality final-head audit: Rust owns the purchase-source rows', () => {
     const dataFn = registry.slice(registry.indexOf('pub fn data_statement'), registry.indexOf('#[cfg(test)]'));
     expect(dataFn).not.toContain('PURCHASE_SOURCE_ROWS');
   });
+
+  test('the record-source relevant staff and inbox kinds keep the former TS template digests', () => {
+    const registry = read('adapters/native_quality_read_sql.rs');
+    for (const [k, kind, sqlConst, readConst, hash] of [
+      ['RD_RECORD_SOURCE_RELEVANT_STAFF', 'quality_rd_record_source_relevant_staff', 'SQL_RECORD_SOURCE_RELEVANT_STAFF', 'READ_RECORD_SOURCE_RELEVANT_STAFF', 'e9c9e10423c5e97022df815a3a71d9064e87773e740441abaf91ff405b2c1713'],
+      ['RD_RECORD_SOURCE_RELEVANT_INBOX', 'quality_rd_record_source_relevant_inbox', 'SQL_RECORD_SOURCE_RELEVANT_INBOX', 'READ_RECORD_SOURCE_RELEVANT_INBOX', '2d22193ab1a1d3e74ee286f449a052ca7ae6614ba938c3316977e00cf888e79e'],
+    ] as const) {
+      const match = registry.match(new RegExp(`pub const ${k}: &str = "${kind}";\\nconst ${sqlConst}: &str = r#"([\\s\\S]*?)"#;`));
+      expect(match, `${sqlConst} literal`).not.toBeNull();
+      expect(match![1]).not.toContain('?');
+      expect(sha(match![1])).toBe(hash);
+      expect(registry).toContain(`${k} => Some(&${readConst}),`);
+      expect(registry).toContain(`const ${readConst}: QualityReadStatement = QualityReadStatement {\n    kind: ${k},\n    sql: ${sqlConst},\n    bind_count: 0,\n};`);
+      const dataFn = registry.slice(registry.indexOf('pub fn data_statement'), registry.indexOf('#[cfg(test)]'));
+      expect(dataFn).not.toContain(k);
+    }
+    expect(read('adapters/record-purchases.ts')).not.toContain("IN ('quality_hold','inventory_quality_hold','quality_alert','inventory_quality_alert','inventory_quality_spec')");
+  });
 });
 
 describe('quality next-read-family audit: Rust owns every TS-planned kind (R8W289)', () => {

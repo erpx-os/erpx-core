@@ -902,6 +902,10 @@ record_source_visible_sql!(
 /// Record-source relevant arms retired from record-purchases (records surface).
 pub const RD_RECORD_SOURCE_RELEVANT_RECORDS: &str = "quality_rd_record_source_relevant_records";
 const SQL_RECORD_SOURCE_RELEVANT_RECORDS: &str = r#"EXISTS(SELECT 1 FROM inventory_quality_holds actual_hold WHERE actual_hold.id=workspace_records.id) OR EXISTS(SELECT 1 FROM inventory_quality_alerts actual_alert WHERE actual_alert.id=workspace_records.id) OR EXISTS(SELECT 1 FROM inventory_quality_specs actual_spec WHERE actual_spec.id=workspace_records.id)"#;
+pub const RD_RECORD_SOURCE_RELEVANT_STAFF: &str = "quality_rd_record_source_relevant_staff";
+const SQL_RECORD_SOURCE_RELEVANT_STAFF: &str = r#"staff_notifications.record_type IN ('quality_hold','inventory_quality_hold','quality_alert','inventory_quality_alert','inventory_quality_spec')"#;
+pub const RD_RECORD_SOURCE_RELEVANT_INBOX: &str = "quality_rd_record_source_relevant_inbox";
+const SQL_RECORD_SOURCE_RELEVANT_INBOX: &str = r#"e.source_type IN ('quality_hold','inventory_quality_hold','quality_alert','inventory_quality_alert','inventory_quality_spec')"#;
 
 pub struct QualityReadStatement {
     pub kind: &'static str,
@@ -1233,6 +1237,18 @@ const READ_RECORD_SOURCE_RELEVANT_RECORDS: QualityReadStatement = QualityReadSta
     bind_count: 0,
 };
 
+const READ_RECORD_SOURCE_RELEVANT_STAFF: QualityReadStatement = QualityReadStatement {
+    kind: RD_RECORD_SOURCE_RELEVANT_STAFF,
+    sql: SQL_RECORD_SOURCE_RELEVANT_STAFF,
+    bind_count: 0,
+};
+
+const READ_RECORD_SOURCE_RELEVANT_INBOX: QualityReadStatement = QualityReadStatement {
+    kind: RD_RECORD_SOURCE_RELEVANT_INBOX,
+    sql: SQL_RECORD_SOURCE_RELEVANT_INBOX,
+    bind_count: 0,
+};
+
 
 const READ_CUSTOMER_RETURN_ACTIVE_SPEC: QualityReadStatement = QualityReadStatement {
     kind: RD_CUSTOMER_RETURN_ACTIVE_SPEC,
@@ -1314,6 +1330,8 @@ pub fn plan_statement(kind: &str) -> Option<&'static QualityReadStatement> {
         RD_RECORD_SOURCE_VISIBLE_INBOX => Some(&READ_RECORD_SOURCE_VISIBLE_INBOX),
         RD_RECORD_SOURCE_VISIBLE_RECORDS => Some(&READ_RECORD_SOURCE_VISIBLE_RECORDS),
         RD_RECORD_SOURCE_RELEVANT_RECORDS => Some(&READ_RECORD_SOURCE_RELEVANT_RECORDS),
+        RD_RECORD_SOURCE_RELEVANT_STAFF => Some(&READ_RECORD_SOURCE_RELEVANT_STAFF),
+        RD_RECORD_SOURCE_RELEVANT_INBOX => Some(&READ_RECORD_SOURCE_RELEVANT_INBOX),
         RD_CUSTOMER_RETURN_ACTIVE_SPEC => Some(&READ_CUSTOMER_RETURN_ACTIVE_SPEC),
         RD_CUSTOMER_RETURN_HOLD_SPEC_GUARD => Some(&READ_CUSTOMER_RETURN_HOLD_SPEC_GUARD),
         RD_CUSTOMER_RETURN_HOLD_INSERT => Some(&READ_CUSTOMER_RETURN_HOLD_INSERT),
@@ -1636,6 +1654,8 @@ mod tests {
             (RD_RECORD_SOURCE_VISIBLE_INBOX, 5, "6bfe776725716a1a82d50cde1eb7640ea67e8cef9d29a2c124c37ff560529967"),
             (RD_RECORD_SOURCE_VISIBLE_RECORDS, 5, "34fd6d3012b5d849a36f5b1a59af783b171f3df9e3e753c2f9c9e747a3b6be16"),
             (RD_RECORD_SOURCE_RELEVANT_RECORDS, 0, "f8de6e73ff0707f1293a2666674a2141603d9ec981b2ce099e2b212769fd6583"),
+            (RD_RECORD_SOURCE_RELEVANT_STAFF, 0, "e9c9e10423c5e97022df815a3a71d9064e87773e740441abaf91ff405b2c1713"),
+            (RD_RECORD_SOURCE_RELEVANT_INBOX, 0, "2d22193ab1a1d3e74ee286f449a052ca7ae6614ba938c3316977e00cf888e79e"),
         ];
         for (kind, binds, hash) in cases {
             let plan = plan_statement(kind).expect("registered plan kind");

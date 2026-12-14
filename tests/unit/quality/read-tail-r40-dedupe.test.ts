@@ -133,6 +133,8 @@ describe('quality read-tail r40 source-arm evidence head dedupe', () => {
     const sites = [
       ['adapters/record-purchases.ts', 'quality_rd_record_source_visible_records'],
       ['adapters/record-purchases.ts', 'quality_rd_record_source_relevant_records'],
+      ['adapters/record-purchases.ts', 'quality_rd_record_source_relevant_staff'],
+      ['adapters/record-purchases.ts', 'quality_rd_record_source_relevant_inbox'],
     ] as const;
     for (const [path, pin] of sites) expect(read(path)).toContain(pin);
     expect(read('adapters/sales-package-sources.ts')).not.toContain('qualityReturnAnchorSql');

@@ -125,7 +125,8 @@ mod tests {
     use crate::adapters::native_quality_read_sql::{
         RD_ATTACHMENT_DESCRIPTOR, RD_CUSTOMER_RETURN_ACTIVE_SPEC,
         RD_CUSTOMER_RETURN_HOLD_INSERT, RD_CUSTOMER_RETURN_HOLD_NOTIFICATION,
-        RD_CUSTOMER_RETURN_HOLD_SPEC_GUARD, RD_HOLD_EXISTS,
+        RD_CUSTOMER_RETURN_HOLD_SPEC_GUARD, RD_HOLD_EXISTS, RD_RECORD_SOURCE_RELEVANT_STAFF,
+        RD_RECORD_SOURCE_RELEVANT_INBOX,
     };
     use serde_json::json;
 
@@ -144,6 +145,8 @@ mod tests {
             RD_CUSTOMER_RETURN_HOLD_SPEC_GUARD,
             RD_CUSTOMER_RETURN_HOLD_INSERT,
             RD_CUSTOMER_RETURN_HOLD_NOTIFICATION,
+            RD_RECORD_SOURCE_RELEVANT_STAFF,
+            RD_RECORD_SOURCE_RELEVANT_INBOX,
             "quality_rd_attach_hold_cas",
             "unknown",
         ] {
