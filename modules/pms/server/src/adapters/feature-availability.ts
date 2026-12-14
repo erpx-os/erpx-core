@@ -2,11 +2,9 @@ import 'server-only';
 import { oasisDemoStagingEnabled } from '@erpx/platform-runtime-ui/lib/holding-hosts';
 import {moduleRegistry} from '@erpx/platform-catalogue/module-registry';
 import {isReleaseModule} from '@erpx/platform-shared-ui/lib/hospitality-rollout';
-import {legalProductionScope} from '@erpx/platform-catalogue/production-scope';
 import artifact from '@erpx/platform-catalogue/release-artifact.json';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
-import {acceptedReleasePredicate} from '@erpx/platform-administration-server/public/release-predicate';
 import {engineeringVerificationPredicate,isolatedEngineeringVerification} from '@erpx/platform-administration-server/public/engineering-verification';
 import {createFeatureAvailability,type FeatureAvailabilityRepository} from '@erpx/pms-server/application/feature-availability';
 import { fillScheduledFeatureFragment, nativePmsFeatureGuard, nativePmsGuard, nativePmsLockStatement, nativePmsReadAll, nativePmsReadFirst, PMS_SCHEDULED_FEATURE_CONTRACT } from './native-pms-read';
@@ -43,11 +41,12 @@ function scheduledContractUnavailable(): never {
 }
 /** Synchronous scheduled-feature predicate. The PMS-owned fragment heads
  * come from the bundled contract in `native-pms-read.ts` (mirrored in
- * `native_read_sql.rs`); the release-acceptance and engineering
- * attestation fragments are Platform Administration-owned typed context
- * supplied by `acceptedReleasePredicate`/`engineeringVerificationPredicate`
- * and never rebuilt here. Outside production the predicate is `TRUE` and
- * the caller inputs are not interpolated, exactly as before. */
+ * `native_read_sql.rs`); the engineering attestation fragment is Platform
+ * Administration-owned typed context supplied by
+ * `engineeringVerificationPredicate` and never rebuilt here, and the
+ * release-acceptance slots take its unbuilt `FALSE` short-circuit (see
+ * `activeRolloutPredicate`). Outside production the predicate is `TRUE`
+ * and the caller inputs are not interpolated, exactly as before. */
 export function scheduledFeaturePredicate(companyExpression: string, moduleId: string) {
     if (process.env.NODE_ENV !== 'production')
         return 'TRUE';
@@ -62,7 +61,14 @@ export function scheduledFeaturePredicate(companyExpression: string, moduleId: s
 function activeRolloutPredicate(alias: string) {
     if (!SCHEDULED_ALIAS.test(alias))
         scheduledContractUnavailable();
-    return fillScheduledFeatureFragment(PMS_SCHEDULED_FEATURE_CONTRACT.activeRollout, { alias, legal: acceptedReleasePredicate(`${alias}.company_id`, legalProductionScope.version), prod: acceptedReleasePredicate(`${alias}.company_id`) });
+    // `acceptedReleasePredicate` is async since W626 (its built rendering
+    // awaits the native finance probe); this sync contract fills only its
+    // unbuilt short-circuit, which is the literal `FALSE` in both the TS
+    // generator and the Rust port. A built artifact fails closed here
+    // until the lead's async-flip sweep converts every sync caller.
+    if (artifact.softwareVersion !== 'unbuilt')
+        scheduledContractUnavailable();
+    return fillScheduledFeatureFragment(PMS_SCHEDULED_FEATURE_CONTRACT.activeRollout, { alias, legal: 'FALSE', prod: 'FALSE' });
 }
 function repository(write:SqlDatabase):FeatureAvailabilityRepository{return {engineering:companyId=>isolatedEngineeringVerification(write,companyId),enabled: (companyId, modules) => nativePmsReadAll<{
             module_id: string;
