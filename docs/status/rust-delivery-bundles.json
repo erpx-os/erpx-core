@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41368,
+    "revision": 41375,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T02:42:47.471Z",
-      "expiresAt": "2026-12-14T03:12:47.471Z",
+      "heartbeatAt": "2026-12-14T02:46:09.111Z",
+      "expiresAt": "2026-12-14T03:16:09.111Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52314,8 +52314,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:28:47.222Z",
-          "heartbeatAt": "2026-12-14T02:42:47.471Z",
-          "expiresAt": "2026-12-14T03:12:47.471Z",
+          "heartbeatAt": "2026-12-14T02:46:09.111Z",
+          "expiresAt": "2026-12-14T03:16:09.111Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289768,8 +289768,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T02:42:47.471Z",
-          "expiresAt": "2026-12-14T03:12:47.471Z",
+          "heartbeatAt": "2026-12-14T02:46:09.111Z",
+          "expiresAt": "2026-12-14T03:16:09.111Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423295,8 +423295,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:31.450Z",
-          "heartbeatAt": "2026-12-14T02:42:47.471Z",
-          "expiresAt": "2026-12-14T03:12:47.471Z",
+          "heartbeatAt": "2026-12-14T02:46:09.111Z",
+          "expiresAt": "2026-12-14T03:16:09.111Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423829,7 +423829,8 @@
         "owner": "talent",
         "status": "pending",
         "dependsOn": [
-          "retire.talent.caller-unit-planned-reads"
+          "retire.talent.caller-unit-planned-reads",
+          "retire.talent.detail-page-planned-reads"
         ],
         "requiredPorts": [],
         "workflowIds": [],
@@ -423847,12 +423848,19 @@
         "kind": "migration",
         "allowedPaths": [
           "modules/talent/server/src/public/native-talent-detail-page.ts",
+          "modules/talent/server/src/public/native_talent_detail.rs",
+          "modules/talent/server/src/domain/native_talent_detail.rs",
+          "modules/talent/server/src/application/native_talent_detail.rs",
+          "modules/talent/server/src/adapters/native_talent_detail/mod.rs",
+          "modules/talent/server/src/adapters/native_talent_detail/http.rs",
+          "modules/talent/server/src/adapters/native_talent_detail/postgres.rs",
+          "modules/talent/server/src/adapters/native_talent_read_sql.rs",
           "tests/unit/talent/**"
         ],
         "resources": [
           "owner:talent"
         ],
-        "nextAction": "Next-read family 3 of R8W594 talent census at bc3e0a99e448: 0 SELECT literals (split, word and true rulers all 0); public/native-talent-detail-page.ts (186 lines) composes the native GET detail payload with owners (talent_rd_recruiter_references), purchase controls and offer-document editability in TS. Retire only after the native detail route returns the full composed view (or workplace presenter owns composition) and consumers (workplace talent screen, collaboration staff-notifications talentDetail, talent UI) cut over; keep TalentDetailView shape. Depends on retire.talent.caller-unit-planned-reads for talentPurchaseControls. Re-derive counts at claim HEAD."
+        "nextAction": "Refined R8W984 at HEAD e0a98d2ffa9ee67743a7c5eac89f9ba91821a1f8 (branch codex/rust-backend-migration). Ledger row retire.talent.detail-page-composition is pending, unclaimed, scopeRefinementRequired true, stamped allowedPaths [modules/talent/server/src/public/native-talent-detail-page.ts, tests/unit/talent/**], resources [owner:talent], dependsOn [retire.talent.caller-unit-planned-reads] (migrated). Sibling retire.talent.detail-page-planned-reads (R8W941) is migrated and pushed at 193a274da0cf6c4fe9e2007bb60bfc0ea3a874e3, ancestor of HEAD; claim this row only after re-checking claim is null and owner:talent is free at claim HEAD, with dependsOn extended to include retire.talent.detail-page-planned-reads. Census at HEAD over modules/talent/server/src/**/*.ts (29 files): SELECT word ruler 0, executeCommand 0. Detail page is 186 lines, both rulers 0, and the working tree for modules/talent and tests/unit/talent is clean against HEAD (266 unrelated dirty paths elsewhere in the tree, none in this slice), so HEAD blobs are the census source and no frozen uncommitted W941 remnant remains in slice. Beyond the landed planned-reads swap (owners and receipt now via nativeTalentPlan plus executeNativeAll/executeNativeFirst at lines 162-171), the remaining TS composition in nativeTalentDetailPage (public/native-talent-detail-page.ts:113-186) is: owners from kind talent_rd_recruiter_references binds [companyId, Date.now(), Date.now()] (lines 163-166); purchases from talentPurchaseControls(actor, database) on holdingResources(holdingId).write (lines 162,167); offerDocumentsEditable from the accepted-offer plus handoff short-circuit and kind talent_rd_consume_hire_handoff_receipt binds [handoff.id, companyId] (lines 168-171); canWrite from hasPermission(actor, records.write) (line 183). Design: extend the mounted Rust detail payload from the current 8 owner-local fields (domain/native_talent_detail.rs TalentDetail: application, history, proposal, offer, handoff, actorId, canReview, canManageDocuments; application/native_talent_detail.rs TalentDetailQuery/Handler; adapters/native_talent_detail/postgres.rs PgTalentDetailRead with DETAIL_*_SQL; adapters/native_talent_detail/http.rs router; mount platform/composition/src/native_lane_mounts.rs:1783) to the full 12-field TalentDetailView shape (lines 14-27) inside the talent owner: add owners and offerDocumentsEditable execution to PgTalentDetailRead reusing the registered RD_RECRUITER_REFERENCES and RD_CONSUME_HIRE_HANDOFF_RECEIPT statements in adapters/native_talent_read_sql.rs (lines 417 and 74) within the same serializable unit, mirroring the canManageDocuments wire-fact pattern for canWrite (new query/header fact snapshotted by the handler, as TalentDetailQuery.can_manage_documents already does), and purchases via the existing TalentPurchaseControl port successors in application/talent_purchase.rs and domain/talent_purchase.rs (Commercial CapabilityDecisionPort accesses bound by composition; the talent crate carries no Commercial dependency, so that wiring hunk in platform/composition is lead-held and outside worker allowedPaths). Then shrink the TS file to transport only: keep configuration() (lines 46-97), access() (99-105), the nativeRequest GET /api/v1/holdings/{holdingSlug}/talent/applications/{id}/detail, header carry including a records.write fact, and payload validation widened from 8 keys to the 12-field shape; delete executeNativeAll/executeNativeFirst/nativeTalentPlan/talentPurchaseControls/holdingResources imports and lines 162-183 composition; export name, signature, error codes (NATIVE_TALENT_DETAIL_UNAVAILABLE, NATIVE_TALENT_CONFIGURATION_INVALID) and TalentDetailView shape stay byte-stable so consumers need no edit: platform/workplace talent [id] screen (nativeTalentDetailPage call, data.purchases and data.offerDocumentsEditable use), modules/collaboration staff-notifications talentDetail inward import (line 142), and modules/talent/ui talent-console detail prop type Awaited ReturnType plus detail.owners/purchases/canWrite/offerDocumentsEditable/canManageDocuments use. Suite pins to flip or extend: tests/unit/talent/native-talent-exec-read.test.ts lines 207-216 (assert detail file now has zero nativeTalentPlan/executeNative planned-read calls for both kinds), native-talent-requisition-transport.test.ts (line 21 import, lines 435-459 config rejection before dispatch, lines 1166-1172 detail route present and no SELECT), talent-read-tail-r30-dedupe.test.ts lines 73-77 (error codes, reserved set line verbatim, no prepare), talent-read-tail-r33-dedupe.test.ts line 70 consumer map; Rust http detail_payload_matches_every_owner_field test extends to 12 fields. Shape-preserving suites outside stamped paths need no edit and stay lead-verified: tests/integration/talent/talent.test.ts lines 19 and 419-429 (503 fail-closed) and tests/unit/learning/learning-talent-services.test.ts line 92 mock. Held items: composition wiring for the purchase port (lead-owned path), the two-Date.now() bind parity decision for owners (W941 kept both evaluations separate and unhoisted in TS; in Rust snapshot pick one now value only with lead agreement and pin it), and any consumer edit if the lead instead chooses full file deletion over transport retention. Re-derive all counts at claim HEAD before editing."
       },
       {
         "goalId": "G4",
@@ -424357,8 +424365,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:34.213Z",
-          "heartbeatAt": "2026-12-14T02:42:47.471Z",
-          "expiresAt": "2026-12-14T03:12:47.471Z",
+          "heartbeatAt": "2026-12-14T02:46:09.111Z",
+          "expiresAt": "2026-12-14T03:16:09.111Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424547,8 +424555,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:33:01.958Z",
-          "heartbeatAt": "2026-12-14T02:42:47.471Z",
-          "expiresAt": "2026-12-14T03:12:47.471Z",
+          "heartbeatAt": "2026-12-14T02:46:09.111Z",
+          "expiresAt": "2026-12-14T03:16:09.111Z",
           "generation": 356
         },
         "baseSha": null,
@@ -425699,8 +425707,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:35:10.216Z",
-          "heartbeatAt": "2026-12-14T02:42:47.471Z",
-          "expiresAt": "2026-12-14T03:12:47.471Z",
+          "heartbeatAt": "2026-12-14T02:46:09.111Z",
+          "expiresAt": "2026-12-14T03:16:09.111Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426430,8 +426438,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:34:09.591Z",
-          "heartbeatAt": "2026-12-14T02:42:47.471Z",
-          "expiresAt": "2026-12-14T03:12:47.471Z",
+          "heartbeatAt": "2026-12-14T02:46:09.111Z",
+          "expiresAt": "2026-12-14T03:16:09.111Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426462,11 +426470,17 @@
         "workflowIds": [],
         "kind": "migration",
         "title": "pms source port fragments and denied sentinel",
-        "dependsOn": [],
+        "dependsOn": [
+          "retire.pms.next-read-family-16",
+          "retire.pms.next-read-family-18"
+        ],
         "requiredPorts": [],
         "allowedPaths": [
           "modules/pms/server/src/adapters/pms/source.ts",
           "modules/pms/server/src/adapters/pms/source-query.ts",
+          "modules/pms/server/src/adapters/read-tail-fragments.json",
+          "modules/pms/server/src/adapters/read_tail_fragments.rs",
+          "modules/pms/server/src/public/read_tail_fragments.rs",
           "tests/unit/pms/**"
         ],
         "resources": [
@@ -426482,7 +426496,18 @@
         "blocker": null,
         "handoff": null,
         "scopeRefinementRequired": false,
-        "nextAction": "Census R8W600 at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 4 SELECT occurrences on 4 lines in 2 file(s). source.ts readablePmsSourceIds returns the denied fragment SELECT NULL::text id WHERE FALSE at line 39 (denied:true) or a recipient-scoped SELECT at line 53; source-query.ts pmsSourcesSql carries transfer/correction SELECTs at lines 5 and 9 and is referenced from 5 pms TS files. Overlaps pending retire.support.next-read-family-7 (structured denied flag in this producer port); lead sequences the two so the sniff in Support retires with the flag. Proposed guard at claim: retirement:ts-statements -- ':(glob)modules/pms/server/src/**/*.ts' (owner total 53 occurrences; this family removes 4). Lead adds claim/baseSha before editing; no composition or register edits by worker."
+        "nextAction": "Refine-ready payload for retire.pms.next-read-family-17 (ledger index 3972, pending, unclaimed), measured in R8W1022 at HEAD 59156bd1671079ec380253fb34f9aa7ad28397d4 (ledger revision 41353, 4029 tasks; 168 TS files under modules/pms/server/src; bare 18, spaced 17, 10 files, 15 lines). Subtraction: fam16 (index 3971, in progress under the lead claim on owner:pms, generation 356) removes its stamped 8 bare / 8 spaced in pms-read-tail-r44-sql.ts 3, r45 2, r49 1, r50 1, r53 1 and appends 10 contract keys; fam18 (index 3973, R8W948 refine-ready, dependsOn fam16) removes 6 bare / 5 spaced in finance-record-sources.ts 1, hospitality-owner-projection-sources.ts 1 and native-pms-read.ts 4 and appends 5 keys; the residual is this family, source.ts 2 plus source-query.ts 2, so it sequences after fam16 and fam18 and appends 4 keys (pmsDeniedSourceSql 32 chars, pmsSourceIdsHead 13, pmsSourcesTransferArm 331, pmsSourcesCorrectionArm 337; renders byte-identical, the sourceIdentity join call and every live interpolation stay in TypeScript). Segments: source.ts:39 denied sql beside denied:true (sole production consumer modules/support/server/src/adapters/ticket-source-read-policy.ts:139 gates on the structured flag since support fam7 migrated at 1268555bd55de58458e32a9a0c75f68d45ff83f2; sql text retained for the port shape) and source.ts:53 ids head after the live clock interpolation (PMS_RECIPIENT_FROM_SQL, purchase predicate and readable fragment stay live); source-query.ts:4-11 transfer and correction arms inside pmsSourcesSql (value consumers pms-read-tail-r22-sql.ts:12, social-source-facts.ts:7 and collaboration via the public re-exports, all untouched; arm bytes already embedded in native_read_dynamic_sql.rs HOME_TASKS). Guard at claim, re-derived at baseSha (designed-sequence expectation): retirement:ts-statements -- ':(glob)modules/pms/server/src/**/*.ts' before 4 bare / 4 spaced, after 0 / 0, delta -4 / -4, residual none, owner terminal; fam17-alone form before 18 / 17, after 14 / 13 with residual fam16 8 and fam18 6 bare / 5 spaced. Worker sweeps the 36 exact KPI suites in tests/unit/pms (63 exact 18/17 assertions at measurement HEAD), re-deriving every number at claim HEAD; source-shape pins at pms-read-tail-r22-dedupe.test.ts:77, read-tail-r45-dedupe.test.ts:159-164, native-pms-read-plan.test.ts:2396-2399 and the byte-equality pin at native-pms-dynamic-read.test.ts:118-119 stay green unedited because each pinned shape and rendered byte is preserved. Lead sequences after fam16 and fam18, widens allowedPaths to the payload list, sets claim and baseSha; no composition edit by worker.",
+        "scope": "Retire the residual 4 bare occurrences (4 spaced) in pms/source.ts and pms/source-query.ts into the read-tail-fragments.json contract with Rust twins, renders byte-identical and every consumer file untouched; after fam16 and fam18 this closes the pms owner census at zero.",
+        "deliverables": [
+          "read-tail-fragments.json gains 4 keys (pmsDeniedSourceSql, pmsSourceIdsHead, pmsSourcesTransferArm, pmsSourcesCorrectionArm) with Rust accessors, public re-exports and hash pins in read_tail_fragments.rs; readablePmsSourceIds return shape and pmsSourcesSql value byte-identical.",
+          "Census delta -4 bare / -4 spaced under modules/pms/server/src/**/*.ts; designed-sequence guard 4 / 4 to 0 / 0 with no residual rows; strict audit stays 0.",
+          "tests/unit/pms suites pass with KPI pins re-derived at claim HEAD and the source-shape and byte-equality pins green unedited."
+        ],
+        "cutover": {
+          "clientParity": false,
+          "routeAuthority": false,
+          "presenterParity": false
+        }
       },
       {
         "id": "retire.pms.next-read-family-18",
@@ -426633,8 +426658,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:36.450Z",
-          "heartbeatAt": "2026-12-14T02:42:47.471Z",
-          "expiresAt": "2026-12-14T03:12:47.471Z",
+          "heartbeatAt": "2026-12-14T02:46:09.111Z",
+          "expiresAt": "2026-12-14T03:16:09.111Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426772,8 +426797,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:35:08.013Z",
-          "heartbeatAt": "2026-12-14T02:42:47.471Z",
-          "expiresAt": "2026-12-14T03:12:47.471Z",
+          "heartbeatAt": "2026-12-14T02:46:09.111Z",
+          "expiresAt": "2026-12-14T03:16:09.111Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427001,8 +427026,21 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
-        "nextAction": "Census R8W695 at c562cc193884a587f15a9ce016313ff3314ae0cd beyond fam17/fam18: crmSourceReadScope where text is handed onward to collaboration inbox.ts line 168 and staff-notifications.ts lines 133 and 137 via public/record-purchases.ts (records, staff and inbox arms, record-purchases.ts lines 31-35); crmLeadProjectionScope where text is built at record-purchases.ts lines 38-42 while its only crm consumer, adapters/analytics.ts, uses args length at lines 30, 38, 41, 44, 45, 47 and 48 to pick scoped versus unscoped crm_rd_analytics_* kinds and never splices the where text; filterCRMPurchasedWork (record-purchases.ts lines 43-49, consumed by workflow flow-work.ts lines 6 and 116) likewise consumes only scope args. removalCondition: collaboration inbox.ts and staff-notifications.ts no longer import crmSourceReadScope from @erpx/crm-server/public/record-purchases, analytics.ts no longer builds crmLeadProjectionScope where text with the args-length scoped gate and bind order unchanged, and git grep -n 'crmSourceReadScope' HEAD -- modules/collaboration returns no lines; the staff and inbox scope arms are served by Rust kinds or ports encoding purchase and assignment scope with unchanged binds. Proposed guard at claim: that grep plus native-kind bind parity in tests/unit/crm and tests/unit/collaboration. Lead confirms the cross-owner grain and resource before minting; workflow flow-work.ts consumer shape stays unchanged."
+        "scopeRefinementRequired": false,
+        "nextAction": "Refined R8W1024 at HEAD e0a98d2ffa9ee67743a7c5eac89f9ba91821a1f8 (working ledger revision 41362 at final read, committed-HEAD revision 41356, generation 356, run run-20261213-muse-lead-r8, validate true, strict audit 0; refreshes R8W916 draft at ce75d0336db99a579d06e598873ccd4d22c49691 with zero diff over the crm tree and both collaboration family files): task retire.crm.next-read-family-19 is pending and unclaimed at index 3984, dependsOn retire.crm.next-read-family-18 which is migrated at c19344f563c4e86011cd5a0b1363a8e98f09a4c8 (14 zero-bind kinds), so the edge is satisfied; resources owner:crm (free in both reads) plus owner:collaboration (occupant in the worktree is retire.collaboration.next-read-family-18 at index 4018, in_progress under muse-lead, sole resource owner:collaboration; this task claims only after collab18 lands and releases it). CRM TS census at HEAD over modules/crm/server/src (49 files, 3071 lines): split 0, word 0, substring 0, case-insensitive word 3 (prose only: analytics.ts:18, purchases.ts:156, leads.ts:19), String.fromCharCode 0, executeCommand 0; collaboration at committed HEAD 320 files split 0 word 2 substring 5 executeCommand 1 (comment :63), worktree copy word 1 substring 4 under collab18 WIP with inbox.ts staff-notifications.ts clean. Post-fam18 residue: record-purchases.ts is 33 lines; scopeArgs 19 binds at :14; crmSourceReadScope :15-19 plans crm_rd_source_scope_<surface> kind template at :17 and returns planned.sql at :18; crmLeadProjectionScope :22-26 plans at :24 and returns text plus 3 binds at :25. Consumers: inbox.ts import :8 use :168 scopes :173; staff-notifications.ts import :7 uses :133 (context-guarded) and :137 scopes :135,140; analytics.ts import :13 calls crmLeadProjectionScope at 30,38,41,44,45,47,48 reading only crm.args (gate 6, spreads 8, where reads 0; crm.args substring count 14 incl. length checks); workflow flow-work.ts:6,116 outside allowlist keeps filterCRMPurchasedWork export shape. Rust successors complete, no new bytes needed: native_read_sql.rs:52-78 registrations bind_count 0 (12 source-scope + 2 projection), record_source_scope.rs consts :128-155 and crm_records_source_scope :168 with registration test :317, purchase_row_projection.rs row macros :43-83, native_read_analytics_sql.rs macro :12 const :40, composition caller records_search.rs:914. Default plan: add mode-preserving crmScope helpers in both collaboration files following talentScope/manufacturingScope/benefitsScope in those files (inbox.ts:48-88, staff-notifications.ts:45-59,78+) over a dumb crm public fragment port in public/record-purchases.ts, keep scopes order and 19 binds; make crmLeadProjectionScope args-only (drop where and :24 fetch, keep mode/shadow and 3 binds, analytics sites unchanged); retire native-crm-read-plan.test.ts:639 and :642 where-oracle pins and read-tail-r33-dedupe.test.ts:72 pin (:71 stays, :661 stays). Removal condition: crmSourceReadScope has no hit under modules/collaboration, analytics.ts has no crm.where read, scoped gate and bind order unchanged, native-kind bind parity stays intact in tests/unit/crm and tests/unit/collaboration. Decisions for stamp: collaboration grain (fragment-port default vs args-only into collaboration Rust kinds needing extra Rust paths), retiring the crmSourceReadScope records arm name (default retire; composition Rust caller unaffected), and fam20 repoint (fam19 args-only satisfies the fam20 retained row for record-purchases.ts where field early; never claim fam19 and fam20 together, shared analytics.ts and record-purchases.ts). Re-derive symbol sites and test pins at claim HEAD after collab18 lands, since the collaboration tree is under active WIP now.",
+        "scope": "R8W1024 successor prep for retire.crm.next-read-family-19 at HEAD e0a98d2ffa9ee67743a7c5eac89f9ba91821a1f8 (ledger index 3984, pending and unclaimed, scopeRefinementRequired true; worktree revision 41362, committed-HEAD revision 41356, generation 356, run run-20261213-muse-lead-r8; validate true, strict audit TS_SQL_EXECUTION_AUDIT:0). Refreshes R8W916 at HEAD ce75d0336db99a579d06e598873ccd4d22c49691: diff ce75d033..HEAD over modules/crm/server/src, both collaboration family files and the two crm test-pin files is empty, so every W916 symbol site re-derives unchanged and crmSourceReadScope/crmLeadProjectionScope/filterCRMPurchasedWork greps match byte for byte. Fam18 is migrated at c19344f563c4e86011cd5a0b1363a8e98f09a4c8 with 14 zero-bind Rust kinds, so the dependsOn edge is satisfied and no new Rust fragment bytes are needed. Census over modules/crm/server/src/**/*.ts at HEAD (49 files, 3071 newline-counted lines; crm tree clean in the worktree and identical by both routes): split SELECT-space 0, word SELECT 0, substring SELECT 0, case-insensitive word 3 (all prose: analytics.ts:18, purchases.ts:156, leads.ts:19), String.fromCharCode 0, executeCommand 0. Collaboration tree at committed HEAD (320 tracked TS files): split 0, word 2, substring 5, executeCommand 1 (comment at native-command-commit.ts:63), none in a fam19 file; the dirty worktree copy reads word 1 and substring 4 because collab18 WIP is present, while inbox.ts and staff-notifications.ts themselves are clean against HEAD. Residue is consumer shape only: record-purchases.ts (33 lines) returns planned Rust text from crmSourceReadScope at :15-19 (kind template :17, planned.sql :18, 19 scopeArgs binds :14) to collaboration inbox.ts import :8 use :168 scopes :173 and staff-notifications.ts import :7 uses :133,137 scopes :135,140; crmLeadProjectionScope at :22-26 fetches planned text at :24 that its only consumer analytics.ts never reads (calls at 30,38,41,44,45,47,48 read crm.args only: length gate 6 sites, spreads 8 sites, crm.where reads 0, header rule :17-18); filterCRMPurchasedWork :27-32 keeps its shape for workflow flow-work.ts:6,116 outside this allowlist. Rust successors complete: native_read_sql.rs:52-78 registers 12 source-scope kinds plus 2 lead-projection kinds at bind_count 0; record_source_scope.rs consts :128-150,153-155, renderer crm_records_source_scope :168 (19-bind doc :160-167), registration test :317 asserting :348-352; purchase_row_projection.rs row macros :43-83 composed by those consts; native_read_analytics_sql.rs crm_projection_scope macro :12 and CRM_PROJECTION_SCOPE :40; composition records caller platform/composition/src/records_search.rs:914. Resources: owner:crm free in both ledger reads; owner:collaboration occupant in the worktree ledger is retire.collaboration.next-read-family-18 (index 4018, in_progress, sole resource owner:collaboration), so this claim is the successor wait after collab18 lands and releases it.",
+        "deliverables": [
+          "Collaboration inbox.ts and staff-notifications.ts cut over from crmSourceReadScope to mode-preserving local crmScope helpers (disabled and shadow answered caller-side, shadow keeping the sales.crm purchased-access telemetry read; enforced delegating to a crm public fragment port over the existing zero-bind kind crm_rd_source_scope_<surface> variants) with NotificationScope order, 19 enforced binds and bind parity unchanged",
+          "crm public fragment port added in modules/crm/server/src/public/record-purchases.ts and crmLeadProjectionScope made args-only in record-purchases.ts (where field and the :24 plan fetch dropped; mode and shadow behaviour and the 3 enforced binds unchanged), so analytics.ts call sites keep the args-length scoped gate and bind order with no crm.where read anywhere",
+          "tests/unit/crm/native-crm-read-plan.test.ts oracle pins at :639 and :642 retired to the frozen macro string against the Rust crm_projection_scope text and tests/unit/crm/read-tail-r33-dedupe.test.ts:72 kind-string pin updated in the same landing; :661 work-filter pin unchanged; tests/unit/crm and tests/unit/collaboration suites green at claim HEAD",
+          "filterCRMPurchasedWork public export and call shape retained unchanged for workflow flow-work.ts; crmSourceReadScope name retired under modules/collaboration (grep zero) with the records arm served by the composition Rust caller",
+          "Lane REPORT with before and after census counts, symbol-grep closure evidence and bind-parity results recorded; SELECT rulers (split, word, substring) and the strict execution audit read 0 before and after"
+        ],
+        "cutover": {
+          "clientParity": false,
+          "routeAuthority": false,
+          "presenterParity": false
+        }
       },
       {
         "goalId": "G4",
@@ -427736,8 +427774,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:32:18.911Z",
-          "heartbeatAt": "2026-12-14T02:42:47.471Z",
-          "expiresAt": "2026-12-14T03:12:47.471Z",
+          "heartbeatAt": "2026-12-14T02:46:09.111Z",
+          "expiresAt": "2026-12-14T03:16:09.111Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428026,8 +428064,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:32.856Z",
-          "heartbeatAt": "2026-12-14T02:42:47.471Z",
-          "expiresAt": "2026-12-14T03:12:47.471Z",
+          "heartbeatAt": "2026-12-14T02:46:09.111Z",
+          "expiresAt": "2026-12-14T03:16:09.111Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428831,8 +428869,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:34.925Z",
-          "heartbeatAt": "2026-12-14T02:42:47.471Z",
-          "expiresAt": "2026-12-14T03:12:47.471Z",
+          "heartbeatAt": "2026-12-14T02:46:09.111Z",
+          "expiresAt": "2026-12-14T03:16:09.111Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428884,23 +428922,47 @@
         "owner": "marketing",
         "kind": "migration",
         "title": "marketing next read family 3: fragment segments to the select-head contract",
-        "status": "in_progress",
+        "status": "migrated",
         "scopeRefinementRequired": false,
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:31:48.386Z",
-          "heartbeatAt": "2026-12-14T02:42:47.471Z",
-          "expiresAt": "2026-12-14T03:12:47.471Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "cebd221069bcd770c8c728411d530ea1d151b8f1",
+        "lastPushedSha": "cebd221069bcd770c8c728411d530ea1d151b8f1",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/marketing/server/src",
+            "result": "passed",
+            "sourceSha": "cebd221069bcd770c8c728411d530ea1d151b8f1",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Flat zero rulers (W972): split/word/substring SELECT 0 before and after over 67 files; inline fixed fragment literals 7 files -> 0 via marketing-select-head.json contract segments; record-purchases H1 + generic wrappers H2/H7 named residual outside slice."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit (8 named marketing suites) + cargo test -p erpx-marketing-server --lib marketing_select_head",
+            "result": "passed",
+            "sourceSha": "cebd221069bcd770c8c728411d530ea1d151b8f1",
+            "note": "Named suites 52/52 passed (baseline 13F/39P at claim base); cargo 5 passed; render oracle byte-identical except record-scope guard tail changed by concurrent identity lane (tuple bytes identical). Regression 9F attributed pre-existing stale pins r41/local-point-read + identity concurrent change."
+          },
+          {
+            "command": "retirement:ts-statements modules/marketing/server/src",
+            "result": "passed",
+            "sourceSha": "cebd221069bcd770c8c728411d530ea1d151b8f1",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Flat zero rulers (W972): split/word/substring SELECT 0 before and after over 67 files; inline fixed fragment literals 7 files -> 0 via marketing-select-head.json contract segments; record-purchases H1 + generic wrappers H2/H7 named residual outside slice."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit (8 named marketing suites) + cargo test -p erpx-marketing-server --lib marketing_select_head",
+            "result": "passed",
+            "sourceSha": "cebd221069bcd770c8c728411d530ea1d151b8f1",
+            "note": "Named suites 52/52 passed (baseline 13F/39P at claim base); cargo 5 passed; render oracle byte-identical except record-scope guard tail changed by concurrent identity lane (tuple bytes identical). Regression 9F attributed pre-existing stale pins r41/local-point-read + identity concurrent change."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -428926,7 +428988,7 @@
           "The seven rewritten TypeScript modules carry no inline SQL fragment literals and keep their exported names and renders unchanged (crmMarketingCandidateSources, marketingModuleMemberSql, marketingProjectionSourceSql, marketingRecordScopeAuthoritySql, marketingPurchaseRowsSql, hospitalityOwnerProjectionSources, lastAuditOwnerProjectionSources).",
           "Named marketing dedupe suites stay green with byte oracles unchanged; only source-containment pins flip. Census over modules/marketing/server/src stays split 0, word 0, substring 0, executeCommand 0 true."
         ],
-        "nextAction": "Lead stamped fam3 paths as-is from W933 add payload; impl per packet (bridge segments to marketing-select-head contract, byte-identical renders)."
+        "nextAction": "closed fragment contract migration"
       },
       {
         "goalId": "G4",
@@ -428941,8 +429003,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:33:00.562Z",
-          "heartbeatAt": "2026-12-14T02:42:47.471Z",
-          "expiresAt": "2026-12-14T03:12:47.471Z",
+          "heartbeatAt": "2026-12-14T02:46:09.111Z",
+          "expiresAt": "2026-12-14T03:16:09.111Z",
           "generation": 356
         },
         "baseSha": null,
@@ -429042,8 +429104,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:35:11.730Z",
-          "heartbeatAt": "2026-12-14T02:42:47.471Z",
-          "expiresAt": "2026-12-14T03:12:47.471Z",
+          "heartbeatAt": "2026-12-14T02:46:09.111Z",
+          "expiresAt": "2026-12-14T03:16:09.111Z",
           "generation": 356
         },
         "baseSha": null,
@@ -429483,8 +429545,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:43:38.479Z",
-          "heartbeatAt": "2026-12-14T02:43:38.479Z",
-          "expiresAt": "2026-12-14T03:13:38.479Z",
+          "heartbeatAt": "2026-12-14T02:46:09.111Z",
+          "expiresAt": "2026-12-14T03:16:09.111Z",
           "generation": 356
         },
         "baseSha": null,
@@ -429600,20 +429662,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3523,
-      "migratedPackets": 3305,
+      "migratedPackets": 3306,
       "statusCounts": {
         "pending": 57,
-        "in_progress": 16,
+        "in_progress": 15,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3305,
+        "migrated": 3306,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:45:37.188Z",
+    "updatedAt": "2026-12-14T02:47:37.322Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
