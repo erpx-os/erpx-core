@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41392,
+    "revision": 41396,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -276851,17 +276851,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:50:55.477Z",
+          "heartbeatAt": "2026-12-14T02:50:55.477Z",
+          "expiresAt": "2026-12-14T03:20:55.477Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-commerce",
@@ -429812,6 +429819,58 @@
           "owner:sales"
         ],
         "nextAction": "Stamp-ready ADD payload from R8W981 at HEAD e0a98d2ffa9ee67743a7c5eac89f9ba91821a1f8 (ledger read read-only at revision 41356, 4030 tasks, moving during prep; retire.finance.next-read-family-15 absent, 0 rows and no dependsOn holders; fam1 unsuffixed plus fam2-fam13 migrated, fam14 pending). Sequence: retire.finance.read-tail-fragments-sql pending first (29 split: 28 true plus prose at document-purchases.ts:331), then retire.finance.next-read-family-14 pending on it (11 true in financeNotificationReadScope), then this family depends on fam14, since all three stamp native_finance_read_sql.rs and the finance pin suites under owner:finance. Census at HEAD over modules/finance/server/src/**/*.ts from committed blobs: 532 files, 28400 lines, split ruler (SELECT plus space) 46, word ruler 48, substring ruler 49, executeCommand 0; true executed 41, prose splits 5. Sequenced remainder for this family is split 6: S4 commerce-page-sources.ts:2 (1 true), S5 crm-purchase-sources.ts:6 (1 true), plus 4 prose splits (attachment-read.ts:36, service-no-charge-sources.ts:9, native-lane-6/client.ts:10, application/workspace.ts:88); word-only prose at purchase-boundary.ts:106 and refund-purchases.ts:65 and substring-only prose at native-lane-4/client.ts:8 join the reword sweep. S4: add kind finance_rd_commerce_parties_paged (bind_count 3) byte-equal to the parties text SELECT *,name AS page_key FROM finance_parties WHERE company_id=? AND kind IN ('customer','supplier') AND person_id IS NULL AND (?::text='' OR kind=?) with binds [companyId, partyKind, partyKind] (sha256 6e295e60190d4deba88ea61a8015ea5ea2d5bb1763b56c263d15db5872d7ac3e); RD_COMMERCE_ACTIVE_PARTIES at native_finance_read_sql.rs:6610 is a near miss (1 bind, ORDER BY name, no page_key or kind guard) and is not reused. Convert commerce-page-sources parties to an async planner over nativeFinanceReadStatement (bridge unchanged), await it at commerce-pages.ts:121 and map values to args for readListPage at :140; remove the dead commerce.ts:27 import and the zero-consumer orderPartyJoin. S5: add kind finance_rd_crm_customer_sources (bind_count 0) byte-equal to SELECT id,company_id,kind,status FROM finance_parties (sha256 20d0e6b81248ddaea658c41a30c3e61e27f40cb2cf8ecc51d78e40a14504c4c2); no production splice remains (crm purchases.ts imports only crmFinanceSourceReadLocks), so delete the TS fragment and its public barrel re-export and repoint tests/unit/sales/native-followup-source.test.ts:9,21 to the Rust registry text, keeping witness hashes 2d0c5dc88dae443e46e4b69f93030841ca94280049b76d57c81cd641f20b3b2f and afaf9a042df4f14a3e32856ac47f269bc9f76a99a8398d417ca9e34f6a1a305f. Registry READS.len() 1110 to 1112, pub const count 1332 to 1334. Stamp arithmetic sequenced after fragments and fam14: split 6 to 0, word 8 to 0, substring 9 to 0, true 2 to 0 (assuming fragments rewords the document-purchases.ts:331 prose; otherwise the floor is 1). Direct at HEAD for reference: split 46 to 40, word 48 to 40, substring 49 to 40. Pins at HEAD: 39 toBe(46) in 19 finance suites and 29 registry pins on 1110 in the plan suite; re-derive at claim HEAD (sequenced census pins read 6 before this family and 0 after). Rebind umbrella retire.finance.next-sql-residual (stale bound 79) to 0 when this family lands. Guards at claim: three rulers over modules/finance/server/src/**/*.ts before and after, cargo test -p erpx-finance-server --lib, finance plan and pin suites plus sales followup-source suite then the full tests/unit/finance set, bun run typecheck, bun run structure:check. Worker edits only stamped paths; no composition, register, ledger or Git writes."
+      },
+      {
+        "goalId": "G4",
+        "owner": "benefits",
+        "status": "in_progress",
+        "dependsOn": [
+          "retire.benefits.next-read-family-2"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:50:57.537Z",
+          "heartbeatAt": "2026-12-14T02:50:57.537Z",
+          "expiresAt": "2026-12-14T03:20:57.537Z",
+          "generation": 356
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.benefits.next-read-family-3",
+        "title": "Benefits next read family 3: synchronous lock, guard and write descriptor contract closure (native-benefit-read)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/benefits/server/src/adapters/native-benefit-read.ts",
+          "modules/benefits/server/src/adapters/benefits-lock-plans.json",
+          "modules/benefits/server/src/adapters/purchases.ts",
+          "modules/benefits/server/src/adapters/package-obligations.ts",
+          "modules/benefits/server/src/adapters/people-package-obligations.ts",
+          "modules/benefits/server/src/adapters/attachment-purchases.ts",
+          "modules/benefits/server/src/adapters/attachments-sensitive-facts.ts",
+          "modules/benefits/server/src/adapters/payroll-source-facts.ts",
+          "modules/benefits/server/src/adapters/native_benefit_lock_sql.rs",
+          "modules/benefits/server/src/adapters/native_owner_read_sql.rs",
+          "modules/benefits/server/src/adapters/command_http.rs",
+          "tests/unit/benefits/native-benefit-guard-context.test.ts",
+          "tests/unit/benefits/read-tail-r20-dedupe.test.ts",
+          "tests/unit/benefits/read-tail-r25-dedupe.test.ts",
+          "tests/unit/benefits/read-tail-r26-dedupe.test.ts",
+          "tests/unit/benefits/read-tail-r29-dedupe.test.ts",
+          "tests/unit/benefits/read-tail-r30-dedupe.test.ts"
+        ],
+        "resources": [
+          "owner:benefits"
+        ],
+        "nextAction": "Stamp-ready payload from R8W1030 at HEAD 744668c38990d2212f3531ee60c0f4b01011aaca (ledger read read-only in prep at revision 41375, 4034 tasks; retire.benefits.next-read-family-3 absent, 0 rows; dependsOn entry retire.benefits.next-read-family-2 is migrated, implemented c836a12ed06502c8fbc1c7ec87aa24692147d5fd, pushed b51b3d9d99a38c296b5ca1ee7423650973105d81; benefits owner 59 tasks, 57 migrated and 2 done, 0 pending, no active claim carries owner:benefits). Census at HEAD over modules/benefits/server/src/**/*.ts: 25 files, 1415 lines, substring 0, word 0, spaced 0, executeCommand 0, INSERT/UPDATE/DELETE word 0/0/0. This family is the bridge contract residue beside the zero census (sales fam13 and quality fam3 pattern): nativeBenefitLock (native-benefit-read.ts:24, lock JSON import :3, LOCKS :21), nativeBenefitGuard (:233), nativeBenefitWriteStatement (:285), plus benefits-lock-plans.json (3 entries, 0 binds each, 0 SELECT). Internal calls: lock at purchases.ts:23, package-obligations.ts:14, people-package-obligations.ts:9; guard at attachment-purchases.ts:90, attachments-sensitive-facts.ts:19, payroll-source-facts.ts:6,7; write at attachments-sensitive-facts.ts:36. External production callers of the three exports: 0 files. Removal condition: production sweep for the three export names returns 0 outside deletions; no TypeScript file imports benefits-lock-plans.json; lock kinds planned through the existing Rust command-plan route (command_http.rs:311 lock branch, bind-count check at :319) via an async lock awaited at the three producer sites (benefitSourceReadLocks becomes async; sole callers attachment-read.ts:28 and attachment-purchases.ts:60 already sit in async contexts; quality async lock at native-quality-read.ts:118 is the precedent shape); guard and write descriptors served by the seam the lead stamps (open decision 1 in R8W1030 REPORT.md) with producer return shapes unchanged; Rust lock twin re-pinned or JSON retained Rust-only (open decision 2). Pin flips in the six suites named in allowedPaths (guard-context, read-tail r20, r25, r26, r29, r30); kind-string suites r12, r22, r23, r24, r27, r28 stay out of allowedPaths. Census guard at claim: SELECT rulers 0-to-0, sync exports 3-to-0, TypeScript readers of the lock JSON 1-to-0. Widening if producer shapes change instead of being retained: modules/people-payroll/server/src/adapters/payroll-readiness.ts, modules/people-payroll/server/src/application/payroll-readiness.ts, modules/files/server/src/adapters/attachments/sensitive-policy.ts, modules/files/server/src/adapters/attachments/hospitality-purchases.ts, modules/commercial/server/src/adapters/owner-package-obligations.ts, plus owner:people-payroll, owner:files, owner:commercial. Async bridge exports and lane clients stay out of this family. Re-derive counts at claim HEAD."
       }
     ],
     "migrationProgress": {
@@ -429820,21 +429879,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3523,
+      "totalPackets": 3524,
       "migratedPackets": 3310,
       "statusCounts": {
         "pending": 55,
-        "in_progress": 13,
+        "in_progress": 15,
         "ready_for_integration": 3,
         "integrating": 0,
         "migrated": 3310,
-        "blocked": 142,
+        "blocked": 141,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:50:15.776Z",
+    "updatedAt": "2026-12-14T02:50:57.552Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
