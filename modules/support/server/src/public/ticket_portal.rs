@@ -5,7 +5,7 @@
 //! reviewed summary, independent review, version/CAS and acknowledgement rules.
 pub const CONTRACT_VERSION: &str = "support.ticket-portal.v1";
 
-pub use crate::adapters::ticket_portal_pg::PgTicketPortal;
+pub use crate::adapters::ticket_portal_pg::{PgTicketPortal, assert_production_module_enabled_pg};
 
 pub use crate::adapters::ticket_portal::{
     acknowledged_at, acknowledgement_prior, apply_customer_acknowledgement, apply_plan,

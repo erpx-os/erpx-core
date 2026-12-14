@@ -247,7 +247,11 @@ fn sql_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-fn source_probe(
+/// Byte-exact Rust port of the retained TypeScript `packageSourceProbe`
+/// (`adapters/commercial-read-tail-r10-sources.ts`). All five arguments are
+/// code-owned fragments, never request input; the caller keeps its own
+/// bind/prepare. Pure read-only subquery: no writes and no locks.
+pub fn package_source_probe(
     source: &str,
     alias: &str,
     clause: &str,
@@ -315,7 +319,7 @@ fn render_capability_predicate(
                     ),
                 ),
             );
-            out.push_str(&source_probe(
+            out.push_str(&package_source_probe(
                 &format!("({sources})"),
                 "purchase",
                 &format!(
@@ -327,7 +331,7 @@ fn render_capability_predicate(
             ));
             for dependency in &definition.dependencies {
                 out.push_str(" AND ");
-                out.push_str(&source_probe(
+                out.push_str(&package_source_probe(
                     &format!("({sources})"),
                     "parent",
                     &format!(
@@ -350,7 +354,7 @@ fn render_capability_predicate(
                 }
                 text
             };
-            out.push_str(&source_probe(
+            out.push_str(&package_source_probe(
                 "company_package_grants",
                 "purchase",
                 &format!(
@@ -362,7 +366,7 @@ fn render_capability_predicate(
             ));
             for dependency in &definition.dependencies {
                 out.push_str(" AND ");
-                out.push_str(&source_probe(
+                out.push_str(&package_source_probe(
                     "company_package_grants",
                     "parent",
                     &format!(
@@ -574,7 +578,10 @@ mod tests {
     fn principal_events_eval_expands_only_the_ids_placeholder() {
         let one = plan_dynamic(
             PROJECTION_PRINCIPAL_EVENTS_EVAL,
-            &[serde_json::json!(1700000000000i64), serde_json::json!("user-1")],
+            &[
+                serde_json::json!(1700000000000i64),
+                serde_json::json!("user-1"),
+            ],
         )
         .expect("one-id plan");
         assert_eq!(
@@ -603,13 +610,7 @@ mod tests {
         let kind = PROJECTION_PRINCIPAL_EVENTS_EVAL;
         assert_eq!(plan_dynamic(kind, &[serde_json::json!(1)]), None);
         assert_eq!(plan_dynamic(kind, &[]), None);
-        assert_eq!(
-            plan_dynamic(
-                kind,
-                &vec![serde_json::json!(1); 65]
-            ),
-            None
-        );
+        assert_eq!(plan_dynamic(kind, &vec![serde_json::json!(1); 65]), None);
         assert_eq!(
             plan_dynamic(kind, &[serde_json::json!(-1), serde_json::json!("u")]),
             None
@@ -627,10 +628,16 @@ mod tests {
             None
         );
         assert_eq!(
-            plan_dynamic("purchase.assertion-eval", &[serde_json::json!(1), serde_json::json!("u")]),
+            plan_dynamic(
+                "purchase.assertion-eval",
+                &[serde_json::json!(1), serde_json::json!("u")]
+            ),
             None
         );
-        assert_eq!(plan_dynamic("bogus", &[serde_json::json!(1), serde_json::json!("u")]), None);
+        assert_eq!(
+            plan_dynamic("bogus", &[serde_json::json!(1), serde_json::json!("u")]),
+            None
+        );
     }
 
     #[test]
@@ -662,13 +669,55 @@ mod tests {
         // sha256 of the retained TypeScript purchasedCapabilityPredicate
         // output for each census combo (companyExpr, capability, purpose, nowExpr).
         let cases: [(&str, &str, &str, &str, &str); 7] = [
-            ("scope.company_id", "support.tickets", "history", "scope.now", "a6369107d723466a94f4736e0865a0f9f2e21aa939d64db8688a723ed2cec2a6"),
-            ("scope.company_id", "support.tickets", "new-work", "scope.now", "169da8e75ceb2f8ce531d7808d8804ac0cb4c874a5381ecf2bb1cebf0892fe1a"),
-            ("purchase_scope.company_id", "support.tickets", "settle-existing", "purchase_scope.now", "eefeb017a4a67636b3498720072e74543edb0d6c92b20ea6bd99ae1bf148f2a4"),
-            ("t.company_id", "inventory.stock-core", "history", "inv_clock.now_ms", "4946cde4eaa0cb21152deb0aaca190117db95bc045083c171d6768df4199f44a"),
-            ("actual_disposal.company_id", "sales.orders", "new-work", "count_clock.now_ms", "43a6d03571b6f41201bd954e5eba829626b26b904e3dc2a013a015ceb8bcbc8c"),
-            ("s.company_id", "bogus.capability", "history", "s.now", "4e523a5ae5b4636c75901b79fafbd3912e41dc7987414e688b09d4b436ff22b3"),
-            ("company_id", "finance.accounting", "history", "finance_notice_clock.now_ms", "830272e8b3d611f703ab519017eb901c8683efce7aed2a3856328c25c269a13f"),
+            (
+                "scope.company_id",
+                "support.tickets",
+                "history",
+                "scope.now",
+                "a6369107d723466a94f4736e0865a0f9f2e21aa939d64db8688a723ed2cec2a6",
+            ),
+            (
+                "scope.company_id",
+                "support.tickets",
+                "new-work",
+                "scope.now",
+                "169da8e75ceb2f8ce531d7808d8804ac0cb4c874a5381ecf2bb1cebf0892fe1a",
+            ),
+            (
+                "purchase_scope.company_id",
+                "support.tickets",
+                "settle-existing",
+                "purchase_scope.now",
+                "eefeb017a4a67636b3498720072e74543edb0d6c92b20ea6bd99ae1bf148f2a4",
+            ),
+            (
+                "t.company_id",
+                "inventory.stock-core",
+                "history",
+                "inv_clock.now_ms",
+                "4946cde4eaa0cb21152deb0aaca190117db95bc045083c171d6768df4199f44a",
+            ),
+            (
+                "actual_disposal.company_id",
+                "sales.orders",
+                "new-work",
+                "count_clock.now_ms",
+                "43a6d03571b6f41201bd954e5eba829626b26b904e3dc2a013a015ceb8bcbc8c",
+            ),
+            (
+                "s.company_id",
+                "bogus.capability",
+                "history",
+                "s.now",
+                "4e523a5ae5b4636c75901b79fafbd3912e41dc7987414e688b09d4b436ff22b3",
+            ),
+            (
+                "company_id",
+                "finance.accounting",
+                "history",
+                "finance_notice_clock.now_ms",
+                "830272e8b3d611f703ab519017eb901c8683efce7aed2a3856328c25c269a13f",
+            ),
         ];
         for (company, capability, purpose, now, sha) in cases {
             let values = vec![
@@ -679,7 +728,10 @@ mod tests {
             ];
             let (sql, binds) = plan_dynamic(PURCHASE_CAPABILITY_PREDICATE_EVAL, &values)
                 .unwrap_or_else(|| panic!("{capability} {purpose} plan"));
-            assert!(binds.is_empty(), "{capability} {purpose}: fragment carries no binds");
+            assert!(
+                binds.is_empty(),
+                "{capability} {purpose}: fragment carries no binds"
+            );
             assert!(!sql.contains(';'), "{capability} {purpose}");
             assert_eq!(
                 hex::encode(Sha256::digest(sql.as_bytes())),
@@ -703,7 +755,8 @@ mod tests {
 
     #[test]
     fn capability_predicate_eval_declines_malformed_values() {
-        let plan = |values: &[serde_json::Value]| plan_dynamic(PURCHASE_CAPABILITY_PREDICATE_EVAL, values);
+        let plan =
+            |values: &[serde_json::Value]| plan_dynamic(PURCHASE_CAPABILITY_PREDICATE_EVAL, values);
         for bad_company in [
             "company_id;DROP TABLE support_tickets",
             "scope.company_id OR true",
@@ -765,6 +818,66 @@ mod tests {
             None
         );
         assert_eq!(plan_dynamic("purchase.capability-predicate", &[]), None);
+    }
+
+    #[test]
+    fn package_source_probe_matches_typescript_renders() {
+        // Generic render pinned by tests/unit/commercial/read-tail-r10-dedupe.test.ts.
+        assert_eq!(
+            package_source_probe(
+                "company_package_grants",
+                "purchase",
+                "purchase.company_id=scope.company_id AND purchase.package_id='support.tickets' AND purchase.package_version",
+                "=3",
+                " AND scope.now>=0 AND state='active'",
+            ),
+            "EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=scope.company_id AND purchase.package_id='support.tickets' AND purchase.package_version=3 AND scope.now>=0 AND state='active')"
+        );
+        // History purchase + parent shapes (purchased-capability-sql.ts:21,23):
+        // subquery source, version equality, IN-list, empty tail.
+        let sources = "(SELECT package_id,package_version FROM company_package_grants WHERE company_id=s.company_id AND starts_at<=s.now AND state<>'inactive')";
+        assert_eq!(
+            package_source_probe(
+                sources,
+                "purchase",
+                "purchase.package_id='support.tickets' AND purchase.package_version",
+                "=3",
+                "",
+            ),
+            "EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=s.company_id AND starts_at<=s.now AND state<>'inactive') purchase WHERE purchase.package_id='support.tickets' AND purchase.package_version=3)"
+        );
+        assert_eq!(
+            package_source_probe(
+                sources,
+                "parent",
+                "parent.package_id='support.tickets' AND parent.package_version",
+                " IN (1,3)",
+                "",
+            ),
+            "EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=s.company_id AND starts_at<=s.now AND state<>'inactive') parent WHERE parent.package_id='support.tickets' AND parent.package_version IN (1,3))"
+        );
+        // Current purchase + parent shapes (purchased-capability-sql.ts:29,31):
+        // company predicate, version equality/IN-list, availability tail.
+        assert_eq!(
+            package_source_probe(
+                "company_package_grants",
+                "purchase",
+                "purchase.company_id=s.company_id AND purchase.package_id='support.tickets' AND purchase.package_version",
+                "=3",
+                " AND purchase.starts_at<=s.now AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>s.now)",
+            ),
+            "EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=s.company_id AND purchase.package_id='support.tickets' AND purchase.package_version=3 AND purchase.starts_at<=s.now AND purchase.state='active' AND (purchase.ends_at IS NULL OR purchase.ends_at>s.now))"
+        );
+        assert_eq!(
+            package_source_probe(
+                "company_package_grants",
+                "parent",
+                "parent.company_id=s.company_id AND parent.package_id='support.tickets' AND parent.package_version",
+                " IN (1,3)",
+                " AND parent.starts_at<=s.now AND parent.state<>'inactive'",
+            ),
+            "EXISTS(SELECT 1 FROM company_package_grants parent WHERE parent.company_id=s.company_id AND parent.package_id='support.tickets' AND parent.package_version IN (1,3) AND parent.starts_at<=s.now AND parent.state<>'inactive')"
+        );
     }
 
     #[test]

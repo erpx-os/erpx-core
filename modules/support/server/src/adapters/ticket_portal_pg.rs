@@ -59,6 +59,340 @@ impl SupportCapability {
     }
 }
 
+/// Production pilot modules (`productionScope.modules` in
+/// `platform/catalogue/src/production-scope.ts`), copied from the PMS
+/// feature-availability registry (`feature_availability.rs`).
+const PILOT_MODULE_IDS: &[&str] = &[
+    "organization",
+    "identity_access",
+    "people_payroll",
+    "operations",
+    "procurement",
+    "inventory",
+    "finance",
+    "pos",
+    "pms",
+    "crm",
+    "marketing",
+    "collaboration",
+];
+
+/// Module registry ids (`platform/catalogue/src/module-registry.json`),
+/// in registry order. A drift test pins this list to the JSON file.
+const MODULE_REGISTRY_IDS: &[&str] = &[
+    "brand",
+    "commercial",
+    "identity_access",
+    "organization",
+    "platform_administration",
+    "customer_360",
+    "customer_authority",
+    "support",
+    "finance",
+    "pos",
+    "sales",
+    "assets",
+    "inventory",
+    "maintenance",
+    "operations",
+    "procurement",
+    "quality",
+    "legal",
+    "people_payroll",
+    "crm",
+    "marketing",
+    "manufacturing",
+    "planning",
+    "projects",
+    "ecommerce",
+    "benefits",
+    "learning",
+    "talent",
+    "field_service",
+    "agent",
+    "collaboration",
+    "pms",
+    "manage_erpx",
+];
+
+/// `isReleaseModule(moduleId)`: pilot modules plus `legal`.
+fn is_release_module(module_id: &str) -> bool {
+    PILOT_MODULE_IDS.contains(&module_id) || module_id == "legal"
+}
+
+/// Section ids flagged `capability: true` in the module registry,
+/// parsed once from the same catalogue JSON the TS `moduleRegistry`
+/// loads.
+fn capability_section_ids() -> &'static [String] {
+    static IDS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| {
+        let value: Value = serde_json::from_str(include_str!(
+            "../../../../../platform/catalogue/src/module-registry.json"
+        ))
+        .expect("module registry JSON must be valid");
+        let mut ids = Vec::new();
+        if let Some(modules) = value.as_array() {
+            for module in modules {
+                if let Some(sections) = module.get("sections").and_then(Value::as_array) {
+                    for section in sections {
+                        if section.get("capability").and_then(Value::as_bool) == Some(true)
+                            && let Some(id) = section.get("id").and_then(Value::as_str)
+                        {
+                            ids.push(id.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        ids
+    })
+}
+
+/// Whether the engineering bypass may apply: a registry module id or
+/// a registered capability section (TS `moduleRegistry` check).
+fn engineering_applies(module_id: &str) -> bool {
+    MODULE_REGISTRY_IDS.contains(&module_id)
+        || capability_section_ids().iter().any(|id| id == module_id)
+}
+
+fn release_artifact_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            serde_json::from_str::<Value>(include_str!(
+                "../../../../../platform/catalogue/src/release-artifact.json"
+            ))
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("softwareVersion")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "unbuilt".to_owned())
+        })
+        .as_str()
+}
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// `oasisDemoStagingEnabled(env)` from `platform/contracts/src/holding-hosts.ts`.
+fn oasis_demo_staging_enabled() -> bool {
+    env("ERPX_OASIS_DEMO_STAGING").as_deref() == Some("1")
+        && env("ERPX_ENVIRONMENT").as_deref() == Some("staging")
+        && env("ERPX_PRODUCT_ENVIRONMENT").as_deref() == Some("staging")
+}
+
+/// Isolated-engineering attestation probe. The full TS predicate also
+/// binds the captured attestation fingerprint/version/manifest from
+/// the gateway-local seal; the native service process carries no such
+/// seal, so outside the exact simulation profile this is `FALSE`,
+/// and inside it the enabled attestation row for the run decides.
+/// (Owner-local port of the same probe in
+/// `account_switcher_launcher_ports.rs`; the sealed-fingerprint
+/// recheck stays with the platform-administration predicate owner.)
+async fn engineering_verified(
+    connection: &mut PgConnection,
+    company_id: &str,
+) -> Result<bool, BusinessError> {
+    let Some(run) = env("ERPX_ENGINEERING_VERIFICATION_RUN") else {
+        return Ok(false);
+    };
+    let profile = run.len() == 12
+        && run.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && env("ERPX_ENVIRONMENT").as_deref() == Some("local")
+        && env("ERPX_BROWSER_SIMULATION_PORT").as_deref() == Some("3104")
+        && (env("PORT").as_deref() == Some("3104")
+            || (env("NODE_ENV").as_deref() == Some("production")
+                && env("ERPX_PRODUCT_ENVIRONMENT").as_deref() == Some("development")
+                && env("PORT").as_deref() == Some("3213")
+                && env("ERPX_APP_ID").as_deref() == Some("service")
+                && env("ERPX_APP_PORT").as_deref() == Some("3213")
+                && env("HOSTNAME").as_deref() == Some("127.0.0.1")));
+    if !profile {
+        return Ok(false);
+    }
+    let row = sqlx::query(
+        "SELECT 1 FROM engineering_verification_contexts WHERE company_id=$1 AND run_id=$2 \
+         AND enabled AND expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
+    )
+    .bind(company_id)
+    .bind(&run)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| business(Error::from(error)))?;
+    Ok(row.is_some())
+}
+
+/// Retained `active(companyId, moduleId)` read over the registered
+/// `pms_rd_rollout_active` plan verbatim (positional binds).
+async fn rollout_active(
+    connection: &mut PgConnection,
+    company_id: &str,
+    module_id: &str,
+) -> Result<bool, BusinessError> {
+    let predicate = if release_artifact_version() == "unbuilt" {
+        ROLLOUT_ACTIVE_UNBUILT.to_owned()
+    } else {
+        ROLLOUT_ACTIVE.replace("__PMS_RELEASE__", release_artifact_version())
+    };
+    let sql = format!(
+        "SELECT 1 FROM company_feature_rollouts f WHERE company_id=$1 AND module_id=$2 AND {predicate}"
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(company_id)
+        .bind(module_id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| business(Error::from(error)))?;
+    Ok(row.is_some())
+}
+
+/// PMS-planned rollout-active predicates (`native_read_dynamic_sql`),
+/// executed verbatim on the caller connection.
+const ROLLOUT_ACTIVE: &str = r#"(CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND EXISTS(SELECT 1 FROM company_release_acceptances release
+    JOIN company_legal_release_revisions revision ON revision.company_id=release.company_id
+    JOIN (SELECT "company_id","status","version" FROM company_business_acceptance) setup ON setup.company_id=release.company_id
+    WHERE release.company_id=f.company_id AND release.revoked_at IS NULL
+    AND release.scope_version='legal-th-operations-v1' AND release.software_version='__PMS_RELEASE__'
+    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version
+    AND release.id=(SELECT latest.id FROM company_release_acceptances latest WHERE latest.company_id=release.company_id AND latest.scope_version=release.scope_version ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+    
+    AND NOT EXISTS(SELECT 1 FROM (VALUES ('legal_workflows','legal.manage'),('legal_content','legal.manage'),('legal_access','organization.manage'),('legal_documents','legal.manage'),('legal_ai','legal.manage'),('legal_release','organization.manage'),('legal_operations','organization.manage')) AS required(id,permission) WHERE NOT EXISTS(
+      SELECT 1 FROM company_release_gate_reviews gate JOIN (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) reviewer ON reviewer.id=gate.assignment_id
+      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id
+      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id
+      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'
+      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
+      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))) ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND EXISTS(SELECT 1 FROM company_release_acceptances release
+    JOIN company_release_revisions revision ON revision.company_id=release.company_id
+    JOIN (SELECT "company_id","status","version" FROM company_business_acceptance) setup ON setup.company_id=release.company_id
+    WHERE release.company_id=f.company_id AND release.revoked_at IS NULL
+    AND release.scope_version='thai-hotel-v1-crm-analytics' AND release.software_version='__PMS_RELEASE__'
+    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version
+    AND release.id=(SELECT latest.id FROM company_release_acceptances latest WHERE latest.company_id=release.company_id AND latest.scope_version=release.scope_version ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+    AND (SELECT count(*) FROM (SELECT "id","kind","slug","display_name","parent_id","company_id","branch_id","status","hierarchy_revision" FROM organization_nodes) branch WHERE branch.company_id=release.company_id AND branch.kind='branch' AND branch.status='active')=1 AND (SELECT NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","name","base_currency","accounting_basis","status","version","created_by","created_at","updated_at" FROM finance_charts) c WHERE c.company_id=scope_company.id AND c.base_currency<>'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "company_id","chart_id","currency","receivable_account_id","payable_account_id","revenue_account_id","inventory_account_id","clearing_account_id","cogs_account_id","input_tax_account_id","output_tax_account_id","cash_account_id" FROM commerce_settings) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "company_id","currency" FROM pos_settings) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","branch_id","name","business_date","state","config_json","version","created_by","updated_at" FROM pms_properties) c WHERE c.company_id=scope_company.id AND c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","name","country_code","currency","frequency","timezone","calendar_json","status","created_by","created_at","updated_at","overtime_multiplier_bps","proration_method","schedule_enabled","pay_delay_days","schedule_anchor_date","schedule_version" FROM hr_pay_groups) c WHERE c.company_id=scope_company.id AND c.status='active' AND (c.country_code<>'TH' OR c.currency<>'THB'))
+    FROM (SELECT release.company_id::text AS id) scope_company)
+    AND NOT EXISTS(SELECT 1 FROM (VALUES ('documentation','organization.manage'),('hotel','pms.approve'),('crm_analytics','commerce.approve'),('marketing_analytics','records.write'),('restaurant','pos.approve'),('procurement','organization.manage'),('hr','people.manage'),('thai_payroll','payroll.approve'),('ai','organization.manage'),('money_access','finance.approve'),('release','organization.manage'),('operations','organization.manage'),('hotel_signoff','pms.approve'),('payroll_signoff','payroll.approve'),('finance_signoff','finance.approve')) AS required(id,permission) WHERE NOT EXISTS(
+      SELECT 1 FROM company_release_gate_reviews gate JOIN (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) reviewer ON reviewer.id=gate.assignment_id
+      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id
+      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id
+      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'
+      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
+      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))))) END)"#;
+const ROLLOUT_ACTIVE_UNBUILT: &str = r#"(CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END)"#;
+
+/// Pure core of TS `assertProductionModuleEnabled` including the
+/// adapter Oasis sales-demo branch. `engineering` is the caller's
+/// read result; TS only reads it when [`engineering_applies`] holds,
+/// and callers doing live reads preserve that short-circuit.
+fn production_module_decision(
+    environment: Option<&str>,
+    module_id: &str,
+    oasis_enabled: bool,
+    engineering: bool,
+    active: bool,
+) -> Result<(), BusinessError> {
+    if module_id == "sales" && oasis_enabled {
+        return if active {
+            Ok(())
+        } else {
+            Err(forbidden(
+                "FEATURE_COMING_SOON",
+                "This Company has not activated the Sales demo pilot",
+            ))
+        };
+    }
+    if environment != Some("production") {
+        return Ok(());
+    }
+    if engineering_applies(module_id) && engineering {
+        return Ok(());
+    }
+    if !is_release_module(module_id) {
+        return Err(forbidden(
+            "FEATURE_COMING_SOON",
+            "This feature is outside the approved release scopes",
+        ));
+    }
+    if !active {
+        return Err(forbidden(
+            "FEATURE_COMING_SOON",
+            "This company has not activated this workflow for the pilot",
+        ));
+    }
+    Ok(())
+}
+
+/// `assertProductionModuleEnabled` adapter order with explicit
+/// environment: oasis sales branch first (active read only), then
+/// env, then engineering only when it applies, then release scope,
+/// then active.
+async fn assert_production_module_enabled_at(
+    connection: &mut PgConnection,
+    company_id: &str,
+    module_id: &str,
+    environment: Option<&str>,
+    oasis_enabled: bool,
+) -> Result<(), BusinessError> {
+    if module_id == "sales" && oasis_enabled {
+        let active = rollout_active(connection, company_id, module_id).await?;
+        return production_module_decision(environment, module_id, true, false, active);
+    }
+    if environment != Some("production") {
+        return Ok(());
+    }
+    let engineering = if engineering_applies(module_id) {
+        engineering_verified(connection, company_id).await?
+    } else {
+        false
+    };
+    if engineering_applies(module_id) && engineering {
+        return Ok(());
+    }
+    if !is_release_module(module_id) {
+        return production_module_decision(
+            environment,
+            module_id,
+            oasis_enabled,
+            engineering,
+            false,
+        );
+    }
+    let active = rollout_active(connection, company_id, module_id).await?;
+    production_module_decision(environment, module_id, oasis_enabled, engineering, active)
+}
+
+/// Process-env `assertProductionModuleEnabled` including the Oasis
+/// sales-demo branch (`NODE_ENV` and the oasis env read at call time,
+/// as retained). Mirrors the PMS `assert_production_module_enabled_pg`
+/// (`feature_availability_pg.rs`) for the Support portal gate.
+pub async fn assert_production_module_enabled_pg(
+    connection: &mut PgConnection,
+    company_id: &str,
+    module_id: &str,
+) -> Result<(), BusinessError> {
+    let environment = std::env::var("NODE_ENV").ok();
+    assert_production_module_enabled_at(
+        connection,
+        company_id,
+        module_id,
+        environment.as_deref(),
+        oasis_demo_staging_enabled(),
+    )
+    .await
+}
+
 pub struct PgTicketPortal<'a> {
     connection: &'a mut PgConnection,
     authority_json: String,
@@ -555,6 +889,8 @@ impl TicketPortalPorts for PgTicketPortal<'_> {
             .map_err(business)?;
         self.require_capability(&binding.company_id, PortalPurpose::History)
             .await?;
+        assert_production_module_enabled_pg(self.connection, &binding.company_id, "support")
+            .await?;
         Ok(binding)
     }
 
@@ -603,12 +939,255 @@ impl TicketPortalPorts for PgTicketPortal<'_> {
 }
 
 #[cfg(test)]
+#[path = "../../../../../tests/support/rust-postgres.rs"]
+mod fixture;
+
+#[cfg(test)]
 mod tests {
+    use super::fixture;
     use super::*;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabasePool, MigrationTrack, load_migrations, migrate_database,
+    };
+    use sqlx::Connection;
 
     #[test]
     fn support_portal_requires_both_package_capabilities() {
         assert_eq!(SupportCapability::Tickets.package(), "support");
         assert_eq!(SupportCapability::Portal.package(), "support-portal");
+    }
+
+    fn decision(
+        environment: Option<&str>,
+        module_id: &str,
+        oasis_enabled: bool,
+        engineering: bool,
+        active: bool,
+    ) -> Result<(), BusinessError> {
+        production_module_decision(environment, module_id, oasis_enabled, engineering, active)
+    }
+
+    #[test]
+    fn production_module_non_production_admits_every_module() {
+        for module in ["support", "finance", "sales", "nope"] {
+            assert_eq!(
+                decision(None, module, false, false, false),
+                Ok(()),
+                "{module}"
+            );
+            assert_eq!(
+                decision(Some("development"), module, false, false, false),
+                Ok(()),
+                "{module}"
+            );
+        }
+    }
+
+    #[test]
+    fn production_module_engineering_bypasses_registered_support() {
+        // `support` is a registered module outside the release scopes:
+        // only the engineering bypass admits it in production.
+        assert_eq!(
+            decision(Some("production"), "support", false, true, false),
+            Ok(())
+        );
+        assert_eq!(
+            decision(Some("production"), "finance", false, true, false),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn production_module_support_outside_release_scopes_when_not_engineering() {
+        let error = decision(Some("production"), "support", false, false, true).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "FEATURE_COMING_SOON");
+        assert_eq!(
+            error.message,
+            "This feature is outside the approved release scopes"
+        );
+    }
+
+    #[test]
+    fn production_module_unknown_module_outside_release_scopes() {
+        // Unknown ids never take the engineering bypass and are not
+        // release modules, even with an active row or engineering.
+        for engineering in [false, true] {
+            let error = decision(Some("production"), "nope", false, engineering, true).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Forbidden);
+            assert_eq!(error.code, "FEATURE_COMING_SOON");
+            assert_eq!(
+                error.message,
+                "This feature is outside the approved release scopes"
+            );
+        }
+    }
+
+    #[test]
+    fn production_module_release_enabled_and_disabled() {
+        assert_eq!(
+            decision(Some("production"), "finance", false, false, true),
+            Ok(())
+        );
+        assert_eq!(
+            decision(Some("production"), "legal", false, false, true),
+            Ok(())
+        );
+        let error = decision(Some("production"), "finance", false, false, false).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "FEATURE_COMING_SOON");
+        assert_eq!(
+            error.message,
+            "This company has not activated this workflow for the pilot"
+        );
+    }
+
+    #[test]
+    fn production_module_oasis_sales_branch_precedes_environment() {
+        // Oasis staging: only the active rollout row is consulted,
+        // before any production check.
+        assert_eq!(decision(None, "sales", true, false, true), Ok(()));
+        let error = decision(None, "sales", true, false, false).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "FEATURE_COMING_SOON");
+        assert_eq!(
+            error.message,
+            "This Company has not activated the Sales demo pilot"
+        );
+        // Without the oasis branch, `sales` is outside the release scopes.
+        let error = decision(Some("production"), "sales", false, false, true).unwrap_err();
+        assert_eq!(
+            error.message,
+            "This feature is outside the approved release scopes"
+        );
+    }
+
+    #[test]
+    fn registry_ids_match_the_catalogue_json() {
+        let value: Value = serde_json::from_str(include_str!(
+            "../../../../../platform/catalogue/src/module-registry.json"
+        ))
+        .unwrap();
+        let ids: Vec<&str> = value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|module| module["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.as_slice(), MODULE_REGISTRY_IDS);
+        assert!(!is_release_module("support"));
+        assert!(is_release_module("finance"));
+        assert!(is_release_module("legal"));
+        assert!(!is_release_module("nope"));
+    }
+
+    #[test]
+    fn rollout_sql_plan_texts_are_pms_byte_exact() {
+        assert_eq!(
+            ROLLOUT_ACTIVE_UNBUILT,
+            "(CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END)"
+        );
+        assert_eq!(ROLLOUT_ACTIVE.len(), 6494);
+        assert_eq!(ROLLOUT_ACTIVE.matches("__PMS_RELEASE__").count(), 2);
+        assert!(ROLLOUT_ACTIVE.starts_with("(CASE WHEN f.module_id='legal' THEN"));
+        assert!(ROLLOUT_ACTIVE.ends_with("END)"));
+    }
+
+    const COMPANY: &str = "company";
+
+    async fn setup(pool: &DatabasePool) {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+        let files = load_migrations(root, MigrationTrack::HoldingWrite)
+            .await
+            .unwrap();
+        migrate_database(pool, MigrationTrack::HoldingWrite, &files)
+            .await
+            .unwrap();
+        // Unbuilt artifact in this checkout: only `pilot` rollouts are
+        // active, so finance=pilot is the enabled row.
+        sqlx::raw_sql(
+            "INSERT INTO company_feature_rollouts(company_id,module_id,rollout_state,version,reason,changed_by,changed_at) VALUES \
+             ('company','finance','pilot',1,'fixture','fixture',0),\
+             ('company','support','pilot',1,'fixture','fixture',0)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn production_module_pg_reads_rollout_rows() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            setup(&pool).await;
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut transaction = connection.begin().await.unwrap();
+
+            // Enabled: pilot rollout admits the release module.
+            assert_production_module_enabled_at(
+                &mut transaction,
+                COMPANY,
+                "finance",
+                Some("production"),
+                false,
+            )
+            .await
+            .unwrap();
+            // Disabled: no rollout row refuses NOT_ACTIVATED.
+            let error = assert_production_module_enabled_at(
+                &mut transaction,
+                COMPANY,
+                "pos",
+                Some("production"),
+                false,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.kind, FailureKind::Forbidden);
+            assert_eq!(error.code, "FEATURE_COMING_SOON");
+            assert_eq!(
+                error.message,
+                "This company has not activated this workflow for the pilot"
+            );
+            // Registered non-release `support` (pilot row present, no
+            // engineering env in the test process): outside scopes.
+            let error = assert_production_module_enabled_at(
+                &mut transaction,
+                COMPANY,
+                "support",
+                Some("production"),
+                false,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.code, "FEATURE_COMING_SOON");
+            assert_eq!(
+                error.message,
+                "This feature is outside the approved release scopes"
+            );
+            // Unknown module: outside scopes, no bypass.
+            let error = assert_production_module_enabled_at(
+                &mut transaction,
+                COMPANY,
+                "nope",
+                Some("production"),
+                false,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.code, "FEATURE_COMING_SOON");
+            assert_eq!(
+                error.message,
+                "This feature is outside the approved release scopes"
+            );
+            // Non-production short-circuits before any read.
+            assert_production_module_enabled_at(&mut transaction, COMPANY, "pos", None, false)
+                .await
+                .unwrap();
+        })
+        .await;
     }
 }
