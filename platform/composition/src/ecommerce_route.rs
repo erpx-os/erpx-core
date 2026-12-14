@@ -1,0 +1,1025 @@
+//! Exact-path `POST /ecommerce` checkout derivation port plus the cart-line
+//! Finance quote port. Standalone module: the lead mounts
+//! `ecommerce_route_command_http_router` and injects
+//! [`EcommerceRouteCommandBackend::new`]; the cart backend is bound with
+//! [`CartQuoteBackend::new`] through `with_quote`.
+use crate::business_http::BusinessScopeSlugs;
+use crate::commerce::{ComposedCommerceOrders, commerce_actor};
+use crate::ecommerce::{EcommerceConfiguration, ecommerce_actor};
+use crate::ecommerce::context as work_context;
+use erpx_commerce_server::public::commerce_returns::request_return;
+use erpx_commerce_server::public::order::{
+    CommerceOrderActor, CommerceOrderSaveRepository, OrderAction, OrderKind,
+    PgCommerceOrders, SaveOrderCommand,
+    SaveOrderInput, SaveOrderLineInput, TransitionCommand, order_detail,
+    parse_stock_reservation, save_order_outcome_native, transition_order_guarded,
+};
+use erpx_commerce_server::public::order_reservation::change_order_reservation;
+use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
+use erpx_commercial_server::public::purchases::{
+    CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
+};
+use erpx_ecommerce_server::public::cart::{
+    CartQuoteFacts, CartQuotePort, ValidatedCheckout, ValidatedCheckoutAction,
+    checkout_create_values,
+};
+use erpx_ecommerce_server::public::checkout_derivation::{
+    CartCheckout, CartLine, OrderLine, derive_approve, derive_checkout_create,
+    derive_fulfillment_links, derive_return_request, minor_to_decimal,
+    require_checkout_version,
+};
+use erpx_ecommerce_server::public::ecommerce_http::EcommerceHttpResponse;
+use erpx_ecommerce_server::public::ecommerce_route_command_http::{
+    EcommerceRouteCheckoutActionHttpRequest, EcommerceRouteCheckoutCreateHttpRequest,
+    EcommerceRouteCommandHttpBackend, EcommerceRouteCommandHttpFuture,
+};
+use erpx_ecommerce_server::public::wave2::{PgOwnerWrite, execute_owner_write};
+use erpx_finance_server::public::company_money::{
+    ConversionInput, company_currency_scales, company_fx_rates, quote_money_conversion,
+};
+use erpx_finance_server::public::{FinanceCollation, decimal_to_units, embedded_currency_rules};
+use erpx_identity_access_server::public::{
+    AccountPolicy, DeviceProof, RequestAudience,
+    account_inbound_http::parse_inbound_account_request,
+    effective_authority::{
+        HoldingWorkAuthorizer, HoldingWorkSourcePreparation, WorkAuthorizationRequest,
+    },
+    work_context::HoldingWorkspaceRequest,
+};
+use erpx_platform_runtime_server::public::http_support::HeaderMap;
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgWorkFuture,
+};
+use erpx_platform_shared_server::public::{BusinessError, Clock, CommandKey, FailureKind, RecordId};
+use serde_json::{Value, json};
+use sqlx::{PgConnection, Row};
+use std::sync::Arc;
+
+type Error = PgTransactionError<BusinessError>;
+
+fn scope() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "ECOMMERCE_SCOPE_REQUIRED",
+        "Choose the current authorized Company workspace.",
+    )
+}
+
+fn not_found() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "ECOMMERCE_UNAVAILABLE",
+        "The Ecommerce workspace is unavailable.",
+    )
+}
+
+fn request_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "ECOMMERCE_REQUEST_INVALID",
+        "Use one bounded Ecommerce request.",
+    )
+}
+
+fn business(error: Error) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => unavailable(),
+    }
+}
+
+/// UTC `YYYY-MM-DD` for a millisecond timestamp. Byte-identical copy of the
+/// cart backend's private helper (`ecommerce_cart_postgres.rs:121-135`, TS
+/// `toISOString().slice(0,10)`); the quote's transaction date must match the
+/// date the cart backend stamps into its snapshot JSON (`:324`).
+fn utc_date(millis: i64) -> String {
+    let days = millis.div_euclid(86_400_000);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Minor units at scale 2 as a decimal string (inverse of the quote's
+/// `decimal_to_units(amount, 2)`), without naming `BigInt` here.
+fn minor_two(units: i64) -> String {
+    let units = i128::from(units);
+    let sign = if units < 0 { "-" } else { "" };
+    let absolute = units.unsigned_abs();
+    format!("{sign}{}.{:02}", absolute / 100, absolute % 100)
+}
+
+/// Finance quote port for cart lines: mirrors TS `quoteMoney` for
+/// `sourceType: "ecommerce_cart_command"`, `amountKind: "added_subtotal"`,
+/// `currencyScale: 2` (`application/commerce.ts:81`). Reads committed
+/// Company scales/rates on its own pooled connection; the port carries no
+/// connection, caller, key or date, and the cart backend stamps the snapshot
+/// row itself with the command key in its own transaction.
+pub struct CartQuoteBackend<C> {
+    holding: DatabasePool,
+    clock: Arc<C>,
+}
+
+impl<C: Clock + Send + Sync + 'static> CartQuoteBackend<C> {
+    pub fn new(holding: DatabasePool, clock: Arc<C>) -> Self {
+        Self { holding, clock }
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> CartQuotePort for CartQuoteBackend<C> {
+    fn quote<'a>(
+        &'a self,
+        company_id: &'a str,
+        currency: &'a str,
+        amount_units: &'a str,
+    ) -> erpx_ecommerce_server::public::cart::CartQuoteFuture<'a> {
+        Box::pin(async move {
+            let amount_units: i64 = amount_units
+                .parse()
+                .map_err(|_| BusinessError::invalid(
+                    "ECOMMERCE_WAVE2_VALUE_INVALID",
+                    "Review the E-commerce write values.",
+                ))?;
+            let now = self.clock.now().get();
+            let mut connection = self
+                .holding
+                .raw()
+                .acquire()
+                .await
+                .map_err(|_| unavailable())?;
+            let scales = company_currency_scales(&mut connection, company_id)
+                .await
+                .map_err(business)?;
+            let rates = company_fx_rates(&mut connection, company_id)
+                .await
+                .map_err(business)?;
+            let rules = embedded_currency_rules().map_err(|_| unavailable())?;
+            let configured_scale = rules
+                .scale(currency, scales.get(currency).copied())
+                .map_err(|_| BusinessError::invalid(
+                    "CURRENCY_SCALE_REQUIRED",
+                    "Use a configured ISO currency scale.",
+                ))?;
+            // TS `planSnapshot` pins the caller's scale (`currencyScale: 2`
+            // for cart lines) against the configured Company scale.
+            if configured_scale != 2 {
+                let message: &'static str = Box::leak(
+                    format!(
+                        "A {currency} transaction must use {configured_scale} decimal places."
+                    )
+                    .into_boxed_str(),
+                );
+                return Err(BusinessError::invalid("CURRENCY_SCALE_MISMATCH", message));
+            }
+            let collation = FinanceCollation::english().map_err(|_| unavailable())?;
+            let quote = quote_money_conversion(
+                &rules,
+                &scales,
+                &rates,
+                &ConversionInput {
+                    amount: minor_two(amount_units),
+                    currency: currency.to_owned(),
+                    target_currency: "USD".to_owned(),
+                    transaction_date: utc_date(now),
+                    require_rate: true,
+                },
+                &collation,
+            )?;
+            let converted = quote.converted.ok_or_else(|| {
+                BusinessError::invalid(
+                    "MANUAL_RATE_REQUIRED",
+                    "A confirmed manual currency/USD rate is required.",
+                )
+            })?;
+            let usd_units = decimal_to_units(&converted.amount, 2)
+                .map_err(|_| unavailable())?
+                .to_string();
+            Ok(CartQuoteFacts {
+                currency_scale: i64::from(quote.original.scale),
+                usd_units,
+                rate_id: converted
+                    .source_rate_version
+                    .filter(|id| id != "USD"),
+                used_latest_fallback: converted.used_latest_fallback,
+                captured_at: now,
+            })
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RouteSources;
+
+impl HoldingWorkSourcePreparation for RouteSources {
+    fn prepare<'c>(&'c self, _: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// TS `scoped(row)`: the authorized actor re-scoped to the locked cart or
+/// checkout row's branch/department (`application/commerce.ts:54`).
+fn scoped_actor(
+    current: &erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext,
+    branch_id: String,
+    department_id: Option<String>,
+) -> Result<CommerceOrderActor, Error> {
+    let mut actor = commerce_actor(current)?;
+    actor.branch_id = Some(RecordId::new(branch_id)?);
+    actor.department_id = department_id.map(RecordId::new).transpose()?;
+    Ok(actor)
+}
+
+/// `ERPX_COMMERCE_PACKAGE_ENFORCEMENT` resolution mirroring TS
+/// `commercePackageEnforcementMode`: disabled unless explicitly set, and
+/// a non-disabled mode is honored only in the local environment.
+fn ecommerce_enforcement_mode() -> Result<PackageEnforcementMode, Error> {
+    let raw = std::env::var("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")
+        .unwrap_or_else(|_| "disabled".to_owned());
+    let mode = match raw.as_str() {
+        "disabled" => PackageEnforcementMode::Disabled,
+        "shadow" => PackageEnforcementMode::Shadow,
+        "enforced" => PackageEnforcementMode::Enforced,
+        _ => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            )
+            .into());
+        }
+    };
+    if mode != PackageEnforcementMode::Disabled
+        && std::env::var("ERPX_ENVIRONMENT").ok().as_deref() != Some("local")
+    {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+            "Package enforcement is unavailable in this environment.",
+        )
+        .into());
+    }
+    Ok(mode)
+}
+
+/// Ecommerce purchase admission inside the command unit: capability
+/// `sales.ecommerce` (`adapters/purchase-boundary.ts:40,56`), purpose
+/// `new-work` for checkout creation and approve-order, `settle-existing`
+/// for the other checkout actions (`adapters/ecommerce.ts:178-179`).
+/// Mirrors the composed Commerce repo's purchase gate
+/// (`commerce.rs:204-229`). Mode resolves from
+/// `ERPX_COMMERCE_PACKAGE_ENFORCEMENT` (default disabled, mirroring TS
+/// `commercePackageEnforcementMode`); the reader bypasses facts when
+/// disabled. Inner composed-repo gates keep their own mode.
+async fn require_ecommerce_purchase(
+    connection: &mut PgConnection,
+    company: &erpx_platform_shared_server::public::CompanyId,
+    purpose: CapabilityPurpose,
+    now: erpx_platform_shared_server::public::TimestampMillis,
+) -> Result<(), Error> {
+    let catalogue = current_package_catalogue()?;
+    let mode = ecommerce_enforcement_mode()?;
+    PgCapabilityDecisionReader::new(company.clone(), connection, &catalogue)
+        .require("sales.ecommerce", purpose, mode, now)
+        .await
+        .map(|_| ())
+}
+
+/// One cart-owner write on the caller's connection (never a nested
+/// `PgUnitOfWork`): the exact payload + ledger path the cart backend uses
+/// for `checkout.create` / `checkout.confirm` / `checkout.fulfillment` /
+/// `checkout.return` (`ecommerce_cart_postgres.rs:433-467`).
+async fn run_owner_write(
+    connection: &mut PgConnection,
+    company: &str,
+    actor: &str,
+    key: &CommandKey,
+    kind: &str,
+    record_id: &str,
+    values: Vec<Value>,
+    now: erpx_platform_shared_server::public::TimestampMillis,
+) -> Result<(), Error> {
+    let raw = json!({"kind": kind, "recordId": record_id, "values": values});
+    let mut repository = PgOwnerWrite::new(&mut *connection, company);
+    #[cfg(feature = "existing-business")]
+    {
+        repository = repository.with_money(Arc::new(crate::ecommerce_wave2::FinanceMoneySnapshot));
+    }
+    execute_owner_write(actor, &raw, Some(key), &mut repository, now).await?;
+    Ok(())
+}
+
+pub struct EcommerceRouteCommandService<C> {
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    configuration: EcommerceConfiguration,
+    clock: Arc<C>,
+}
+
+impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandService<C> {
+    pub fn new(
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        configuration: EcommerceConfiguration,
+        clock: Arc<C>,
+    ) -> Self {
+        Self { authorizer, configuration, clock }
+    }
+
+    fn access() -> WorkAuthorizationRequest {
+        WorkAuthorizationRequest {
+            permission: "commerce.read".into(),
+            module: Some("ecommerce".into()),
+            destination: "ecommerce".into(),
+            api: true,
+        }
+    }
+
+    fn command_input<Input>(
+        &self,
+        input: Input,
+    ) -> impl FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let company = self.configuration.company().clone();
+        move || {
+            let mut request = input()?;
+            if request.company_id != company {
+                return Err(scope());
+            }
+            request.mutation = true;
+            Ok(request)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_checkout<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        key: String,
+        cart_id: String,
+        expected_version: i64,
+        order_date: String,
+        due_date: String,
+    ) -> Result<EcommerceHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding().clone();
+        let company = self.configuration.company().clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.command_input(input),
+                Self::access(),
+                RouteSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let key = key.clone();
+                    let cart_id = cart_id.clone();
+                    let order_date = order_date.clone();
+                    let due_date = due_date.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("commerce.read")?;
+                        let actor = ecommerce_actor(current)?;
+                        let now = clock.now();
+                        actor.require_write(now)?;
+                        let company_id = current.selection().workspace().company_id.clone();
+                        require_ecommerce_purchase(
+                            connection,
+                            &company_id,
+                            CapabilityPurpose::NewWork,
+                            now,
+                        )
+                        .await?;
+                        // Replay divergence (accepted): TS replay-checks
+                        // before the version guard (`commerce.ts:90-91`)
+                        // and returns the stored result. Here the guard
+                        // runs first, so an exact retry conflicts (409)
+                        // instead of returning the prior receipt; the
+                        // deterministic order/submit keys prevent
+                        // duplicates. Checkout actions diverge the same
+                        // way (TS replay at `commerce.ts:102`).
+                        let branch = actor.branch_id.clone();
+                        let department = actor.department_id.clone();
+                        let cart_row = sqlx::query(
+                            "SELECT c.id,c.party_id,c.warehouse_id,c.branch_id,\
+                             c.department_id,c.status,c.version \
+                             FROM ecommerce_carts c \
+                             WHERE c.id=$1 AND c.company_id=$2 \
+                               AND ($3::text IS NULL OR c.branch_id=$3) \
+                               AND ($4::text IS NULL OR c.department_id=$4) \
+                             FOR UPDATE OF c",
+                        )
+                        .bind(&cart_id)
+                        .bind(company.as_str())
+                        .bind(branch.as_ref().map(|v| v.as_str()))
+                        .bind(department.as_ref().map(|v| v.as_str()))
+                        .fetch_optional(&mut *connection)
+                        .await?;
+                        let cart_row = cart_row.ok_or_else(|| {
+                            BusinessError::new(
+                                FailureKind::NotFound,
+                                "CART_NOT_FOUND",
+                                "Cart not found.",
+                            )
+                        })?;
+                        let cart = CartCheckout {
+                            cart_id: cart_row.try_get("id")?,
+                            party_id: cart_row.try_get("party_id")?,
+                            warehouse_id: cart_row.try_get("warehouse_id")?,
+                            branch_id: cart_row.try_get("branch_id")?,
+                            department_id: cart_row.try_get("department_id")?,
+                            status: cart_row.try_get("status")?,
+                            version: cart_row.try_get("version")?,
+                        };
+                        let line_rows = sqlx::query(
+                            "SELECT product_id,quantity_milli,price_minor \
+                             FROM ecommerce_cart_lines WHERE cart_id=$1 ORDER BY ordinal,id",
+                        )
+                        .bind(&cart_id)
+                        .fetch_all(&mut *connection)
+                        .await?;
+                        let mut lines = Vec::with_capacity(line_rows.len());
+                        for row in &line_rows {
+                            lines.push(CartLine {
+                                product_id: row.try_get("product_id")?,
+                                quantity_milli: row.try_get("quantity_milli")?,
+                                price_minor: row.try_get("price_minor")?,
+                            });
+                        }
+                        let derived = derive_checkout_create(
+                            &cart,
+                            &lines,
+                            expected_version,
+                            &order_date,
+                            &due_date,
+                        )?;
+                        let scoped = scoped_actor(
+                            current,
+                            derived.branch_id.clone(),
+                            derived.department_id.clone(),
+                        )?;
+                        let command = SaveOrderCommand {
+                            key: CommandKey::new(derived.order_key.clone())?,
+                            order_id: None,
+                            input: SaveOrderInput {
+                                kind: OrderKind::Sales,
+                                party_id: cart.party_id.clone(),
+                                warehouse_id: Some(cart.warehouse_id.clone()),
+                                order_date: order_date.clone(),
+                                due_date: due_date.clone(),
+                                note: format!("E-commerce cart {}", cart.cart_id),
+                                price_list_id: None,
+                                discount_reason: None,
+                                lines: lines
+                                    .iter()
+                                    .map(|line| SaveOrderLineInput {
+                                        product_id: line.product_id.clone(),
+                                        quantity: minor_to_decimal(line.quantity_milli, 3),
+                                        price: minor_to_decimal(line.price_minor, 2),
+                                        tax_bps: 0,
+                                    })
+                                    .collect(),
+                                expected_version: None,
+                            },
+                        };
+                        let order_id = {
+                            let mut repository = ComposedCommerceOrders::new(connection);
+                            let outcome = save_order_outcome_native(
+                                &scoped, &command, &mut repository, now,
+                            )
+                            .await?;
+                            if outcome.plan.is_some() {
+                                sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+                                    .execute(&mut *repository.connection())
+                                    .await?;
+                                repository.require_save_money().await?;
+                            }
+                            let order_id = outcome.receipt.id.clone();
+                            let submit = TransitionCommand {
+                                key: CommandKey::new(derived.submit_key.clone())?,
+                                order_id: RecordId::new(&order_id)?,
+                                action: OrderAction::Submit,
+                                expected_version: 1,
+                                reason: None,
+                            };
+                            transition_order_guarded(&scoped, &submit, &mut repository, now)
+                                .await?;
+                            repository.require_retained_conversion().await?;
+                            order_id
+                        };
+                        let checkout = ValidatedCheckout {
+                            id: derived.checkout_id.clone(),
+                            cart_id: cart_id.clone(),
+                            expected_version,
+                            sales_order_id: order_id,
+                        };
+                        let values = checkout_create_values(
+                            &checkout,
+                            actor.user_id.as_str(),
+                            now.get(),
+                        );
+                        let command_key = CommandKey::new(&key)?;
+                        run_owner_write(
+                            connection,
+                            company.as_str(),
+                            actor.user_id.as_str(),
+                            &command_key,
+                            "checkout.create",
+                            &checkout.id,
+                            values,
+                            now,
+                        )
+                        .await?;
+                        Ok(EcommerceHttpResponse {
+                            data: json!({
+                                "id": checkout.id,
+                                "status": "submitted",
+                                "version": 1,
+                            }),
+                            context: work_context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn checkout_action<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        key: String,
+        checkout_id: String,
+        body: Value,
+    ) -> Result<EcommerceHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding().clone();
+        let company = self.configuration.company().clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.command_input(input),
+                Self::access(),
+                RouteSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let key = key.clone();
+                    let checkout_id = checkout_id.clone();
+                    let body = body.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("commerce.read")?;
+                        let actor = ecommerce_actor(current)?;
+                        let now = clock.now();
+                        actor.require_write(now)?;
+                        let action_name = body
+                            .get("action")
+                            .and_then(Value::as_str)
+                            .ok_or_else(request_invalid)?;
+                        let expected_version = body
+                            .get("expectedVersion")
+                            .and_then(Value::as_i64)
+                            .ok_or_else(request_invalid)?;
+                        let reason = body
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .ok_or_else(request_invalid)?
+                            .to_owned();
+                        let purpose = if action_name == "approve-order" {
+                            CapabilityPurpose::NewWork
+                        } else {
+                            CapabilityPurpose::SettleExisting
+                        };
+                        let company_id = current.selection().workspace().company_id.clone();
+                        require_ecommerce_purchase(connection, &company_id, purpose, now).await?;
+                        // `ecommerce_checkouts` carries no branch/department
+                        // columns (insert at `wave2_postgres.rs:371-375`);
+                        // TS `scoped(checkout)` reads them via the checkout
+                        // detail join, so scope through the cart row.
+                        let branch = actor.branch_id.clone();
+                        let department = actor.department_id.clone();
+                        let row = sqlx::query(
+                            "SELECT co.sales_order_id,co.sales_order_version,\
+                             co.status,co.version,c.branch_id,c.department_id \
+                             FROM ecommerce_checkouts co \
+                             JOIN ecommerce_carts c ON c.id=co.cart_id \
+                             WHERE co.id=$1 AND c.company_id=$2 \
+                               AND ($3::text IS NULL OR c.branch_id=$3) \
+                               AND ($4::text IS NULL OR c.department_id=$4) \
+                             FOR UPDATE OF co",
+                        )
+                        .bind(&checkout_id)
+                        .bind(company.as_str())
+                        .bind(branch.as_ref().map(|v| v.as_str()))
+                        .bind(department.as_ref().map(|v| v.as_str()))
+                        .fetch_optional(&mut *connection)
+                        .await?;
+                        let row = row.ok_or_else(|| {
+                            BusinessError::new(
+                                FailureKind::NotFound,
+                                "CHECKOUT_NOT_FOUND",
+                                "Checkout not found.",
+                            )
+                        })?;
+                        let sales_order_id: String = row.try_get("sales_order_id")?;
+                        let sales_order_version: i64 = row.try_get("sales_order_version")?;
+                        let checkout_status: String = row.try_get("status")?;
+                        let checkout_version: i64 = row.try_get("version")?;
+                        let checkout_branch: String = row.try_get("branch_id")?;
+                        let checkout_department: Option<String> =
+                            row.try_get("department_id")?;
+                        require_checkout_version(checkout_version, expected_version)?;
+                        let scoped = scoped_actor(
+                            current,
+                            checkout_branch.clone(),
+                            checkout_department.clone(),
+                        )?;
+                        let command_key = CommandKey::new(&key)?;
+                        let (status, data) = match action_name {
+                            "approve-order" => {
+                                // TS `commerce.ts:123` guard, mirrored by
+                                // `derive_approve` (`checkout_derivation.rs:172-178`).
+                                if checkout_status != "submitted" {
+                                    return Err(BusinessError::new(
+                                        FailureKind::Conflict,
+                                        "ECOMMERCE_SOURCE_CHANGED",
+                                        "Only a submitted checkout can be approved.",
+                                    )
+                                    .into());
+                                }
+                                {
+                                    let mut repository =
+                                        ComposedCommerceOrders::new(&mut *connection);
+                                    let approve = TransitionCommand {
+                                        key: CommandKey::new(format!("{key}:approve"))?,
+                                        order_id: RecordId::new(&sales_order_id)?,
+                                        action: OrderAction::Approve,
+                                        expected_version: sales_order_version,
+                                        reason: Some(reason.clone()),
+                                    };
+                                    transition_order_guarded(
+                                        &scoped, &approve, &mut repository, now,
+                                    )
+                                    .await?;
+                                    repository.require_retained_conversion().await?;
+                                }
+                                let document = {
+                                    let mut reads = PgCommerceOrders::new(&mut *connection);
+                                    order_detail(&scoped, &sales_order_id, &mut reads, now)
+                                        .await?
+                                };
+                                let expires_at = body
+                                    .get("expiresAt")
+                                    .and_then(Value::as_i64)
+                                    .filter(|v| *v >= 1);
+                                let order_lines: Vec<OrderLine> = document
+                                    .lines
+                                    .iter()
+                                    .map(|line| OrderLine {
+                                        line_id: line.id.clone(),
+                                        quantity_milli: line.quantity_milli,
+                                        fulfilled_milli: line.fulfilled_milli,
+                                    })
+                                    .collect();
+                                let derived = derive_approve(
+                                    &key,
+                                    &reason,
+                                    expires_at,
+                                    now.get(),
+                                    &checkout_status,
+                                    sales_order_version,
+                                    document.order.version,
+                                    &order_lines,
+                                )?;
+                                for reserve in &derived.reserves {
+                                    let input: erpx_commerce_server::public::order::ReservationInput =
+                                        parse_stock_reservation(&reserve.input)?;
+                                    change_order_reservation(
+                                        &mut *connection,
+                                        company.as_str(),
+                                        Some(checkout_branch.as_str()),
+                                        checkout_department.as_deref(),
+                                        actor.user_id.as_str(),
+                                        &sales_order_id,
+                                        &input,
+                                        &reserve.key,
+                                        now.get(),
+                                    )
+                                    .await
+                                    .map_err(business)?;
+                                }
+                                let action = ValidatedCheckoutAction::ApproveOrder {
+                                    checkout_id: checkout_id.clone(),
+                                    expected_version,
+                                    reason: reason.clone(),
+                                    sales_order_version: derived.final_order_version,
+                                    expires_at,
+                                };
+                                run_owner_write(
+                                    connection,
+                                    company.as_str(),
+                                    actor.user_id.as_str(),
+                                    &command_key,
+                                    "checkout.confirm",
+                                    &checkout_id,
+                                    action.values(&key, now.get()),
+                                    now,
+                                )
+                                .await?;
+                                (
+                                    "confirmed".to_owned(),
+                                    json!({
+                                        "id": checkout_id,
+                                        "status": "confirmed",
+                                        "version": expected_version + 1,
+                                    }),
+                                )
+                            }
+                            "sync-fulfillment" => {
+                                let document = {
+                                    let mut reads = PgCommerceOrders::new(&mut *connection);
+                                    order_detail(&scoped, &sales_order_id, &mut reads, now)
+                                        .await?
+                                };
+                                // TS reads `order.fulfillments` off the
+                                // Commerce document (`commerce.ts:134`,
+                                // `ecommerce.ts:146-151`); the Rust document
+                                // (`domain/order.rs:451-454`) has no
+                                // fulfillments field, so list them here.
+                                let fulfillment_rows = sqlx::query(
+                                    "SELECT id FROM commerce_fulfillments \
+                                     WHERE order_id=$1 ORDER BY created_at DESC, id DESC",
+                                )
+                                .bind(&sales_order_id)
+                                .fetch_all(&mut *connection)
+                                .await?;
+                                let mut fulfillment_ids = Vec::with_capacity(fulfillment_rows.len());
+                                for frow in &fulfillment_rows {
+                                    fulfillment_ids.push(frow.try_get::<String, _>("id")?);
+                                }
+                                let links = derive_fulfillment_links(
+                                    &fulfillment_ids,
+                                    document.order.version,
+                                    &document.order.state,
+                                    now.get(),
+                                );
+                                let status = document.order.state.clone();
+                                let action = ValidatedCheckoutAction::SyncFulfillment {
+                                    checkout_id: checkout_id.clone(),
+                                    expected_version,
+                                    reason: reason.clone(),
+                                    status: status.clone(),
+                                    sales_order_version: document.order.version,
+                                    links,
+                                };
+                                run_owner_write(
+                                    connection,
+                                    company.as_str(),
+                                    actor.user_id.as_str(),
+                                    &command_key,
+                                    "checkout.fulfillment",
+                                    &checkout_id,
+                                    action.values(&key, now.get()),
+                                    now,
+                                )
+                                .await?;
+                                (
+                                    status.clone(),
+                                    json!({
+                                        "id": checkout_id,
+                                        "status": status,
+                                        "version": expected_version + 1,
+                                    }),
+                                )
+                            }
+                            "request-return" => {
+                                let fulfillment_id = body
+                                    .get("fulfillmentId")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned);
+                                let fulfillment_version = body
+                                    .get("fulfillmentVersion")
+                                    .and_then(Value::as_i64);
+                                let date = body
+                                    .get("date")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned);
+                                let return_lines = body.get("lines").cloned();
+                                let derived = derive_return_request(
+                                    &key,
+                                    &reason,
+                                    fulfillment_id.as_deref(),
+                                    fulfillment_version,
+                                    date.as_deref(),
+                                    return_lines.as_ref(),
+                                )?;
+                                let fulfillment_id = fulfillment_id
+                                    .as_deref()
+                                    .ok_or_else(request_invalid)?;
+                                let fulfillment_version = fulfillment_version
+                                    .ok_or_else(request_invalid)?;
+                                let current: bool = sqlx::query_scalar(
+                                    "SELECT EXISTS(SELECT 1 FROM commerce_fulfillments f \
+                                     JOIN commerce_orders o ON o.id=f.order_id \
+                                     WHERE f.id=$1 AND f.order_id=$2 AND f.version=$3 \
+                                       AND o.company_id=$4)",
+                                )
+                                .bind(fulfillment_id)
+                                .bind(&sales_order_id)
+                                .bind(fulfillment_version)
+                                .bind(company.as_str())
+                                .fetch_one(&mut *connection)
+                                .await?;
+                                if !current {
+                                    return Err(BusinessError::new(
+                                        FailureKind::NotFound,
+                                        "ECOMMERCE_FULFILLMENT_NOT_FOUND",
+                                        "Select a current delivery from this checkout.",
+                                    )
+                                    .into());
+                                }
+                                let result = request_return(
+                                    &mut *connection,
+                                    company.as_str(),
+                                    actor.user_id.as_str(),
+                                    fulfillment_id,
+                                    &derived.input,
+                                    &derived.key,
+                                    now.get(),
+                                )
+                                .await
+                                .map_err(business)?;
+                                let commerce_return_id = result
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .ok_or_else(unavailable)?
+                                    .to_owned();
+                                let return_status = result
+                                    .get("status")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("requested")
+                                    .to_owned();
+                                let action = ValidatedCheckoutAction::RequestReturn {
+                                    checkout_id: checkout_id.clone(),
+                                    expected_version,
+                                    reason: reason.clone(),
+                                    fulfillment_id: fulfillment_id.to_owned(),
+                                    fulfillment_version,
+                                    date: date.ok_or_else(request_invalid)?,
+                                    commerce_return_id: commerce_return_id.clone(),
+                                    return_status,
+                                };
+                                run_owner_write(
+                                    connection,
+                                    company.as_str(),
+                                    actor.user_id.as_str(),
+                                    &command_key,
+                                    "checkout.return",
+                                    &checkout_id,
+                                    action.values(&key, now.get()),
+                                    now,
+                                )
+                                .await?;
+                                // TS `commitReturn` receipt carries
+                                // `commerceReturnId` (`ecommerce.ts:159`;
+                                // the TS integration test reads it).
+                                // The cart sub-path receipt omits it
+                                // (`ecommerce_cart_postgres.rs:469-477`).
+                                (
+                                    "return_requested".to_owned(),
+                                    json!({
+                                        "id": checkout_id,
+                                        "status": "return_requested",
+                                        "commerceReturnId": commerce_return_id,
+                                        "version": expected_version + 1,
+                                    }),
+                                )
+                            }
+                            _ => return Err(request_invalid().into()),
+                        };
+                        let _ = status;
+                        Ok(EcommerceHttpResponse {
+                            data,
+                            context: work_context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+}
+
+pub struct EcommerceRouteCommandBackend<C> {
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    service: Arc<EcommerceRouteCommandService<C>>,
+}
+
+impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandBackend<C> {
+    pub fn new(
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        service: Arc<EcommerceRouteCommandService<C>>,
+    ) -> Self {
+        Self { policy, scopes, service }
+    }
+
+    fn context(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+        let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(not_found());
+        }
+        let (branch, department) = self.scopes.slugs(headers)?;
+        Ok((
+            inbound.into_proof(),
+            HoldingWorkspaceRequest {
+                company_id: self.service.configuration.company().clone(),
+                branch_slug: branch,
+                department_slug: department,
+                expected: None,
+                mutation: false,
+            },
+        ))
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandHttpBackend
+    for EcommerceRouteCommandBackend<C>
+{
+    fn create_checkout<'a>(
+        &'a self,
+        request: EcommerceRouteCheckoutCreateHttpRequest<'a>,
+    ) -> EcommerceRouteCommandHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .create_checkout(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    request.key.to_owned(),
+                    request.cart_id.to_owned(),
+                    request.expected_version,
+                    request.order_date.to_owned(),
+                    request.due_date.to_owned(),
+                )
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn checkout_action<'a>(
+        &'a self,
+        request: EcommerceRouteCheckoutActionHttpRequest<'a>,
+    ) -> EcommerceRouteCommandHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .checkout_action(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    request.key.to_owned(),
+                    request.checkout_id.to_owned(),
+                    request.body.clone(),
+                )
+                .await
+                .map_err(business)
+        })
+    }
+}

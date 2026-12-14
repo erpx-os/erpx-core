@@ -6487,6 +6487,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut ecommerce_listing_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut ecommerce_route_command_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut crm_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut crm_sales_report_targets = Vec::new();
@@ -8803,6 +8805,60 @@ async fn assemble_checked(
                             config.policy.clone(),
                             Arc::new(FinanceJournalReadScopeHeaders),
                             Arc::new(crate::ecommerce_listing::EcommerceListingService::new(
+                                authorizer.clone(),
+                                crate::ecommerce::EcommerceConfiguration::new(
+                                    holding.registration.holding_id.clone(),
+                                    company.clone(),
+                                ),
+                                Arc::new(SharedClock(clock.clone())),
+                            )),
+                        )),
+                    },
+                );
+                ecommerce_route_command_targets.push(
+                    erpx_ecommerce_server::public::ecommerce_route_command_http::EcommerceRouteCommandHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        channel_backend: Arc::new(crate::ecommerce::EcommerceBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            Arc::new(crate::ecommerce::EcommerceService::new(
+                                authorizer.clone(),
+                                crate::ecommerce::EcommerceConfiguration::new(
+                                    holding.registration.holding_id.clone(),
+                                    company.clone(),
+                                ),
+                                Arc::new(SharedClock(clock.clone())),
+                            )),
+                        )),
+                        listing_backend: Arc::new(crate::ecommerce_listing::EcommerceListingBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            Arc::new(crate::ecommerce_listing::EcommerceListingService::new(
+                                authorizer.clone(),
+                                crate::ecommerce::EcommerceConfiguration::new(
+                                    holding.registration.holding_id.clone(),
+                                    company.clone(),
+                                ),
+                                Arc::new(SharedClock(clock.clone())),
+                            )),
+                        )),
+                        cart_backend: Arc::new(
+                            erpx_ecommerce_server::public::cart::EcommerceCartPostgresBackend::new(
+                                pools[i + 1].clone(),
+                                Arc::new(SharedClock(clock.clone())),
+                            )
+                            .with_money(Arc::new(crate::ecommerce_wave2::FinanceMoneySnapshot))
+                            .with_quote(Arc::new(crate::ecommerce_route::CartQuoteBackend::new(
+                                pools[i + 1].clone(),
+                                Arc::new(SharedClock(clock.clone())),
+                            ))),
+                        ),
+                        route_backend: Arc::new(crate::ecommerce_route::EcommerceRouteCommandBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            Arc::new(crate::ecommerce_route::EcommerceRouteCommandService::new(
                                 authorizer.clone(),
                                 crate::ecommerce::EcommerceConfiguration::new(
                                     holding.registration.holding_id.clone(),
@@ -12241,6 +12297,15 @@ async fn assemble_checked(
                     ecommerce_listing_targets,
                 )
                 .map_err(|_| "PRIVATE_API_ECOMMERCE_LISTING_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !ecommerce_route_command_targets.is_empty() {
+            router = router.merge(
+                erpx_ecommerce_server::public::ecommerce_route_command_http::ecommerce_route_command_http_router(
+                    ecommerce_route_command_targets,
+                )
+                .map_err(|_| "PRIVATE_API_ECOMMERCE_ROUTE_COMMAND_ROUTER_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]

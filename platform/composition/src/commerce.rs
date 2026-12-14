@@ -65,7 +65,7 @@ type Error = PgTransactionError<BusinessError>;
 /// Commerce repository wrapper that keeps the owner row adapter unchanged while
 /// supplying the real Finance/Inventory cross-owner guard ports on the same
 /// serializable connection.
-struct ComposedCommerceOrders<'c> {
+pub(crate) struct ComposedCommerceOrders<'c> {
     inner: PgCommerceOrders<'c>,
     prepared_conversion:
         Option<erpx_finance_server::public::commerce_order_money::PreparedCommerceOrderMoney>,
@@ -85,7 +85,7 @@ struct ComposedCommerceOrders<'c> {
 }
 
 impl<'c> ComposedCommerceOrders<'c> {
-    fn new(connection: &'c mut PgConnection) -> Self {
+    pub(crate) fn new(connection: &'c mut PgConnection) -> Self {
         Self {
             inner: PgCommerceOrders::new(connection),
             prepared_conversion: None,
@@ -95,6 +95,22 @@ impl<'c> ComposedCommerceOrders<'c> {
             save_price: None,
             save_pricing: None,
         }
+    }
+
+    pub(crate) fn connection(&mut self) -> &mut PgConnection {
+        self.inner.connection()
+    }
+
+    /// Same post-transition revalidation the Commerce HTTP transition
+    /// performs after `transition_order_guarded` (commerce.rs transition).
+    pub(crate) async fn require_retained_conversion(&mut self) -> Result<(), Error> {
+        if let Some(effect) = self.retained_conversion.take() {
+            sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+                .execute(&mut *self.inner.connection())
+                .await?;
+            effect.require_current(self.inner.connection()).await?;
+        }
+        Ok(())
     }
 }
 
@@ -691,7 +707,7 @@ impl CommerceConfiguration {
     }
 }
 
-fn commerce_actor(current: &AuthorizedWorkContext) -> Result<CommerceOrderActor, BusinessError> {
+pub(crate) fn commerce_actor(current: &AuthorizedWorkContext) -> Result<CommerceOrderActor, BusinessError> {
     let selected = current.selection();
     let workspace = selected.workspace();
     let assignment = selected.assignment();

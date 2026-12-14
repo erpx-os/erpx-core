@@ -89,7 +89,7 @@ impl EcommerceConfiguration {
     }
 }
 
-fn ecommerce_actor(current: &AuthorizedWorkContext) -> Result<EcommerceActor, BusinessError> {
+pub(crate) fn ecommerce_actor(current: &AuthorizedWorkContext) -> Result<EcommerceActor, BusinessError> {
     let selected = current.selection();
     let workspace = selected.workspace();
     let assignment = selected.assignment();
@@ -109,7 +109,7 @@ fn ecommerce_actor(current: &AuthorizedWorkContext) -> Result<EcommerceActor, Bu
     })
 }
 
-fn context(current: &AuthorizedWorkContext) -> Value {
+pub(crate) fn context(current: &AuthorizedWorkContext) -> Value {
     let selected = current.selection();
     let workspace = selected.workspace();
     let assignment = selected.assignment();

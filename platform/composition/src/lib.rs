@@ -203,6 +203,8 @@ pub mod directory_operation_worker;
 pub mod ecommerce;
 #[cfg(feature = "existing-business")]
 pub mod ecommerce_listing;
+#[cfg(feature = "existing-business")]
+pub mod ecommerce_route;
 pub mod executive_connections;
 pub mod executive_reads;
 pub mod ezze_narrative;

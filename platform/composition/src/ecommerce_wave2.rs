@@ -41,7 +41,7 @@ fn business(error: Error) -> BusinessError {
 }
 
 #[cfg(feature = "existing-business")]
-struct FinanceMoneySnapshot;
+pub(crate) struct FinanceMoneySnapshot;
 
 #[cfg(feature = "existing-business")]
 impl MoneySnapshotWriter for FinanceMoneySnapshot {
