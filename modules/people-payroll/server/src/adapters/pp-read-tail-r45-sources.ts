@@ -1,19 +1,12 @@
 import 'server-only';
-/** Canonical read-only owner projection head builders shared across People Payroll
- * adapters (G4 read-tail r45). Each builder owns one literal pattern copied verbatim
- * from its former inline copies; consumers import it and keep no local copy. Every
- * family is a pure read (no writes, row locks or advisory locks) and is not covered
- * by the r1-r44 canonical modules. Lock-bearing reads, native kinds, cross-owner
- * projections and r1-r44 modules stay untouched. Bind order and call-site binds
- * are unchanged. The people and receipt-marker heads were deleted after their
- * callers moved to native read-plan kinds; they had zero TS callers. */
+import contract from './pp-read-tail-r45-sources.json' with { type: 'json' };
+/** Engagement and compensation-revision projection heads (G4 read-tail r45):
+ * exact template bytes now live in the Rust-owned
+ * `pp-read-tail-r45-sources.json` contract; this adapter carries no statement
+ * token and keeps the export shapes unchanged. Pure read: no writes or locks. */
 
-/** Closed owner engagement projection head; the column list is the only fixed
- * owner fragment and the caller keeps no inline copy. */
 export const ppRd45EngagementProjection = (cols: string) =>
-  `SELECT ${cols} FROM hr_engagements`;
+  contract.ppRd45EngagementProjection.split('{cols}').join(cols);
 
-/** Compensation revision projection head; the column list is the fixed owner
- * fragment and the caller keeps no inline copy. */
 export const ppRd45CompRevisionProjection = (cols: string) =>
-  `SELECT ${cols} FROM hr_compensation_revisions`;
+  contract.ppRd45CompRevisionProjection.split('{cols}').join(cols);

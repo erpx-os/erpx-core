@@ -1,0 +1,4 @@
+{
+  "ppRd36SinglePred": "SELECT {cols} FROM {table} WHERE {col}=?",
+  "ppRd36NumberedTwoPred": "SELECT {cols} FROM {table} WHERE {c1}=$1 AND {c2}=$2"
+}

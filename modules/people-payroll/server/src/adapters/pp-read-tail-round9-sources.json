@@ -1,0 +1,3 @@
+{
+  "ppRdRound9ProjectionFragment": "{keyword} (SELECT {columns} FROM {table}) {alias}"
+}

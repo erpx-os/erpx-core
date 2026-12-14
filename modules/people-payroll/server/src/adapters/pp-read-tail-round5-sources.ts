@@ -1,13 +1,14 @@
 import 'server-only';
-/** Canonical parameterized by-id/second-predicate/status existence guard shared
- * by the r19 active-engagement and r23 posted-payroll-run oracle constants. Each
- * constant pins its exact table, second predicate column and status value; the
- * rendered literal is byte-identical to the former inline copy and both binds
- * stay at the caller. Pure read only: no writes, row/table locks, advisory
- * statements, native kinds or cross-owner projections. */
+import contract from './pp-read-tail-round5-sources.json' with { type: 'json' };
+/** By-id/second-predicate/status guard: exact template bytes now live in the
+ * Rust-owned `pp-read-tail-round5-sources.json` contract; this adapter
+ * substitutes only caller fragments and keeps the export shape. */
 
 export const ppRdRound5ExistsByIdAndStatus = (
   table: string,
   column2: string,
   status: string,
-) => `EXISTS(SELECT 1 FROM ${table} WHERE id=? AND ${column2}=? AND status='${status}')`;
+) => contract.ppRdRound5ExistsByIdAndStatus
+  .split('{table}').join(table)
+  .split('{column2}').join(column2)
+  .split('{status}').join(status);

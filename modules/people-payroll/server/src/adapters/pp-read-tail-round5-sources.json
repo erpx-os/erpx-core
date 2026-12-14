@@ -1,0 +1,3 @@
+{
+  "ppRdRound5ExistsByIdAndStatus": "EXISTS(SELECT 1 FROM {table} WHERE id=? AND {column2}=? AND status='{status}')"
+}

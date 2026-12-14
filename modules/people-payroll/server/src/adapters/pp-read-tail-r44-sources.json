@@ -1,0 +1,4 @@
+{
+  "ppRd44NamedSourceProjection": "FROM (SELECT {cols} FROM {table}) {alias}",
+  "ppRd44PurchaseClockProbe": "(SELECT {predicate} FROM (SELECT {clock} now_ms) {alias})"
+}

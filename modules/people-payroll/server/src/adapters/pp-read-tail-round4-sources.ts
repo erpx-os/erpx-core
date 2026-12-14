@@ -1,12 +1,12 @@
 import 'server-only';
-/** Canonical parameterized by-id/by-company row probe shared by the r23
- * leave-type/engagement constants and the payroll-readiness pay-group timezone
- * read. Each caller pins its exact projection and table; the rendered literal is
- * byte-identical to the former inline copy and both binds stay at the caller.
- * Pure read only: no writes, row/table locks, advisory statements, native kinds
- * or cross-owner projections. */
+import contract from './pp-read-tail-round4-sources.json' with { type: 'json' };
+/** By-id/by-company row probe: exact template bytes now live in the Rust-owned
+ * `pp-read-tail-round4-sources.json` contract; this adapter substitutes only
+ * caller fragments and keeps the export shape. Both binds stay at the caller. */
 
 export const ppRdRound4ByProjectionIdCompany = (
   projection: string,
   table: string,
-) => `SELECT ${projection} FROM ${table} WHERE id=? AND company_id=?`;
+) => contract.ppRdRound4ByProjectionIdCompany
+  .split('{projection}').join(projection)
+  .split('{table}').join(table);

@@ -1,0 +1,3 @@
+{
+  "ppRdRound2cStarByOnePred": "SELECT * FROM {table} WHERE {column}=?{tail}"
+}

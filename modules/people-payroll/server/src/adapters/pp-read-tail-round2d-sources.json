@@ -1,0 +1,3 @@
+{
+  "ppRdRound2dExistsById": "EXISTS(SELECT 1 FROM {table} WHERE id=?{tail})"
+}

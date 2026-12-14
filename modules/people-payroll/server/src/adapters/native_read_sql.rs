@@ -8378,6 +8378,357 @@ pub fn render_roster_notification_coverage(
     )
 }
 
+/// Rust-owned pp-read-tail fragment templates (r24, r36, r42, r44, r45,
+/// round2b, round2c, round2d, round4, round5, round9). Exact template bytes
+/// live in the sibling `pp-read-tail-*-sources.json` contracts, bound with
+/// `include_str!`; the TypeScript adapters carry no statement token and keep
+/// their export shapes. Renderers substitute caller fragments in argument
+/// order, byte-identically to the TypeScript adapters.
+fn render_pp_template(template: &str, subs: &[(&str, &str)]) -> String {
+    let mut sql = template.to_string();
+    for (name, value) in subs {
+        sql = sql.replace(&format!("{{{name}}}"), value);
+    }
+    sql
+}
+
+pub const PP_READ_TAIL_R24_SOURCES_JSON: &str = include_str!("pp-read-tail-r24-sources.json");
+
+#[derive(serde::Deserialize)]
+struct PpReadTailR24Sources {
+    #[serde(rename = "ppRd24TargetId")]
+    pp_rd24_target_id: String,
+}
+
+static PP_READ_TAIL_R24_SOURCES: std::sync::OnceLock<PpReadTailR24Sources> =
+    std::sync::OnceLock::new();
+
+fn pp_read_tail_r24_sources() -> &'static PpReadTailR24Sources {
+    PP_READ_TAIL_R24_SOURCES.get_or_init(|| {
+        serde_json::from_str(PP_READ_TAIL_R24_SOURCES_JSON)
+            .expect("pp read-tail r24 sources SQL contract must be valid JSON")
+    })
+}
+
+/// The r24 target-id fragment, byte-identical to the former TS constant.
+pub fn pp_rd24_target_id() -> &'static str {
+    &pp_read_tail_r24_sources().pp_rd24_target_id
+}
+
+pub const PP_READ_TAIL_R36_SOURCES_JSON: &str = include_str!("pp-read-tail-r36-sources.json");
+
+#[derive(serde::Deserialize)]
+struct PpReadTailR36Sources {
+    #[serde(rename = "ppRd36SinglePred")]
+    pp_rd36_single_pred: String,
+    #[serde(rename = "ppRd36NumberedTwoPred")]
+    pp_rd36_numbered_two_pred: String,
+}
+
+static PP_READ_TAIL_R36_SOURCES: std::sync::OnceLock<PpReadTailR36Sources> =
+    std::sync::OnceLock::new();
+
+fn pp_read_tail_r36_sources() -> &'static PpReadTailR36Sources {
+    PP_READ_TAIL_R36_SOURCES.get_or_init(|| {
+        serde_json::from_str(PP_READ_TAIL_R36_SOURCES_JSON)
+            .expect("pp read-tail r36 sources SQL contract must be valid JSON")
+    })
+}
+
+/// Render the r36 single-predicate projection byte-identically to the TS adapter.
+pub fn render_pp_rd36_single_pred(cols: &str, table: &str, col: &str) -> String {
+    render_pp_template(
+        &pp_read_tail_r36_sources().pp_rd36_single_pred,
+        &[("cols", cols), ("table", table), ("col", col)],
+    )
+}
+
+/// Render the r36 numbered two-predicate projection byte-identically to the TS adapter.
+pub fn render_pp_rd36_numbered_two_pred(cols: &str, table: &str, c1: &str, c2: &str) -> String {
+    render_pp_template(
+        &pp_read_tail_r36_sources().pp_rd36_numbered_two_pred,
+        &[("cols", cols), ("table", table), ("c1", c1), ("c2", c2)],
+    )
+}
+
+pub const PP_READ_TAIL_R42_SOURCES_JSON: &str = include_str!("pp-read-tail-r42-sources.json");
+
+#[derive(serde::Deserialize)]
+struct PpReadTailR42Sources {
+    #[serde(rename = "ppRd42FourColOwnerProjection")]
+    pp_rd42_four_col_owner_projection: String,
+}
+
+static PP_READ_TAIL_R42_SOURCES: std::sync::OnceLock<PpReadTailR42Sources> =
+    std::sync::OnceLock::new();
+
+fn pp_read_tail_r42_sources() -> &'static PpReadTailR42Sources {
+    PP_READ_TAIL_R42_SOURCES.get_or_init(|| {
+        serde_json::from_str(PP_READ_TAIL_R42_SOURCES_JSON)
+            .expect("pp read-tail r42 sources SQL contract must be valid JSON")
+    })
+}
+
+/// Render the r42 four-column owner projection byte-identically to the TS adapter.
+pub fn render_pp_rd42_four_col_owner_projection(cols: &str, table: &str) -> String {
+    render_pp_template(
+        &pp_read_tail_r42_sources().pp_rd42_four_col_owner_projection,
+        &[("cols", cols), ("table", table)],
+    )
+}
+
+pub const PP_READ_TAIL_R44_SOURCES_JSON: &str = include_str!("pp-read-tail-r44-sources.json");
+
+#[derive(serde::Deserialize)]
+struct PpReadTailR44Sources {
+    #[serde(rename = "ppRd44NamedSourceProjection")]
+    pp_rd44_named_source_projection: String,
+    #[serde(rename = "ppRd44PurchaseClockProbe")]
+    pp_rd44_purchase_clock_probe: String,
+}
+
+static PP_READ_TAIL_R44_SOURCES: std::sync::OnceLock<PpReadTailR44Sources> =
+    std::sync::OnceLock::new();
+
+fn pp_read_tail_r44_sources() -> &'static PpReadTailR44Sources {
+    PP_READ_TAIL_R44_SOURCES.get_or_init(|| {
+        serde_json::from_str(PP_READ_TAIL_R44_SOURCES_JSON)
+            .expect("pp read-tail r44 sources SQL contract must be valid JSON")
+    })
+}
+
+/// Render the r44 named source projection byte-identically to the TS adapter.
+pub fn render_pp_rd44_named_source_projection(cols: &str, table: &str, alias: &str) -> String {
+    render_pp_template(
+        &pp_read_tail_r44_sources().pp_rd44_named_source_projection,
+        &[("cols", cols), ("table", table), ("alias", alias)],
+    )
+}
+
+/// Render the r44 purchase-clock probe byte-identically to the TS adapter.
+pub fn render_pp_rd44_purchase_clock_probe(predicate: &str, clock: &str, alias: &str) -> String {
+    render_pp_template(
+        &pp_read_tail_r44_sources().pp_rd44_purchase_clock_probe,
+        &[("predicate", predicate), ("clock", clock), ("alias", alias)],
+    )
+}
+
+pub const PP_READ_TAIL_R45_SOURCES_JSON: &str = include_str!("pp-read-tail-r45-sources.json");
+
+#[derive(serde::Deserialize)]
+struct PpReadTailR45Sources {
+    #[serde(rename = "ppRd45EngagementProjection")]
+    pp_rd45_engagement_projection: String,
+    #[serde(rename = "ppRd45CompRevisionProjection")]
+    pp_rd45_comp_revision_projection: String,
+}
+
+static PP_READ_TAIL_R45_SOURCES: std::sync::OnceLock<PpReadTailR45Sources> =
+    std::sync::OnceLock::new();
+
+fn pp_read_tail_r45_sources() -> &'static PpReadTailR45Sources {
+    PP_READ_TAIL_R45_SOURCES.get_or_init(|| {
+        serde_json::from_str(PP_READ_TAIL_R45_SOURCES_JSON)
+            .expect("pp read-tail r45 sources SQL contract must be valid JSON")
+    })
+}
+
+/// Render the r45 engagement projection byte-identically to the TS adapter.
+pub fn render_pp_rd45_engagement_projection(cols: &str) -> String {
+    render_pp_template(
+        &pp_read_tail_r45_sources().pp_rd45_engagement_projection,
+        &[("cols", cols)],
+    )
+}
+
+/// Render the r45 compensation-revision projection byte-identically to the TS adapter.
+pub fn render_pp_rd45_comp_revision_projection(cols: &str) -> String {
+    render_pp_template(
+        &pp_read_tail_r45_sources().pp_rd45_comp_revision_projection,
+        &[("cols", cols)],
+    )
+}
+
+pub const PP_READ_TAIL_ROUND2B_SOURCES_JSON: &str =
+    include_str!("pp-read-tail-round2b-sources.json");
+
+#[derive(serde::Deserialize)]
+struct PpReadTailRound2bSources {
+    #[serde(rename = "ppRdRound2bNotExistsByOnePred")]
+    pp_rd_round2b_not_exists_by_one_pred: String,
+}
+
+static PP_READ_TAIL_ROUND2B_SOURCES: std::sync::OnceLock<PpReadTailRound2bSources> =
+    std::sync::OnceLock::new();
+
+fn pp_read_tail_round2b_sources() -> &'static PpReadTailRound2bSources {
+    PP_READ_TAIL_ROUND2B_SOURCES.get_or_init(|| {
+        serde_json::from_str(PP_READ_TAIL_ROUND2B_SOURCES_JSON)
+            .expect("pp read-tail round2b sources SQL contract must be valid JSON")
+    })
+}
+
+/// Render the round2b not-exists guard byte-identically to the TS adapter.
+pub fn render_pp_rd_round2b_not_exists_by_one_pred(
+    table: &str,
+    column: &str,
+    tail: &str,
+) -> String {
+    render_pp_template(
+        &pp_read_tail_round2b_sources().pp_rd_round2b_not_exists_by_one_pred,
+        &[("table", table), ("column", column), ("tail", tail)],
+    )
+}
+
+pub const PP_READ_TAIL_ROUND2C_SOURCES_JSON: &str =
+    include_str!("pp-read-tail-round2c-sources.json");
+
+#[derive(serde::Deserialize)]
+struct PpReadTailRound2cSources {
+    #[serde(rename = "ppRdRound2cStarByOnePred")]
+    pp_rd_round2c_star_by_one_pred: String,
+}
+
+static PP_READ_TAIL_ROUND2C_SOURCES: std::sync::OnceLock<PpReadTailRound2cSources> =
+    std::sync::OnceLock::new();
+
+fn pp_read_tail_round2c_sources() -> &'static PpReadTailRound2cSources {
+    PP_READ_TAIL_ROUND2C_SOURCES.get_or_init(|| {
+        serde_json::from_str(PP_READ_TAIL_ROUND2C_SOURCES_JSON)
+            .expect("pp read-tail round2c sources SQL contract must be valid JSON")
+    })
+}
+
+/// Render the round2c star row-list head byte-identically to the TS adapter.
+pub fn render_pp_rd_round2c_star_by_one_pred(table: &str, column: &str, tail: &str) -> String {
+    render_pp_template(
+        &pp_read_tail_round2c_sources().pp_rd_round2c_star_by_one_pred,
+        &[("table", table), ("column", column), ("tail", tail)],
+    )
+}
+
+pub const PP_READ_TAIL_ROUND2D_SOURCES_JSON: &str =
+    include_str!("pp-read-tail-round2d-sources.json");
+
+#[derive(serde::Deserialize)]
+struct PpReadTailRound2dSources {
+    #[serde(rename = "ppRdRound2dExistsById")]
+    pp_rd_round2d_exists_by_id: String,
+}
+
+static PP_READ_TAIL_ROUND2D_SOURCES: std::sync::OnceLock<PpReadTailRound2dSources> =
+    std::sync::OnceLock::new();
+
+fn pp_read_tail_round2d_sources() -> &'static PpReadTailRound2dSources {
+    PP_READ_TAIL_ROUND2D_SOURCES.get_or_init(|| {
+        serde_json::from_str(PP_READ_TAIL_ROUND2D_SOURCES_JSON)
+            .expect("pp read-tail round2d sources SQL contract must be valid JSON")
+    })
+}
+
+/// Render the round2d exists-by-id guard byte-identically to the TS adapter.
+pub fn render_pp_rd_round2d_exists_by_id(table: &str, tail: &str) -> String {
+    render_pp_template(
+        &pp_read_tail_round2d_sources().pp_rd_round2d_exists_by_id,
+        &[("table", table), ("tail", tail)],
+    )
+}
+
+pub const PP_READ_TAIL_ROUND4_SOURCES_JSON: &str =
+    include_str!("pp-read-tail-round4-sources.json");
+
+#[derive(serde::Deserialize)]
+struct PpReadTailRound4Sources {
+    #[serde(rename = "ppRdRound4ByProjectionIdCompany")]
+    pp_rd_round4_by_projection_id_company: String,
+}
+
+static PP_READ_TAIL_ROUND4_SOURCES: std::sync::OnceLock<PpReadTailRound4Sources> =
+    std::sync::OnceLock::new();
+
+fn pp_read_tail_round4_sources() -> &'static PpReadTailRound4Sources {
+    PP_READ_TAIL_ROUND4_SOURCES.get_or_init(|| {
+        serde_json::from_str(PP_READ_TAIL_ROUND4_SOURCES_JSON)
+            .expect("pp read-tail round4 sources SQL contract must be valid JSON")
+    })
+}
+
+/// Render the round4 by-id/by-company probe byte-identically to the TS adapter.
+pub fn render_pp_rd_round4_by_projection_id_company(projection: &str, table: &str) -> String {
+    render_pp_template(
+        &pp_read_tail_round4_sources().pp_rd_round4_by_projection_id_company,
+        &[("projection", projection), ("table", table)],
+    )
+}
+
+pub const PP_READ_TAIL_ROUND5_SOURCES_JSON: &str =
+    include_str!("pp-read-tail-round5-sources.json");
+
+#[derive(serde::Deserialize)]
+struct PpReadTailRound5Sources {
+    #[serde(rename = "ppRdRound5ExistsByIdAndStatus")]
+    pp_rd_round5_exists_by_id_and_status: String,
+}
+
+static PP_READ_TAIL_ROUND5_SOURCES: std::sync::OnceLock<PpReadTailRound5Sources> =
+    std::sync::OnceLock::new();
+
+fn pp_read_tail_round5_sources() -> &'static PpReadTailRound5Sources {
+    PP_READ_TAIL_ROUND5_SOURCES.get_or_init(|| {
+        serde_json::from_str(PP_READ_TAIL_ROUND5_SOURCES_JSON)
+            .expect("pp read-tail round5 sources SQL contract must be valid JSON")
+    })
+}
+
+/// Render the round5 by-id/status guard byte-identically to the TS adapter.
+pub fn render_pp_rd_round5_exists_by_id_and_status(
+    table: &str,
+    column2: &str,
+    status: &str,
+) -> String {
+    render_pp_template(
+        &pp_read_tail_round5_sources().pp_rd_round5_exists_by_id_and_status,
+        &[("table", table), ("column2", column2), ("status", status)],
+    )
+}
+
+pub const PP_READ_TAIL_ROUND9_SOURCES_JSON: &str =
+    include_str!("pp-read-tail-round9-sources.json");
+
+#[derive(serde::Deserialize)]
+struct PpReadTailRound9Sources {
+    #[serde(rename = "ppRdRound9ProjectionFragment")]
+    pp_rd_round9_projection_fragment: String,
+}
+
+static PP_READ_TAIL_ROUND9_SOURCES: std::sync::OnceLock<PpReadTailRound9Sources> =
+    std::sync::OnceLock::new();
+
+fn pp_read_tail_round9_sources() -> &'static PpReadTailRound9Sources {
+    PP_READ_TAIL_ROUND9_SOURCES.get_or_init(|| {
+        serde_json::from_str(PP_READ_TAIL_ROUND9_SOURCES_JSON)
+            .expect("pp read-tail round9 sources SQL contract must be valid JSON")
+    })
+}
+
+/// Render the round9 quoted projection fragment byte-identically to the TS adapter.
+pub fn render_pp_rd_round9_projection_fragment(
+    keyword: &str,
+    columns: &str,
+    table: &str,
+    alias: &str,
+) -> String {
+    render_pp_template(
+        &pp_read_tail_round9_sources().pp_rd_round9_projection_fragment,
+        &[
+            ("keyword", keyword),
+            ("columns", columns),
+            ("table", table),
+            ("alias", alias),
+        ],
+    )
+}
+
 /// Workforce flow-source guard conditions. Each condition is byte-identical
 /// to the corresponding `RD_WORKFORCE_FLOW_SOURCE_*` read statement above;
 /// the guard-plan route wraps it in the fixed `command_assertions` INSERT so
@@ -9613,6 +9964,178 @@ mod tests {
         let ts = include_str!("roster-notification-purchases.ts");
         assert!(!ts.contains("SELECT "), "TS adapter must not own SQL text");
         assert!(!ts.contains("activeStaffSelect"));
+    }
+
+    #[test]
+    fn pp_read_tail_r24_target_id_is_the_contract_value() {
+        let parsed: serde_json::Value =
+            serde_json::from_str(PP_READ_TAIL_R24_SOURCES_JSON).expect("valid JSON contract");
+        assert_eq!(pp_rd24_target_id(), "SELECT s.id target_id");
+        assert_eq!(pp_rd24_target_id(), parsed["ppRd24TargetId"].as_str().expect("string"));
+        let ts = include_str!("pp-read-tail-r24-sources.ts");
+        assert!(!ts.contains("SELECT "), "TS adapter must not own SQL text");
+        assert!(ts.contains("PP_RD24_TARGET_ID_SQL"), "export shape");
+        assert!(ts.contains("pp-read-tail-r24-sources.json"), "contract import");
+    }
+
+    #[test]
+    fn pp_read_tail_r36_renders_match_the_ts_oracles() {
+        assert_eq!(
+            render_pp_rd36_single_pred("record_id", "command_receipts", "command_id"),
+            "SELECT record_id FROM command_receipts WHERE command_id=?"
+        );
+        assert_eq!(
+            render_pp_rd36_numbered_two_pred("user_id", "hr_people", "company_id", "id"),
+            "SELECT user_id FROM hr_people WHERE company_id=$1 AND id=$2"
+        );
+        let ts = include_str!("pp-read-tail-r36-sources.ts");
+        assert!(!ts.contains("SELECT "), "TS adapter must not own SQL text");
+        assert!(ts.contains("ppRd36SinglePred"), "export shape");
+        assert!(ts.contains("pp-read-tail-r36-sources.json"), "contract import");
+    }
+
+    #[test]
+    fn pp_read_tail_r42_render_matches_the_ts_oracle() {
+        assert_eq!(
+            render_pp_rd42_four_col_owner_projection("a,b,c,d", "t"),
+            "SELECT a,b,c,d FROM t"
+        );
+        let ts = include_str!("pp-read-tail-r42-sources.ts");
+        assert!(!ts.contains("SELECT "), "TS adapter must not own SQL text");
+        assert!(ts.contains("ppRd42FourColOwnerProjection"), "export shape");
+    }
+
+    #[test]
+    fn pp_read_tail_r44_renders_match_the_ts_oracles() {
+        assert_eq!(
+            render_pp_rd44_named_source_projection("\"a\"", "t", "x"),
+            "FROM (SELECT \"a\" FROM t) x"
+        );
+        assert_eq!(
+            render_pp_rd44_purchase_clock_probe("\u{a7}P", "\u{a7}C", "clk"),
+            "(SELECT \u{a7}P FROM (SELECT \u{a7}C now_ms) clk)"
+        );
+        let ts = include_str!("pp-read-tail-r44-sources.ts");
+        assert!(!ts.contains("SELECT "), "TS adapter must not own SQL text");
+        assert!(ts.contains("ppRd44NamedSourceProjection"), "export shape");
+        assert!(ts.contains("ppRd44PurchaseClockProbe"), "export shape");
+    }
+
+    #[test]
+    fn pp_read_tail_r45_renders_match_the_ts_oracles() {
+        assert_eq!(
+            render_pp_rd45_engagement_projection("\"a\""),
+            "SELECT \"a\" FROM hr_engagements"
+        );
+        assert_eq!(
+            render_pp_rd45_comp_revision_projection("a"),
+            "SELECT a FROM hr_compensation_revisions"
+        );
+        let ts = include_str!("pp-read-tail-r45-sources.ts");
+        assert!(!ts.contains("SELECT "), "TS adapter must not own SQL text");
+        assert!(ts.contains("ppRd45EngagementProjection"), "export shape");
+        assert!(ts.contains("ppRd45CompRevisionProjection"), "export shape");
+    }
+
+    #[test]
+    fn pp_read_tail_round2b_render_matches_the_ts_oracle() {
+        assert_eq!(
+            render_pp_rd_round2b_not_exists_by_one_pred(
+                "hr_people",
+                "company_id",
+                " AND lower(email)=? AND id!=?"
+            ),
+            "NOT EXISTS(SELECT 1 FROM hr_people WHERE company_id=? AND lower(email)=? AND id!=?)"
+        );
+        assert_eq!(
+            render_pp_rd_round2b_not_exists_by_one_pred(
+                "hr_compensation_revisions",
+                "engagement_id",
+                " AND status='approved'"
+            ),
+            "NOT EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE engagement_id=? AND status='approved')"
+        );
+        let ts = include_str!("pp-read-tail-round2b-sources.ts");
+        assert!(!ts.contains("SELECT "), "TS adapter must not own SQL text");
+        assert!(ts.contains("ppRdRound2bNotExistsByOnePred"), "export shape");
+    }
+
+    #[test]
+    fn pp_read_tail_round2c_render_matches_the_ts_oracles() {
+        assert_eq!(
+            render_pp_rd_round2c_star_by_one_pred("hr_compensation_revisions", "engagement_id", ""),
+            "SELECT * FROM hr_compensation_revisions WHERE engagement_id=?"
+        );
+        assert_eq!(
+            render_pp_rd_round2c_star_by_one_pred("people_roster_shifts", "week_id", " AND state='active'"),
+            "SELECT * FROM people_roster_shifts WHERE week_id=? AND state='active'"
+        );
+        let ts = include_str!("pp-read-tail-round2c-sources.ts");
+        assert!(!ts.contains("SELECT "), "TS adapter must not own SQL text");
+        assert!(ts.contains("ppRdRound2cStarByOnePred"), "export shape");
+    }
+
+    #[test]
+    fn pp_read_tail_round2d_render_matches_the_ts_oracles() {
+        assert_eq!(
+            render_pp_rd_round2d_exists_by_id("hr_people", ""),
+            "EXISTS(SELECT 1 FROM hr_people WHERE id=?)"
+        );
+        assert_eq!(
+            render_pp_rd_round2d_exists_by_id("hr_people", " AND version=?"),
+            "EXISTS(SELECT 1 FROM hr_people WHERE id=? AND version=?)"
+        );
+        let ts = include_str!("pp-read-tail-round2d-sources.ts");
+        assert!(!ts.contains("SELECT "), "TS adapter must not own SQL text");
+        assert!(ts.contains("ppRdRound2dExistsById"), "export shape");
+    }
+
+    #[test]
+    fn pp_read_tail_round4_renders_match_the_ts_oracles() {
+        assert_eq!(
+            render_pp_rd_round4_by_projection_id_company("1", "leave_types"),
+            "SELECT 1 FROM leave_types WHERE id=? AND company_id=?"
+        );
+        assert_eq!(
+            render_pp_rd_round4_by_projection_id_company("timezone", "hr_pay_groups"),
+            "SELECT timezone FROM hr_pay_groups WHERE id=? AND company_id=?"
+        );
+        let ts = include_str!("pp-read-tail-round4-sources.ts");
+        assert!(!ts.contains("SELECT "), "TS adapter must not own SQL text");
+        assert!(ts.contains("ppRdRound4ByProjectionIdCompany"), "export shape");
+    }
+
+    #[test]
+    fn pp_read_tail_round5_renders_match_the_ts_oracles() {
+        assert_eq!(
+            render_pp_rd_round5_exists_by_id_and_status("hr_engagements", "version", "active"),
+            "EXISTS(SELECT 1 FROM hr_engagements WHERE id=? AND version=? AND status='active')"
+        );
+        assert_eq!(
+            render_pp_rd_round5_exists_by_id_and_status("hr_payroll_runs", "company_id", "posted"),
+            "EXISTS(SELECT 1 FROM hr_payroll_runs WHERE id=? AND company_id=? AND status='posted')"
+        );
+        let ts = include_str!("pp-read-tail-round5-sources.ts");
+        assert!(!ts.contains("SELECT "), "TS adapter must not own SQL text");
+        assert!(ts.contains("ppRdRound5ExistsByIdAndStatus"), "export shape");
+    }
+
+    #[test]
+    fn pp_read_tail_round9_renders_match_the_ts_oracles() {
+        assert_eq!(
+            render_pp_rd_round9_projection_fragment("JOIN", "\"a\"", "hr_payroll_runs", "r"),
+            "JOIN (SELECT \"a\" FROM hr_payroll_runs) r"
+        );
+        assert_eq!(
+            render_pp_rd_round9_projection_fragment("FROM", "\"id\", \"person_id\"", "hr_engagements", "e"),
+            "FROM (SELECT \"id\", \"person_id\" FROM hr_engagements) e"
+        );
+        let rendered = render_pp_rd_round9_projection_fragment("JOIN", "a", "t", "x");
+        assert!(!rendered.contains('{'), "slots fully substituted");
+        assert!(!rendered.contains('?'), "zero binds");
+        let ts = include_str!("pp-read-tail-round9-sources.ts");
+        assert!(!ts.contains("SELECT "), "TS adapter must not own SQL text");
+        assert!(ts.contains("ppRdRound9ProjectionFragment"), "export shape");
     }
 
     #[test]

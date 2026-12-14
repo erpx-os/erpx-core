@@ -1,12 +1,11 @@
 import 'server-only';
-/** Canonical parameterized SELECT-only owner read builders shared across People Payroll
- * adapters (G4 read-tail r42). Each builder owns one read-only literal copied verbatim from
- * its former inline copies; consumers import it and keep no local copy. Every family here
- * is a pure read (no INSERT/UPDATE/DELETE, LOCK TABLE, FOR UPDATE/SHARE or advisory lock)
- * and is not covered by the r1-r41 canonical modules. Lock-bearing reads, native kinds,
- * cross-owner projections and r1-r41 modules stay untouched. */
+import contract from './pp-read-tail-r42-sources.json' with { type: 'json' };
+/** Four-column owner projection head (G4 read-tail r42): exact template bytes
+ * now live in the Rust-owned `pp-read-tail-r42-sources.json` contract; this
+ * adapter carries no statement token and keeps the export shape unchanged.
+ * Pure read projection: no writes, locks or binds. */
 
-/** Four-column owner projection head with no filter; no binds. */
 export const ppRd42FourColOwnerProjection = (cols: string, table: string) =>
-  `SELECT ${cols} FROM ${table}`;
-
+  contract.ppRd42FourColOwnerProjection
+    .split('{cols}').join(cols)
+    .split('{table}').join(table);

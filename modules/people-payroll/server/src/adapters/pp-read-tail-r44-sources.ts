@@ -1,17 +1,18 @@
 import 'server-only';
-/** Canonical parameterized SELECT-only owner read builders shared across People Payroll
- * adapters (G4 read-tail r44). Each builder owns one read-only literal pattern copied
- * verbatim from its former inline copies; consumers import it and keep no local copy.
- * Every family here is a pure read (no INSERT/UPDATE/DELETE, LOCK TABLE, FOR UPDATE/SHARE
- * or advisory lock) and is not covered by the r1-r43 canonical modules. Lock-bearing
- * reads, native kinds, cross-owner projections and r1-r43 modules stay untouched. */
+import contract from './pp-read-tail-r44-sources.json' with { type: 'json' };
+/** Named source projection and purchase-clock probe heads (G4 read-tail r44):
+ * exact template bytes now live in the Rust-owned
+ * `pp-read-tail-r44-sources.json` contract; this adapter carries no statement
+ * token and keeps the export shapes unchanged. Pure read: no writes or locks. */
 
-/** Closed named column projection head; bind order has no SQL binds (all parts are
- * fixed owner source-clause fragments). Call sites pass fixed columns/table/alias. */
 export const ppRd44NamedSourceProjection = (cols: string, table: string, alias: string) =>
-  `FROM (SELECT ${cols} FROM ${table}) ${alias}`;
+  contract.ppRd44NamedSourceProjection
+    .split('{cols}').join(cols)
+    .split('{table}').join(table)
+    .split('{alias}').join(alias);
 
-/** Purchased-capability clock probe head; predicate/clock/alias are fixed owner
- * fragments. The builder emits both heads byte-identically to the inline copy. */
 export const ppRd44PurchaseClockProbe = (predicate: string, clock: string, alias: string) =>
-  `(SELECT ${predicate} FROM (SELECT ${clock} now_ms) ${alias})`;
+  contract.ppRd44PurchaseClockProbe
+    .split('{predicate}').join(predicate)
+    .split('{clock}').join(clock)
+    .split('{alias}').join(alias);

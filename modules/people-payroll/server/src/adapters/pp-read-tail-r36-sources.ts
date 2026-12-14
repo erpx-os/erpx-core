@@ -1,16 +1,19 @@
 import 'server-only';
-/** Canonical parameterized SELECT-only owner read builders shared across People Payroll
- * adapters (G4 read-tail r36). Each builder owns one read-only literal copied verbatim from
- * its former inline copies; consumers import it and keep no local copy. Every family here
- * is a pure read (no INSERT/UPDATE/DELETE, LOCK TABLE, FOR UPDATE/SHARE or advisory lock)
- * and is not covered by the r1-r35 canonical modules. Lock-bearing reads, cross-owner
- * predicates and r1-r35 modules stay untouched. */
+import contract from './pp-read-tail-r36-sources.json' with { type: 'json' };
+/** Canonical parameterized read builders (G4 read-tail r36): exact template
+ * bytes now live in the Rust-owned `pp-read-tail-r36-sources.json` contract;
+ * this adapter substitutes only caller fragments, in argument order, and keeps
+ * the export shapes unchanged. Pure read: no writes, locks or binds. */
 
-/** Family 1: single-predicate point projection. Bind order: (col). */
 export const ppRd36SinglePred = (cols: string, table: string, col: string) =>
-  `SELECT ${cols} FROM ${table} WHERE ${col}=?`;
+  contract.ppRd36SinglePred
+    .split('{cols}').join(cols)
+    .split('{table}').join(table)
+    .split('{col}').join(col);
 
-/** Family 2: numbered $1/$2 two-predicate projection. Bind order: ($1, $2). */
 export const ppRd36NumberedTwoPred = (cols: string, table: string, c1: string, c2: string) =>
-  `SELECT ${cols} FROM ${table} WHERE ${c1}=$1 AND ${c2}=$2`;
-
+  contract.ppRd36NumberedTwoPred
+    .split('{cols}').join(cols)
+    .split('{table}').join(table)
+    .split('{c1}').join(c1)
+    .split('{c2}').join(c2);

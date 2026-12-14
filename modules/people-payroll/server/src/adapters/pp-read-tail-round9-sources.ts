@@ -1,13 +1,16 @@
 import 'server-only';
-/** Canonical owner renderer for the quoted projection fragments shared between
- * JOIN and FROM forms. Callers pin the exact quoted column list, table and alias;
- * the rendered fragment is byte-identical to the former inline literal. Pure read
- * projection only: no writes, row/table locks, advisory statements, native kinds
- * or cross-owner projection changes. */
+import contract from './pp-read-tail-round9-sources.json' with { type: 'json' };
+/** Quoted projection fragment renderer for JOIN and FROM forms: exact template
+ * bytes now live in the Rust-owned `pp-read-tail-round9-sources.json` contract;
+ * this adapter substitutes only caller fragments and keeps the export shape. */
 
 export const ppRdRound9ProjectionFragment = (
   keyword: 'JOIN' | 'FROM',
   columns: string,
   table: string,
   alias: string,
-) => `${keyword} (SELECT ${columns} FROM ${table}) ${alias}`;
+) => contract.ppRdRound9ProjectionFragment
+  .split('{keyword}').join(keyword)
+  .split('{columns}').join(columns)
+  .split('{table}').join(table)
+  .split('{alias}').join(alias);
