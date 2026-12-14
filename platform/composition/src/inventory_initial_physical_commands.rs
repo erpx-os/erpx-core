@@ -210,7 +210,7 @@ impl<C: Clock + Sync + Send> InitialCommandTransitionPort for InitialTransitionP
 /// record/participants snapshots rechecked before and after the
 /// witness apply (service `AssignmentOwner` shape minus the service
 /// record source, module fence and purchase capture).
-struct FlowAssignOwner<'a, C> {
+struct FlowAssignOwner<'a> {
     current: &'a AuthorizedWorkContext,
     actor: InitialPhysicalActor,
     record: StockCountFlowRecord,
@@ -226,7 +226,7 @@ struct FlowAssignOwner<'a, C> {
     generated: &'a CountCommandGeneratedIds,
 }
 
-impl<C> FlowAssignOwner<'_, C> {
+impl FlowAssignOwner<'_> {
     async fn name_current(&self, connection: &mut PgConnection) -> Result<(), Error> {
         let company = &self.current.selection().workspace().company_id;
         let names = read_service_count_member_names(
@@ -302,12 +302,12 @@ impl<C> FlowAssignOwner<'_, C> {
     }
 }
 
-struct FlowAssignAuthority<'a, 'b, C> {
-    owner: &'a FlowAssignOwner<'b, C>,
+struct FlowAssignAuthority<'a, 'b> {
+    owner: &'a FlowAssignOwner<'b>,
     request: &'a WorkflowRequest,
 }
 
-impl<C: Clock + Sync> PgCommandAuthority for FlowAssignAuthority<'_, '_, C> {
+impl PgCommandAuthority for FlowAssignAuthority<'_, '_> {
     async fn lock_sources(
         &mut self,
         connection: &mut PgConnection,
@@ -352,12 +352,12 @@ impl<C: Clock + Sync> PgCommandAuthority for FlowAssignAuthority<'_, '_, C> {
     }
 }
 
-struct FlowAssignNotification<'a, 'b, C> {
-    owner: &'a FlowAssignOwner<'b, C>,
+struct FlowAssignNotification<'a, 'b> {
+    owner: &'a FlowAssignOwner<'b>,
     facts: CountFlowNotificationFacts,
 }
 
-impl<C: Clock + Sync> PgCountFlowNotificationSource for FlowAssignNotification<'_, '_, C> {
+impl PgCountFlowNotificationSource for FlowAssignNotification<'_, '_> {
     fn facts(&self) -> &CountFlowNotificationFacts {
         &self.facts
     }
@@ -372,7 +372,7 @@ impl<C: Clock + Sync> PgCountFlowNotificationSource for FlowAssignNotification<'
 }
 
 struct FlowAssignEffects<'a, 'b, C> {
-    owner: &'a FlowAssignOwner<'b, C>,
+    owner: &'a FlowAssignOwner<'b>,
     notification_id: String,
     ledger_clock: CountCommandClock,
 }
