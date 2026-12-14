@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41116,
+    "revision": 41119,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -426262,22 +426262,34 @@
       {
         "goalId": "G4",
         "owner": "files",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:24:52.636Z",
-          "heartbeatAt": "2026-12-14T01:26:31.248Z",
-          "expiresAt": "2026-12-14T01:56:31.248Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "79ef392b50f86c1f8a217c3aa6a55dbbae46bc55",
+        "implementedCommit": "6f82f4c74e9abd07060ae82bb59423acef2556fb",
+        "lastPushedSha": "6f82f4c74e9abd07060ae82bb59423acef2556fb",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/files",
+            "result": "passed",
+            "sourceSha": "6f82f4c74e9abd07060ae82bb59423acef2556fb"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "6f82f4c74e9abd07060ae82bb59423acef2556fb"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/files/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "6f82f4c74e9abd07060ae82bb59423acef2556fb",
+            "before": 0,
+            "after": 0,
+            "flatZero": true
+          }
+        ],
         "retainedLegacy": [
           {
             "path": "tests/unit/files/read-tail-r35-dedupe.test.ts",
@@ -426304,7 +426316,7 @@
         "resources": [
           "owner:files"
         ],
-        "nextAction": "Census R8W698 at c562cc193884a587f15a9ce016313ff3314ae0cd: bare SELECT substring 5 in 5 files (finance-tax-signatures.ts:12, people-evaluation-facts.ts:9, pms-front-attachment-facts.ts:5, work-read-facts.ts:7 all read SELECTs with plural s; messaging-upload-rollback.ts:17 reads SELECT as a word) and bare INSERT substring 1 (native-files-command.ts:519 guard JSDoc). SELECT-space ruler already 0 and strict audit TS_SQL_EXECUTION_AUDIT:0; every hit is comment text, no code changes. Reword the six header mentions only (lowercase statement wording); rendered strings, JSON contracts, transports and kinds stay byte-identical. No test at HEAD pins these exact phrases; read-tail dedupe suites in tests/unit/files assert historical bytes per file, so refresh affected pins in the same claim. Proposed guard at claim: bare SELECT count 5 before, 0 after and bare INSERT count 1 before, 0 after over modules/files/server/src/**/*.ts, SELECT-space staying 0, sourceSha set to the implementing commit. Lead adds claim and baseSha before editing; no composition, ledger or register edits by worker."
+        "nextAction": "Migrated Train R8-196"
       },
       {
         "goalId": "G4",
@@ -427170,20 +427182,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3504,
-      "migratedPackets": 3268,
+      "migratedPackets": 3269,
       "statusCounts": {
         "pending": 76,
-        "in_progress": 14,
+        "in_progress": 13,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3268,
+        "migrated": 3269,
         "blocked": 143,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:28:38.942Z",
+    "updatedAt": "2026-12-14T01:29:06.173Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
