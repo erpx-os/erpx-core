@@ -21,7 +21,10 @@ mod preview;
 pub use application::{
     OvertimeCommandPort, OvertimeFuture, OvertimePreviewPort, OvertimeWritePort,
 };
-pub use create::PgOvertimeCreate;
+pub use create::{
+    OvertimeAttachmentBindingPort, OvertimeBindingContext, OvertimeBindingRequest,
+    OvertimeNotificationPort, OvertimePreparedBinding, PgOvertimeCreate,
+};
 pub use domain::{
     COMMAND_ACTIONS, MAX_BODY, MAX_KEY, OvertimeActor, OvertimeTarget, configuration_invalid,
     invalid, not_found, origin_forbidden, overtime_not_found, unavailable, valid_command,
