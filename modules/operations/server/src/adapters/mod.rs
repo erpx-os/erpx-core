@@ -1,4 +1,5 @@
 pub mod self_service_staff;
+pub mod beta_task_creator;
 pub(crate) mod field_exceptions;
 
 pub(crate) mod field_policy;

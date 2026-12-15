@@ -24,9 +24,7 @@ const KEPT = [
   "modules/manage-erpx/server/src/adapters/beta-api.ts",
   "platform/contracts/src/work-social-api.ts",
   "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/posts/[id]/ai-drafts/route.ts",
-  "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/posts/[id]/task/route.ts",
   "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/posts/[id]/ai-drafts/route.ts",
-  "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/posts/[id]/task/route.ts",
 ];
 const EXPECTED_PINS = [
   { method: "GET", path: "beta/home" },

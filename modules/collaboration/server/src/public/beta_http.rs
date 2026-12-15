@@ -13,7 +13,9 @@ pub use crate::adapters::beta_pg::{
     BetaTaskCreatorFuture, PgBetaBackend,
 };
 pub use crate::domain::beta_reads::{
-    AiDraftKind, AiDraftRequest, BetaHomeFilter, BetaHomeQuery, assemble_snapshot,
-    existing_task_response, normalize_comment_ids, parse_ai_request, parse_home_query,
-    parse_task_source_query,
+    AiDraftKind, AiDraftRequest, BetaHomeFilter, BetaHomeQuery, ReadScope, ScopeModes,
+    assemble_snapshot, existing_task_response, normalize_comment_ids, parse_ai_request,
+    parse_home_query, parse_task_source_query, read_scope, resolve_scope_mode,
+    serialize_sources,
 };
+pub use crate::adapters::beta_ai_draft_adapter::AgentBetaAiDraftPort;

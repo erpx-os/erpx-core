@@ -793,6 +793,7 @@ name = "erpx-collaboration-server"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "erpx-agent-server",
  "erpx-commercial-server",
  "erpx-crm-server",
  "erpx-identity-access-server",
@@ -1018,6 +1019,7 @@ dependencies = [
  "erpx-people-payroll-server",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
+ "erpx-workflow-server",
  "futures-util",
  "getrandom 0.4.3",
  "hex",
@@ -1156,6 +1158,8 @@ dependencies = [
 name = "erpx-manufacturing-server"
 version = "0.1.0"
 dependencies = [
+ "erpx-commercial-server",
+ "erpx-identity-access-server",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
  "serde",
@@ -1187,6 +1191,7 @@ version = "0.1.0"
 dependencies = [
  "erpx-agent-server",
  "erpx-assets-server",
+ "erpx-collaboration-server",
  "erpx-commerce-server",
  "erpx-field-service-server",
  "erpx-identity-access-server",
@@ -1212,6 +1217,8 @@ dependencies = [
 name = "erpx-organization-server"
 version = "0.1.0"
 dependencies = [
+ "erpx-brand-server",
+ "erpx-people-payroll-server",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
  "erpx-workflow-server",
@@ -1233,6 +1240,8 @@ dependencies = [
  "erpx-commercial-server",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
+ "erpx-records-server",
+ "erpx-workflow-server",
  "icu_collator",
  "icu_collator_data",
  "icu_locale",
@@ -1449,6 +1458,7 @@ name = "erpx-projects-server"
 version = "0.1.0"
 dependencies = [
  "erpx-commercial-server",
+ "erpx-people-payroll-server",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
  "serde",
@@ -1557,6 +1567,7 @@ dependencies = [
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
  "erpx-quality-server",
+ "erpx-records-server",
  "erpx-support-server",
  "erpx-workflow-server",
  "serde",

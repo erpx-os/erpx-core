@@ -119,6 +119,7 @@ pub(crate) mod native_r3_collaboration;
 
 pub(crate) mod inbox_http;
 
+pub mod beta_ai_draft_adapter;
 pub mod operations_notification;
 
 #[cfg(feature = "push-provider")]

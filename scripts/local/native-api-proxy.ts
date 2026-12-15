@@ -461,7 +461,7 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
     return nativeApiError(res, 422, "RECORDS_REGISTRY_REQUEST_INVALID", "Choose a bounded Records query.");
   const guidedIntake = contextGuard === "guided-intake";
   const memberProfile = contextGuard === "member-profile";
-  const postsDetail = /^\/api\/v1\/holdings\/[^/]+\/posts\/[^/]+(\/task-source)?$/.test(apiPath)
+  const postsDetail = /^\/api\/v1\/holdings\/[^/]+\/posts\/[^/]+(\/(task-source|task))?$/.test(apiPath)
     && (req.method === "GET" || req.method === "POST");
   const projectId = staffWork && queryStart !== -1 && (req.method === "GET" || req.method === "HEAD")
     ? new URLSearchParams(url.slice(queryStart + 1)).get("projectId") : null;

@@ -38,7 +38,6 @@ readablePost:WithoutDatabase<typeof readablePost>;
 textSuggestions:WithoutDatabase<typeof textSuggestions>;
 retryAgentReply:WithoutDatabase<typeof retryAgentReply>;
 getTask:WithoutDatabase<typeof getTask>;
-saveTask:(actor:WorkContext,task:z.infer<typeof taskSchema>,key:string,source:z.infer<typeof taskSourceSchema>)=>Promise<unknown>;
 listTasks:WithoutDatabase<typeof listTasks>;
 staffPeople:WithoutDatabase<typeof staffPeople>;
 addBetaBranch:WithoutDatabase<typeof addBetaBranch>;
@@ -116,28 +115,7 @@ export function createBetaApiApplication<Effect>(ports:BetaApiPorts<Effect>){con
           );
         if (resource === "ai-drafts")
           data = await ports.createAiDraft(actor,id!,ports.schemas.aiRequest.parse(input),key);
-        else if (resource === "task") {
-          await ports.services.readablePost(actor, id!);
-          const existing = await r.postTask(id);
-          if (existing) {
-            const task = await ports.services.getTask(actor, existing.task_id);
-            data = { id: task.id, state: task.state, existing: true };
-          } else {
-            const source = ports.schemas.taskSourceSchema.parse({
-                ...(input.source as Record<string,unknown>),
-                postId: id,
-              }),
-              taskInput = ports.schemas.taskSchema.parse(input.task);
-            try {
-              data = await ports.services.saveTask(actor, taskInput, key, source);
-            } catch (e) {
-              const other = await r.recoverPostTask(id);
-              if (!other) throw e;
-              const task = await ports.services.getTask(actor, other.task_id);
-              data = { id: task.id, state: task.state, existing: true };
-            }
-          }
-        } else if (resource === "post") {
+        else if (resource === "post") {
           const command = z
               .object({
                 action: z.enum([

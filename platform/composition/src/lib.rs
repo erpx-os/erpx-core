@@ -289,6 +289,8 @@ pub mod member_profile_http;
 #[cfg(feature = "existing-business")]
 pub mod member_profile_view_http;
 pub mod operations;
+#[cfg(feature = "existing-business")]
+pub mod posts_beta_bindings;
 pub mod guided_intake;
 pub mod assistant;
 #[cfg(feature = "existing-business")]

@@ -9837,8 +9837,9 @@ Arc::new(crate::legal::LegalService::new(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: Arc::new(erpx_collaboration_server::public::beta_http::PgBetaBackend::new(
+                        backend: Arc::new(crate::posts_beta_bindings::beta_backend(
                             pools[i + 1].clone(),
+                            (*executive_generation_provider).clone(),
                         )),
                     });
                 }

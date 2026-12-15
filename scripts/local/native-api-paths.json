@@ -412,6 +412,10 @@
       "path": "posts/{id}/task-source"
     },
     {
+      "method": "POST",
+      "path": "posts/{id}/task"
+    },
+    {
       "method": "GET",
       "path": "pms/imports"
     },
