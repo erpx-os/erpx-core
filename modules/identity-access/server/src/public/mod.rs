@@ -1,20 +1,19 @@
 pub mod account_contracts;
-pub mod account_entry_http;
+pub mod account_invitation_list_read;
 pub mod account_mail;
 pub mod account_profile_read;
-pub mod native_r3_l15_preferences;
-pub mod native_r3_quick_access_ports;
-pub mod private_session_preferences;
-pub mod provider_context;
 pub mod account_sessions;
 pub mod account_sso;
 pub mod account_time_preference;
 pub mod account_time_preference_http;
-pub mod account_invitation_list_read;
 pub mod iam_grants;
 pub mod identity_write;
 pub mod identity_write_http;
+pub mod native_r3_l15_preferences;
+pub mod native_r3_quick_access_ports;
 pub mod portal_session;
+pub mod private_session_preferences;
+pub mod provider_context;
 pub use crate::adapters::account_crypto::{
     Argon2Passwords, SystemAccountClock, SystemAuthenticationSecrets,
 };
@@ -27,6 +26,7 @@ pub use crate::adapters::account_self_http::account_self_openapi;
 pub use crate::adapters::account_self_http::account_self_router;
 pub use crate::application::account_auth::{
     AccountAuthentication, InitializedDevice, PresentedSecrets, SelectedAccount, SignedIn,
+    UpdatedAccount,
 };
 pub use crate::application::account_ports::{
     AccountFuture, AccountRepository, AuthenticationSecrets, CompleteSignIn, CompletedSignIn,
@@ -130,12 +130,13 @@ pub mod operations_recipients;
 pub mod quality_same_person;
 pub mod staff_notifications;
 
+pub mod account_entry_http;
 pub mod directory_runtime;
+pub mod iam_console;
+pub mod iam_console_http;
 pub mod iam_mutation_guards;
 pub mod iam_roles;
-pub mod iam_roles_http;pub mod iam_console;
-pub mod iam_console_http;
-
+pub mod iam_roles_http;
 
 pub mod staff_facts;
 
@@ -177,49 +178,53 @@ pub mod private_file_denial_http;
 
 /// Byte-pinned owner plans for TypeScript read fragments retired in this owner.
 pub mod native_read_plan {
-    pub use crate::adapters::native_read_plan::{plan_sha256, FINANCE_REFUND_NOTICE_ASSIGNMENT_SQL};
+    pub use crate::adapters::native_read_plan::{
+        FINANCE_REFUND_NOTICE_ASSIGNMENT_SQL, plan_sha256,
+    };
 }
 
 /// Native Control read-plan port: a closed kind resolves to a byte-pinned
 /// statement the caller executes on its own Control unit.
 pub mod control_read_plan {
     pub use crate::adapters::control_read_plan::{
-        ControlReadPlan, ControlReadTarget, PC_CONTEXT_RECEIPT, PC_CONNECTION_ROUTE,
-        PC_CURRENT_ASSIGNMENT_POLICY, PC_DELIVERABLE_INVITATION, PC_FRESH_MFA,
-        PC_INVITATION_WAITING, PC_MFA_ENABLED,
-        PC_PLATFORM_ASSIGNMENTS, PC_PREF_BINDING_PROBE, PC_PREF_BINDING_SHARE,
-        PC_PREF_PARENT_BINDING_SHARE, PC_PREF_SESSION_IMAGE, PC_PREF_SESSION_SHARE,
-        PC_QUEUED_ASSIGNMENT_VERSION, PC_WORKFLOW_ACTIVE_CONTEXT,
-        PC_WORKFLOW_ASSIGNMENT_GUARD,
-        PC_DIAGNOSIS_ASSIGNMENTS, PC_DIAGNOSIS_MEMBER_PROBE, PC_DIAGNOSIS_PLATFORM_ASSIGNMENTS,
-        PC_WORKER_STARTUP_EVIDENCE, PC_WORKER_STARTUP_LINKAGE, PC_WORKER_STARTUP_MEMBERS,
-        PC_WORKER_STARTUP_RETAINED,
-        PC_EMPLOYEE_REQUEST_LIST, PC_LIFECYCLE_WORK_REVIEWS, PC_PROVIDER_CONTEXT,
-        PC_RETIREMENT_CLEARANCE_OWNER, SQL_RETIREMENT_CLEARANCE_OWNER,
-        PC_STAFF_COMPANY_AUTHORITY,
-        PC_STAFF_COMPANY_AUTHORITY_GUARD,
-        PC_PROJECT_CURRENT_WORK_AUTHORITY, PC_REVOKED_SESSION,
-        PC_WORKSPACE_PREFERENCE, plan,
-        router_for_holdings, SQL_CONTEXT_RECEIPT, SQL_CONNECTION_ROUTE,
-        SQL_CURRENT_ASSIGNMENT_POLICY, SQL_DELIVERABLE_INVITATION,
-        SQL_DIAGNOSIS_ASSIGNMENTS, SQL_DIAGNOSIS_MEMBER_PROBE, SQL_DIAGNOSIS_PLATFORM_ASSIGNMENTS,
-        SQL_WORKER_STARTUP_EVIDENCE, SQL_WORKER_STARTUP_LINKAGE, SQL_WORKER_STARTUP_MEMBERS,
-        SQL_WORKER_STARTUP_RETAINED,
-        SQL_FRESH_MFA, SQL_INVITATION_WAITING, SQL_MFA_ENABLED, SQL_PLATFORM_ASSIGNMENTS,
-        SQL_PREF_BINDING_PROBE, SQL_PREF_BINDING_SHARE, SQL_PREF_PARENT_BINDING_SHARE,
-        SQL_PREF_SESSION_IMAGE, SQL_PREF_SESSION_SHARE, SQL_PROVIDER_CONTEXT,
-        SQL_EMPLOYEE_REQUEST_LIST, SQL_LIFECYCLE_WORK_REVIEWS,
-        SQL_PROJECT_CURRENT_WORK_AUTHORITY, SQL_STAFF_COMPANY_AUTHORITY,
-        SQL_STAFF_COMPANY_AUTHORITY_GUARD,
-        SQL_QUEUED_ASSIGNMENT_VERSION,
-        PC_POS_HOLDING_ASSIGNMENT_ROLE, SQL_POS_HOLDING_ASSIGNMENT_ROLE,
-        SQL_WORKFLOW_ACTIVE_CONTEXT,
+        ControlReadPlan, ControlReadTarget, PC_CONNECTION_ROUTE, PC_CONTEXT_RECEIPT,
+        PC_CURRENT_ASSIGNMENT_POLICY, PC_DELIVERABLE_INVITATION, PC_DIAGNOSIS_ASSIGNMENTS,
+        PC_DIAGNOSIS_MEMBER_PROBE, PC_DIAGNOSIS_PLATFORM_ASSIGNMENTS, PC_EMPLOYEE_REQUEST_LIST,
+        PC_FRESH_MFA, PC_INVITATION_WAITING, PC_LIFECYCLE_WORK_REVIEWS, PC_MFA_ENABLED,
+        PC_PLATFORM_ASSIGNMENTS, PC_POS_HOLDING_ASSIGNMENT_ROLE, PC_PREF_BINDING_PROBE,
+        PC_PREF_BINDING_SHARE, PC_PREF_PARENT_BINDING_SHARE, PC_PREF_SESSION_IMAGE,
+        PC_PREF_SESSION_SHARE, PC_PROJECT_CURRENT_WORK_AUTHORITY, PC_PROVIDER_CONTEXT,
+        PC_ADMIN_WORKSPACE_ACTOR_SCOPE, PC_ADMIN_WORKSPACE_ACTOR_SCOPE_HR,
+        PC_QUEUED_ACCOUNT_AUTHORITY, PC_QUEUED_ACCOUNT_AUTHORITY_CONTEXT,
+        PC_QUEUED_ACCOUNT_CONTEXT_HR, PC_QUEUED_ACCOUNT_HR,
+        IA_WORKFORCE_ACTOR_SCOPE_AUTHORITY, IA_WORKFORCE_ACTOR_SCOPE_AUTHORITY_HR,
+        IA_WORKFORCE_ACTOR_SCOPE_BASE, IA_WORKFORCE_ACTOR_SCOPE_HR,
+        PC_QUEUED_ASSIGNMENT_VERSION, PC_QUEUED_PERMISSION_AUTHORITY,
+        PC_RETIREMENT_CLEARANCE_OWNER, PC_REVOKED_SESSION,
+        PC_STAFF_COMPANY_AUTHORITY, PC_WORKER_STARTUP_EVIDENCE, PC_WORKER_STARTUP_LINKAGE,
+        PC_WORKER_STARTUP_MEMBERS, PC_WORKER_STARTUP_RETAINED, PC_WORKFLOW_ACTIVE_CONTEXT,
+        PC_WORKSPACE_PREFERENCE, QueuedAccountAuthority, QueuedPermissionAuthority,
+        QueuedWorkAuthority, SQL_CONNECTION_ROUTE, SQL_CONTEXT_RECEIPT,
+        SQL_CURRENT_ASSIGNMENT_POLICY, SQL_DELIVERABLE_INVITATION, SQL_DIAGNOSIS_ASSIGNMENTS,
+        SQL_DIAGNOSIS_MEMBER_PROBE, SQL_DIAGNOSIS_PLATFORM_ASSIGNMENTS, SQL_EMPLOYEE_REQUEST_LIST,
+        SQL_FRESH_MFA, SQL_INVITATION_WAITING, SQL_LIFECYCLE_WORK_REVIEWS, SQL_MFA_ENABLED,
+        SQL_PLATFORM_ASSIGNMENTS, SQL_POS_HOLDING_ASSIGNMENT_ROLE, SQL_PREF_BINDING_PROBE,
+        SQL_PREF_BINDING_SHARE, SQL_PREF_PARENT_BINDING_SHARE, SQL_PREF_SESSION_IMAGE,
+        SQL_PREF_SESSION_SHARE, SQL_PROJECT_CURRENT_WORK_AUTHORITY, SQL_PROVIDER_CONTEXT,
+        SQL_ADMIN_WORKSPACE_ACTOR_SCOPE, SQL_ADMIN_WORKSPACE_ACTOR_SCOPE_HR,
+        SQL_QUEUED_ACCOUNT_AUTHORITY, SQL_QUEUED_ACCOUNT_AUTHORITY_CONTEXT,
+        SQL_QUEUED_ACCOUNT_CONTEXT_HR, SQL_QUEUED_ACCOUNT_HR,
+        SQL_WORKFORCE_ACTOR_SCOPE_AUTHORITY, SQL_WORKFORCE_ACTOR_SCOPE_AUTHORITY_HR,
+        SQL_WORKFORCE_ACTOR_SCOPE_BASE, SQL_WORKFORCE_ACTOR_SCOPE_HR,
+        SQL_QUEUED_ASSIGNMENT_VERSION, SQL_RETIREMENT_CLEARANCE_OWNER, SQL_REVOKED_SESSION,
+        SQL_STAFF_COMPANY_AUTHORITY, SQL_STAFF_COMPANY_AUTHORITY_GUARD,
+        SQL_WORKER_STARTUP_EVIDENCE, SQL_WORKER_STARTUP_LINKAGE,
+        SQL_WORKER_STARTUP_MEMBERS, SQL_WORKER_STARTUP_RETAINED, SQL_WORKFLOW_ACTIVE_CONTEXT,
         SQL_WORKFLOW_ASSIGNMENT_GUARD,
-        SQL_REVOKED_SESSION, SQL_WORKSPACE_PREFERENCE, list_employee_request_candidate_ids,
-        require_queued_permission_authority, QueuedPermissionAuthority, QueuedWorkAuthority,
-        require_queued_permission_authority_pre_version, queued_assignment_version,
-        require_queued_account_authority, QueuedAccountAuthority,
-        require_queued_account_authority_pre_version,
+        SQL_WORKSPACE_PREFERENCE, list_employee_request_candidate_ids, plan,
+        queued_assignment_version, require_queued_account_authority,
+        require_queued_account_authority_pre_version, require_queued_permission_authority,
+        require_queued_permission_authority_pre_version, router_for_holdings,
     };
 }
 
@@ -278,17 +283,17 @@ pub mod records_principal_search {
         search_principals_on,
     };
 }
-pub mod member_directory;
 pub mod collaboration_mention_principals;
 pub mod erpx_manage_authority;
-pub mod platform_assignments_active;
-pub mod portal_private_session_lease;
-pub mod rfq_request_membership;
-pub mod rfq_target_authority;
 pub mod iam_overview_sources;
+pub mod member_directory;
 pub mod native_lane_10;
 pub mod native_lane_11;
 pub mod native_lane_12;
 pub mod native_lane_44;
 pub mod native_lane_45;
 pub mod native_lane_46;
+pub mod platform_assignments_active;
+pub mod portal_private_session_lease;
+pub mod rfq_request_membership;
+pub mod rfq_target_authority;

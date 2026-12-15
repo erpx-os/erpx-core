@@ -12,12 +12,25 @@ use erpx_benefits_server::public::workspace::PgBenefitsWorkspaceRead;
 use erpx_collaboration_server::public::collaboration_work::{
     ActionWork, ActionWorkInput, action_cards_statement, action_work,
 };
+use erpx_commerce_server::public::order_flow::{
+    CommerceEnforcementMode, CommerceFlowActor, CommercePurchasedAccess, PgCommerceOrderFlowFacts,
+    require_order_flow_read,
+};
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, CompanyPurchaseReadPort, PackageEnforcementMode, PgCompanyPurchaseReader,
     PurchaseRequest, current_package_catalogue,
 };
+use erpx_crm_server::public::crm_work::{
+    CrmSalesPurchase, PgCrmWork, crm_work, filter_crm_work_entries,
+};
+use erpx_crm_server::public::native_read_workspace_sql::read_statement as crm_read_statement;
+use erpx_customer_authority_server::public::access::AccessActor;
 use erpx_customer_authority_server::public::duplicates::DuplicateReviewRow;
 use erpx_customer_authority_server::public::identity::IdentityChangeRow;
+use erpx_field_service_server::public::field_financial_work::{
+    FieldFinancialKind, FieldFinancialPurchaseAccess, FieldFinancialWorkActor,
+    lock_field_financial_work_sources, read_field_financial_work_rows,
+};
 use erpx_field_service_server::public::work::FieldServiceWorkItem;
 use erpx_finance_server::public::finance_expansion_work::{
     FinanceExpansionPurchaseCapability, FinanceExpansionWorkActor,
@@ -26,50 +39,49 @@ use erpx_finance_server::public::finance_expansion_work::{
 use erpx_finance_server::public::refund_work::{
     RefundSourcePurchaseFact, RefundWorkActor, RefundWorkPurchaseAccess, read_refund_work_rows,
 };
-use erpx_identity_access_server::public::control_read_plan::SQL_PROJECT_CURRENT_WORK_AUTHORITY;
-use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
-use erpx_identity_access_server::public::work_context::WorkScopeKind;
-use erpx_learning_server::public::learning::AssignmentRow;
-use erpx_learning_server::public::learning::LearningReadRepository as _LearningReadRepo;
-use erpx_marketing_server::public::lead_candidate::MarketingLeadCandidateRow;
-use erpx_operations_server::public::field_exceptions::{Actor as ExceptionActor, ExceptionWork, exception_work};
-use erpx_inventory_server::public::landed_cost_work::{
-    LandedCostSourceAccess, LandedCostWorkActor, landed_cost_work_item,
-    read_landed_cost_work_rows,
-};
-use erpx_manufacturing_server::public::manufacturing_work::{
-    ManufacturingOrderPurchase, ManufacturingWorkPurchases, PgManufacturingWork, manufacturing_work,
-    manufacturing_work_items,
-};
-use erpx_manufacturing_server::public::native_command::PLAN_PURCHASE_WORKSPACE_RECORDS;
-use erpx_people_payroll_server::public::overtime_work::{
-    OvertimeWorkActor, OvertimeWorkPurchase, overtime_work_item, read_overtime_work_rows,
-};
-use erpx_pos_server::public::native_room_charges::{
-    ActorDecision, PackageDecision as RoomChargePackageDecision, PgRoomChargeReader,
-    RoomChargeQuery, read as read_room_charges,
-};
-use erpx_pos_server::public::pos_work::{PgPosWork, PosSalesPurchase, pos_work, pos_work_items};
-use erpx_projects_server::public::project_handoff_work::{
-    PgProjectHandoffWork, ProjectHandoffWorkActor, ProjectsHandoverPurchase, project_handoff_work,
-};
-use erpx_talent_server::public::talent_work::{
-    PgTalentWork, TalentApplicationsPurchase, talent_work, talent_work_items,
-};
-use erpx_crm_server::public::crm_work::{
-    CrmSalesPurchase, PgCrmWork, crm_work, filter_crm_work_entries,
-};
-use erpx_crm_server::public::native_read_workspace_sql::read_statement as crm_read_statement;
-use erpx_inventory_server::public::transit_work::{
-    TransitSourceAccess, TransitWorkActor, read_transit_work_rows, transit_work_item,
-};
-use erpx_commerce_server::public::order_flow::{
-    CommerceEnforcementMode, CommerceFlowActor, CommercePurchasedAccess,
-    PgCommerceOrderFlowFacts, require_order_flow_read,
-};
 use erpx_finance_server::public::supplier_batch_work::{
     SupplierBatchPurchaseAccess, SupplierBatchWorkActor, read_supplier_batch_work_rows,
     supplier_batch_work_items,
+};
+use erpx_identity_access_server::public::control_read_plan::SQL_PROJECT_CURRENT_WORK_AUTHORITY;
+use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
+use erpx_identity_access_server::public::work_context::WorkScopeKind;
+use erpx_inventory_server::public::landed_cost_work::{
+    LandedCostSourceAccess, LandedCostWorkActor, landed_cost_work_item, read_landed_cost_work_rows,
+};
+use erpx_inventory_server::public::stock_count_work::{
+    StockCountSourceAccess, StockCountWorkActor, read_stock_count_work_rows,
+};
+use erpx_inventory_server::public::transfer_work::{
+    TransferSourceAccess, TransferWorkActor, read_transfer_work_rows,
+};
+use erpx_inventory_server::public::transit_work::{
+    TransitSourceAccess, TransitWorkActor, read_transit_work_rows, transit_work_item,
+};
+use erpx_learning_server::public::learning::AssignmentRow;
+use erpx_learning_server::public::learning::LearningReadRepository as _LearningReadRepo;
+use erpx_legal_server::public::legal_work::{
+    LegalWorkActor, LegalWorkScope, LegalWorkVariant, filter_legal_work_rows, read_legal_work_rows,
+};
+use erpx_manufacturing_server::public::manufacturing_work::{
+    ManufacturingOrderPurchase, ManufacturingWorkPurchases, PgManufacturingWork,
+    manufacturing_work, manufacturing_work_items,
+};
+use erpx_manufacturing_server::public::native_command::PLAN_PURCHASE_WORKSPACE_RECORDS;
+use erpx_marketing_server::public::lead_candidate::MarketingLeadCandidateRow;
+use erpx_operations_server::public::field_exceptions::{
+    Actor as ExceptionActor, ExceptionWork, exception_work,
+};
+use erpx_people_payroll_server::public::expense_approval::PgExpenseApprovalFull;
+use erpx_people_payroll_server::public::expense_work::{
+    ExpenseWorkActor, ExpenseWorkPurchase, read_expense_work_rows,
+};
+use erpx_people_payroll_server::public::leave_approval::PgLeaveApprovalFull;
+use erpx_people_payroll_server::public::leave_work::{
+    LeaveWorkActor, LeaveWorkPurchase, read_leave_work_rows,
+};
+use erpx_people_payroll_server::public::overtime_work::{
+    OvertimeWorkActor, OvertimeWorkPurchase, overtime_work_item, read_overtime_work_rows,
 };
 use erpx_people_payroll_server::public::people_lifecycle_work::{
     PeopleLifecycleReviewPort, PeopleLifecycleReviewRow, PeopleLifecycleWorkActor,
@@ -81,88 +93,69 @@ use erpx_people_payroll_server::public::people_work_source::{
 use erpx_people_payroll_server::public::retirement_work::{
     RetirementWorkActor, filter_retirement_work_items, read_retirement_work_items,
 };
-use erpx_inventory_server::public::stock_count_work::{
-    StockCountSourceAccess, StockCountWorkActor, read_stock_count_work_rows,
-};
-use erpx_inventory_server::public::transfer_work::{
-    TransferSourceAccess, TransferWorkActor, read_transfer_work_rows,
-};
-use erpx_people_payroll_server::public::expense_approval::PgExpenseApprovalFull;
-use erpx_people_payroll_server::public::expense_work::{
-    ExpenseWorkActor, ExpenseWorkPurchase, read_expense_work_rows,
-};
-use erpx_people_payroll_server::public::leave_approval::PgLeaveApprovalFull;
-use erpx_people_payroll_server::public::leave_work::{
-    LeaveWorkActor, LeaveWorkPurchase, read_leave_work_rows,
-};
-use erpx_customer_authority_server::public::access::AccessActor;
-use erpx_legal_server::public::legal_work::{
-    LegalWorkActor, LegalWorkScope, LegalWorkVariant, filter_legal_work_rows,
-    read_legal_work_rows,
-};
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
-use erpx_procurement_server::public::procurement_work::{
-    PgProcurementWork, ProcurementPurchasingAccess, ProcurementWorkActor, rfq_work,
-    rfq_work_items, supplier_promise_work, supplier_promise_work_items,
-};
-use erpx_sales_server::public::customer_followup_work::{
-    FollowupActor, PgCustomerFollowupWork, customer_followup_work,
-};
-use erpx_support_server::public::sla_alert_work::{SlaAlertWorkScope, load_sla_alert_work};
-use erpx_support_server::public::sla_policy_read::{
-    PgSlaPolicyRead, SlaPolicyReadScope, read_policy_work,
-};
-use erpx_field_service_server::public::field_financial_work::{
-    FieldFinancialKind, FieldFinancialPurchaseAccess, FieldFinancialWorkActor,
-    lock_field_financial_work_sources, read_field_financial_work_rows,
-};
-use erpx_pms_server::public::pms_work::{
-    PgPmsWork, PmsFrontDeskPurchase, PmsWorkActor, pms_work,
-};
 use erpx_platform_shared_server::public::{
     BusinessError, Clock as _, CompanyId, FailureKind, HoldingId, RecordId, TimestampMillis,
 };
-use erpx_quality_server::public::quality_read::QualityHold;
+use erpx_pms_server::public::pms_work::{PgPmsWork, PmsFrontDeskPurchase, PmsWorkActor, pms_work};
+use erpx_pos_server::public::native_room_charges::{
+    ActorDecision, PackageDecision as RoomChargePackageDecision, PgRoomChargeReader,
+    RoomChargeQuery, read as read_room_charges,
+};
+use erpx_pos_server::public::pos_work::{PgPosWork, PosSalesPurchase, pos_work, pos_work_items};
+use erpx_procurement_server::public::procurement_work::{
+    PgProcurementWork, ProcurementPurchasingAccess, ProcurementWorkActor, rfq_work, rfq_work_items,
+    supplier_promise_work, supplier_promise_work_items,
+};
+use erpx_projects_server::public::project_handoff_work::{
+    PgProjectHandoffWork, ProjectHandoffWorkActor, ProjectsHandoverPurchase, project_handoff_work,
+};
 use erpx_quality_server::public::quality_alert_queue::{
     QualityAlertQueueQuery, read_quality_alert_queue,
 };
+use erpx_quality_server::public::quality_read::QualityHold;
+use erpx_sales_server::public::customer_followup_work::{
+    FollowupActor, PgCustomerFollowupWork, customer_followup_work,
+};
 use erpx_support_server::public::incident::{IncidentActor, IncidentPermissions, IncidentWorkItem};
+use erpx_support_server::public::session::SessionWorkItem;
 use erpx_support_server::public::session::{SessionActor, SessionPermissions, SessionStatus};
+use erpx_support_server::public::sla_alert_work::{SlaAlertWorkScope, load_sla_alert_work};
+use erpx_support_server::public::sla_policy_read::SlaPolicyWorkItem;
+use erpx_support_server::public::sla_policy_read::{
+    PgSlaPolicyRead, SlaPolicyReadScope, read_policy_work,
+};
 use erpx_support_server::public::support_work_ports::{
     PgIncidentPorts, PgSessionPorts, PgTicketPorts,
 };
 use erpx_support_server::public::ticket::{TicketActor, TicketPermissions, TicketWorkItem};
-use erpx_support_server::public::session::SessionWorkItem;
-use erpx_support_server::public::sla_policy_read::SlaPolicyWorkItem;
+use erpx_talent_server::public::talent_work::{
+    PgTalentWork, TalentApplicationsPurchase, talent_work, talent_work_items,
+};
+use erpx_work_projection_server::public::other_flow_work::{
+    OtherFlowKind, OtherFlowResolved, OtherFlowWorkRow,
+};
 use erpx_work_projection_server::public::work_capability_probes::{
     PeopleEnforcementMode, people_package_enforcement_mode,
 };
 use erpx_work_projection_server::public::work_snapshot_read::{
     BenefitWorkRows, CrmWorkPresentationRow, CustomerAccessWorkRows,
-    EmployeeRequestWorkPresentationRow,
-    CustomerFollowupWorkPresentationRow, DomainWorkProbe, ExpenseWorkRow,
-    FinanceExpansionWorkRows, LandedCostWorkPresentationRow, LeaveWorkRow,
-    LegalApprovalWorkRow, LegalAssignedTaskWorkRow, LegalWorkRow, LegalWorkRows,
-    ManufacturingWorkPresentationRow, OvertimeWorkPresentationRow,
-    FieldFinancialWorkRows, PmsWorkPresentationRow, PmsWorkPurchaseTransport, PmsWorkRows,
-    PeopleLifecycleWorkPresentationRow, PosWorkPresentationRow, PosWorkRows,
-    RetirementWorkPresentationRow,
-    ProjectHandoffWorkPresentationRow,
-    QualityAlertWorkRow, RefundWorkRows, RfqWorkPresentationRow, StaffTaskWorkRow,
-    SupplierBatchWorkPresentationRow, SupplierBillWorkRows,
-    StockCountWorkRow, SupplierPromiseWorkPresentationRow,
-    TalentWorkPresentationRow, TransitWorkPresentationRow,
-    SupportAlertWorkRows,
-    TransferWorkRow,
+    CustomerFollowupWorkPresentationRow, DomainWorkProbe, EmployeeRequestWorkPresentationRow,
+    ExpenseWorkRow, FieldFinancialWorkRows, FinanceExpansionWorkRows,
+    LandedCostWorkPresentationRow, LeaveWorkRow, LegalApprovalWorkRow, LegalAssignedTaskWorkRow,
+    LegalWorkRow, LegalWorkRows, ManufacturingWorkPresentationRow, OvertimeWorkPresentationRow,
+    PeopleLifecycleWorkPresentationRow, PmsWorkPresentationRow, PmsWorkPurchaseTransport,
+    PmsWorkRows, PosWorkPresentationRow, PosWorkRows, ProjectHandoffWorkPresentationRow,
+    QualityAlertWorkRow, RefundWorkRows, RetirementWorkPresentationRow, RfqWorkPresentationRow,
+    StaffTaskWorkRow, StockCountWorkRow, SupplierBatchWorkPresentationRow, SupplierBillWorkRows,
+    SupplierPromiseWorkPresentationRow, SupportAlertWorkRows, TalentWorkPresentationRow,
+    TransferWorkRow, TransitWorkPresentationRow,
 };
 use erpx_work_projection_server::public::work_snapshot_sources::{
     BenefitElectionWorkRow, SupportAlertWorkRow as WpSupportAlertWorkRow,
 };
-use sqlx::{PgConnection, Row};
-use erpx_work_projection_server::public::other_flow_work::{
-    OtherFlowKind, OtherFlowResolved, OtherFlowWorkRow,
-};
 use erpx_workflow_server::public::flow_work::EnrichedFlowFact;
+use sqlx::{PgConnection, Row};
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -175,8 +168,6 @@ fn unavailable<T>() -> Result<T, PgTransactionError<BusinessError>> {
     )
     .into())
 }
-
-
 
 /// Resolve purchased axes for `capabilities` across `purposes` on the
 /// caller's connection. Each entry is `(capability, purpose, allowed)` with
@@ -194,12 +185,8 @@ async fn purchase_axes(
     let catalogue = current_package_catalogue()?;
     let mut values = Vec::new();
     for purpose in purposes {
-        let mut reader = PgCompanyPurchaseReader::new(
-            holding.clone(),
-            company.clone(),
-            connection,
-            &catalogue,
-        );
+        let mut reader =
+            PgCompanyPurchaseReader::new(holding.clone(), company.clone(), connection, &catalogue);
         let inspection = reader
             .inspect(
                 &PurchaseRequest {
@@ -254,19 +241,18 @@ impl erpx_quality_server::public::quality_purchase_source::QualityOriginResolver
         BusinessError,
     > {
         Box::pin(async move {
-            let image =
-                erpx_commerce_server::public::quality_hold_origin::QualityHoldOriginImage {
-                    id: root.id.clone(),
-                    company_id: root.company_id.clone(),
-                    branch_id: root.branch_id.clone(),
-                    warehouse_id: root.warehouse_id.clone(),
-                    product_id: root.product_id.clone(),
-                    lot_id: root.lot_id.clone(),
-                    source_type: root.source_type.clone(),
-                    source_id: root.source_id.clone(),
-                    created_by: root.created_by.clone(),
-                    held_quantity_milli: root.held_quantity_milli,
-                };
+            let image = erpx_commerce_server::public::quality_hold_origin::QualityHoldOriginImage {
+                id: root.id.clone(),
+                company_id: root.company_id.clone(),
+                branch_id: root.branch_id.clone(),
+                warehouse_id: root.warehouse_id.clone(),
+                product_id: root.product_id.clone(),
+                lot_id: root.lot_id.clone(),
+                source_type: root.source_type.clone(),
+                source_id: root.source_id.clone(),
+                created_by: root.created_by.clone(),
+                held_quantity_milli: root.held_quantity_milli,
+            };
             match self.0.origin(unit, &image).await {
                 Ok(hit) => Ok(hit.map(|hit| {
                     erpx_quality_server::public::quality_purchase_source::QualityOriginHit {
@@ -488,10 +474,7 @@ fn renumber(sql: &str) -> String {
     out
 }
 
-fn axes_of(
-    values: &[(String, CapabilityPurpose, bool)],
-    capability: &str,
-) -> (bool, bool, bool) {
+fn axes_of(values: &[(String, CapabilityPurpose, bool)], capability: &str) -> (bool, bool, bool) {
     (
         axis(values, capability, CapabilityPurpose::NewWork),
         axis(values, capability, CapabilityPurpose::SettleExisting),
@@ -541,8 +524,8 @@ async fn procurement_purchasing(
     current: &AuthorizedWorkContext,
     now: TimestampMillis,
 ) -> Result<Option<ProcurementPurchasingAccess>, Error> {
-    let mode = package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")
-        .map_err(PgTransactionError::Business)?;
+    let mode =
+        package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT").map_err(PgTransactionError::Business)?;
     match mode {
         PackageEnforcementMode::Disabled => Ok(None),
         _ => {
@@ -600,7 +583,6 @@ fn contains_release_version(scheduled: &str) -> bool {
         && rest[..64].chars().all(|ch| ch.is_ascii_hexdigit())
         && rest[64..].starts_with('\'')
 }
-
 
 fn convert_legal_bundles(
     bundle: erpx_legal_server::public::legal_work::LegalWorkRows,
@@ -785,8 +767,10 @@ impl erpx_commerce_server::public::order_flow::CommercePurchaseAccessPort
                 &catalogue,
             );
             let mut axes: Vec<(String, CapabilityPurpose, bool)> = Vec::new();
-            let mut denials: std::collections::BTreeMap<String, Option<erpx_commerce_server::public::order_flow::CommerceHistoryDenial>> =
-                std::collections::BTreeMap::new();
+            let mut denials: std::collections::BTreeMap<
+                String,
+                Option<erpx_commerce_server::public::order_flow::CommerceHistoryDenial>,
+            > = std::collections::BTreeMap::new();
             for purpose in [
                 CapabilityPurpose::NewWork,
                 CapabilityPurpose::SettleExisting,
@@ -836,16 +820,9 @@ impl erpx_commerce_server::public::order_flow::CommercePurchaseAccessPort
                     (*capability).to_owned(),
                     CommercePurchasedAccess {
                         new_work: axis(&axes, capability, CapabilityPurpose::NewWork),
-                        settle_existing: axis(
-                            &axes,
-                            capability,
-                            CapabilityPurpose::SettleExisting,
-                        ),
+                        settle_existing: axis(&axes, capability, CapabilityPurpose::SettleExisting),
                         history: axis(&axes, capability, CapabilityPurpose::History),
-                        history_denial: denials
-                            .get(*capability)
-                            .copied()
-                            .flatten(),
+                        history_denial: denials.get(*capability).copied().flatten(),
                     },
                 );
             }
@@ -866,17 +843,18 @@ pub(crate) struct OrderFlowGuard {
     pub(crate) holding: HoldingId,
 }
 
-impl erpx_workflow_server::public::flow_resolution::CommerceFlowPurchaseGuard
-    for OrderFlowGuard
-{
+impl erpx_workflow_server::public::flow_resolution::CommerceFlowPurchaseGuard for OrderFlowGuard {
     fn order_access<'a>(
         &'a self,
         connection: &'a mut PgConnection,
         actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
         id: &'a str,
         now: TimestampMillis,
-    ) -> PgWorkFuture<'a, Option<erpx_workflow_server::public::flow_resolution::PurchasedAccess>, BusinessError>
-    {
+    ) -> PgWorkFuture<
+        'a,
+        Option<erpx_workflow_server::public::flow_resolution::PurchasedAccess>,
+        BusinessError,
+    > {
         Box::pin(async move {
             let commerce_actor = CommerceFlowActor {
                 user_id: actor.user_id.clone(),
@@ -890,8 +868,8 @@ impl erpx_workflow_server::public::flow_resolution::CommerceFlowPurchaseGuard
             let facts = CommercePurchasedAccessPortImpl {
                 holding: self.holding.clone(),
             };
-            let access = require_order_flow_read(connection, &commerce_actor, id, now, &facts)
-                .await?;
+            let access =
+                require_order_flow_read(connection, &commerce_actor, id, now, &facts).await?;
             Ok(access.map(|access| {
                 erpx_workflow_server::public::flow_resolution::PurchasedAccess {
                     new_work: access.new_work,
@@ -915,18 +893,23 @@ impl erpx_workflow_server::public::flow_resolution::CommerceOrderFlowFactsPort
         actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
         id: &'a str,
         now: TimestampMillis,
-    ) -> PgWorkFuture<'a, Option<erpx_workflow_server::public::flow_resolution::OrderFlowFacts>, BusinessError>
-    {
+    ) -> PgWorkFuture<
+        'a,
+        Option<erpx_workflow_server::public::flow_resolution::OrderFlowFacts>,
+        BusinessError,
+    > {
         Box::pin(async move {
-            let facts = PgCommerceOrderFlowFacts.order_facts(connection, actor, id, now).await?;
-            Ok(facts.map(|facts| {
-                erpx_workflow_server::public::flow_resolution::OrderFlowFacts {
+            let facts = PgCommerceOrderFlowFacts
+                .order_facts(connection, actor, id, now)
+                .await?;
+            Ok(facts.map(
+                |facts| erpx_workflow_server::public::flow_resolution::OrderFlowFacts {
                     has_service_lines: facts.has_service_lines,
                     fulfillment_pending: facts.fulfillment_pending,
                     fulfillment_ready: facts.fulfillment_ready,
                     fulfillment_stock_gl: facts.fulfillment_stock_gl,
-                }
-            }))
+                },
+            ))
         })
     }
 }
@@ -966,7 +949,7 @@ fn inventory_flow_actor(
 /// Inventory purchase facts over the composition `purchase_axes`
 /// helper (the CountPurchasedAccess pattern, kept local so this
 /// binding needs no visibility change in inventory_count_reads).
-struct OtherFlowInventoryPurchaseFacts {
+pub(crate) struct OtherFlowInventoryPurchaseFacts {
     holding: HoldingId,
 }
 
@@ -1089,7 +1072,11 @@ impl erpx_workflow_server::public::flow_resolution::InventoryFlowPurchaseGuard
         id: &'a str,
         _authority: &'a dyn erpx_workflow_server::public::flow_resolution::MarkedCountAuthorityPort,
         now: TimestampMillis,
-    ) -> PgWorkFuture<'a, Option<erpx_workflow_server::public::flow_resolution::PurchasedAccess>, BusinessError> {
+    ) -> PgWorkFuture<
+        'a,
+        Option<erpx_workflow_server::public::flow_resolution::PurchasedAccess>,
+        BusinessError,
+    > {
         Box::pin(async move {
             let actor = inventory_flow_actor(actor);
             let facts = OtherFlowInventoryPurchaseFacts {
@@ -1097,10 +1084,11 @@ impl erpx_workflow_server::public::flow_resolution::InventoryFlowPurchaseGuard
             };
             let authority =
                 erpx_inventory_server::public::marked_count_authority::PgMarkedCountAuthorityPort::new();
-            let access = erpx_inventory_server::public::flow_purchase_guard::require_count_flow_read(
-                connection, &actor, id, now, &facts, &authority,
-            )
-            .await?;
+            let access =
+                erpx_inventory_server::public::flow_purchase_guard::require_count_flow_read(
+                    connection, &actor, id, now, &facts, &authority,
+                )
+                .await?;
             Ok(access.map(|access| {
                 other_flow_purchased_access(access.new_work, access.settle_existing, access.history)
             }))
@@ -1113,16 +1101,21 @@ impl erpx_workflow_server::public::flow_resolution::InventoryFlowPurchaseGuard
         actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
         id: &'a str,
         now: TimestampMillis,
-    ) -> PgWorkFuture<'a, Option<erpx_workflow_server::public::flow_resolution::PurchasedAccess>, BusinessError> {
+    ) -> PgWorkFuture<
+        'a,
+        Option<erpx_workflow_server::public::flow_resolution::PurchasedAccess>,
+        BusinessError,
+    > {
         Box::pin(async move {
             let actor = inventory_flow_actor(actor);
             let facts = OtherFlowInventoryPurchaseFacts {
                 holding: self.holding.clone(),
             };
-            let access = erpx_inventory_server::public::flow_purchase_guard::require_transfer_flow_read(
-                connection, &actor, id, now, &facts,
-            )
-            .await?;
+            let access =
+                erpx_inventory_server::public::flow_purchase_guard::require_transfer_flow_read(
+                    connection, &actor, id, now, &facts,
+                )
+                .await?;
             Ok(access.map(|access| {
                 other_flow_purchased_access(access.new_work, access.settle_existing, access.history)
             }))
@@ -1167,7 +1160,11 @@ impl erpx_workflow_server::public::flow_resolution::WorkforceFlowPurchaseGuard
         actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
         _id: &'a str,
         now: TimestampMillis,
-    ) -> PgWorkFuture<'a, Option<erpx_workflow_server::public::flow_resolution::PurchasedAccess>, BusinessError> {
+    ) -> PgWorkFuture<
+        'a,
+        Option<erpx_workflow_server::public::flow_resolution::PurchasedAccess>,
+        BusinessError,
+    > {
         Box::pin(async move {
             let actor = workforce_flow_actor(actor);
             let access =
@@ -1187,7 +1184,11 @@ impl erpx_workflow_server::public::flow_resolution::WorkforceFlowPurchaseGuard
         actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
         id: &'a str,
         now: TimestampMillis,
-    ) -> PgWorkFuture<'a, Option<erpx_workflow_server::public::flow_resolution::PurchasedAccess>, BusinessError> {
+    ) -> PgWorkFuture<
+        'a,
+        Option<erpx_workflow_server::public::flow_resolution::PurchasedAccess>,
+        BusinessError,
+    > {
         Box::pin(async move {
             let actor = workforce_flow_actor(actor);
             let access =
@@ -1215,7 +1216,9 @@ impl erpx_workflow_server::public::flow_resolution::JournalFlowGuard for OtherFl
     ) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move {
             erpx_finance_server::public::journal_flow_guard::require_journal_flow_read(
-                connection, &actor.company_id, id,
+                connection,
+                &actor.company_id,
+                id,
             )
             .await
         })
@@ -1233,10 +1236,16 @@ impl erpx_workflow_server::public::flow_resolution::InvoiceFlowGuard for OtherFl
         actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
         id: &'a str,
         _now: TimestampMillis,
-    ) -> PgWorkFuture<'a, Option<erpx_workflow_server::public::flow_resolution::PurchasedAccess>, BusinessError> {
+    ) -> PgWorkFuture<
+        'a,
+        Option<erpx_workflow_server::public::flow_resolution::PurchasedAccess>,
+        BusinessError,
+    > {
         Box::pin(async move {
             erpx_finance_server::public::invoice_flow::require_invoice_flow_read(
-                connection, &actor.company_id, id,
+                connection,
+                &actor.company_id,
+                id,
             )
             .await?;
             Ok(None)
@@ -1249,28 +1258,32 @@ impl erpx_workflow_server::public::flow_resolution::InvoiceFlowGuard for OtherFl
 /// company/actor-scoped exactly as the trait binds them.
 pub(crate) struct OtherFlowInvoiceFacts;
 
-impl erpx_workflow_server::public::flow_resolution::InvoiceFlowFactsPort
-    for OtherFlowInvoiceFacts
-{
+impl erpx_workflow_server::public::flow_resolution::InvoiceFlowFactsPort for OtherFlowInvoiceFacts {
     fn invoice_request<'a>(
         &'a self,
         connection: &'a mut PgConnection,
         actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
         source_id: Option<&'a str>,
         _now: TimestampMillis,
-    ) -> PgWorkFuture<'a, Option<erpx_workflow_server::public::flow_resolution::InvoiceRequestFact>, BusinessError> {
+    ) -> PgWorkFuture<
+        'a,
+        Option<erpx_workflow_server::public::flow_resolution::InvoiceRequestFact>,
+        BusinessError,
+    > {
         Box::pin(async move {
             let fact = erpx_records_server::public::flow_routing_request::read_definitions_request(
-                connection, &actor.company_id, source_id,
+                connection,
+                &actor.company_id,
+                source_id,
             )
             .await?;
-            Ok(fact.map(|fact| {
-                erpx_workflow_server::public::flow_resolution::InvoiceRequestFact {
+            Ok(fact.map(
+                |fact| erpx_workflow_server::public::flow_resolution::InvoiceRequestFact {
                     requester_user_id: fact.requester_user_id,
                     created_by: fact.created_by,
                     approval_json: fact.approval_json,
-                }
-            }))
+                },
+            ))
         })
     }
 
@@ -1283,7 +1296,9 @@ impl erpx_workflow_server::public::flow_resolution::InvoiceFlowFactsPort
     ) -> PgWorkFuture<'a, Option<String>, BusinessError> {
         Box::pin(async move {
             erpx_finance_server::public::invoice_flow::read_workflow_journal_posted_by(
-                connection, &actor.company_id, journal_id,
+                connection,
+                &actor.company_id,
+                journal_id,
             )
             .await
         })
@@ -1300,7 +1315,12 @@ impl erpx_workflow_server::public::flow_resolution::InvoiceFlowFactsPort
     ) -> PgWorkFuture<'a, Vec<String>, BusinessError> {
         Box::pin(async move {
             erpx_people_payroll_server::public::spending_users::spending_user_ids(
-                connection, &actor.company_id, branch_id, department_id, role, now,
+                connection,
+                &actor.company_id,
+                branch_id,
+                department_id,
+                role,
+                now,
             )
             .await
         })
@@ -1318,8 +1338,8 @@ fn other_flow_route_fact(
         steps: route
             .steps
             .into_iter()
-            .map(|step| {
-                erpx_workflow_server::public::flow_resolution::ExpenseRouteStepFact {
+            .map(
+                |step| erpx_workflow_server::public::flow_resolution::ExpenseRouteStepFact {
                     user_id: step.user_id,
                     authority: step.authority,
                     candidate_user_ids: step.candidate_user_ids,
@@ -1330,8 +1350,8 @@ fn other_flow_route_fact(
                         .as_ref()
                         .and_then(|snapshot| snapshot.as_object())
                         .is_some_and(|object| object.contains_key("departmentPolicyVersion")),
-                }
-            })
+                },
+            )
             .collect(),
         blocked_reason: route.blocked_reason,
     }
@@ -1348,9 +1368,7 @@ fn other_flow_route_fact(
 /// faithful fix is snapshot JSON on the workflow fact).
 pub(crate) struct OtherFlowRequestFacts;
 
-impl erpx_workflow_server::public::flow_resolution::RequestFlowFactsPort
-    for OtherFlowRequestFacts
-{
+impl erpx_workflow_server::public::flow_resolution::RequestFlowFactsPort for OtherFlowRequestFacts {
     fn request_purchase_route<'a>(
         &'a self,
         connection: &'a mut PgConnection,
@@ -1359,10 +1377,15 @@ impl erpx_workflow_server::public::flow_resolution::RequestFlowFactsPort
         owner: &'a str,
         excluded: &'a [&'a str],
         now: TimestampMillis,
-    ) -> PgWorkFuture<'a, erpx_workflow_server::public::flow_resolution::ExpenseRouteFact, BusinessError> {
+    ) -> PgWorkFuture<
+        'a,
+        erpx_workflow_server::public::flow_resolution::ExpenseRouteFact,
+        BusinessError,
+    > {
         Box::pin(async move {
             let excluded: Vec<String> = excluded.iter().map(|value| (*value).to_owned()).collect();
-            let mut department = erpx_people_payroll_server::public::expense_ports::PgExpenseDepartmentPort;
+            let mut department =
+                erpx_people_payroll_server::public::expense_ports::PgExpenseDepartmentPort;
             let route = erpx_people_payroll_server::public::expense_route::expense_route(
                 connection,
                 &mut department,
@@ -1386,12 +1409,23 @@ impl erpx_workflow_server::public::flow_resolution::RequestFlowFactsPort
         owner: &'a str,
         excluded: &'a [&'a str],
         now: TimestampMillis,
-    ) -> PgWorkFuture<'a, erpx_workflow_server::public::flow_resolution::ExpenseRouteFact, BusinessError> {
+    ) -> PgWorkFuture<
+        'a,
+        erpx_workflow_server::public::flow_resolution::ExpenseRouteFact,
+        BusinessError,
+    > {
         Box::pin(async move {
             let excluded: Vec<String> = excluded.iter().map(|value| (*value).to_owned()).collect();
-            let mut department = erpx_people_payroll_server::public::expense_ports::PgExpenseDepartmentPort;
+            let mut department =
+                erpx_people_payroll_server::public::expense_ports::PgExpenseDepartmentPort;
             let route = erpx_people_payroll_server::public::expense_route::legacy_expense_route(
-                connection, &mut department, company, owner, &excluded, true, now,
+                connection,
+                &mut department,
+                company,
+                owner,
+                &excluded,
+                true,
+                now,
             )
             .await?;
             Ok(other_flow_route_fact(route))
@@ -1432,10 +1466,14 @@ impl erpx_workflow_server::public::flow_resolution::RequestFlowFactsPort
                 candidate_user_ids: step.candidate_user_ids.clone(),
                 snapshot,
             };
-            let preparers: Vec<String> = preparers.iter().map(|value| (*value).to_owned()).collect();
-            let decisions: Vec<String> = decisions.iter().map(|value| (*value).to_owned()).collect();
-            let mut department = erpx_people_payroll_server::public::expense_ports::PgExpenseDepartmentPort;
-            let mut identities = erpx_people_payroll_server::public::expense_ports::PgExpenseIdentityPort;
+            let preparers: Vec<String> =
+                preparers.iter().map(|value| (*value).to_owned()).collect();
+            let decisions: Vec<String> =
+                decisions.iter().map(|value| (*value).to_owned()).collect();
+            let mut department =
+                erpx_people_payroll_server::public::expense_ports::PgExpenseDepartmentPort;
+            let mut identities =
+                erpx_people_payroll_server::public::expense_ports::PgExpenseIdentityPort;
             erpx_people_payroll_server::public::expense_route::spending_step_candidates(
                 connection,
                 &mut department,
@@ -1492,7 +1530,10 @@ async fn finance_other_flow_access(
                 current.holding_id(),
                 &workspace.company_id,
                 &["finance.accounting"],
-                &[CapabilityPurpose::History, CapabilityPurpose::SettleExisting],
+                &[
+                    CapabilityPurpose::History,
+                    CapabilityPurpose::SettleExisting,
+                ],
                 mode,
                 now,
             )
@@ -1500,17 +1541,23 @@ async fn finance_other_flow_access(
             let in_scope = finance_current_scope(connection, current).await?;
             Ok(Some(
                 erpx_finance_server::public::other_flow_work::FinanceOtherFlowPurchaseAccess {
-                    history: in_scope && axis(&axes, "finance.accounting", CapabilityPurpose::History),
+                    history: in_scope
+                        && axis(&axes, "finance.accounting", CapabilityPurpose::History),
                     settle_existing: in_scope
-                        && axis(&axes, "finance.accounting", CapabilityPurpose::SettleExisting),
+                        && axis(
+                            &axes,
+                            "finance.accounting",
+                            CapabilityPurpose::SettleExisting,
+                        ),
                 },
             ))
         }
     }
 }
 
-
-pub(crate) fn flow_resolution_actor(current: &AuthorizedWorkContext) -> erpx_workflow_server::public::flow_resolution::FlowResolutionActor {
+pub(crate) fn flow_resolution_actor(
+    current: &AuthorizedWorkContext,
+) -> erpx_workflow_server::public::flow_resolution::FlowResolutionActor {
     let selected = current.selection();
     let workspace = selected.workspace();
     let assignment = selected.assignment();
@@ -1565,15 +1612,19 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     // no native reference-order rows port exists
                     // (retained commerceWorkReferenceRows delta;
                     // the snapshot never requests reference rows).
-                    let actor = erpx_commerce_server::public::other_flow_work::CommerceOtherFlowWorkActor {
-                        company_id: workspace.company_id.as_str().to_owned(),
-                        branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().to_owned()),
-                        department_id: workspace
-                            .department_id
-                            .as_ref()
-                            .map(|id| id.as_str().to_owned()),
-                        has_commerce_read: current.has_permission("commerce.read"),
-                    };
+                    let actor =
+                        erpx_commerce_server::public::other_flow_work::CommerceOtherFlowWorkActor {
+                            company_id: workspace.company_id.as_str().to_owned(),
+                            branch_id: workspace
+                                .branch_id
+                                .as_ref()
+                                .map(|id| id.as_str().to_owned()),
+                            department_id: workspace
+                                .department_id
+                                .as_ref()
+                                .map(|id| id.as_str().to_owned()),
+                            has_commerce_read: current.has_permission("commerce.read"),
+                        };
                     let rows = erpx_commerce_server::public::other_flow_work::read_order_other_flow_work_rows_pg(
                         connection, &actor,
                     )
@@ -1592,10 +1643,11 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                         .collect())
                 }
                 OtherFlowKind::Invoice => {
-                    let actor = erpx_finance_server::public::other_flow_work::FinanceOtherFlowWorkActor {
-                        company_id: workspace.company_id.as_str().to_owned(),
-                        has_finance_read: current.has_permission("finance.read"),
-                    };
+                    let actor =
+                        erpx_finance_server::public::other_flow_work::FinanceOtherFlowWorkActor {
+                            company_id: workspace.company_id.as_str().to_owned(),
+                            has_finance_read: current.has_permission("finance.read"),
+                        };
                     let rows = if reference {
                         erpx_finance_server::public::other_flow_work::read_reference_invoice_other_flow_work_rows_pg(connection, &actor).await?
                     } else {
@@ -1619,10 +1671,11 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                         .collect())
                 }
                 OtherFlowKind::Journal => {
-                    let actor = erpx_finance_server::public::other_flow_work::FinanceOtherFlowWorkActor {
-                        company_id: workspace.company_id.as_str().to_owned(),
-                        has_finance_read: current.has_permission("finance.read"),
-                    };
+                    let actor =
+                        erpx_finance_server::public::other_flow_work::FinanceOtherFlowWorkActor {
+                            company_id: workspace.company_id.as_str().to_owned(),
+                            has_finance_read: current.has_permission("finance.read"),
+                        };
                     let access = if reference {
                         None
                     } else {
@@ -1779,15 +1832,15 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                 ),
             );
             let actor = flow_resolution_actor(current);
-            let batch_refs: Vec<erpx_workflow_server::public::flow_resolution::FlowResolutionRef> = refs
-                .iter()
-                .map(|(kind, id)| {
-                    erpx_workflow_server::public::flow_resolution::FlowResolutionRef {
-                        flow_kind: kind.as_str().to_owned(),
-                        id: id.clone(),
-                    }
-                })
-                .collect();
+            let batch_refs: Vec<erpx_workflow_server::public::flow_resolution::FlowResolutionRef> =
+                refs.iter()
+                    .map(|(kind, id)| {
+                        erpx_workflow_server::public::flow_resolution::FlowResolutionRef {
+                            flow_kind: kind.as_str().to_owned(),
+                            id: id.clone(),
+                        }
+                    })
+                    .collect();
             let facts = routing
                 .resolve_enriched_batch(connection, &actor, &batch_refs, now)
                 .await?;
@@ -1854,15 +1907,15 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                 ),
             );
             let actor = flow_resolution_actor(current);
-            let batch_refs: Vec<erpx_workflow_server::public::flow_resolution::FlowResolutionRef> = refs
-                .iter()
-                .map(|(flow_kind, id)| {
-                    erpx_workflow_server::public::flow_resolution::FlowResolutionRef {
-                        flow_kind: flow_kind.clone(),
-                        id: id.clone(),
-                    }
-                })
-                .collect();
+            let batch_refs: Vec<erpx_workflow_server::public::flow_resolution::FlowResolutionRef> =
+                refs.iter()
+                    .map(|(flow_kind, id)| {
+                        erpx_workflow_server::public::flow_resolution::FlowResolutionRef {
+                            flow_kind: flow_kind.clone(),
+                            id: id.clone(),
+                        }
+                    })
+                    .collect();
             routing
                 .resolve_enriched_batch(connection, &actor, &batch_refs, now)
                 .await
@@ -2018,8 +2071,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
         connection: &'a mut PgConnection,
         current: &'a AuthorizedWorkContext,
         now: TimestampMillis,
-    ) -> PgWorkFuture<'a, RefundWorkRows, BusinessError>
-    {
+    ) -> PgWorkFuture<'a, RefundWorkRows, BusinessError> {
         Box::pin(async move {
             let selected = current.selection();
             let workspace = selected.workspace();
@@ -2059,16 +2111,19 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                         current.holding_id(),
                         &workspace.company_id,
                         &capabilities,
-                        &[CapabilityPurpose::History, CapabilityPurpose::SettleExisting],
+                        &[
+                            CapabilityPurpose::History,
+                            CapabilityPurpose::SettleExisting,
+                        ],
                         mode,
                         now,
                     )
                     .await?;
                     let in_scope = finance_current_scope(connection, current).await?;
                     let any_history = in_scope
-                        && capabilities.iter().any(|cap| {
-                            axis(&axes, cap, CapabilityPurpose::History)
-                        });
+                        && capabilities
+                            .iter()
+                            .any(|cap| axis(&axes, cap, CapabilityPurpose::History));
                     (
                         Some(RefundWorkPurchaseAccess {
                             any_history,
@@ -2159,9 +2214,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                 };
                 paired.push((row, Some(fact)));
             }
-            Ok(RefundWorkRows {
-                rows: paired,
-            })
+            Ok(RefundWorkRows { rows: paired })
         })
     }
 
@@ -2206,7 +2259,10 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                         current.holding_id(),
                         &workspace.company_id,
                         &capabilities,
-                        &[CapabilityPurpose::History, CapabilityPurpose::SettleExisting],
+                        &[
+                            CapabilityPurpose::History,
+                            CapabilityPurpose::SettleExisting,
+                        ],
                         mode,
                         now,
                     )
@@ -2326,8 +2382,8 @@ impl DomainWorkProbe for WorkSnapshotProbe {
         now: TimestampMillis,
     ) -> PgWorkFuture<'a, Vec<TalentWorkPresentationRow>, BusinessError> {
         Box::pin(async move {
-            let actor = crate::talent::talent_actor(current)
-                .map_err(PgTransactionError::Business)?;
+            let actor =
+                crate::talent::talent_actor(current).map_err(PgTransactionError::Business)?;
             let workspace = current.selection().workspace();
             let mode = package_mode("ERPX_TALENT_PACKAGE_ENFORCEMENT")
                 .map_err(PgTransactionError::Business)?;
@@ -2363,13 +2419,9 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     })
                 }
             };
-            let rows = talent_work(
-                &mut PgTalentWork::new(connection),
-                &actor,
-                now.get(),
-            )
-            .await
-            .map_err(PgTransactionError::Business)?;
+            let rows = talent_work(&mut PgTalentWork::new(connection), &actor, now.get())
+                .await
+                .map_err(PgTransactionError::Business)?;
             let actor_user_id = actor.user_id.as_str().to_owned();
             Ok(talent_work_items(&rows, &actor_user_id, purchase.as_ref())
                 .into_iter()
@@ -2403,18 +2455,14 @@ impl DomainWorkProbe for WorkSnapshotProbe {
         now: TimestampMillis,
     ) -> PgWorkFuture<'a, Vec<ManufacturingWorkPresentationRow>, BusinessError> {
         Box::pin(async move {
-            let actor = crate::manufacturing::bom_actor(current)
-                .map_err(PgTransactionError::Business)?;
+            let actor =
+                crate::manufacturing::bom_actor(current).map_err(PgTransactionError::Business)?;
             let workspace = current.selection().workspace();
             let mode = package_mode("ERPX_MANUFACTURING_PACKAGE_ENFORCEMENT")
                 .map_err(PgTransactionError::Business)?;
-            let rows = manufacturing_work(
-                &mut PgManufacturingWork::new(connection),
-                &actor,
-                now,
-            )
-            .await
-            .map_err(PgTransactionError::Business)?;
+            let rows = manufacturing_work(&mut PgManufacturingWork::new(connection), &actor, now)
+                .await
+                .map_err(PgTransactionError::Business)?;
             let purchases = match mode {
                 PackageEnforcementMode::Disabled => None,
                 _ => {
@@ -2467,8 +2515,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                             if advanced {
                                 caps.push("planning.advanced-mrp");
                             }
-                            let (new_work, settle_existing, history) =
-                                conjunction(&axes, &caps);
+                            let (new_work, settle_existing, history) = conjunction(&axes, &caps);
                             records.insert(
                                 id,
                                 ManufacturingOrderPurchase {
@@ -2569,8 +2616,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                         now,
                     )
                     .await?;
-                    let (new_work, settle_existing, history) =
-                        conjunction(&axes, &capabilities);
+                    let (new_work, settle_existing, history) = conjunction(&axes, &capabilities);
                     Some(LandedCostSourceAccess {
                         new_work,
                         settle_existing,
@@ -2578,8 +2624,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     })
                 }
             };
-            let rows =
-                read_landed_cost_work_rows(connection, &actor, access.as_ref()).await?;
+            let rows = read_landed_cost_work_rows(connection, &actor, access.as_ref()).await?;
             Ok(rows
                 .iter()
                 .map(|row| {
@@ -2623,10 +2668,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                 company_id: workspace.company_id.clone(),
                 branch_id: workspace.branch_id.clone(),
                 department_id: workspace.department_id.clone(),
-                permissions: current
-                    .command_iam_metadata()
-                    .permissions
-                    .clone(),
+                permissions: current.command_iam_metadata().permissions.clone(),
                 modules: current.modules().to_vec(),
                 expires_at: current.expires_at(),
             };
@@ -2688,9 +2730,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                 let reader = PgRoomChargeReader::new(pool);
                 let (enforced, history, settle_existing) = match &purchase {
                     None => (false, true, true),
-                    Some(purchase) => {
-                        (true, purchase.history, purchase.settle_existing)
-                    }
+                    Some(purchase) => (true, purchase.history, purchase.settle_existing),
                 };
                 let self_ids: Vec<String> = current
                     .command_iam_metadata()
@@ -2720,8 +2760,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                 match read_room_charges(&reader, &query).await {
                     Ok(values) => {
                         for value in values {
-                            if value.get("stage").and_then(serde_json::Value::as_str)
-                                != Some("pos")
+                            if value.get("stage").and_then(serde_json::Value::as_str) != Some("pos")
                             {
                                 continue;
                             }
@@ -2732,9 +2771,10 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                                     .unwrap_or_default()
                                     .to_owned()
                             };
-                            let can_act =
-                                value.get("canAct").and_then(serde_json::Value::as_bool)
-                                    .unwrap_or(false);
+                            let can_act = value
+                                .get("canAct")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
                             room_charge_reversals.push(PosWorkPresentationRow {
                                 id: text("id"),
                                 kind: "pos".to_owned(),
@@ -2810,10 +2850,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     .department_id
                     .as_ref()
                     .map(|id| id.as_str().to_owned()),
-                permissions: current
-                    .command_iam_metadata()
-                    .permissions
-                    .clone(),
+                permissions: current.command_iam_metadata().permissions.clone(),
                 modules: current.modules().to_vec(),
                 current_authority: authority_row.is_some(),
                 same_person: Arc::new(move |candidate: &str| {
@@ -2839,8 +2876,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                         now,
                     )
                     .await?;
-                    let (new_work, settle_existing, history) =
-                        axes_of(&axes, "projects.handover");
+                    let (new_work, settle_existing, history) = axes_of(&axes, "projects.handover");
                     Some(ProjectsHandoverPurchase {
                         new_work,
                         settle_existing,
@@ -2867,9 +2903,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                         href: presented.href,
                         status: presented.status,
                         updated_at: presented.updated_at,
-                        queue: row
-                            .purchase_queue(&actor, purchase.as_ref())
-                            .to_owned(),
+                        queue: row.purchase_queue(&actor, purchase.as_ref()).to_owned(),
                         can_act: row.purchase_can_act(&actor, purchase.as_ref()),
                         action_kind: "approval".to_owned(),
                         responsible_queue: presented.responsible_queue,
@@ -2904,10 +2938,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     .map(|id| id.as_str().to_owned()),
                 beta: current.beta(),
                 assignment_id: Some(assignment.id.as_str().to_owned()),
-                permissions: current
-                    .command_iam_metadata()
-                    .permissions
-                    .clone(),
+                permissions: current.command_iam_metadata().permissions.clone(),
             };
             let mode = package_mode("ERPX_PMS_PACKAGE_ENFORCEMENT")
                 .map_err(PgTransactionError::Business)?;
@@ -2928,8 +2959,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                         now,
                     )
                     .await?;
-                    let (new_work, settle_existing, history) =
-                        axes_of(&axes, "pms.front-desk");
+                    let (new_work, settle_existing, history) = axes_of(&axes, "pms.front-desk");
                     Some(PmsFrontDeskPurchase {
                         new_work,
                         settle_existing,
@@ -2969,9 +2999,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                 let reader = PgRoomChargeReader::new(pool);
                 let (enforced, history, settle_existing) = match &purchase {
                     None => (false, true, true),
-                    Some(purchase) => {
-                        (true, purchase.history, purchase.settle_existing)
-                    }
+                    Some(purchase) => (true, purchase.history, purchase.settle_existing),
                 };
                 let self_ids: Vec<String> = current
                     .command_iam_metadata()
@@ -3001,8 +3029,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                 match read_room_charges(&reader, &query).await {
                     Ok(values) => {
                         for value in values {
-                            if value.get("stage").and_then(serde_json::Value::as_str)
-                                != Some("pms")
+                            if value.get("stage").and_then(serde_json::Value::as_str) != Some("pms")
                             {
                                 continue;
                             }
@@ -3013,9 +3040,10 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                                     .unwrap_or_default()
                                     .to_owned()
                             };
-                            let can_act =
-                                value.get("canAct").and_then(serde_json::Value::as_bool)
-                                    .unwrap_or(false);
+                            let can_act = value
+                                .get("canAct")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
                             room_charge_reversals.push(PosWorkPresentationRow {
                                 id: text("id"),
                                 kind: "pms".to_owned(),
@@ -3077,8 +3105,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
             };
             lock_field_financial_work_sources(connection).await?;
             let clock = SnapshotClock(now);
-            let catalogue = current_package_catalogue()
-                .map_err(PgTransactionError::Business)?;
+            let catalogue = current_package_catalogue().map_err(PgTransactionError::Business)?;
             let mode = crate::finance_supplier_batch::supplier_batch_purchase_mode()
                 .map_err(PgTransactionError::Business)?;
             let presentation = match mode {
@@ -3197,10 +3224,8 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     Ok(Some((record, flow))) => paired.push((candidate, record, flow)),
                     Ok(None) => {}
                     Err(PgTransactionError::Business(error))
-                        if matches!(
-                            error.kind,
-                            FailureKind::Forbidden | FailureKind::NotFound
-                        ) => {}
+                        if matches!(error.kind, FailureKind::Forbidden | FailureKind::NotFound) => {
+                    }
                     Err(error) => return Err(error),
                 }
             }
@@ -3266,13 +3291,9 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     })
                 }
             };
-            let entries = crm_work(
-                &mut PgCrmWork::new(connection),
-                &actor,
-                purchase.as_ref(),
-            )
-            .await
-            .map_err(PgTransactionError::Business)?;
+            let entries = crm_work(&mut PgCrmWork::new(connection), &actor, purchase.as_ref())
+                .await
+                .map_err(PgTransactionError::Business)?;
             // Enforced filter stage (retained filterCRMPurchasedWork):
             // execute the analytics work-filter plan variant selected by
             // the actor's sales/read/pms permissions and rewrite entries.
@@ -3416,10 +3437,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                 role: assignment.role.clone(),
                 session_id: Some(current.session_id().as_str().to_owned()),
                 assignment_version: Some(assignment.version),
-                permissions: current
-                    .command_iam_metadata()
-                    .permissions
-                    .clone(),
+                permissions: current.command_iam_metadata().permissions.clone(),
             };
             let mode = package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")
                 .map_err(PgTransactionError::Business)?;
@@ -3511,8 +3529,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                         now,
                     )
                     .await?;
-                    let (new_work, settle_existing, history) =
-                        axes_of(&axes, "supply.transfers");
+                    let (new_work, settle_existing, history) = axes_of(&axes, "supply.transfers");
                     Some(TransitSourceAccess {
                         new_work,
                         settle_existing,
@@ -3526,8 +3543,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     })
                 }
             };
-            let rows =
-                read_transit_work_rows(connection, &actor, access.as_ref()).await?;
+            let rows = read_transit_work_rows(connection, &actor, access.as_ref()).await?;
             Ok(rows
                 .iter()
                 .map(|row| {
@@ -3576,13 +3592,20 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                         current.holding_id(),
                         &workspace.company_id,
                         &["support.sla"],
-                        &[CapabilityPurpose::SettleExisting, CapabilityPurpose::History],
+                        &[
+                            CapabilityPurpose::SettleExisting,
+                            CapabilityPurpose::History,
+                        ],
                         mode,
                         now,
                     )
                     .await?;
                     (
-                        Some(axis(&axes, "support.sla", CapabilityPurpose::SettleExisting)),
+                        Some(axis(
+                            &axes,
+                            "support.sla",
+                            CapabilityPurpose::SettleExisting,
+                        )),
                         axis(&axes, "support.sla", CapabilityPurpose::History),
                     )
                 }
@@ -3635,8 +3658,11 @@ impl DomainWorkProbe for WorkSnapshotProbe {
         connection: &'a mut PgConnection,
         current: &'a AuthorizedWorkContext,
         now: TimestampMillis,
-    ) -> PgWorkFuture<'a, Vec<erpx_support_server::public::sla_policy_read::SlaPolicyWorkItem>, BusinessError>
-    {
+    ) -> PgWorkFuture<
+        'a,
+        Vec<erpx_support_server::public::sla_policy_read::SlaPolicyWorkItem>,
+        BusinessError,
+    > {
         Box::pin(async move {
             let selected = current.selection();
             let workspace = selected.workspace();
@@ -3716,29 +3742,30 @@ impl DomainWorkProbe for WorkSnapshotProbe {
         Box::pin(async move {
             let actor = procurement_actor(current);
             let purchase = procurement_purchasing(connection, current, now).await?;
-            let rows =
-                supplier_promise_work(&mut PgProcurementWork::new(connection), &actor, now)
-                    .await
-                    .map_err(PgTransactionError::Business)?;
-            Ok(supplier_promise_work_items(&rows, &actor, purchase.as_ref())
-                .into_iter()
-                .map(|item| SupplierPromiseWorkPresentationRow {
-                    id: item.id,
-                    kind: item.item_type,
-                    title: item.title,
-                    detail: item.detail,
-                    href: item.href,
-                    status: item.status,
-                    updated_at: item.updated_at,
-                    queue: item.queue,
-                    can_act: item.can_act,
-                    due_at: item.due_at,
-                    responsible_queue: item.responsible_queue,
-                    next_action: item.next_action,
-                    blocker: item.blocker,
-                    relationships: vec![item.relationship],
-                })
-                .collect())
+            let rows = supplier_promise_work(&mut PgProcurementWork::new(connection), &actor, now)
+                .await
+                .map_err(PgTransactionError::Business)?;
+            Ok(
+                supplier_promise_work_items(&rows, &actor, purchase.as_ref())
+                    .into_iter()
+                    .map(|item| SupplierPromiseWorkPresentationRow {
+                        id: item.id,
+                        kind: item.item_type,
+                        title: item.title,
+                        detail: item.detail,
+                        href: item.href,
+                        status: item.status,
+                        updated_at: item.updated_at,
+                        queue: item.queue,
+                        can_act: item.can_act,
+                        due_at: item.due_at,
+                        responsible_queue: item.responsible_queue,
+                        next_action: item.next_action,
+                        blocker: item.blocker,
+                        relationships: vec![item.relationship],
+                    })
+                    .collect(),
+            )
         })
     }
 
@@ -3799,10 +3826,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     };
                     let purchase = SupplierBatchPurchaseAccess {
                         new_work: scoped("finance.banking", CapabilityPurpose::NewWork)
-                            || scoped(
-                                "finance.inventory-valuation",
-                                CapabilityPurpose::NewWork,
-                            ),
+                            || scoped("finance.inventory-valuation", CapabilityPurpose::NewWork),
                         settle_existing: scoped(
                             "finance.banking",
                             CapabilityPurpose::SettleExisting,
@@ -3811,23 +3835,15 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                             CapabilityPurpose::SettleExisting,
                         ),
                         history: scoped("finance.banking", CapabilityPurpose::History)
-                            || scoped(
-                                "finance.inventory-valuation",
-                                CapabilityPurpose::History,
-                            ),
+                            || scoped("finance.inventory-valuation", CapabilityPurpose::History),
                     };
-                    let source_only =
-                        !scoped("finance.banking", CapabilityPurpose::History);
+                    let source_only = !scoped("finance.banking", CapabilityPurpose::History);
                     (Some(purchase), source_only)
                 }
             };
-            let rows = read_supplier_batch_work_rows(
-                connection,
-                &actor,
-                purchase.as_ref(),
-                source_only,
-            )
-            .await?;
+            let rows =
+                read_supplier_batch_work_rows(connection, &actor, purchase.as_ref(), source_only)
+                    .await?;
             Ok(supplier_batch_work_items(&rows, &actor, purchase.as_ref())
                 .into_iter()
                 .map(|item| SupplierBatchWorkPresentationRow {
@@ -3875,9 +3891,8 @@ impl DomainWorkProbe for WorkSnapshotProbe {
     ) -> PgWorkFuture<'a, Vec<FieldServiceWorkItem>, BusinessError> {
         Box::pin(async move {
             let workspace = current.selection().workspace();
-            let catalogue = Arc::new(
-                current_package_catalogue().map_err(PgTransactionError::Business)?,
-            );
+            let catalogue =
+                Arc::new(current_package_catalogue().map_err(PgTransactionError::Business)?);
             let clock = SnapshotClock(now);
             let prepared = match crate::field_service_workspace::prepare_workspace(
                 connection,
@@ -3892,8 +3907,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                 // Work omits unpurchased sources (retained HTTP parity):
                 // only this owner purchase denial becomes empty.
                 Err(PgTransactionError::Business(error))
-                    if error.kind == FailureKind::Forbidden
-                        && error.code == "PACKAGE_REQUIRED" =>
+                    if error.kind == FailureKind::Forbidden && error.code == "PACKAGE_REQUIRED" =>
                 {
                     return Ok(Vec::new());
                 }
@@ -3961,10 +3975,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     .department_id
                     .as_ref()
                     .map(|id| id.as_str().to_owned()),
-                permissions: current
-                    .command_iam_metadata()
-                    .permissions
-                    .clone(),
+                permissions: current.command_iam_metadata().permissions.clone(),
             };
             let items = read_retirement_work_items(connection, &actor).await?;
             let mode = people_package_mode()?;
@@ -3981,8 +3992,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     };
                     let source_actor = people_work_source_actor(current);
                     let facts =
-                        people_work_source_access(connection, &source_actor, &ids, mode)
-                            .await?;
+                        people_work_source_access(connection, &source_actor, &ids, mode).await?;
                     facts.map(|facts| {
                         facts
                             .into_iter()
@@ -4040,14 +4050,10 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     .department_id
                     .as_ref()
                     .map(|id| id.as_str().to_owned()),
-                permissions: current
-                    .command_iam_metadata()
-                    .permissions
-                    .clone(),
+                permissions: current.command_iam_metadata().permissions.clone(),
             };
             let mut reviews = LifecycleReviews;
-            let items = read_people_lifecycle_work_items(connection, &actor, &mut reviews)
-                .await?;
+            let items = read_people_lifecycle_work_items(connection, &actor, &mut reviews).await?;
             let mode = people_package_mode()?;
             let visible = match mode {
                 PackageEnforcementMode::Enforced => {
@@ -4062,8 +4068,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     };
                     let source_actor = people_work_source_actor(current);
                     let facts =
-                        people_work_source_access(connection, &source_actor, &ids, mode)
-                            .await?;
+                        people_work_source_access(connection, &source_actor, &ids, mode).await?;
                     facts.map(|facts| {
                         facts
                             .into_iter()
@@ -4100,7 +4105,6 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                 .collect())
         })
     }
-
 
     fn employee_request_rows<'a>(
         &'a self,
@@ -4143,7 +4147,10 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                         current.holding_id(),
                         &workspace.company_id,
                         &["supply.quality"],
-                        &[CapabilityPurpose::SettleExisting, CapabilityPurpose::History],
+                        &[
+                            CapabilityPurpose::SettleExisting,
+                            CapabilityPurpose::History,
+                        ],
                         mode,
                         now,
                     )
@@ -4151,7 +4158,11 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     if !axis(&axes, "supply.quality", CapabilityPurpose::History) {
                         return Ok(Vec::new());
                     }
-                    Some(axis(&axes, "supply.quality", CapabilityPurpose::SettleExisting))
+                    Some(axis(
+                        &axes,
+                        "supply.quality",
+                        CapabilityPurpose::SettleExisting,
+                    ))
                 }
             };
             let alerts = read_quality_alert_queue(connection, &query).await?;
@@ -4216,23 +4227,17 @@ impl DomainWorkProbe for WorkSnapshotProbe {
             };
             // Retained queued-command current-assignment verdict for
             // `inventory.read` (INVENTORY_RD_COUNT_SCOPE_ALLOWED).
-            let statement =
-                erpx_inventory_server::public::native_command::read_statement(
-                    "inventory_rd_count_scope_allowed",
-                )
-                .ok_or_else(|| -> Error { unavailable::<()>().unwrap_err() })?;
+            let statement = erpx_inventory_server::public::native_command::read_statement(
+                "inventory_rd_count_scope_allowed",
+            )
+            .ok_or_else(|| -> Error { unavailable::<()>().unwrap_err() })?;
             let verdict_row = sqlx::query(sqlx::AssertSqlSafe(renumber(statement.sql)))
                 .bind(assignment.id.as_str())
                 .bind(current.user_id().as_str())
                 .bind(assignment.role.as_str())
                 .bind("inventory.read")
                 .bind(workspace.company_id.as_str())
-                .bind(
-                    workspace
-                        .branch_id
-                        .as_ref()
-                        .map(|id| id.as_str()),
-                )
+                .bind(workspace.branch_id.as_ref().map(|id| id.as_str()))
                 .fetch_one(&mut *connection)
                 .await?;
             let current_verdict: bool = verdict_row.try_get("allowed")?;
@@ -4255,8 +4260,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                         now,
                     )
                     .await?;
-                    let (new_work, settle_existing, history) =
-                        axes_of(&axes, "supply.counts");
+                    let (new_work, settle_existing, history) = axes_of(&axes, "supply.counts");
                     Some(StockCountSourceAccess {
                         new_work,
                         settle_existing,
@@ -4269,13 +4273,9 @@ impl DomainWorkProbe for WorkSnapshotProbe {
             // capability sets for initial-physical rows) are not yet
             // composition-resolved; rows carry the aggregate axes,
             // the documented port seam.
-            let rows = read_stock_count_work_rows(
-                connection,
-                &actor,
-                access.as_ref(),
-                current_verdict,
-            )
-            .await?;
+            let rows =
+                read_stock_count_work_rows(connection, &actor, access.as_ref(), current_verdict)
+                    .await?;
             Ok(rows
                 .into_iter()
                 .map(|row| StockCountWorkRow {
@@ -4405,10 +4405,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     .map(|id| id.as_str().to_owned()),
                 assignment_id: assignment.id.as_str().to_owned(),
                 role: assignment.role.clone(),
-                permissions: current
-                    .command_iam_metadata()
-                    .permissions
-                    .clone(),
+                permissions: current.command_iam_metadata().permissions.clone(),
             };
             let mode = people_package_mode()?;
             let purchase = match mode {
@@ -4428,8 +4425,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                         now,
                     )
                     .await?;
-                    let (new_work, settle_existing, history) =
-                        axes_of(&axes, "people.expenses");
+                    let (new_work, settle_existing, history) = axes_of(&axes, "people.expenses");
                     Some(ExpenseWorkPurchase {
                         new_work,
                         settle_existing,
@@ -4437,17 +4433,11 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     })
                 }
             };
-            let mut approval = PgExpenseApprovalFull::new(
-                crate::expenses_flow::WorkflowExpenseFlowAdapter::new(),
-            );
-            let rows = read_expense_work_rows(
-                connection,
-                &actor,
-                purchase.as_ref(),
-                &mut approval,
-                now,
-            )
-            .await?;
+            let mut approval =
+                PgExpenseApprovalFull::new(crate::expenses_flow::WorkflowExpenseFlowAdapter::new());
+            let rows =
+                read_expense_work_rows(connection, &actor, purchase.as_ref(), &mut approval, now)
+                    .await?;
             Ok(rows
                 .into_iter()
                 .map(|row| ExpenseWorkRow {
@@ -4610,12 +4600,13 @@ impl DomainWorkProbe for WorkSnapshotProbe {
         Box::pin(async move {
             let actor = crate::operations::read_actor(current)?;
             let workspace = current.selection().workspace();
-            let directory = erpx_operations_server::public::queue_read::read_operations_queue_people(
-                &mut *connection,
-                workspace.company_id.as_str(),
-                now.get(),
-            )
-            .await?;
+            let directory =
+                erpx_operations_server::public::queue_read::read_operations_queue_people(
+                    &mut *connection,
+                    workspace.company_id.as_str(),
+                    now.get(),
+                )
+                .await?;
             let mut repository =
                 erpx_operations_server::public::queue_read::PgOperationsRead::new(connection);
             let mut sources =
@@ -4633,10 +4624,12 @@ impl DomainWorkProbe for WorkSnapshotProbe {
             let mut people = crate::operations::OperationsPeopleSnapshot(
                 directory
                     .into_iter()
-                    .map(|person| erpx_operations_server::public::queue_read::PersonOption {
-                        id: person.id,
-                        name: person.name,
-                    })
+                    .map(
+                        |person| erpx_operations_server::public::queue_read::PersonOption {
+                            id: person.id,
+                            name: person.name,
+                        },
+                    )
                     .collect(),
             );
             let data = erpx_operations_server::public::queue_read::operations_workspace(
@@ -4678,15 +4671,14 @@ impl DomainWorkProbe for WorkSnapshotProbe {
             let actor = crate::operations::current_staff_actor(current);
             let mut repository =
                 erpx_operations_server::public::staff_tasks::PgStaffTasks::new(connection);
-            let mut sources =
-                erpx_operations_server::public::staff_tasks::PgStaffTaskSources::new(
-                    crate::operations::StaffWorkFactDelegates {
-                        now: now.get(),
-                        actor_user_id: actor.user_id.clone(),
-                        actor_assignment_id: actor.assignment_id.clone(),
-                        actor_company_id: actor.company_id.clone(),
-                    },
-                );
+            let mut sources = erpx_operations_server::public::staff_tasks::PgStaffTaskSources::new(
+                crate::operations::StaffWorkFactDelegates {
+                    now: now.get(),
+                    actor_user_id: actor.user_id.clone(),
+                    actor_assignment_id: actor.assignment_id.clone(),
+                    actor_company_id: actor.company_id.clone(),
+                },
+            );
             let rows = erpx_operations_server::public::staff_tasks::staff_task_work_rows(
                 &actor,
                 &mut repository,
@@ -4737,10 +4729,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     .map(|id| id.as_str().to_owned()),
                 assignment_id: assignment.id.as_str().to_owned(),
                 role: assignment.role.clone(),
-                permissions: current
-                    .command_iam_metadata()
-                    .permissions
-                    .clone(),
+                permissions: current.command_iam_metadata().permissions.clone(),
             };
             let mode = people_package_mode()?;
             let purchase = match mode {
@@ -4760,8 +4749,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                         now,
                     )
                     .await?;
-                    let (new_work, settle_existing, history) =
-                        axes_of(&axes, "people.leave");
+                    let (new_work, settle_existing, history) = axes_of(&axes, "people.leave");
                     Some(LeaveWorkPurchase {
                         new_work,
                         settle_existing,
@@ -4839,7 +4827,10 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                         current.holding_id(),
                         &workspace.company_id,
                         &["supply.purchasing"],
-                        &[CapabilityPurpose::SettleExisting, CapabilityPurpose::History],
+                        &[
+                            CapabilityPurpose::SettleExisting,
+                            CapabilityPurpose::History,
+                        ],
                         mode,
                         now,
                     )
@@ -4855,12 +4846,13 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     )
                 }
             };
-            let rows = erpx_finance_server::public::supplier_bill_work::read_supplier_bill_work_rows(
-                connection,
-                &actor,
-                access.as_ref(),
-            )
-            .await?;
+            let rows =
+                erpx_finance_server::public::supplier_bill_work::read_supplier_bill_work_rows(
+                    connection,
+                    &actor,
+                    access.as_ref(),
+                )
+                .await?;
             let resolver = erpx_workflow_server::public::flow_resolution::PgOrderFlowResolver::new(
                 OrderFlowGuard {
                     holding: current.holding_id().clone(),
@@ -4928,10 +4920,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     .as_ref()
                     .map(|id| id.as_str().to_owned()),
                 role: assignment.role.clone(),
-                permissions: current
-                    .command_iam_metadata()
-                    .permissions
-                    .clone(),
+                permissions: current.command_iam_metadata().permissions.clone(),
             };
             let mode = package_mode("ERPX_LEGAL_PACKAGE_ENFORCEMENT")
                 .map_err(PgTransactionError::Business)?;
@@ -5014,7 +5003,10 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                 current.holding_id(),
                 &workspace.company_id,
                 &capabilities,
-                &[CapabilityPurpose::NewWork, CapabilityPurpose::SettleExisting],
+                &[
+                    CapabilityPurpose::NewWork,
+                    CapabilityPurpose::SettleExisting,
+                ],
                 mode,
                 now,
             )
@@ -5058,9 +5050,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                 (
                     format!("legal_rd_work_rows_{vis}_eng"),
                     vec![
-                        serde_json::Value::String(
-                            if manager { "mgr" } else { "enf" }.to_owned(),
-                        ),
+                        serde_json::Value::String(if manager { "mgr" } else { "enf" }.to_owned()),
                         serde_json::Value::String(scheduled.clone()),
                     ],
                 )
@@ -5119,11 +5109,9 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                 ));
             }
             binds.extend(extra_binds);
-            let planned = erpx_legal_server::public::legal_read_plan::plan_legal_read(
-                &kind,
-                &binds,
-            )
-            .map_err(|error| PgTransactionError::Business(error))?;
+            let planned =
+                erpx_legal_server::public::legal_read_plan::plan_legal_read(&kind, &binds)
+                    .map_err(|error| PgTransactionError::Business(error))?;
             let mut query = sqlx::query(sqlx::AssertSqlSafe(renumber(&planned.sql)));
             for value in &planned.values {
                 query = match value {
@@ -5131,12 +5119,14 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     serde_json::Value::Bool(flag) => query.bind(flag),
                     serde_json::Value::Number(number) => match number.as_i64() {
                         Some(int) => query.bind(int),
-                        None => return Err(BusinessError::new(
-                            FailureKind::Unavailable,
-                            "LEGAL_WORK_UNAVAILABLE",
-                            "The Legal work rows are unavailable.",
-                        )
-                        .into()),
+                        None => {
+                            return Err(BusinessError::new(
+                                FailureKind::Unavailable,
+                                "LEGAL_WORK_UNAVAILABLE",
+                                "The Legal work rows are unavailable.",
+                            )
+                            .into());
+                        }
                     },
                     serde_json::Value::String(text) => query.bind(text.clone()),
                     _ => {
@@ -5145,7 +5135,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                             "LEGAL_WORK_UNAVAILABLE",
                             "The Legal work rows are unavailable.",
                         )
-                        .into())
+                        .into());
                     }
                 };
             }
@@ -5249,8 +5239,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
             .await?;
             let mut repository = PgBenefitsWorkspaceRead::new(connection);
             let mut people = crate::benefits::BenefitsPeopleSnapshot { worker, names };
-            let mut entitlement_port =
-                crate::benefits::BenefitsEntitlementSnapshot(entitlement);
+            let mut entitlement_port = crate::benefits::BenefitsEntitlementSnapshot(entitlement);
             let rows = benefit_work(
                 &actor,
                 &mut repository,
@@ -5313,17 +5302,18 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                     // Retained lock order: commerce quality-source
                     // locks first, then the Quality read-source locks,
                     // before the first snapshot in this unit.
-                    let commerce_lock = erpx_commerce_server::public::native_commerce_lock_sql::lock_plan(
-                        "commerce_lock_quality_sources",
-                    )
-                    .ok_or_else(|| -> Error {
-                        BusinessError::new(
-                            FailureKind::Unavailable,
-                            "QUALITY_ORIGIN_UNAVAILABLE",
-                            "The Quality origin read is unavailable.",
+                    let commerce_lock =
+                        erpx_commerce_server::public::native_commerce_lock_sql::lock_plan(
+                            "commerce_lock_quality_sources",
                         )
-                        .into()
-                    })?;
+                        .ok_or_else(|| -> Error {
+                            BusinessError::new(
+                                FailureKind::Unavailable,
+                                "QUALITY_ORIGIN_UNAVAILABLE",
+                                "The Quality origin read is unavailable.",
+                            )
+                            .into()
+                        })?;
                     sqlx::query(sqlx::AssertSqlSafe(commerce_lock))
                         .execute(&mut *connection)
                         .await?;
@@ -5352,7 +5342,10 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                             &catalogue,
                             &facts,
                             workspace.company_id.as_str(),
-                            &capabilities.iter().map(|cap| (*cap).to_owned()).collect::<Vec<_>>(),
+                            &capabilities
+                                .iter()
+                                .map(|cap| (*cap).to_owned())
+                                .collect::<Vec<_>>(),
                             mode,
                             now,
                         )?;
@@ -5373,7 +5366,10 @@ impl DomainWorkProbe for WorkSnapshotProbe {
                         .get("supply.quality")
                         .map(|access| access.revision.clone())
                         .unwrap_or_default();
-                    let prepared_axes = PreparedQualityAxes { axes: prepared, revision };
+                    let prepared_axes = PreparedQualityAxes {
+                        axes: prepared,
+                        revision,
+                    };
                     let source_actor =
                         erpx_quality_server::public::quality_purchase_source::QualitySourceActor {
                             user_id: current.user_id().as_str().to_owned(),
@@ -5476,5 +5472,4 @@ impl DomainWorkProbe for WorkSnapshotProbe {
             Ok(items)
         })
     }
-
 }
