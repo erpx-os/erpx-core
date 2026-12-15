@@ -2673,6 +2673,42 @@
     },
     {
       "method": "GET",
+      "path": "legal/rule-impact/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "legal/documents/{id}/ocr"
+    },
+    {
+      "method": "POST",
+      "path": "legal/documents/{id}/verify"
+    },
+    {
+      "method": "GET",
+      "path": "legal/records"
+    },
+    {
+      "method": "GET",
+      "path": "legal/records/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "legal/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/native-command"
+    },
+    {
+      "method": "POST",
+      "path": "legal/trust/commands"
+    },
+    {
+      "method": "POST",
+      "path": "legal/retention/commands"
+    },
+    {
+      "method": "GET",
       "path": "people/hire-handoffs"
     },
     {

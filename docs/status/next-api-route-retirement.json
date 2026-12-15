@@ -1,8 +1,8 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "5ff43781f41d8479709b5096faae371b79e35f4e",
-  "generatedAt": "2026-12-15T19:37:32Z",
+  "sourceSha": "724f05f611f022757feb15c4f7e42ffd63bc4795",
+  "generatedAt": "2026-12-15T19:47:23Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
@@ -8038,7 +8038,16 @@
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/release-acceptance",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/release-acceptance/{id}/review",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/release-acceptance/{id}/revoke",
-        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal/documents/{id}"
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal/documents/{id}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal/rule-impact/{id}",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/documents/{id}/ocr",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/documents/{id}/verify",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal/records",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal/records/{id}",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/commands",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/native-command",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/trust/commands",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/retention/commands"
       ],
       "deletionPlan": [
         "Land r50w04 C1-C3 (re-pinned at landing HEAD; 30 pins), run G4 probes; register shows present with 30 gatewayEntries (this draft).",

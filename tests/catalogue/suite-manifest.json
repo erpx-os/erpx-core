@@ -192522,6 +192522,32 @@
       "packages": [
         "@erpx/people-payroll-server"
       ]
+    },
+    {
+      "id": "legal.native-legal-phase-p-pins.unit",
+      "lane": "unit",
+      "owner": "legal",
+      "modules": [
+        "legal"
+      ],
+      "files": [
+        "tests/unit/legal/native-legal-phase-p-pins.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Legal Phase P pins (rule-impact, ocr/verify, records/commands family) are native-owned; pins must never regress."
+      },
+      "apps": [
+        "legal"
+      ],
+      "packages": [
+        "@erpx/legal-ui"
+      ]
     }
   ]
 }
