@@ -1961,6 +1961,22 @@
     },
     {
       "method": "GET",
+      "path": "staff/notifications"
+    },
+    {
+      "method": "GET",
+      "path": "staff/people"
+    },
+    {
+      "method": "GET",
+      "path": "staff/settings"
+    },
+    {
+      "method": "POST",
+      "path": "staff/notifications/{id}/read"
+    },
+    {
+      "method": "GET",
       "path": "daily-plan"
     },
     {
@@ -3161,6 +3177,7 @@
   ],
   "rewrites": [
     "/records/search=/records/native-search",
-    "/posts/=/feed/"
+    "/posts/=/feed/",
+    "/staff/staff/=/staff-settings/"
   ]
 }
