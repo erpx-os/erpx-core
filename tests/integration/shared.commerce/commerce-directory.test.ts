@@ -10,8 +10,7 @@ import {workOrderRows} from '@erpx/commerce-server/public/commerce';
 import {enrichFlowWork,otherFlowWork} from "@erpx/workflow-server/public/flow-work";
 import {commerceSourceReadScope} from "@erpx/commerce-server/public/record-purchases";
 import {listStaffNotifications} from "@erpx/collaboration-server/public/staff-notifications";
-import {publishInboxEvent} from "@erpx/collaboration-server/public/inbox";
-import {inboxPageNative} from "../../support/helpers/inbox-fixture";
+import {inboxPageNative,publishInboxEventNative} from "../../support/helpers/inbox-fixture";
 import {nativeInboxSummarySSR} from "@erpx/collaboration-server/public/native-inbox-page";
 import {committedSourceVisibility} from "../../support/helpers/source-writer-visibility";
 import {measureReads} from "@erpx/platform-runtime-server/public/runtime/read-metrics";
@@ -96,7 +95,7 @@ it('filters actual Commerce notifications and Records before limits without chan
  for(let index=0;index<106;index++){
   const id=index===0?purchaseId:salesId,message=index===0?'Visible Supply source':'Hidden Sales source';
   await db.prepare('INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) VALUES(?,?,?,\'commerce_order\',?,?,?,?)').bind(key(),fixture.company,fixture.owner.userId,id,index+1,message,now+index).run();
-  await publishInboxEvent(db,{key:key(),companyId:fixture.company,sourceType:'commerce_order',sourceId:id,sourceVersion:1,category:'work',preview:message,recipientIds:[fixture.owner.userId]});
+  await publishInboxEventNative(db,{key:key(),companyId:fixture.company,sourceType:'commerce_order',sourceId:id,sourceVersion:1,category:'work',preview:message,recipientIds:[fixture.owner.userId]});
  }
  // Native owner IDs intersect generic Records only when they really exist;
  // a non-order Sales reference remains its original owner's responsibility.

@@ -10,8 +10,7 @@ async function getRecordTitle(actor:WorkContext,moduleId:string,id:string,_cooki
 async function searchReferences(actor:WorkContext,query:string,_cookie?:string|null){if(!query)return nativeSearchReferences(actor,query,null);publishRecordsConfig(actor);const rich=await richRecordsActor(actor);return nativeSearchReferences(rich.actor,query,rich.cookie);}
 async function recordsPage(actor:WorkContext,moduleId:string,sectionId:string,query:Readonly<{q?:string;cursor?:string}>,_cookie?:string|null){publishRecordsConfig(actor);const rich=await richRecordsActor(actor);return nativeRecordsPage(rich.actor,moduleId,sectionId,query,rich.cookie);}
 import {listStaffNotifications,notificationsPage} from "@erpx/collaboration-server/public/staff-notifications";
-import {publishInboxEvent} from "@erpx/collaboration-server/public/inbox";
-import {inboxPageNative} from "./inbox-fixture";
+import {inboxPageNative,publishInboxEventNative} from "./inbox-fixture";
 import {calendarData} from "@erpx/work-projection-server/public/calendar/index";
 import {attachmentBindingState,seedAttachmentSet} from "./attachment-v2";
 import {attachmentContent,bindRecordAttachmentSet,createAttachmentSet} from "@erpx/files-server/public/attachments/service";
@@ -27,7 +26,7 @@ export async function verifyProcurementProjections(f:Fixture,rfqId:string,orderI
  for(let index=0;index<106;index++){
   const id=index===0?rfqId:index===1?orderId:key(),type=index===1?"supplier_promise":"procurement_rfq",message=index<2?"Actual purchased source":"Missing RFQ must not consume the cursor";
   await db.prepare("INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(key(),f.company,f.owner.userId,type,id,index+100,message,now+index).run();
-  await publishInboxEvent(db,{key:key(),companyId:f.company,sourceType:type,sourceId:id,sourceVersion:index+100,category:"work",preview:message,recipientIds:[f.owner.userId]});
+  await publishInboxEventNative(db,{key:key(),companyId:f.company,sourceType:type,sourceId:id,sourceVersion:index+100,category:"work",preview:message,recipientIds:[f.owner.userId]});
  }
  const calendar=()=>calendarData(db,f.owner,{view:"month",date:"2026-10-01",mode:"team",layers:"procurement_rfqs,supplier_promises",timezone:"Asia/Bangkok"});
  vi.stubEnv("ERPX_COMMERCE_PACKAGE_ENFORCEMENT","enforced");
@@ -69,7 +68,7 @@ export async function verifySupplierBankProjections(f:Fixture,billId:string,batc
  for(let index=0;index<106;index++){
   const type=index%2?"supplier_batch":"supplier_bill",id=index===0?billId:index===1?batchId:key(),message=index<2?"Actual retained supplier source":"Missing supplier source must not consume cursor";
   await db.prepare("INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(key(),f.company,actor.userId,type,id,index+100,message,now+index).run();
-  await publishInboxEvent(db,{key:key(),companyId:f.company,sourceType:type,sourceId:id,sourceVersion:index+100,category:"work",preview:message,recipientIds:[actor.userId]});
+  await publishInboxEventNative(db,{key:key(),companyId:f.company,sourceType:type,sourceId:id,sourceVersion:index+100,category:"work",preview:message,recipientIds:[actor.userId]});
  }
  const notices=await listStaffNotifications(db,actor);expect(notices.some(row=>row.record_id===billId)).toBe(true);expect(notices.some(row=>row.record_id===batchId)).toBe(true);expect(notices.some(row=>row.message.includes("Missing supplier"))).toBe(false);
  const inbox=await inboxPageNative(actor,{view:"all"});expect(inbox.items.some(row=>row.sourceId===billId)).toBe(true);expect(inbox.items.some(row=>row.sourceId===batchId)).toBe(true);expect(inbox.items.some(row=>row.message.includes("Missing supplier"))).toBe(false);
