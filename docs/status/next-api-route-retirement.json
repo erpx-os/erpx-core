@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "f81247752121488952aa7f0359c37a592e23a6a1",
-  "generatedAt": "2026-12-15T15:59:49Z",
+  "sourceSha": "cad2e4a04c7d5341f1503ac246c8d9c2d32ff46e",
+  "generatedAt": "2026-12-15T16:00:12Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 216,
-    "remaining": 32,
-    "deleteReady": 61,
+    "retired": 217,
+    "remaining": 31,
+    "deleteReady": 62,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -5245,7 +5245,7 @@
       ],
       "class": "R2-native-exec",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/operations",
@@ -5269,21 +5269,17 @@
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/operations/route.ts"
       ],
       "blockers": [
-        "R2: nativeFieldException/nativeFieldPolicy still bind and execute Rust-planned SQL on the caller's TS DB to decide field routing",
-        "R3-adjacent: GET field_service branch merges/validates TS operations read models",
-        "No configured gateway entry for the public path and no Next-route-gone retirement test"
+        "WAIVER (Option B pin-as-is, r29w10 O4): deleting the TS /operations route while the mounted ops-crate router serves the public pins accepts three fail-closed parity breaks. (1) GET ?id= field fallback lost: field_service holders get native 404 instead of merged field detail (field records remain reachable via native /field-service/operations). (2) POST field-owned policy/exception commands reach the operations command port instead of field-service execution and fail on the absent stored row (no wrong-table write). (3) Public replies lose canonicalDestinationLinks rewriting. No data exposure; workplace SSR presenters unaffected (direct PDA calls). Retention: field-command-owner.ts stays (staff-notifications caller)."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/operations",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/operations"
       ],
       "deletionPlan": [
-        "move field_exceptions/policies routing decision into the Rust operations owner route",
-        "remove command-plan TS execution bridge",
-        "wire public /operations to native and delete handler/re-exports"
+        "done: pins already live; TS handler + launcher shim deleted under Option B waiver; retention guards (field-command-owner.ts, native-operations client) untouched; parity-complete collaboration router mount (Option A) is follow-on"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L06",
