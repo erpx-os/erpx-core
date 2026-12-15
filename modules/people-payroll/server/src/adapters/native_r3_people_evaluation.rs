@@ -1,0 +1,1772 @@
+//! sqlx execution and axum ingress for the native People evaluation route
+//! (`GET|POST .../people/evaluation[...]` catch-all).
+//!
+//! Every statement is the retained native plan from
+//! `adapters/native_read_sql.rs` (reads), `adapters/native_command_sql.rs`
+//! (writes), `adapters/native_guard_sql.rs` (guard conditions) and
+//! `adapters/native_lock_sql.rs` (locks), renumbered `?` -> `$n` and wrapped
+//! in `to_jsonb(...)` where the TS handler returned raw row objects.
+//! The command port runs locks/guards/statements plus the `command_receipts`
+//! ledger row in one transaction. Cross-owner ports with no People-owned
+//! SQL here (evidence sources, attachment status, money snapshots, the
+//! workflow approve effect and the AI provider snapshot/guard) stay
+//! composition-bound behind `EvaluationExternalPorts`; the Pg
+//! implementation below covers role-period history, attachment files/link
+//! and the identity same-person probe with their retained SQL.
+
+use crate::application::native_r3_people_evaluation::{
+    Effect, EvaluationCommandPort, EvaluationExternalPorts, EvaluationRepository,
+    EvaluationService, Fut, GuardKind, LockKind, StatementKind,
+};
+use crate::domain::native_r3_people_evaluation::{
+    command_not_found, configuration_invalid, endpoint_not_found, err, invalid, origin_forbidden,
+    origin_ok, unavailable, valid_command_key, valid_id, valid_origin, valid_slug, EvaluationActor,
+    EvaluationCommandKind, EvaluationGetKind, EvaluationTarget, MAX_BODY,
+};
+use erpx_platform_runtime_server::public::http_support::{
+    body::to_bytes, header, routing::get, serde_json, HeaderMap, HeaderName, HeaderValue,
+    IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use serde_json::{json, Value};
+use sqlx::postgres::{PgArguments, Postgres};
+use sqlx::query::Query;
+use sqlx::Row;
+use std::{collections::BTreeMap, sync::Arc};
+
+// ------------------------------------------------------------- SQL plans
+
+pub const SQL_EMPLOYEES_ROWS: &str = r#"SELECT to_jsonb(e) row_json FROM (WITH RECURSIVE team AS (
+    SELECT e.person_id FROM hr_engagements e JOIN hr_people manager ON manager.id=e.manager_person_id AND manager.company_id=e.company_id WHERE e.company_id=$1 AND manager.user_id=$2 AND e.status IN ('active','suspended','ended')
+    UNION SELECT e.person_id FROM hr_engagements e JOIN team t ON t.person_id=e.manager_person_id WHERE e.company_id=$3 AND e.status IN ('active','suspended','ended')
+  ) SELECT e.id,e.person_id,p.legal_name,p.user_id,e.position_id,e.level_id,e.job_title,e.branch_id,e.department_id,n.display_name department,e.currency,e.start_date,e.end_date,e.version
+    FROM hr_engagements e JOIN hr_people p ON p.id=e.person_id AND p.company_id=e.company_id LEFT JOIN (SELECT "id","kind","slug","display_name","parent_id","company_id","branch_id","status","hierarchy_revision" FROM organization_nodes) n ON n.id=e.department_id AND n.company_id=e.company_id
+    WHERE e.company_id=$4 AND p.merged_into_id IS NULL AND e.worker_type='employee' AND e.status IN ('active','suspended','ended')
+    AND ($5::text IS NULL OR e.branch_id=$6) AND ($7::text IS NULL OR e.department_id=$8)
+    AND ($9<>'people_manager' OR e.person_id IN (SELECT person_id FROM team)) ORDER BY p.legal_name,e.id) e"#;
+pub const SQL_DEFINITION_CURRENT: &str = "SELECT to_jsonb(d) row_json FROM (SELECT id,kind,version,payload_json,updated_at FROM hr_evaluation_definitions WHERE id=$1 AND kind=$2 AND company_id=$3) d";
+pub const SQL_DEFINITION_HISTORY: &str = "SELECT to_jsonb(d) row_json FROM (SELECT id,kind,version,payload_json,created_at updated_at FROM hr_evaluation_definition_history WHERE id=$1 AND kind=$2 AND company_id=$3 AND version=$4) d";
+pub const SQL_ASSESSMENT_ROW: &str = "SELECT to_jsonb(a) row_json FROM (SELECT * FROM hr_evaluation_assessments WHERE id=$1 AND company_id=$2) a";
+pub const SQL_DEFINITIONS: &str = "SELECT to_jsonb(d) row_json FROM (SELECT id,kind,version,payload_json,updated_at FROM hr_evaluation_definitions WHERE company_id=$1 ORDER BY kind,id) d";
+pub const SQL_ASSESSMENTS: &str = "SELECT to_jsonb(a) row_json FROM (SELECT * FROM hr_evaluation_assessments WHERE company_id=$1 AND cycle_id=$2 AND period_start<=$3 ORDER BY period_start,id) a";
+pub const SQL_WORKSPACE_WAGES: &str = "SELECT to_jsonb(c) row_json FROM (SELECT * FROM hr_compensation_revisions WHERE engagement_id=$1 AND status='approved' AND effective_from<=$2 AND (effective_to IS NULL OR effective_to>=$3) ORDER BY effective_from DESC) c";
+pub const SQL_PAY_BASIS_ROW: &str = "SELECT to_jsonb(b) row_json FROM (SELECT version,payload_json FROM hr_evaluation_pay_basis WHERE engagement_id=$1 AND company_id=$2 AND effective_from<=$3 ORDER BY effective_from DESC LIMIT 1) b";
+pub const SQL_POSITIONS: &str = "SELECT to_jsonb(p) row_json FROM (SELECT id,title,level_id FROM organization_positions WHERE company_id=$1 AND active=1 ORDER BY title) p";
+pub const SQL_LEVELS: &str = "SELECT to_jsonb(s) row_json FROM (SELECT id,name FROM staff_levels WHERE company_id=$1 AND active=1 ORDER BY rank) s";
+pub const SQL_MARKET_LEVELS: &str = "SELECT to_jsonb(s) row_json FROM (SELECT id FROM staff_levels WHERE company_id=$1 AND active=1) s";
+pub const SQL_POSITION_BY_LEVEL: &str = "SELECT id FROM organization_positions WHERE id=$1 AND company_id=$2 AND level_id=$3 AND active=1";
+pub const SQL_LEVEL_ACTIVE: &str =
+    "SELECT 1 AS one FROM staff_levels WHERE id=$1 AND company_id=$2 AND active=1";
+pub const SQL_EVIDENCE_PROJECTION: &str = "SELECT to_jsonb(e) row_json FROM (SELECT id,observed_on FROM hr_evaluation_evidence WHERE assessment_id=$1 AND company_id=$2) e";
+pub const SQL_DETAIL_EVIDENCE: &str = "SELECT to_jsonb(e) row_json FROM (SELECT id,source_type,source_id,description,observed_on,created_by,created_at FROM hr_evaluation_evidence WHERE assessment_id=$1 AND company_id=$2 ORDER BY created_at,id) e";
+pub const SQL_DETAIL_HISTORY: &str = "SELECT to_jsonb(h) row_json FROM (SELECT version,status,content_json,actor_id,reason,created_at,period_start,period_end,role_id,role_version FROM hr_evaluation_assessment_history WHERE id=$1 AND company_id=$2 ORDER BY version DESC) h";
+pub const SQL_DETAIL_WAGES: &str = "SELECT to_jsonb(c) row_json FROM (SELECT * FROM hr_compensation_revisions WHERE engagement_id=$1 AND status IN ('approved','superseded') ORDER BY effective_from DESC) c";
+pub const SQL_DETAIL_DRAFTS: &str = "SELECT to_jsonb(d) row_json FROM (SELECT d.id,d.compensation_id,d.version,d.status,d.reason,d.review_reason,d.created_by,d.approved_by,d.previous_json,d.proposed_json,c.effective_from,c.base_amount_minor,c.hourly_rate_minor,c.daily_rate_minor FROM hr_evaluation_compensation_drafts d JOIN hr_compensation_revisions c ON c.id=d.compensation_id WHERE d.assessment_id=$1 AND d.company_id=$2 ORDER BY d.created_at DESC) d";
+pub const SQL_EVIDENCE_BY_ID: &str = "SELECT to_jsonb(e) row_json FROM (SELECT * FROM hr_evaluation_evidence WHERE id=$1 AND company_id=$2) e";
+pub const SQL_ENGAGEMENT_PAY: &str = "SELECT to_jsonb(e) row_json FROM (SELECT pay_group_id,status FROM hr_engagements WHERE id=$1 AND company_id=$2) e";
+pub const SQL_LAST_RUN: &str = "SELECT to_jsonb(r) row_json FROM (SELECT period_end FROM hr_payroll_runs WHERE company_id=$1 AND pay_group_id=$2 AND status IN ('approved','posted') ORDER BY period_end DESC LIMIT 1) r";
+pub const SQL_DRAFT_WAGES: &str = "SELECT to_jsonb(c) row_json FROM (SELECT * FROM hr_compensation_revisions WHERE engagement_id=$1 AND status='approved' AND effective_from<=$2 AND (effective_to IS NULL OR effective_to>=$3)) c";
+pub const SQL_COMP_DRAFT_JOIN: &str = "SELECT to_jsonb(d) row_json FROM (SELECT d.*,c.engagement_id,c.effective_from,c.version compensation_version FROM hr_evaluation_compensation_drafts d JOIN hr_compensation_revisions c ON c.id=d.compensation_id WHERE d.id=$1 AND d.company_id=$2) d";
+pub const SQL_COMP_DRAFT_BY_ID: &str = "SELECT to_jsonb(d) row_json FROM (SELECT * FROM hr_evaluation_compensation_drafts WHERE id=$1 AND company_id=$2) d";
+pub const SQL_AI_JOB: &str = "SELECT to_jsonb(j) row_json FROM (SELECT * FROM hr_evaluation_ai_jobs WHERE id=$1 AND company_id=$2 AND created_by=$3) j";
+pub const SQL_ENGAGEMENT_TIMEZONE: &str = "SELECT g.timezone AS tz FROM hr_engagements e JOIN hr_pay_groups g ON g.id=e.pay_group_id AND g.company_id=e.company_id WHERE e.id=$1";
+pub const SQL_TODAY: &str = "SELECT ((now() AT TIME ZONE COALESCE((SELECT g.timezone FROM hr_engagements e JOIN hr_pay_groups g ON g.id=e.pay_group_id AND g.company_id=e.company_id WHERE e.id=$1),'Asia/Bangkok'))::date)::text AS today_text";
+pub const SQL_ROLE_PERIOD_HISTORY: &str = r#"SELECT to_jsonb(h) row_json FROM (SELECT h.before_json,h.after_json,h.created_at,
+  to_char((to_timestamp(COALESCE((h.after_json::jsonb->>'effectiveAt')::double precision,h.created_at::double precision)/1000.0) AT TIME ZONE COALESCE((SELECT g.timezone FROM hr_engagements e JOIN hr_pay_groups g ON g.id=e.pay_group_id AND g.company_id=e.company_id WHERE e.id=$2),'Asia/Bangkok'))::date,'YYYY-MM-DD') AS effective_date
+  FROM staff_organization_history h WHERE h.company_id=$1 AND h.engagement_id=$2 ORDER BY h.created_at,h.id) h"#;
+pub const SQL_EVALUATION_FILES: &str = "SELECT to_jsonb(f) row_json FROM (SELECT l.id,a.original_name filename FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id JOIN attachments a ON a.id=l.attachment_id WHERE s.company_id=$1 AND s.target_type='hr_evaluation_assessment' AND s.target_id=$2 AND l.state='bound' AND a.source_state='available') f";
+pub const SQL_EVALUATION_LINK: &str = "SELECT to_jsonb(f) row_json FROM (SELECT l.id FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id JOIN attachments f ON f.id=l.attachment_id WHERE l.id=$1 AND s.target_type='hr_evaluation_assessment' AND s.target_id=$2 AND s.company_id=$3 AND l.state='bound' AND f.source_state='available') f";
+pub const SQL_SAME_PERSON: &str = "SELECT COALESCE(iam_same_person($1,$2,$3),false) AS same";
+
+// ------------------------------------------------------------ execution
+
+fn bind_one<'q>(
+    query: Query<'q, Postgres, PgArguments>,
+    value: &Value,
+) -> Query<'q, Postgres, PgArguments> {
+    match value {
+        Value::Null => query.bind(Option::<String>::None),
+        Value::Bool(flag) => query.bind(*flag),
+        Value::Number(number) => {
+            if let Some(integer) = number.as_i64() {
+                query.bind(integer)
+            } else if let Some(float) = number.as_f64() {
+                query.bind(float)
+            } else {
+                query.bind(0.0)
+            }
+        }
+        Value::String(text) => query.bind(text.clone()),
+        other => query.bind(other.to_string()),
+    }
+}
+
+fn dyn_query(sql: &'static str, binds: &[Value]) -> Query<'static, Postgres, PgArguments> {
+    let mut query = sqlx::query(sql);
+    for bind in binds {
+        query = bind_one(query, bind);
+    }
+    query
+}
+
+fn rows_json(rows: Vec<sqlx::postgres::PgRow>) -> Result<Vec<Value>, BusinessError> {
+    rows.iter()
+        .map(|row| {
+            row.try_get::<Option<Value>, _>("row_json")
+                .map_err(|_| unavailable())
+                .map(|value| value.unwrap_or(Value::Null))
+        })
+        .collect()
+}
+
+fn first_json(row: Option<sqlx::postgres::PgRow>) -> Result<Option<Value>, BusinessError> {
+    match row {
+        Some(row) => row
+            .try_get::<Option<Value>, _>("row_json")
+            .map_err(|_| unavailable()),
+        None => Ok(None),
+    }
+}
+
+fn map_err(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => unavailable(),
+    }
+}
+
+fn fetch_rows(
+    pool: DatabasePool,
+    sql: &'static str,
+    binds: Vec<Value>,
+) -> Fut<'static, Vec<Value>> {
+    let unit = PgUnitOfWork::new(pool);
+    Box::pin(async move {
+        unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let binds = binds.clone();
+            Box::pin(async move {
+                let rows = dyn_query(sql, &binds)
+                    .fetch_all(&mut *connection)
+                    .await
+                    .map_err(|_| unavailable())?;
+                rows_json(rows).map_err(PgTransactionError::Business)
+            })
+        })
+        .await
+        .map_err(map_err)
+    })
+}
+
+fn fetch_one(
+    pool: DatabasePool,
+    sql: &'static str,
+    binds: Vec<Value>,
+) -> Fut<'static, Option<Value>> {
+    let unit = PgUnitOfWork::new(pool);
+    Box::pin(async move {
+        unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let binds = binds.clone();
+            Box::pin(async move {
+                let row = dyn_query(sql, &binds)
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(|_| unavailable())?;
+                first_json(row).map_err(PgTransactionError::Business)
+            })
+        })
+        .await
+        .map_err(map_err)
+    })
+}
+
+fn fetch_flag(pool: DatabasePool, sql: &'static str, binds: Vec<Value>) -> Fut<'static, bool> {
+    let unit = PgUnitOfWork::new(pool);
+    Box::pin(async move {
+        unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let binds = binds.clone();
+            Box::pin(async move {
+                let row = dyn_query(sql, &binds)
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(|_| unavailable())?;
+                Ok::<bool, PgTransactionError<BusinessError>>(row.is_some())
+            })
+        })
+        .await
+        .map_err(map_err)
+    })
+}
+
+// ------------------------------------------------------------- repository
+
+pub struct PgEvaluationRepository {
+    pool: DatabasePool,
+}
+
+impl PgEvaluationRepository {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+
+impl EvaluationRepository for PgEvaluationRepository {
+    fn employees<'a>(
+        &'a self,
+        company_id: &'a str,
+        user_id: &'a str,
+        branch_id: Option<&'a str>,
+        department_id: Option<&'a str>,
+        role: &'a str,
+    ) -> Fut<'a, Vec<Value>> {
+        let binds = vec![
+            json!(company_id),
+            json!(user_id),
+            json!(company_id),
+            json!(company_id),
+            branch_id.map(|v| json!(v)).unwrap_or(Value::Null),
+            branch_id.map(|v| json!(v)).unwrap_or(Value::Null),
+            department_id.map(|v| json!(v)).unwrap_or(Value::Null),
+            department_id.map(|v| json!(v)).unwrap_or(Value::Null),
+            json!(role),
+        ];
+        fetch_rows(self.pool.clone(), SQL_EMPLOYEES_ROWS, binds)
+    }
+
+    fn definition<'a>(
+        &'a self,
+        id: &'a str,
+        kind: &'a str,
+        company_id: &'a str,
+        version: Option<i64>,
+    ) -> Fut<'a, Option<Value>> {
+        match version {
+            Some(version) => fetch_one(
+                self.pool.clone(),
+                SQL_DEFINITION_HISTORY,
+                vec![json!(id), json!(kind), json!(company_id), json!(version)],
+            ),
+            None => fetch_one(
+                self.pool.clone(),
+                SQL_DEFINITION_CURRENT,
+                vec![json!(id), json!(kind), json!(company_id)],
+            ),
+        }
+    }
+
+    fn assessment<'a>(
+        &'a self,
+        assessment_id: &'a str,
+        company_id: &'a str,
+    ) -> Fut<'a, Option<Value>> {
+        fetch_one(
+            self.pool.clone(),
+            SQL_ASSESSMENT_ROW,
+            vec![json!(assessment_id), json!(company_id)],
+        )
+    }
+
+    fn timezone<'a>(&'a self, engagement_id: &'a str) -> Fut<'a, Option<String>> {
+        let pool = self.pool.clone();
+        let engagement = engagement_id.to_owned();
+        Box::pin(async move {
+            let unit = PgUnitOfWork::new(pool);
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let engagement = engagement.clone();
+                Box::pin(async move {
+                    let row = sqlx::query(SQL_ENGAGEMENT_TIMEZONE)
+                        .bind(engagement.as_str())
+                        .fetch_optional(&mut *connection)
+                        .await
+                        .map_err(|_| unavailable())?;
+                    match row {
+                        Some(row) => row
+                            .try_get::<Option<String>, _>("tz")
+                            .map_err(|_| unavailable())
+                            .map_err(PgTransactionError::Business),
+                        None => Ok(None),
+                    }
+                })
+            })
+            .await
+            .map_err(map_err)
+        })
+    }
+
+    fn today<'a>(&'a self, engagement_id: &'a str) -> Fut<'a, String> {
+        let pool = self.pool.clone();
+        let engagement = engagement_id.to_owned();
+        Box::pin(async move {
+            let unit = PgUnitOfWork::new(pool);
+            let day = unit
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let engagement = engagement.clone();
+                    Box::pin(async move {
+                        let row = sqlx::query(SQL_TODAY)
+                            .bind(engagement.as_str())
+                            .fetch_optional(&mut *connection)
+                            .await
+                            .map_err(|_| unavailable())?;
+                        match row {
+                            Some(row) => row
+                                .try_get::<String, _>("today_text")
+                                .map_err(|_| unavailable())
+                                .map_err(PgTransactionError::Business),
+                            None => Err(PgTransactionError::Business(unavailable())),
+                        }
+                    })
+                })
+                .await
+                .map_err(map_err)?;
+            Ok(day)
+        })
+    }
+
+    fn definitions<'a>(&'a self, company_id: &'a str) -> Fut<'a, Vec<Value>> {
+        fetch_rows(self.pool.clone(), SQL_DEFINITIONS, vec![json!(company_id)])
+    }
+
+    fn assessments<'a>(
+        &'a self,
+        company_id: &'a str,
+        cycle_id: &'a str,
+        date: &'a str,
+    ) -> Fut<'a, Vec<Value>> {
+        fetch_rows(
+            self.pool.clone(),
+            SQL_ASSESSMENTS,
+            vec![json!(company_id), json!(cycle_id), json!(date)],
+        )
+    }
+
+    fn workspace_wages<'a>(
+        &'a self,
+        engagement_id: &'a str,
+        date: &'a str,
+        date2: &'a str,
+    ) -> Fut<'a, Vec<Value>> {
+        fetch_rows(
+            self.pool.clone(),
+            SQL_WORKSPACE_WAGES,
+            vec![json!(engagement_id), json!(date), json!(date2)],
+        )
+    }
+
+    fn pay_basis<'a>(
+        &'a self,
+        engagement_id: &'a str,
+        company_id: &'a str,
+        date: &'a str,
+    ) -> Fut<'a, Option<Value>> {
+        fetch_one(
+            self.pool.clone(),
+            SQL_PAY_BASIS_ROW,
+            vec![json!(engagement_id), json!(company_id), json!(date)],
+        )
+    }
+
+    fn positions<'a>(&'a self, company_id: &'a str) -> Fut<'a, Vec<Value>> {
+        fetch_rows(self.pool.clone(), SQL_POSITIONS, vec![json!(company_id)])
+    }
+
+    fn levels<'a>(&'a self, company_id: &'a str) -> Fut<'a, Vec<Value>> {
+        fetch_rows(self.pool.clone(), SQL_LEVELS, vec![json!(company_id)])
+    }
+
+    fn market_levels<'a>(&'a self, company_id: &'a str) -> Fut<'a, Vec<Value>> {
+        fetch_rows(
+            self.pool.clone(),
+            SQL_MARKET_LEVELS,
+            vec![json!(company_id)],
+        )
+    }
+
+    fn position_by_level<'a>(
+        &'a self,
+        position_id: &'a str,
+        company_id: &'a str,
+        level_id: &'a str,
+    ) -> Fut<'a, bool> {
+        fetch_flag(
+            self.pool.clone(),
+            SQL_POSITION_BY_LEVEL,
+            vec![json!(position_id), json!(company_id), json!(level_id)],
+        )
+    }
+
+    fn level_active<'a>(&'a self, level_id: &'a str, company_id: &'a str) -> Fut<'a, bool> {
+        fetch_flag(
+            self.pool.clone(),
+            SQL_LEVEL_ACTIVE,
+            vec![json!(level_id), json!(company_id)],
+        )
+    }
+
+    fn evidence_projection<'a>(
+        &'a self,
+        assessment_id: &'a str,
+        company_id: &'a str,
+    ) -> Fut<'a, Vec<Value>> {
+        fetch_rows(
+            self.pool.clone(),
+            SQL_EVIDENCE_PROJECTION,
+            vec![json!(assessment_id), json!(company_id)],
+        )
+    }
+
+    fn detail_evidence<'a>(
+        &'a self,
+        assessment_id: &'a str,
+        company_id: &'a str,
+    ) -> Fut<'a, Vec<Value>> {
+        fetch_rows(
+            self.pool.clone(),
+            SQL_DETAIL_EVIDENCE,
+            vec![json!(assessment_id), json!(company_id)],
+        )
+    }
+
+    fn detail_history<'a>(
+        &'a self,
+        assessment_id: &'a str,
+        company_id: &'a str,
+    ) -> Fut<'a, Vec<Value>> {
+        fetch_rows(
+            self.pool.clone(),
+            SQL_DETAIL_HISTORY,
+            vec![json!(assessment_id), json!(company_id)],
+        )
+    }
+
+    fn detail_wages<'a>(&'a self, engagement_id: &'a str) -> Fut<'a, Vec<Value>> {
+        fetch_rows(
+            self.pool.clone(),
+            SQL_DETAIL_WAGES,
+            vec![json!(engagement_id)],
+        )
+    }
+
+    fn detail_drafts<'a>(
+        &'a self,
+        assessment_id: &'a str,
+        company_id: &'a str,
+    ) -> Fut<'a, Vec<Value>> {
+        fetch_rows(
+            self.pool.clone(),
+            SQL_DETAIL_DRAFTS,
+            vec![json!(assessment_id), json!(company_id)],
+        )
+    }
+
+    fn evidence_by_id<'a>(
+        &'a self,
+        evidence_id: &'a str,
+        company_id: &'a str,
+    ) -> Fut<'a, Option<Value>> {
+        fetch_one(
+            self.pool.clone(),
+            SQL_EVIDENCE_BY_ID,
+            vec![json!(evidence_id), json!(company_id)],
+        )
+    }
+
+    fn engagement_pay<'a>(
+        &'a self,
+        engagement_id: &'a str,
+        company_id: &'a str,
+    ) -> Fut<'a, Option<Value>> {
+        fetch_one(
+            self.pool.clone(),
+            SQL_ENGAGEMENT_PAY,
+            vec![json!(engagement_id), json!(company_id)],
+        )
+    }
+
+    fn last_run<'a>(
+        &'a self,
+        company_id: &'a str,
+        pay_group_id: &'a str,
+    ) -> Fut<'a, Option<Value>> {
+        fetch_one(
+            self.pool.clone(),
+            SQL_LAST_RUN,
+            vec![json!(company_id), json!(pay_group_id)],
+        )
+    }
+
+    fn draft_wages<'a>(
+        &'a self,
+        engagement_id: &'a str,
+        effective_from: &'a str,
+        effective_from2: &'a str,
+    ) -> Fut<'a, Vec<Value>> {
+        fetch_rows(
+            self.pool.clone(),
+            SQL_DRAFT_WAGES,
+            vec![
+                json!(engagement_id),
+                json!(effective_from),
+                json!(effective_from2),
+            ],
+        )
+    }
+
+    fn comp_draft_join<'a>(
+        &'a self,
+        draft_id: &'a str,
+        company_id: &'a str,
+    ) -> Fut<'a, Option<Value>> {
+        fetch_one(
+            self.pool.clone(),
+            SQL_COMP_DRAFT_JOIN,
+            vec![json!(draft_id), json!(company_id)],
+        )
+    }
+
+    fn comp_draft_by_id<'a>(
+        &'a self,
+        draft_id: &'a str,
+        company_id: &'a str,
+    ) -> Fut<'a, Option<Value>> {
+        fetch_one(
+            self.pool.clone(),
+            SQL_COMP_DRAFT_BY_ID,
+            vec![json!(draft_id), json!(company_id)],
+        )
+    }
+
+    fn ai_job<'a>(
+        &'a self,
+        id: &'a str,
+        company_id: &'a str,
+        user_id: &'a str,
+    ) -> Fut<'a, Option<Value>> {
+        fetch_one(
+            self.pool.clone(),
+            SQL_AI_JOB,
+            vec![json!(id), json!(company_id), json!(user_id)],
+        )
+    }
+}
+
+// ------------------------------------------------- writes, guards, locks
+
+fn lock_sql(kind: LockKind) -> &'static str {
+    match kind {
+        LockKind::Advisory => "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+        LockKind::Engagement => "SELECT id FROM hr_engagements WHERE id=$1 FOR UPDATE",
+        LockKind::Definition => "SELECT id FROM hr_evaluation_definitions WHERE id=$1 FOR SHARE",
+        LockKind::Assessment => "SELECT id FROM hr_evaluation_assessments WHERE id=$1 FOR UPDATE",
+        LockKind::CompensationEngagement => {
+            "SELECT id FROM hr_compensation_revisions WHERE engagement_id=$1 FOR UPDATE"
+        }
+        LockKind::CompensationDraft => {
+            "SELECT id FROM hr_evaluation_compensation_drafts WHERE id=$1 FOR UPDATE"
+        }
+    }
+}
+
+fn guard_condition(kind: GuardKind) -> &'static str {
+    match kind {
+        GuardKind::UniqueCycle => "NOT EXISTS(SELECT 1 FROM hr_evaluation_definitions WHERE company_id=$1 AND kind='cycle' AND id<>$2 AND (payload_json::jsonb->>'year')::integer=$3)",
+        GuardKind::PeriodOverlap => "NOT EXISTS(SELECT 1 FROM hr_evaluation_assessments WHERE engagement_id=$1 AND cycle_id=$2 AND period_start<=$3 AND period_end>=$4)",
+        GuardKind::PeriodOverlapUpdate => "NOT EXISTS(SELECT 1 FROM hr_evaluation_assessments WHERE engagement_id=$1 AND cycle_id=$2 AND id<>$3 AND period_start<=$4 AND period_end>=$5)",
+        GuardKind::BasisVersion => "COALESCE((SELECT max(version) FROM hr_evaluation_pay_basis WHERE engagement_id=$1),0)=$2",
+        GuardKind::BasisEffective => "(SELECT version FROM hr_evaluation_pay_basis WHERE engagement_id=$1 AND effective_from<=$2 ORDER BY effective_from DESC LIMIT 1)=$3",
+        GuardKind::PolicyConfirmed => "EXISTS(SELECT 1 FROM hr_evaluation_definitions WHERE id=$1 AND company_id=$2 AND version=$3 AND payload_json::jsonb->>'confirmed'='true')",
+        GuardKind::PreviousWage => "EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE id=$1 AND version=$2 AND status='approved' AND effective_from<$3 AND (effective_to IS NULL OR effective_to>=$4))",
+        GuardKind::ProposedSnapshot => "EXISTS(SELECT 1 FROM hr_compensation_revisions c JOIN hr_evaluation_compensation_drafts d ON d.compensation_id=c.id WHERE d.id=$1 AND c.base_amount_minor=(d.proposed_json::jsonb->>'base_amount_minor')::bigint AND c.hourly_rate_minor=(d.proposed_json::jsonb->>'hourly_rate_minor')::bigint AND c.daily_rate_minor=(d.proposed_json::jsonb->>'daily_rate_minor')::bigint AND c.standard_daily_hours=(d.proposed_json::jsonb->>'standard_daily_hours')::numeric AND c.expected_hours=(d.proposed_json::jsonb->>'expected_hours')::numeric AND c.effective_to IS NOT DISTINCT FROM (d.proposed_json::jsonb->>'effective_to') AND c.components_json=d.proposed_json::jsonb->>'components_json' AND c.currency=d.proposed_json::jsonb->>'currency' AND c.pay_frequency=d.proposed_json::jsonb->>'pay_frequency' AND c.effective_from=d.proposed_json::jsonb->>'effective_from')",
+        GuardKind::NoPublishedPayroll => "NOT EXISTS(SELECT 1 FROM hr_payroll_items i JOIN hr_payroll_runs r ON r.id=i.run_id WHERE i.engagement_id=$1 AND r.period_end>=$2 AND r.status IN ('approved','posted'))",
+        GuardKind::NoOtherWage => "NOT EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE engagement_id=$1 AND id NOT IN ($2,$3) AND status='approved' AND (effective_to IS NULL OR effective_to>=$4))",
+        GuardKind::EngagementVersion => "EXISTS(SELECT 1 FROM hr_engagements WHERE id=$1 AND version=$2)",
+        GuardKind::EngagementCompanyVersion => "EXISTS(SELECT 1 FROM hr_engagements WHERE id=$1 AND company_id=$2 AND version=$3)",
+        GuardKind::ActiveEngagement => "EXISTS(SELECT 1 FROM hr_engagements WHERE id=$1 AND version=$2 AND status='active')",
+        GuardKind::DefOpen => "EXISTS(SELECT 1 FROM hr_evaluation_definitions WHERE id=$1 AND version=$2 AND payload_json::jsonb->>'status'='open')",
+        GuardKind::AssessmentVersionStatus => "EXISTS(SELECT 1 FROM hr_evaluation_assessments WHERE id=$1 AND version=$2 AND status=$3)",
+        GuardKind::DefKindVersion => "EXISTS(SELECT 1 FROM hr_evaluation_definitions WHERE id=$1 AND company_id=$2 AND kind=$3 AND version=$4)",
+        GuardKind::DraftNotDraft => "NOT EXISTS(SELECT 1 FROM hr_evaluation_compensation_drafts WHERE assessment_id=$1 AND status='draft')",
+        GuardKind::AssessmentConfirmed => "EXISTS(SELECT 1 FROM hr_evaluation_assessments WHERE id=$1 AND version=$2 AND status='confirmed')",
+        GuardKind::CompensationApproved => "EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE id=$1 AND version=$2 AND status='approved')",
+        GuardKind::DraftVersion => "EXISTS(SELECT 1 FROM hr_evaluation_compensation_drafts WHERE id=$1 AND version=$2 AND status='draft')",
+        GuardKind::CompensationDraft => "EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE id=$1 AND version=$2 AND status='draft')",
+        GuardKind::CompensationUnapproved => "EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE id=$1 AND status='draft')",
+    }
+}
+
+fn statement_sql(kind: StatementKind) -> &'static str {
+    match kind {
+        StatementKind::UpdateDefinition => "UPDATE hr_evaluation_definitions SET payload_json=$1,version=version+1,updated_by=$2,reason=$3,updated_at=$4 WHERE id=$5",
+        StatementKind::InsertDefinition => "INSERT INTO hr_evaluation_definitions(id,company_id,kind,payload_json,created_by,updated_by,reason,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        StatementKind::InsertMarketBenchmark => "INSERT INTO hr_evaluation_definitions(id,company_id,kind,payload_json,created_by,updated_by,reason,created_at,updated_at) VALUES($1,$2,'benchmark',$3,$4,$5,$6,$7,$8)",
+        StatementKind::InsertAssessment => "INSERT INTO hr_evaluation_assessments(id,company_id,engagement_id,cycle_id,role_id,role_version,period_start,period_end,content_json,created_by,reason,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+        StatementKind::UpdateAssessmentContent => "UPDATE hr_evaluation_assessments SET period_start=$1,period_end=$2,content_json=$3,reviewed_by=$4,updated_by=$5,reason=$6,version=version+1,updated_at=$7 WHERE id=$8",
+        StatementKind::UpdateAssessmentTransition => "UPDATE hr_evaluation_assessments SET status=$1,updated_by=$2,confirmed_by=$3,reviewed_by=CASE WHEN $4='draft' THEN NULL ELSE reviewed_by END,reason=$5,version=version+1,updated_at=$6 WHERE id=$7",
+        StatementKind::InsertEvidence => "INSERT INTO hr_evaluation_evidence(id,company_id,assessment_id,source_type,source_id,description,observed_on,source_json,created_by,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+        StatementKind::TouchAssessmentEvidence => "UPDATE hr_evaluation_assessments SET version=version+1,reviewed_by=$1,updated_by=$2,reason='Evidence added',updated_at=$3 WHERE id=$4",
+        StatementKind::InsertPayBasis => "INSERT INTO hr_evaluation_pay_basis(engagement_id,company_id,version,effective_from,payload_json,confirmed_by,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)",
+        StatementKind::InsertCompensationRevision => "INSERT INTO hr_compensation_revisions(id,engagement_id,effective_from,effective_to,pay_frequency,base_amount_minor,hourly_rate_minor,daily_rate_minor,standard_daily_hours,expected_hours,currency,components_json,status,created_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'draft',$13,$14,$15)",
+        StatementKind::InsertCompensationDraft => "INSERT INTO hr_evaluation_compensation_drafts(id,company_id,assessment_id,assessment_version,compensation_id,previous_id,previous_version,engagement_version,policy_id,policy_version,basis_version,reason,created_by,created_at,updated_at,previous_json,proposed_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
+        StatementKind::ClosePreviousWage => "UPDATE hr_compensation_revisions SET effective_to=$1,version=version+1,updated_at=$2 WHERE id=$3",
+        StatementKind::ApproveWage => "UPDATE hr_compensation_revisions SET status='approved',approved_by=$1,version=version+1,updated_at=$2 WHERE id=$3",
+        StatementKind::ApproveDraft => "UPDATE hr_evaluation_compensation_drafts SET status='approved',approved_by=$1,review_reason=$2,version=version+1,updated_at=$3 WHERE id=$4",
+        StatementKind::SupersedeWage => "UPDATE hr_compensation_revisions SET status='superseded',version=version+1,updated_at=$1 WHERE id=$2",
+        StatementKind::CancelDraft => "UPDATE hr_evaluation_compensation_drafts SET status='cancelled',review_reason=$1,version=version+1,updated_at=$2 WHERE id=$3",
+        StatementKind::InsertAiJob => "INSERT INTO hr_evaluation_ai_jobs(id,company_id,actor_json,query_json,source_hash,provider_json,created_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    }
+}
+
+fn guard_error(code: &'static str) -> BusinessError {
+    let message = match code {
+        "CYCLE_NOT_OPEN" => "Confirm the Company's policy and open the annual cycle first.",
+        "ASSESSMENT_LOCKED" => {
+            "Reopen the assessment before changing scores; closed cycles retain their results."
+        }
+        "INVALID_EVALUATION_TRANSITION" => {
+            "The assessment cannot take this step in the current annual cycle."
+        }
+        "CONFIRMED_ASSESSMENT_REQUIRED" => "Use the current independently confirmed assessment.",
+        _ => "The record changed. Reload before saving.",
+    };
+    err(FailureKind::Conflict, code, message)
+}
+
+const SQL_RECEIPT_SELECT: &str =
+    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND operation=$2 AND record_id=$3";
+const SQL_RECEIPT_INSERT: &str = "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING";
+
+pub struct PgEvaluationCommandPort {
+    pool: DatabasePool,
+}
+
+impl PgEvaluationCommandPort {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+
+impl EvaluationCommandPort for PgEvaluationCommandPort {
+    fn replay<'a>(
+        &'a self,
+        key: &'a str,
+        operation: &'a str,
+        record_id: &'a str,
+        request_hash: &'a str,
+    ) -> Fut<'a, Option<Value>> {
+        let pool = self.pool.clone();
+        let (key, operation, record_id, hash) = (
+            key.to_owned(),
+            operation.to_owned(),
+            record_id.to_owned(),
+            request_hash.to_owned(),
+        );
+        Box::pin(async move {
+            let unit = PgUnitOfWork::new(pool);
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let (key, operation, record_id, hash) = (
+                    key.clone(),
+                    operation.clone(),
+                    record_id.clone(),
+                    hash.clone(),
+                );
+                Box::pin(async move {
+                    let row = dyn_query(
+                        SQL_RECEIPT_SELECT,
+                        &[json!(key), json!(operation), json!(record_id)],
+                    )
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(|_| unavailable())?;
+                    match row {
+                        None => Ok(None),
+                        Some(row) => {
+                            let stored = row
+                                .try_get::<Option<String>, _>("request_hash")
+                                .map_err(|_| unavailable())?;
+                            if stored.as_deref() != Some(hash.as_str()) {
+                                return Err(PgTransactionError::Business(err(
+                                    FailureKind::Conflict,
+                                    "IDEMPOTENCY_KEY_REUSED",
+                                    "Use a new Idempotency-Key for a different request.",
+                                )));
+                            }
+                            let result = row
+                                .try_get::<Option<String>, _>("result_json")
+                                .map_err(|_| unavailable())?;
+                            serde_json::from_str(result.as_deref().unwrap_or("null"))
+                                .map(Some)
+                                .map_err(|_| PgTransactionError::Business(unavailable()))
+                        }
+                    }
+                })
+            })
+            .await
+            .map_err(map_err)
+        })
+    }
+
+    fn commit<'a>(
+        &'a self,
+        actor: &'a EvaluationActor,
+        key: &'a str,
+        operation: &'a str,
+        record_id: &'a str,
+        _version: i64,
+        result: Value,
+        request_hash: &'a str,
+        effects: Vec<Effect>,
+    ) -> Fut<'a, Value> {
+        let pool = self.pool.clone();
+        let (key, operation, record_id, hash) = (
+            key.to_owned(),
+            operation.to_owned(),
+            record_id.to_owned(),
+            request_hash.to_owned(),
+        );
+        let authority = json!({
+            "userId": actor.user_id,
+            "assignmentId": actor.assignment_id,
+            "role": actor.role,
+            "companyId": actor.company_id,
+            "branchId": actor.branch_id,
+            "departmentId": actor.department_id,
+            "permissions": actor.permissions,
+        })
+        .to_string();
+        let actor_id = actor.user_id.clone();
+        Box::pin(async move {
+            if !valid_command_key(&key) {
+                return Err(invalid(
+                    "COMMAND_KEY_REQUIRED",
+                    "Use a valid Idempotency-Key for this action.",
+                ));
+            }
+            let unit = PgUnitOfWork::new(pool);
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let (key, operation, record_id, hash, authority, actor_id) = (
+                    key.clone(),
+                    operation.clone(),
+                    record_id.clone(),
+                    hash.clone(),
+                    authority.clone(),
+                    actor_id.clone(),
+                );
+                let result = result.clone();
+                let effects = effects.clone();
+                Box::pin(async move {
+                    for effect in &effects {
+                        match effect {
+                            Effect::Lock { kind, binds } => {
+                                dyn_query(lock_sql(*kind), binds)
+                                    .fetch_all(&mut *connection)
+                                    .await
+                                    .map_err(|_| unavailable())?;
+                            }
+                            Effect::Guard { kind, binds, code } => {
+                                // sqlx query text is 'static; guard conditions
+                                // are bounded literals, leaked once per guard.
+                                let sql: &'static str = Box::leak(
+                                    format!("SELECT ({}) AS ok", guard_condition(*kind))
+                                        .into_boxed_str(),
+                                );
+                                let row = dyn_query(sql, binds)
+                                    .fetch_optional(&mut *connection)
+                                    .await
+                                    .map_err(|_| unavailable())?;
+                                let ok = row
+                                    .and_then(|row| {
+                                        row.try_get::<Option<bool>, _>("ok").ok().flatten()
+                                    })
+                                    .unwrap_or(false);
+                                if !ok {
+                                    return Err(PgTransactionError::Business(guard_error(code)));
+                                }
+                            }
+                            Effect::Statement { kind, binds } => {
+                                dyn_query(statement_sql(*kind), binds)
+                                    .execute(&mut *connection)
+                                    .await
+                                    .map_err(|_| unavailable())?;
+                            }
+                            Effect::Raw { sql, binds } => {
+                                dyn_query(sql, binds)
+                                    .execute(&mut *connection)
+                                    .await
+                                    .map_err(|_| unavailable())?;
+                            }
+                        }
+                    }
+                    let now = crate::application::native_r3_people_evaluation::now_ms();
+                    let inserted = dyn_query(
+                        SQL_RECEIPT_INSERT,
+                        &[
+                            json!(key),
+                            json!(operation),
+                            json!(actor_id),
+                            json!(hash),
+                            json!(record_id),
+                            json!(result.to_string()),
+                            json!(now),
+                            json!(authority),
+                        ],
+                    )
+                    .execute(&mut *connection)
+                    .await
+                    .map_err(|_| unavailable())?;
+                    if inserted.rows_affected() == 0 {
+                        let row = dyn_query(
+                            SQL_RECEIPT_SELECT,
+                            &[json!(key), json!(operation), json!(record_id)],
+                        )
+                        .fetch_optional(&mut *connection)
+                        .await
+                        .map_err(|_| unavailable())?;
+                        if let Some(row) = row {
+                            let stored = row
+                                .try_get::<Option<String>, _>("result_json")
+                                .map_err(|_| unavailable())?;
+                            let prior: Value =
+                                serde_json::from_str(stored.as_deref().unwrap_or("null"))
+                                    .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                            return Ok(prior);
+                        }
+                        return Err(PgTransactionError::Business(unavailable()));
+                    }
+                    Ok(result)
+                })
+            })
+            .await
+            .map_err(map_err)
+        })
+    }
+}
+
+// -------------------------------------------------------- external ports
+
+/// Cross-owner ports with retained SQL in placer. Methods whose owner SQL
+/// lives behind another service's scoped read plans (evidence sources,
+/// attachment status, money snapshots, workflow approve effect, AI
+/// provider) fail closed until composition binds them; the REPORT names
+/// each waiver candidate exactly.
+pub struct PgEvaluationExternalPorts {
+    pool: DatabasePool,
+}
+
+impl PgEvaluationExternalPorts {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+
+impl EvaluationExternalPorts for PgEvaluationExternalPorts {
+    fn role_period_history<'a>(
+        &'a self,
+        company_id: &'a str,
+        engagement_id: &'a str,
+    ) -> Fut<'a, Vec<Value>> {
+        fetch_rows(
+            self.pool.clone(),
+            SQL_ROLE_PERIOD_HISTORY,
+            vec![json!(company_id), json!(engagement_id)],
+        )
+    }
+
+    fn evidence_sources<'a>(
+        &'a self,
+        _actor: &'a EvaluationActor,
+        _employee_user_id: Option<&'a str>,
+        _source_id: Option<&'a str>,
+    ) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move { Err(unavailable()) })
+    }
+
+    fn detail_files<'a>(
+        &'a self,
+        company_id: &'a str,
+        assessment_id: &'a str,
+    ) -> Fut<'a, Vec<Value>> {
+        fetch_rows(
+            self.pool.clone(),
+            SQL_EVALUATION_FILES,
+            vec![json!(company_id), json!(assessment_id)],
+        )
+    }
+
+    fn evidence_link<'a>(
+        &'a self,
+        source_id: Option<&'a str>,
+        assessment_id: &'a str,
+        company_id: &'a str,
+    ) -> Fut<'a, Option<Value>> {
+        match source_id {
+            None => Box::pin(async move { Ok(None) }),
+            Some(source_id) => fetch_one(
+                self.pool.clone(),
+                SQL_EVALUATION_LINK,
+                vec![json!(source_id), json!(assessment_id), json!(company_id)],
+            ),
+        }
+    }
+
+    fn attachment_link_ok<'a>(
+        &'a self,
+        _actor: &'a EvaluationActor,
+        _source_id: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move { Err(unavailable()) })
+    }
+
+    fn same_person<'a>(
+        &'a self,
+        user_id: &'a str,
+        other_id: &'a str,
+        company_id: &'a str,
+    ) -> Fut<'a, bool> {
+        let pool = self.pool.clone();
+        let (user, other, company) = (
+            user_id.to_owned(),
+            other_id.to_owned(),
+            company_id.to_owned(),
+        );
+        Box::pin(async move {
+            let unit = PgUnitOfWork::new(pool);
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let (user, other, company) = (user.clone(), other.clone(), company.clone());
+                Box::pin(async move {
+                    let row = dyn_query(
+                        SQL_SAME_PERSON,
+                        &[json!(user), json!(other), json!(company)],
+                    )
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(|_| unavailable())?;
+                    let same = row
+                        .and_then(|row| row.try_get::<Option<bool>, _>("same").ok().flatten())
+                        .unwrap_or(false);
+                    Ok::<bool, PgTransactionError<BusinessError>>(same)
+                })
+            })
+            .await
+            .map_err(map_err)
+        })
+    }
+
+    fn money_snapshot<'a>(
+        &'a self,
+        _user_id: &'a str,
+        _source_id: &'a str,
+        _amount_kind: &'a str,
+        _transaction_date: &'a str,
+        _currency: &'a str,
+        _amount_units: &'a str,
+    ) -> Fut<'a, Effect> {
+        Box::pin(async move { Err(unavailable()) })
+    }
+
+    fn approve_workflow_effect<'a>(
+        &'a self,
+        _key: &'a str,
+        _draft_id: &'a str,
+        _operation: &'a str,
+        _user_id: &'a str,
+        _assignment_id: &'a str,
+        _expected_version: i64,
+        _input_json: &'a str,
+        _now: i64,
+    ) -> Fut<'a, Effect> {
+        Box::pin(async move { Err(unavailable()) })
+    }
+
+    fn ai_provider_snapshot<'a>(
+        &'a self,
+        _company_id: &'a str,
+        _holding_slug: &'a str,
+    ) -> Fut<'a, Value> {
+        Box::pin(async move { Err(unavailable()) })
+    }
+
+    fn ai_snapshot_guard<'a>(&'a self, _key: &'a str, _snapshot: &'a Value) -> Fut<'a, Effect> {
+        Box::pin(async move { Err(unavailable()) })
+    }
+}
+
+// ------------------------------------------------------------------ HTTP
+
+const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+const CONTEXT_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
+const CONTEXT_PERMISSIONS: HeaderName = HeaderName::from_static("x-erpx-context-permissions");
+const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-context-branch");
+const CONTEXT_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-context-department");
+const CONTEXT_ROLE: HeaderName = HeaderName::from_static("x-erpx-context-role");
+const ORIGIN_HEADER: HeaderName = HeaderName::from_static("origin");
+const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
+
+/// Everything the owner needs to serve evaluation. Composition injects the
+/// service (Pg repository + command ledger + external ports) or builds it
+/// from a pool plus external ports via `with_pg`.
+pub struct EvaluationPorts {
+    pub service: Arc<EvaluationService>,
+}
+
+impl EvaluationPorts {
+    pub fn with_pg(pool: DatabasePool, external: Arc<dyn EvaluationExternalPorts>) -> Arc<Self> {
+        Arc::new(Self {
+            service: Arc::new(EvaluationService::new(
+                Arc::new(PgEvaluationRepository::new(pool.clone())),
+                Arc::new(PgEvaluationCommandPort::new(pool.clone())),
+                external,
+            )),
+        })
+    }
+
+    pub fn with_service(service: Arc<EvaluationService>) -> Arc<Self> {
+        Arc::new(Self { service })
+    }
+}
+
+struct AppState {
+    targets: BTreeMap<(String, String), (EvaluationTarget, Arc<EvaluationPorts>)>,
+}
+
+fn status(kind: FailureKind) -> StatusCode {
+    match kind {
+        FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
+        FailureKind::Unauthenticated => StatusCode::UNAUTHORIZED,
+        FailureKind::Forbidden => StatusCode::FORBIDDEN,
+        FailureKind::NotFound => StatusCode::NOT_FOUND,
+        FailureKind::Conflict => StatusCode::CONFLICT,
+        FailureKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
+fn error_response(error: BusinessError) -> Response {
+    (
+        status(error.kind),
+        Json(json!({"error":{"code":error.code,"message":error.message}})),
+    )
+        .into_response()
+}
+
+fn unique(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(invalid("VALIDATION_FAILED", "Duplicate header."));
+    }
+    first
+        .map(|value| {
+            value
+                .to_str()
+                .map_err(|_| invalid("VALIDATION_FAILED", "Invalid header."))
+        })
+        .transpose()
+}
+
+fn required(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessError> {
+    let value = unique(headers, name)?
+        .filter(|v| valid_id(v))
+        .ok_or_else(|| invalid("VALIDATION_FAILED", "Missing context header."))?;
+    Ok(value.to_owned())
+}
+
+fn optional_id(headers: &HeaderMap, name: HeaderName) -> Result<Option<String>, BusinessError> {
+    match unique(headers, name)? {
+        None => Ok(None),
+        Some(value) if valid_id(value) => Ok(Some(value.to_owned())),
+        Some(_) => Err(invalid("VALIDATION_FAILED", "Invalid context header.")),
+    }
+}
+
+fn actor(headers: &HeaderMap) -> Result<EvaluationActor, BusinessError> {
+    let permissions = unique(headers, CONTEXT_PERMISSIONS)?
+        .map(|raw| {
+            raw.split(',')
+                .map(|p| p.trim().to_owned())
+                .filter(|p| !p.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(EvaluationActor {
+        company_id: required(headers, CONTEXT_COMPANY)?,
+        user_id: required(headers, CONTEXT_USER)?,
+        assignment_id: required(headers, CONTEXT_ASSIGNMENT)?,
+        branch_id: optional_id(headers, CONTEXT_BRANCH)?,
+        department_id: optional_id(headers, CONTEXT_DEPARTMENT)?,
+        role: unique(headers, CONTEXT_ROLE)?
+            .unwrap_or_default()
+            .to_owned(),
+        permissions,
+    })
+}
+
+fn configure(
+    entries: impl IntoIterator<Item = (EvaluationTarget, Arc<EvaluationPorts>)>,
+) -> Result<BTreeMap<(String, String), (EvaluationTarget, Arc<EvaluationPorts>)>, BusinessError> {
+    let mut configured = BTreeMap::new();
+    for (target, ports) in entries {
+        if target.host.is_empty()
+            || target.host.len() > 253
+            || !valid_slug(&target.holding_slug)
+            || !valid_origin(&target.origin)
+            || configured
+                .insert(
+                    (target.host.clone(), target.holding_slug.clone()),
+                    (target, ports),
+                )
+                .is_some()
+        {
+            return Err(configuration_invalid());
+        }
+    }
+    if configured.is_empty() {
+        return Err(configuration_invalid());
+    }
+    Ok(configured)
+}
+
+fn finish(targets: BTreeMap<(String, String), (EvaluationTarget, Arc<EvaluationPorts>)>) -> Router {
+    Router::new()
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/evaluation",
+            get(workspace).post(command_root),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/evaluation/compare",
+            get(workspace),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/evaluation/assessments/{id}",
+            get(detail),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/evaluation/evidence/{id}",
+            get(evidence),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/evaluation/ai/{id}",
+            get(ai_status),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/evaluation/{*rest}",
+            get(unknown_get).post(command),
+        )
+        .with_state(Arc::new(AppState { targets }))
+}
+
+/// Router for the lead to mount on the private native People Payroll axum
+/// service. Each target carries its evaluation ports.
+pub fn router(
+    targets: Vec<(EvaluationTarget, Arc<EvaluationPorts>)>,
+) -> Result<Router, BusinessError> {
+    Ok(finish(configure(targets)?))
+}
+
+/// Ports-injection path used by owner-local contract tests.
+pub fn router_with_ports(
+    targets: Vec<(EvaluationTarget, Arc<EvaluationPorts>)>,
+) -> Result<Router, BusinessError> {
+    router(targets)
+}
+
+fn ports_for<'a>(
+    state: &'a AppState,
+    headers: &HeaderMap,
+    slug: &str,
+) -> Result<&'a (EvaluationTarget, Arc<EvaluationPorts>), BusinessError> {
+    let host = unique(headers, header::HOST)?
+        .filter(|host| !host.is_empty() && host.len() <= 253)
+        .ok_or_else(crate::domain::native_r3_people_evaluation::endpoint_not_found)?;
+    state
+        .targets
+        .get(&(host.to_owned(), slug.to_owned()))
+        .ok_or_else(crate::domain::native_r3_people_evaluation::endpoint_not_found)
+}
+
+fn ok(data: Value) -> Response {
+    let mut response = (StatusCode::OK, Json(json!({"data": data}))).into_response();
+    for (name, value) in [
+        (header::CACHE_CONTROL, "private, no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+fn query_value(query: Option<&str>) -> Value {
+    let mut map = serde_json::Map::new();
+    if let Some(query) = query {
+        for pair in query.split('&') {
+            if let Some((key, value)) = pair.split_once('=') {
+                map.insert(
+                    key.to_owned(),
+                    json!(value.replace('+', " ").replace("%20", " ")),
+                );
+            }
+        }
+    }
+    Value::Object(map)
+}
+
+async fn workspace(
+    State(state): State<Arc<AppState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let query = query_value(request.uri().query());
+    let result = async {
+        let (_, ports) = ports_for(&state, &headers, &slug)?;
+        let who = actor(&headers)?;
+        ports.service.workspace(&who, &query).await
+    }
+    .await;
+    match result {
+        Ok(value) => ok(value),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn detail(
+    State(state): State<Arc<AppState>>,
+    Path((slug, id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let result = async {
+        let (_, ports) = ports_for(&state, &headers, &slug)?;
+        let who = actor(&headers)?;
+        ports.service.detail(&who, &id).await
+    }
+    .await;
+    match result {
+        Ok(value) => ok(value),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn evidence(
+    State(state): State<Arc<AppState>>,
+    Path((slug, id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let result = async {
+        let (_, ports) = ports_for(&state, &headers, &slug)?;
+        let who = actor(&headers)?;
+        ports.service.read_evidence(&who, &id).await
+    }
+    .await;
+    match result {
+        Ok(value) => ok(value),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn ai_status(
+    State(state): State<Arc<AppState>>,
+    Path((slug, id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let result = async {
+        let (_, ports) = ports_for(&state, &headers, &slug)?;
+        let who = actor(&headers)?;
+        ports.service.ai_status(&who, &id).await
+    }
+    .await;
+    match result {
+        Ok(value) => ok(value),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn unknown_get(
+    State(state): State<Arc<AppState>>,
+    Path((slug, _rest)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let result = async {
+        let _ = ports_for(&state, &headers, &slug)?;
+        let _ = actor(&headers)?;
+        Err::<Value, BusinessError>(endpoint_not_found())
+    }
+    .await;
+    match result {
+        Ok(value) => ok(value),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn run_command(
+    state: &AppState,
+    slug: &str,
+    rest: &str,
+    headers: &HeaderMap,
+    request: Request,
+) -> Result<Value, BusinessError> {
+    let (target, ports) = ports_for(state, headers, slug)?;
+    if !origin_ok(unique(headers, ORIGIN_HEADER)?, &target.origin) {
+        return Err(origin_forbidden());
+    }
+    let key = unique(headers, KEY_HEADER)?
+        .filter(|key| {
+            !key.is_empty() && key.len() <= crate::domain::native_r3_people_evaluation::MAX_KEY
+        })
+        .ok_or_else(crate::domain::native_r3_people_evaluation::command_key_required)?
+        .to_owned();
+    if !valid_command_key(&key) {
+        return Err(invalid(
+            "COMMAND_KEY_REQUIRED",
+            "Use a valid Idempotency-Key for this action.",
+        ));
+    }
+    let who = actor(headers)?;
+    let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    let Some((kind, has_id)) = EvaluationCommandKind::from_path(&segments) else {
+        return Err(command_not_found());
+    };
+    let _ = EvaluationGetKind::from_path(&segments);
+    let id = if has_id {
+        let candidate = segments[1];
+        if !valid_id(candidate) {
+            return Err(command_not_found());
+        }
+        Some(candidate.to_owned())
+    } else {
+        None
+    };
+    let bytes = to_bytes(request.into_body(), MAX_BODY)
+        .await
+        .map_err(|_| invalid("VALIDATION_FAILED", "Invalid evaluation request body."))?;
+    let body: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| invalid("VALIDATION_FAILED", "Invalid evaluation request body."))?;
+    let service = &ports.service;
+    match kind {
+        EvaluationCommandKind::SaveDefinition => service.save_definition(&who, &body, &key).await,
+        EvaluationCommandKind::ImportMarket => service.import_market(&who, &body, &key).await,
+        EvaluationCommandKind::CreateAssessment => {
+            service.create_assessment(&who, &body, &key).await
+        }
+        EvaluationCommandKind::SaveAssessment => {
+            service
+                .save_assessment(&who, id.as_deref().unwrap_or_default(), &body, &key)
+                .await
+        }
+        EvaluationCommandKind::TransitionAssessment => {
+            service
+                .transition_assessment(&who, id.as_deref().unwrap_or_default(), &body, &key)
+                .await
+        }
+        EvaluationCommandKind::AddEvidence => {
+            service
+                .add_evidence(&who, id.as_deref().unwrap_or_default(), &body, &key)
+                .await
+        }
+        EvaluationCommandKind::CreateCompensationDraft => {
+            service
+                .create_compensation_draft(&who, id.as_deref().unwrap_or_default(), &body, &key)
+                .await
+        }
+        EvaluationCommandKind::ConfirmPayBasis => {
+            service
+                .confirm_basis(&who, id.as_deref().unwrap_or_default(), &body, &key)
+                .await
+        }
+        EvaluationCommandKind::ApproveCompensation => {
+            service
+                .approve_compensation(&who, id.as_deref().unwrap_or_default(), &body, &key)
+                .await
+        }
+        EvaluationCommandKind::CancelCompensation => {
+            service
+                .cancel_compensation(&who, id.as_deref().unwrap_or_default(), &body, &key)
+                .await
+        }
+        EvaluationCommandKind::QueueAi => service.queue_ai(&who, slug, &body, &key).await,
+    }
+}
+
+async fn command(
+    State(state): State<Arc<AppState>>,
+    Path((slug, rest)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    match run_command(&state, &slug, &rest, &headers, request).await {
+        Ok(value) => ok(value),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn command_root(
+    State(state): State<Arc<AppState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    match run_command(&state, &slug, "", &headers, request).await {
+        Ok(value) => ok(value),
+        Err(error) => error_response(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FakeRepository;
+    impl EvaluationRepository for FakeRepository {
+        fn employees<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: Option<&'a str>,
+            _: Option<&'a str>,
+            _: &'a str,
+        ) -> Fut<'a, Vec<Value>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn definition<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            _: Option<i64>,
+        ) -> Fut<'a, Option<Value>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn assessment<'a>(&'a self, _: &'a str, _: &'a str) -> Fut<'a, Option<Value>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn timezone<'a>(&'a self, _: &'a str) -> Fut<'a, Option<String>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn today<'a>(&'a self, _: &'a str) -> Fut<'a, String> {
+            Box::pin(async move { Ok("2026-01-01".to_owned()) })
+        }
+        fn definitions<'a>(&'a self, _: &'a str) -> Fut<'a, Vec<Value>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn assessments<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Fut<'a, Vec<Value>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn workspace_wages<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+        ) -> Fut<'a, Vec<Value>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn pay_basis<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Fut<'a, Option<Value>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn positions<'a>(&'a self, _: &'a str) -> Fut<'a, Vec<Value>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn levels<'a>(&'a self, _: &'a str) -> Fut<'a, Vec<Value>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn market_levels<'a>(&'a self, _: &'a str) -> Fut<'a, Vec<Value>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn position_by_level<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Fut<'a, bool> {
+            Box::pin(async move { Ok(false) })
+        }
+        fn level_active<'a>(&'a self, _: &'a str, _: &'a str) -> Fut<'a, bool> {
+            Box::pin(async move { Ok(false) })
+        }
+        fn evidence_projection<'a>(&'a self, _: &'a str, _: &'a str) -> Fut<'a, Vec<Value>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn detail_evidence<'a>(&'a self, _: &'a str, _: &'a str) -> Fut<'a, Vec<Value>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn detail_history<'a>(&'a self, _: &'a str, _: &'a str) -> Fut<'a, Vec<Value>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn detail_wages<'a>(&'a self, _: &'a str) -> Fut<'a, Vec<Value>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn detail_drafts<'a>(&'a self, _: &'a str, _: &'a str) -> Fut<'a, Vec<Value>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn evidence_by_id<'a>(&'a self, _: &'a str, _: &'a str) -> Fut<'a, Option<Value>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn engagement_pay<'a>(&'a self, _: &'a str, _: &'a str) -> Fut<'a, Option<Value>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn last_run<'a>(&'a self, _: &'a str, _: &'a str) -> Fut<'a, Option<Value>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn draft_wages<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Fut<'a, Vec<Value>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn comp_draft_join<'a>(&'a self, _: &'a str, _: &'a str) -> Fut<'a, Option<Value>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn comp_draft_by_id<'a>(&'a self, _: &'a str, _: &'a str) -> Fut<'a, Option<Value>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn ai_job<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Fut<'a, Option<Value>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    struct FakeCommands;
+    impl EvaluationCommandPort for FakeCommands {
+        fn replay<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+        ) -> Fut<'a, Option<Value>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn commit<'a>(
+            &'a self,
+            _: &'a EvaluationActor,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            _: i64,
+            result: Value,
+            _: &'a str,
+            _: Vec<Effect>,
+        ) -> Fut<'a, Value> {
+            Box::pin(async move { Ok(result) })
+        }
+    }
+
+    struct FakeExternal;
+    impl EvaluationExternalPorts for FakeExternal {
+        fn role_period_history<'a>(&'a self, _: &'a str, _: &'a str) -> Fut<'a, Vec<Value>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn evidence_sources<'a>(
+            &'a self,
+            _: &'a EvaluationActor,
+            _: Option<&'a str>,
+            _: Option<&'a str>,
+        ) -> Fut<'a, Vec<Value>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn detail_files<'a>(&'a self, _: &'a str, _: &'a str) -> Fut<'a, Vec<Value>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn evidence_link<'a>(
+            &'a self,
+            _: Option<&'a str>,
+            _: &'a str,
+            _: &'a str,
+        ) -> Fut<'a, Option<Value>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn attachment_link_ok<'a>(&'a self, _: &'a EvaluationActor, _: &'a str) -> Fut<'a, ()> {
+            Box::pin(async move { Ok(()) })
+        }
+        fn same_person<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Fut<'a, bool> {
+            Box::pin(async move { Ok(false) })
+        }
+        fn money_snapshot<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+        ) -> Fut<'a, Effect> {
+            Box::pin(async move {
+                Ok(Effect::Raw {
+                    sql: "SELECT 1",
+                    binds: Vec::new(),
+                })
+            })
+        }
+        fn approve_workflow_effect<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            _: i64,
+            _: &'a str,
+            _: i64,
+        ) -> Fut<'a, Effect> {
+            Box::pin(async move {
+                Ok(Effect::Raw {
+                    sql: "SELECT 1",
+                    binds: Vec::new(),
+                })
+            })
+        }
+        fn ai_provider_snapshot<'a>(&'a self, _: &'a str, _: &'a str) -> Fut<'a, Value> {
+            Box::pin(async move { Ok(json!({"provider": "fake"})) })
+        }
+        fn ai_snapshot_guard<'a>(&'a self, _: &'a str, _: &'a Value) -> Fut<'a, Effect> {
+            Box::pin(async move {
+                Ok(Effect::Raw {
+                    sql: "SELECT 1",
+                    binds: Vec::new(),
+                })
+            })
+        }
+    }
+
+    fn ports() -> Arc<EvaluationPorts> {
+        EvaluationPorts::with_service(Arc::new(EvaluationService::new(
+            Arc::new(FakeRepository),
+            Arc::new(FakeCommands),
+            Arc::new(FakeExternal),
+        )))
+    }
+
+    fn target() -> EvaluationTarget {
+        EvaluationTarget {
+            host: "acme.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.test".into(),
+        }
+    }
+
+    async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let code = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|v| v.parse().ok())
+            .unwrap();
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_owned();
+        (code, serde_json::from_str(&body).unwrap_or(Value::Null))
+    }
+
+    async fn serve(raw: String) -> (u16, Value) {
+        let router = router_with_ports(vec![(target(), ports())]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let result = http(addr, raw).await;
+        server.abort();
+        result
+    }
+
+    fn headers() -> &'static str {
+        "Host: acme.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\nx-erpx-context-permissions: people.read,people.manage,organization.manage\r\n"
+    }
+
+    #[test]
+    fn targets_must_be_exact_and_distinct() {
+        assert!(router_with_ports(vec![(target(), ports())]).is_ok());
+        assert!(router_with_ports(vec![(target(), ports()), (target(), ports())]).is_err());
+    }
+
+    #[tokio::test]
+    async fn get_workspace_and_unknown_paths() {
+        let base = "/api/v1/holdings/acme/people/evaluation";
+        let (code, body) = serve(format!(
+            "GET {base} HTTP/1.1\r\n{}Connection: close\r\n\r\n",
+            headers()
+        ))
+        .await;
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(body["data"]["rows"], json!([]));
+        assert_eq!(body["data"]["canCompensation"], json!(false));
+
+        let (code, body) = serve(format!(
+            "GET {base}/bogus HTTP/1.1\r\n{}Connection: close\r\n\r\n",
+            headers()
+        ))
+        .await;
+        assert_eq!(code, 404);
+        assert_eq!(
+            body["error"]["message"],
+            json!("Evaluation endpoint not found.")
+        );
+
+        let (code, body) = serve(format!(
+            "GET {base}/ai/job-1 HTTP/1.1\r\n{}Connection: close\r\n\r\n",
+            headers()
+        ))
+        .await;
+        assert_eq!(code, 404);
+        assert_eq!(body["error"]["code"], json!("EVALUATION_AI_NOT_FOUND"));
+    }
+
+    #[tokio::test]
+    async fn post_requires_key_origin_and_known_command() {
+        let base = "/api/v1/holdings/acme/people/evaluation";
+        let (code, body) = serve(format!(
+            "POST {base}/criteria HTTP/1.1\r\n{}Content-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+            headers()
+        ))
+        .await;
+        assert_eq!(code, 422);
+        assert_eq!(body["error"]["code"], json!("COMMAND_KEY_REQUIRED"));
+
+        let (code, body) = serve(format!(
+            "POST {base}/criteria HTTP/1.1\r\n{}Origin: https://evil.test\r\nIdempotency-Key: test-key-1234\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+            headers()
+        ))
+        .await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], json!("ORIGIN_FORBIDDEN"));
+
+        let (code, body) = serve(format!(
+            "POST {base}/bogus HTTP/1.1\r\n{}Idempotency-Key: test-key-1234\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+            headers()
+        ))
+        .await;
+        assert_eq!(code, 404);
+        assert_eq!(
+            body["error"]["message"],
+            json!("Evaluation command not found.")
+        );
+    }
+
+    #[tokio::test]
+    async fn post_criteria_skill_dispatches() {
+        let base = "/api/v1/holdings/acme/people/evaluation";
+        let payload = json!({
+            "kind": "skill",
+            "expectedVersion": 0,
+            "data": {
+                "name": "Problem solving",
+                "category": "professional",
+                "behaviors": ["Needs close support", "Solves routine tasks", "Works independently", "Solves complex work", "Guides the organization"],
+                "confirmed": true
+            },
+            "reason": "Company reviewed fixture criteria"
+        })
+        .to_string();
+        let raw = format!(
+            "POST {base}/criteria HTTP/1.1\r\n{}Idempotency-Key: test-key-1234\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            headers(),
+            payload.len(),
+            payload
+        );
+        let (code, body) = serve(raw).await;
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(body["data"]["id"], json!("evaluation-skill-test-key-1234"));
+        assert_eq!(body["data"]["version"], json!(1));
+    }
+}
