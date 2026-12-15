@@ -5385,6 +5385,44 @@ async fn assemble_checked(
             Arc::new(SharedClock(clock.clone())),
         ),
     );
+    let account_quick_access_entries = config
+        .holdings
+        .iter()
+        .enumerate()
+        .map(|(index, holding)| {
+            (
+                holding.registration.slug.clone(),
+                holding.host.clone(),
+                holding.registration.holding_id.as_str().to_owned(),
+                pools[index + 1].clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let account_quick_access_ports = erpx_identity_access_server::public::native_r3_account_quick_access::PgAccountQuickAccessPorts::bind(
+        pools[0].clone(),
+        config.policy.clone(),
+        config.holdings_registry.clone(),
+        clock.clone(),
+        account_quick_access_entries,
+        Arc::new(PrivateSessionPreferencesBackend::new(pools[0].clone(), clock.clone())),
+    )
+    .map_err(|_| "PRIVATE_API_ACCOUNT_QUICK_ACCESS_CONFIGURATION_INVALID")?;
+    let account_quick_access_backend = Arc::new(
+        erpx_identity_access_server::public::native_r3_account_quick_access::NativeR3AccountQuickAccessBackend::new(
+            Arc::new(account_quick_access_ports),
+        ),
+    );
+    let account_quick_access_host = config.policy.account_host.clone();
+    router = router.merge(
+        erpx_identity_access_server::public::native_r3_account_quick_access::native_r3_account_quick_access_router(vec![
+            erpx_identity_access_server::public::account_entry_http::AccountQuickAccessTarget {
+                origin: format!("https://{account_quick_access_host}"),
+                host: account_quick_access_host,
+                backend: account_quick_access_backend,
+            },
+        ])
+        .map_err(|_| "PRIVATE_API_ACCOUNT_QUICK_ACCESS_CONFIGURATION_INVALID")?,
+    );
     if let Some(data_dir) = operator_data_dir {
         use erpx_platform_runtime_server::public::native_r3_ready::{
             ControlReadySource, r3_ready_router,
@@ -22145,10 +22183,21 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             .contains(&(host.to_owned(), (*slug).to_owned())),
 _ => false,
     };
+    let account_quick_access = matches!(
+        request.method(),
+        &axum::http::Method::GET | &axum::http::Method::POST
+    ) && path.starts_with("/api/v1/account/quick-access/")
+        && (host == state.policy.account_host
+            || state.sso_product_hosts.contains(host)
+            || state
+                .holding_targets
+                .iter()
+                .any(|(target_host, _)| target_host.as_str() == host));
     let allowed = (matches!(
         request.uri().path(),
         "/api/auth/get-session" | "/api/health" | "/api/ready"
     ) || account_mfa || account_join || account_work_context
+        || account_quick_access
         || time_preference
         || pos_command
         || operations

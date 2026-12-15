@@ -1,3 +1,4 @@
+pub mod native_r3_account_quick_access;
 pub mod native_r3_account_work_context;
 pub mod account_contracts;
 pub mod account_invitation_list_read;

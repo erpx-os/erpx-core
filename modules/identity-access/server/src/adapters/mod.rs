@@ -1,3 +1,5 @@
+pub mod native_r3_account_quick_access_postgres;
+pub mod native_r3_account_quick_access;
 pub(crate) mod account_work_context_postgres;
 pub(crate) mod native_r3_account_work_context;
 pub(crate) mod account_credentials_http;
