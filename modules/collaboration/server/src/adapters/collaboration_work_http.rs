@@ -9,8 +9,8 @@ use crate::adapters::http_ingress::{
     bounded, command_key, error_response, json_body, unique_header, valid_origin,
 };
 use crate::domain::collaboration_work::{
-    Change, CollaborationExportData, Receipt, WriterPartition, card_partition,
-    relation_partition, sha256_hex,
+    Change, CollaborationExportData, Receipt, WriterPartition, card_partition, relation_partition,
+    sha256_hex,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Path, Request, Response, Router, State,
@@ -138,9 +138,23 @@ pub trait CollaborationWorkHttpBackend: Send + Sync {
         })
     }
 
-    /// Native Field workspace partition for `GET /collaboration`. The
-    /// default `Ok(None)` keeps single-owner backends on the legacy-only
-    /// read; a backend whose actor carries the `field_service` module must
+    /// The retained route's `modules.includes('field_service')` fact,
+    /// resolved from the actor with no owner IO. The JSON branch reads
+    /// the Field partition only when this is true, and the CSV branch
+    /// fails closed before any export read when it is true — exactly
+    /// the retained TS gates. The default `false` keeps single-owner
+    /// backends (no Field partition) on the legacy-only read.
+    fn field_presence<'a>(
+        &'a self,
+        _request: CollaborationWorkHttpFieldReadRequest<'a>,
+    ) -> CollaborationWorkHttpFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
+    /// Native Field workspace partition for `GET /collaboration`, read
+    /// only for an actor whose [`Self::field_presence`] is true. `Ok(None)`
+    /// there fails closed `NATIVE_FIELD_COLLABORATION_RESPONSE_INVALID`;
+    /// a backend whose actor carries the `field_service` module must
     /// return the Field model (or fail closed), never a partial merge.
     fn field_workspace<'a>(
         &'a self,
@@ -308,7 +322,10 @@ fn encode_uri_component(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         let plain = byte.is_ascii_alphanumeric()
-            || matches!(byte, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')');
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
         if plain {
             out.push(byte as char);
         } else {
@@ -335,7 +352,7 @@ pub fn valid_field_collaboration_model(value: &Value) -> bool {
     if strings("sourceTypes")
         != Some(vec![
             "field_service_order".to_owned(),
-            "support_ticket".to_owned()
+            "support_ticket".to_owned(),
         ])
         || strings("cardSourceTypes") != Some(vec!["field_service_order".to_owned()])
         || model.get("fieldOnlyRelations") != Some(&Value::Bool(true))
@@ -402,8 +419,9 @@ pub fn valid_field_collaboration_model(value: &Value) -> bool {
         let Some(rows) = model.get(key).and_then(Value::as_array) else {
             return false;
         };
-        rows.iter()
-            .all(|row| row_ok(row) && text_of(row, "id").is_some() && text_of(row, "name").is_some())
+        rows.iter().all(|row| {
+            row_ok(row) && text_of(row, "id").is_some() && text_of(row, "name").is_some()
+        })
     };
     field_rows("relations") && field_cards("cards") && people("people")
 }
@@ -511,7 +529,10 @@ pub fn merge_collaboration_models(legacy: &Value, native: &Value) -> Result<Valu
     fields.insert("people".into(), Value::Array(people));
     let mut source_types = list_or(legacy, "sourceTypes", "sourceTypes");
     source_types.extend(list_or(native, "sourceTypes", "sourceTypes"));
-    fields.insert("sourceTypes".into(), Value::Array(dedup_values(&source_types)));
+    fields.insert(
+        "sourceTypes".into(),
+        Value::Array(dedup_values(&source_types)),
+    );
     let mut card_types = list_or(legacy, "cardSourceTypes", "sourceTypes");
     card_types.extend(list_or(native, "cardSourceTypes", "sourceTypes"));
     fields.insert(
@@ -538,12 +559,18 @@ const ROUTE_PREFIXES: &[(&str, &str)] = &[
     ("people/settings", "people-organization/people/hr-settings"),
     ("people/payroll", "people-organization/people/payroll"),
     ("people/payslips", "people-organization/people/payslips"),
-    ("people/organization", "people-organization/people/organization"),
+    (
+        "people/organization",
+        "people-organization/people/organization",
+    ),
     ("people/roster", "people-organization/people/roster"),
     ("people/evaluation", "people-organization/people/evaluation"),
     ("people/access", "people-organization/people/users-access"),
     ("people/clearance", "people-organization/people/clearance"),
-    ("people/hire-handoffs", "people-organization/people/hire-handoffs"),
+    (
+        "people/hire-handoffs",
+        "people-organization/people/hire-handoffs",
+    ),
     ("people/move", "people-organization/people/move"),
     ("talent", "people-organization/talent"),
     ("benefits", "people-organization/benefits"),
@@ -560,10 +587,19 @@ const ROUTE_PREFIXES: &[(&str, &str)] = &[
         "customer-duplicates",
         "customers-sales/customers/reviews/duplicates",
     ),
-    ("customer-access", "customers-sales/customers/reviews/access"),
+    (
+        "customer-access",
+        "customers-sales/customers/reviews/access",
+    ),
     ("support", "customers-sales/customers/service/cases"),
-    ("support/incidents", "customers-sales/customers/service/incidents"),
-    ("support/sessions", "customers-sales/customers/service/sessions"),
+    (
+        "support/incidents",
+        "customers-sales/customers/service/incidents",
+    ),
+    (
+        "support/sessions",
+        "customers-sales/customers/service/sessions",
+    ),
     ("support/sla", "customers-sales/customers/service/sla"),
     (
         "support/ticket-portal",
@@ -615,13 +651,22 @@ const ROUTE_PREFIXES: &[(&str, &str)] = &[
     ("finance/tax", "finance/accounting/tax"),
     ("finance/close", "finance/accounting/close"),
     ("finance/hotels", "finance/accounting/hotels"),
-    ("finance/hotel-accounts", "finance/accounting/hotels/accounts"),
-    ("finance/hotel-documents", "finance/accounting/hotel-documents"),
+    (
+        "finance/hotel-accounts",
+        "finance/accounting/hotels/accounts",
+    ),
+    (
+        "finance/hotel-documents",
+        "finance/accounting/hotel-documents",
+    ),
     ("finance/restaurants", "finance/accounting/restaurants"),
     ("finance/engines", "finance/accounting/engines"),
     ("finance/assets", "finance/accounting/assets"),
     ("finance/instruments", "finance/accounting/instruments"),
-    ("finance/book-adjustments", "finance/accounting/book-adjustments"),
+    (
+        "finance/book-adjustments",
+        "finance/accounting/book-adjustments",
+    ),
     ("finance/reports", "finance/reports/company"),
     ("finance/group", "finance/reports/group"),
     ("finance/group-editions", "finance/reports/group-editions"),
@@ -633,7 +678,10 @@ const ROUTE_PREFIXES: &[(&str, &str)] = &[
     ("finance/asset-policies", "finance/setup/asset-policies"),
     ("finance/thai-tax", "finance/setup/thai-tax"),
     ("finance/thai-documents", "finance/setup/thai-documents"),
-    ("finance/statement-packages", "finance/reports/statement-packages"),
+    (
+        "finance/statement-packages",
+        "finance/reports/statement-packages",
+    ),
     ("hospitality/setup", "pms/setup"),
     ("feed", "home"),
     ("manage-erpx", "erpx-management"),
@@ -644,7 +692,12 @@ const ROUTE_PREFIXES: &[(&str, &str)] = &[
 fn route_prefix_match(source: &str) -> Option<(&'static str, &'static str)> {
     ROUTE_PREFIXES
         .iter()
-        .filter(|(key, _)| source == *key || source.strip_prefix(key).is_some_and(|rest| rest.starts_with('/')))
+        .filter(|(key, _)| {
+            source == *key
+                || source
+                    .strip_prefix(key)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
         .max_by_key(|(key, _)| key.len())
         .copied()
 }
@@ -665,9 +718,7 @@ fn split_href(href: &str) -> (&str, &str, &str) {
         },
         None => ("", href),
     };
-    let end = rest
-        .find(['?', '#'])
-        .map_or(rest.len(), |at| at);
+    let end = rest.find(['?', '#']).map_or(rest.len(), |at| at);
     (origin, &rest[..end], &rest[end..])
 }
 
@@ -776,12 +827,7 @@ fn canonical_ui_href(href: &str) -> String {
             && !rest.contains('/')
             && !matches!(
                 rest,
-                "new" | "current"
-                    | "archived"
-                    | "settings"
-                    | "history"
-                    | "runs"
-                    | "drafts"
+                "new" | "current" | "archived" | "settings" | "history" | "runs" | "drafts"
             )
     };
     let final_path = if is_record_id(&path) {
@@ -810,8 +856,17 @@ fn canonical_destination_link(href: &str) -> String {
         .next()
         .unwrap_or_default();
     let known = route_prefix_match(source).is_some()
-        || ["work", "calendar", "inbox", "sales", "customers", "knowledge", "pos", "pms"]
-            .contains(&source.split('/').next().unwrap_or_default());
+        || [
+            "work",
+            "calendar",
+            "inbox",
+            "sales",
+            "customers",
+            "knowledge",
+            "pos",
+            "pms",
+        ]
+        .contains(&source.split('/').next().unwrap_or_default());
     if !href.starts_with('/') || !known {
         return href.to_owned();
     }
@@ -826,7 +881,9 @@ fn canonical_destination_link(href: &str) -> String {
 /// `href`, `*Href` or `*_href` key change; everything else recurses.
 pub fn canonical_destination_links(value: &Value) -> Value {
     match value {
-        Value::Array(items) => Value::Array(items.iter().map(canonical_destination_links).collect()),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(canonical_destination_links).collect())
+        }
         Value::Object(fields) => Value::Object(
             fields
                 .iter()
@@ -953,24 +1010,26 @@ async fn read_workspace_merged(
             ));
         };
         let legacy = workspace_read_model(&data);
-        let field = target
-            .backend
-            .field_workspace(CollaborationWorkHttpFieldReadRequest {
-                host: &target.host,
-                holding_slug: &target.holding_slug,
-                headers: &headers,
-            })
-            .await?;
-        let merged = match field {
-            None => legacy,
+        // Retained route: the Field transport runs only for a
+        // `field_service` actor; a missing or invalid Field model
+        // there fails closed, never a silent legacy-only merge.
+        let field_request = || CollaborationWorkHttpFieldReadRequest {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers: &headers,
+        };
+        if !target.backend.field_presence(field_request()).await? {
+            return Ok(legacy);
+        }
+        match target.backend.field_workspace(field_request()).await? {
+            None => Err(field_response_invalid()),
             Some(model) => {
                 if !valid_field_collaboration_model(&model) {
                     return Err(field_response_invalid());
                 }
-                merge_collaboration_models(&legacy, &model)?
+                merge_collaboration_models(&legacy, &model)
             }
-        };
-        Ok(merged)
+        }
     }
     .await;
     match result {
@@ -990,6 +1049,9 @@ fn export_unavailable() -> BusinessError {
 /// CSV attachment for `GET /collaboration?format=csv`. The download body is
 /// the committed export content itself; a backend reply whose format or
 /// SHA-256 does not match its content fails closed instead of downloading.
+/// Presentation is the retained TS route's: `text/csv; charset=utf-8`,
+/// `attachment; filename="erpx-collaboration.csv"`, the unquoted SHA-256
+/// as `ETag`, and `Cache-Control: private, no-store`.
 pub async fn read_export(
     State(state): State<Arc<CollaborationWorkHttpState>>,
     Path(slug): Path<String>,
@@ -999,16 +1061,17 @@ pub async fn read_export(
     let result = async {
         let target = target(&state, &headers, &slug)?;
         // Retained route: a `field_service` actor has no complete native
-        // export, so the CSV branch fails closed before any export read.
-        let field = target
+        // export, so the CSV branch fails closed on the module fact
+        // before any export (or Field) read.
+        if target
             .backend
-            .field_workspace(CollaborationWorkHttpFieldReadRequest {
+            .field_presence(CollaborationWorkHttpFieldReadRequest {
                 host: &target.host,
                 holding_slug: &target.holding_slug,
                 headers: &headers,
             })
-            .await?;
-        if field.is_some() {
+            .await?
+        {
             return Err(field_export_unavailable());
         }
         target
@@ -1040,9 +1103,9 @@ pub async fn read_export(
             ),
             (
                 header::CONTENT_DISPOSITION,
-                HeaderValue::from_static("attachment; filename=\"collaboration.csv\""),
+                HeaderValue::from_static("attachment; filename=\"erpx-collaboration.csv\""),
             ),
-            (HeaderName::from_static("x-content-sha256"), digest),
+            (HeaderName::from_static("etag"), digest),
         ],
         data.content,
     )
@@ -1261,8 +1324,9 @@ mod tests {
     use super::*;
     use crate::domain::collaboration_work::ExportRelationRow;
     use erpx_platform_runtime_server::public::http_support::{
-        HeaderValue, Query, StatusCode, serve,
+        HeaderValue, Query, StatusCode,
         body::{Body, to_bytes},
+        serve,
     };
     use serde_json::json;
     use std::sync::Mutex;
@@ -1275,6 +1339,8 @@ mod tests {
         field_reads: Mutex<usize>,
         field_commands: Mutex<usize>,
         field_model: Option<Value>,
+        field_presence: Option<bool>,
+        field_workspace_fails: bool,
         route_field_commands: bool,
         tamper_export: bool,
         failure: Option<BusinessError>,
@@ -1401,10 +1467,10 @@ mod tests {
             &'a self,
             request: CollaborationWorkHttpExportRequest<'a>,
         ) -> CollaborationWorkHttpFuture<'a, CollaborationExportData> {
-            self.exports.lock().unwrap().push((
-                request.host.into(),
-                request.holding_slug.into(),
-            ));
+            self.exports
+                .lock()
+                .unwrap()
+                .push((request.host.into(), request.holding_slug.into()));
             let tamper_export = self.tamper_export;
             Box::pin(async move {
                 if let Some(error) = &self.failure {
@@ -1423,11 +1489,8 @@ mod tests {
                     version: "2".into(),
                     reason: "Same customer".into(),
                 }];
-                let mut data = CollaborationExportData::new(
-                    "collaboration-export-test-1",
-                    &relations,
-                    &[],
-                );
+                let mut data =
+                    CollaborationExportData::new("collaboration-export-test-1", &relations, &[]);
                 if tamper_export {
                     data.sha256 = "0".repeat(64);
                 }
@@ -1435,11 +1498,30 @@ mod tests {
             })
         }
 
+        fn field_presence<'a>(
+            &'a self,
+            _request: CollaborationWorkHttpFieldReadRequest<'a>,
+        ) -> CollaborationWorkHttpFuture<'a, bool> {
+            let presence = self.field_presence.or_else(|| {
+                self.field_model.as_ref().map(|_| true)
+            });
+            Box::pin(async move { Ok(presence.unwrap_or(false)) })
+        }
+
         fn field_workspace<'a>(
             &'a self,
             _request: CollaborationWorkHttpFieldReadRequest<'a>,
         ) -> CollaborationWorkHttpFuture<'a, Option<Value>> {
             *self.field_reads.lock().unwrap() += 1;
+            if self.field_workspace_fails {
+                return Box::pin(async {
+                    Err(BusinessError::new(
+                        FailureKind::Unavailable,
+                        "TEST_FIELD_READ_FAILED",
+                        "Field read failed.",
+                    ))
+                });
+            }
             let model = self.field_model.clone();
             Box::pin(async move { Ok(model) })
         }
@@ -1674,16 +1756,15 @@ mod tests {
         );
         assert_eq!(
             headers.get(header::CONTENT_DISPOSITION).unwrap(),
-            "attachment; filename=\"collaboration.csv\""
+            "attachment; filename=\"erpx-collaboration.csv\""
         );
         assert_eq!(
             headers.get(header::CACHE_CONTROL).unwrap(),
             "private, no-store"
         );
-        assert_eq!(
-            headers.get("x-content-sha256").unwrap().to_str().unwrap(),
-            sha256_hex(&text)
-        );
+        // Retained TS route: `ETag: result.sha256` (unquoted).
+        assert_eq!(headers.get("etag").unwrap().to_str().unwrap(), sha256_hex(&text));
+        assert!(headers.get("x-content-sha256").is_none());
         assert!(text.starts_with("\"kind\",\"id\",\"status\""));
         assert!(text.contains("\"relation\",\"rel-1\",\"active\""));
         assert!(text.contains("\"Login broken\""));
@@ -1692,8 +1773,7 @@ mod tests {
             [("acme.example.test".into(), "acme".into())]
         );
 
-        let response =
-            read_export(State(state), Path("other".into()), get_request()).await;
+        let response = read_export(State(state), Path("other".into()), get_request()).await;
         assert_eq!(body(response).await.0, StatusCode::NOT_FOUND);
         assert_eq!(backend.exports.lock().unwrap().len(), 1);
     }
@@ -1707,17 +1787,13 @@ mod tests {
                 &'a self,
                 _request: CollaborationWorkHttpReadRequest<'a>,
             ) -> CollaborationWorkHttpFuture<'a, CollaborationWorkHttpReadReply> {
-                Box::pin(async {
-                    Err(BusinessError::new(FailureKind::Unavailable, "NO", "no"))
-                })
+                Box::pin(async { Err(BusinessError::new(FailureKind::Unavailable, "NO", "no")) })
             }
             fn command<'a>(
                 &'a self,
                 _request: CollaborationWorkHttpCommandRequest<'a>,
             ) -> CollaborationWorkHttpFuture<'a, Receipt> {
-                Box::pin(async {
-                    Err(BusinessError::new(FailureKind::Unavailable, "NO", "no"))
-                })
+                Box::pin(async { Err(BusinessError::new(FailureKind::Unavailable, "NO", "no")) })
             }
         }
         let state = state(CollaborationWorkHttpTarget {
@@ -1726,8 +1802,7 @@ mod tests {
             origin: "https://acme.example.test".into(),
             backend: Arc::new(MinimalBackend),
         });
-        let response =
-            read_export(State(state.clone()), Path("acme".into()), get_request()).await;
+        let response = read_export(State(state.clone()), Path("acme".into()), get_request()).await;
         let (status, value) = body(response).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
@@ -1769,7 +1844,9 @@ mod tests {
         assert_eq!(value["data"]["canReview"], false);
         assert!(value["data"].get("access").is_none());
         assert_eq!(value["data"]["relations"][0]["id"], "rel-legacy-1");
-        assert_eq!(*backend.field_reads.lock().unwrap(), 1);
+        // Retained route: without the `field_service` module the Field
+        // transport is never called.
+        assert_eq!(*backend.field_reads.lock().unwrap(), 0);
     }
 
     #[tokio::test]
@@ -1877,6 +1954,62 @@ mod tests {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(value["error"]["code"], "NATIVE_FIELD_EXPORT_UNAVAILABLE");
         assert!(backend.exports.lock().unwrap().is_empty());
+        // The gate is the module fact only: no Field read runs either.
+        assert_eq!(*backend.field_reads.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn field_actor_without_a_model_fails_closed_and_absent_actor_skips_the_read() {
+        // TS: a `field_service` actor whose Field reply carries no
+        // model gets 503 RESPONSE_INVALID, never a legacy-only merge.
+        let backend = Arc::new(FakeBackend {
+            field_presence: Some(true),
+            ..FakeBackend::default()
+        });
+        let response = read_workspace(
+            State(state(make_target(backend))),
+            Path("acme".into()),
+            Query(ReadQuery { format: None }),
+            get_request(),
+        )
+        .await;
+        let (status, value) = body(response).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            value["error"]["code"],
+            "NATIVE_FIELD_COLLABORATION_RESPONSE_INVALID"
+        );
+
+        // TS: without the module the Field transport is never called,
+        // so a failing Field read cannot break JSON or CSV answers.
+        let backend = Arc::new(FakeBackend {
+            field_presence: Some(false),
+            field_workspace_fails: true,
+            ..FakeBackend::default()
+        });
+        let st = state(make_target(backend.clone()));
+        let response = read_workspace(
+            State(st.clone()),
+            Path("acme".into()),
+            Query(ReadQuery { format: None }),
+            get_request(),
+        )
+        .await;
+        let (status, value) = body(response).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["data"]["relations"].as_array().unwrap().len(), 1);
+        let response = read_workspace(
+            State(st),
+            Path("acme".into()),
+            Query(ReadQuery {
+                format: Some("csv".into()),
+            }),
+            get_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(*backend.field_reads.lock().unwrap(), 0);
+        assert_eq!(backend.exports.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -2034,8 +2167,7 @@ mod tests {
             ..FakeBackend::default()
         });
         let state = state(make_target(backend));
-        let response =
-            read_export(State(state), Path("acme".into()), get_request()).await;
+        let response = read_export(State(state), Path("acme".into()), get_request()).await;
         let (status, value) = body(response).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
@@ -2102,11 +2234,13 @@ mod tests {
     const ERR_KEY: &str = r#"{"error":{"code":"COMMAND_KEY_REQUIRED","message":"A valid Idempotency-Key is required."}}"#;
     const ERR_ENTITY: &str = r#"{"error":{"code":"COLLABORATION_INPUT_INVALID","message":"Choose a collaboration command."}}"#;
     const ERR_REMOVE_ID: &str = r#"{"error":{"code":"COLLABORATION_INPUT_INVALID","message":"Choose a relation to remove."}}"#;
-    const ERR_CARD_ACTION: &str = r#"{"error":{"code":"COLLABORATION_INPUT_INVALID","message":"Choose a card action."}}"#;
+    const ERR_CARD_ACTION: &str =
+        r#"{"error":{"code":"COLLABORATION_INPUT_INVALID","message":"Choose a card action."}}"#;
     const ERR_EXPORT_UNAVAILABLE: &str = r#"{"error":{"code":"NATIVE_COLLABORATION_EXPORT_UNAVAILABLE","message":"A native collaboration export is not available."}}"#;
     const ERR_FIELD_EXPORT: &str = r#"{"error":{"code":"NATIVE_FIELD_EXPORT_UNAVAILABLE","message":"A complete native collaboration export is not available."}}"#;
     const ERR_FIELD_INVALID: &str = r#"{"error":{"code":"NATIVE_FIELD_COLLABORATION_RESPONSE_INVALID","message":"Field collaboration is unavailable."}}"#;
-    const ERR_INVALID_JSON: &str = r#"{"error":{"code":"INVALID_JSON","message":"Provide a valid collaboration command."}}"#;
+    const ERR_INVALID_JSON: &str =
+        r#"{"error":{"code":"INVALID_JSON","message":"Provide a valid collaboration command."}}"#;
     const ERR_INPUT_INVALID: &str = r#"{"error":{"code":"COLLABORATION_INPUT_INVALID","message":"Provide a valid collaboration value."}}"#;
 
     #[tokio::test]
@@ -2172,7 +2306,8 @@ mod tests {
         )
         .await;
         assert_eq!(raw_status(&resp), 200);
-        let expected = json!({"data": {"id": "record-relation-key", "version": 1, "status": "active"}});
+        let expected =
+            json!({"data": {"id": "record-relation-key", "version": 1, "status": "active"}});
         assert_eq!(raw_body(&resp), serde_json::to_string(&expected).unwrap());
     }
 
@@ -2246,7 +2381,11 @@ mod tests {
         assert_eq!(raw_status(&resp), 404);
         assert_eq!(raw_body(&resp), ERR_NOT_FOUND);
 
-        let resp = raw_http(addr, get_raw("/api/v1/holdings/acme/bogus", "acme.example.test")).await;
+        let resp = raw_http(
+            addr,
+            get_raw("/api/v1/holdings/acme/bogus", "acme.example.test"),
+        )
+        .await;
         assert_eq!(raw_status(&resp), 404);
         assert_eq!(raw_body(&resp), "");
 
@@ -2263,12 +2402,15 @@ mod tests {
         assert_eq!(raw_status(&resp), 422);
         assert_eq!(raw_body(&resp), ERR_ENTITY);
 
-        let remove = json!({"entity": "relation", "action": "remove", "reason": "No longer related"}).to_string();
+        let remove =
+            json!({"entity": "relation", "action": "remove", "reason": "No longer related"})
+                .to_string();
         let resp = raw_http(addr, post_raw(workspace, &remove, true, true)).await;
         assert_eq!(raw_status(&resp), 422);
         assert_eq!(raw_body(&resp), ERR_REMOVE_ID);
 
-        let card = json!({"entity": "card", "id": "card-1", "reason": "Work is complete"}).to_string();
+        let card =
+            json!({"entity": "card", "id": "card-1", "reason": "Work is complete"}).to_string();
         let resp = raw_http(addr, post_raw(workspace, &card, true, true)).await;
         assert_eq!(raw_status(&resp), 422);
         assert_eq!(raw_body(&resp), ERR_CARD_ACTION);
@@ -2370,13 +2512,12 @@ mod tests {
         let expected = CollaborationExportData::new("collaboration-export-test-1", &relations, &[]);
         assert_eq!(raw_body(&resp), expected.content.as_str());
         assert!(resp.contains("content-type: text/csv; charset=utf-8"));
-        assert!(
-            resp.contains("content-disposition: attachment; filename=\"collaboration.csv\"")
-        );
+        assert!(resp.contains("content-disposition: attachment; filename=\"erpx-collaboration.csv\""));
         assert!(resp.contains("cache-control: private, no-store"));
         assert!(resp.contains("referrer-policy: no-referrer"));
         assert!(resp.contains("x-content-type-options: nosniff"));
-        assert!(resp.contains(&format!("x-content-sha256: {}", expected.sha256)));
+        assert!(resp.contains(&format!("etag: {}", expected.sha256)));
+        assert!(!resp.contains("x-content-sha256"));
         assert_eq!(sha256_hex(raw_body(&resp)), expected.sha256);
     }
 

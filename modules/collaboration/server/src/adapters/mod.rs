@@ -115,6 +115,7 @@ pub(crate) mod messaging_http_wire;
 pub(crate) mod messaging_teams;
 
 pub(crate) mod collaboration_work_http;
+pub(crate) mod native_r3_collaboration;
 
 pub(crate) mod inbox_http;
 

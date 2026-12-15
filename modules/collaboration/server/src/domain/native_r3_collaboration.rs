@@ -302,29 +302,37 @@ pub fn command_operation(raw: &Value) -> Result<(String, Option<String>), Busine
                 Ok(("collaboration.relation.create".into(), None))
             }
         }
-        "card" => match raw.get("id").and_then(Value::as_str) {
-            None => Ok(("collaboration.action.create".into(), None)),
-            Some(id) if !id.is_empty() => {
-                let action = raw
-                    .get("action")
-                    .and_then(Value::as_str)
-                    .filter(|action| matches!(*action, "complete" | "reassign" | "cancel"))
-                    .ok_or_else(invalid)?;
-                Ok((format!("collaboration.action.{action}"), Some(id.into())))
+        "card" => {
+            // Retained derivation messages: card-action failures say
+            // "Choose a card action." (landed `command_operation`).
+            let card_invalid =
+                || BusinessError::invalid("COLLABORATION_INPUT_INVALID", "Choose a card action.");
+            match raw.get("id").and_then(Value::as_str) {
+                None => Ok(("collaboration.action.create".into(), None)),
+                Some(id) if !id.is_empty() => {
+                    let action = raw
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .filter(|action| matches!(*action, "complete" | "reassign" | "cancel"))
+                        .ok_or_else(card_invalid)?;
+                    Ok((format!("collaboration.action.{action}"), Some(id.into())))
+                }
+                Some(_) => Err(card_invalid()),
             }
-            Some(_) => Err(invalid()),
-        },
+        }
         _ => Err(invalid()),
     }
 }
 
 /// CSV download presentation: the committed export content itself and
-/// its quoted SHA-256 ETag. Any format/digest mismatch fails closed.
+/// its SHA-256 as the ETag value, exactly as the retained TS route
+/// emitted it (`ETag: result.sha256`, unquoted). Any format/digest
+/// mismatch fails closed.
 pub fn export_download(data: &CollaborationExportData) -> Result<(String, String), BusinessError> {
     if data.format != "csv" || sha256_hex(&data.content) != data.sha256 {
         return Err(export_unavailable());
     }
-    Ok((data.content.clone(), format!("\"{}\"", data.sha256)))
+    Ok((data.content.clone(), data.sha256.clone()))
 }
 
 #[cfg(test)]
@@ -421,10 +429,22 @@ mod tests {
             command_operation(&json!({"entity":"relation","action":"remove","id":"r1"})).unwrap(),
             ("collaboration.relation.remove".into(), Some("r1".into()))
         );
+        // Retained derivation messages (landed `command_operation`):
+        // card-action failures keep their card-specific message.
+        let card_action = command_operation(&json!({"entity":"card","id":"c1"})).unwrap_err();
+        assert_eq!(card_action.code, "COLLABORATION_INPUT_INVALID");
+        assert_eq!(card_action.message, "Choose a card action.");
+        let empty_id = command_operation(&json!({"entity":"card","id":""})).unwrap_err();
+        assert_eq!(empty_id.message, "Choose a card action.");
+        let no_entity = command_operation(&json!({"id":"c1"})).unwrap_err();
+        assert_eq!(no_entity.message, "Choose a collaboration command.");
+        let remove_no_id =
+            command_operation(&json!({"entity":"relation","action":"remove"})).unwrap_err();
+        assert_eq!(remove_no_id.message, "Choose a relation to remove.");
         let data = CollaborationExportData::new("collaboration-export-1", &[], &[]);
         let (content, etag) = export_download(&data).unwrap();
         assert_eq!(content, data.content);
-        assert_eq!(etag, format!("\"{}\"", data.sha256));
+        assert_eq!(etag, data.sha256);
         let mut tampered = data.clone();
         tampered.content.push('x');
         assert_eq!(

@@ -29,6 +29,7 @@ pub mod messaging_people;
 pub mod social_http;
 
 pub mod collaboration_work_http;
+pub mod native_r3_collaboration;
 
 pub mod inbox_http;
 

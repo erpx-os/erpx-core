@@ -10,7 +10,7 @@
 //!   `503 NATIVE_FIELD_EXPORT_UNAVAILABLE` before any export read;
 //!   otherwise the committed CSV bytes are served with the TS edge
 //!   presentation (content type, `erpx-collaboration.csv` disposition,
-//!   quoted SHA-256 ETag). The JSON branch flattens workspace access
+//!   unquoted SHA-256 ETag). The JSON branch flattens workspace access
 //!   facts, validates + merges the Field partition when the actor
 //!   carries the module, and answers through
 //!   `canonicalDestinationLinks` with `private, no-store`.
@@ -127,9 +127,12 @@ pub trait CollaborationWorkPort: Send + Sync {
 }
 
 /// Field-service owner execution for the merged partition. Presence
-/// answers the TS `modules.includes('field_service')` fact; workspace
-/// returns the unvalidated Field read model (this ingress validates
-/// it); command executes the field-owned POST and returns its data.
+/// answers the TS `modules.includes('field_service')` fact from the
+/// resolved actor (no owner IO); the ingress reads the workspace
+/// only when presence is true and fails closed on `None` there.
+/// Workspace returns the unvalidated Field read model (this ingress
+/// validates it); command executes the field-owned POST and returns
+/// its data.
 pub trait FieldCollaborationPort: Send + Sync {
     fn presence<'a>(
         &'a self,
@@ -193,14 +196,59 @@ pub trait NativeCollaborationBackend: Send + Sync {
     ) -> NativeCollaborationFuture<'a, Value>;
 }
 
+fn field_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "NATIVE_FIELD_COLLABORATION_UNAVAILABLE",
+        "Field collaboration is unavailable.",
+    )
+}
+
+/// Fail-closed Field port used until composition binds the Field
+/// owner's read/command execution (§g1). Unlike the operations
+/// unbound port it never errors on presence/workspace: the TS route
+/// serves the legacy-only partition to actors without the
+/// `field_service` module (the current PDA posture), so presence is
+/// `false` and workspace `None`. A command the lane-15 decision
+/// routed as field-owned must never fall through to the legacy
+/// owner, so execution fails closed `503`.
+pub struct UnboundFieldCollaborationPort;
+
+impl FieldCollaborationPort for UnboundFieldCollaborationPort {
+    fn presence<'a>(
+        &'a self,
+        _request: NativeCollaborationRequest<'a>,
+    ) -> NativeCollaborationFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn workspace<'a>(
+        &'a self,
+        _request: NativeCollaborationRequest<'a>,
+    ) -> NativeCollaborationFuture<'a, Option<Value>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn command<'a>(
+        &'a self,
+        _request: NativeCollaborationRequest<'a>,
+        _raw_body: &str,
+        _key: &str,
+    ) -> NativeCollaborationFuture<'a, Value> {
+        Box::pin(async { Err(field_unavailable()) })
+    }
+}
+
 /// Backend whose collaboration execution is composition-bound and
 /// whose field-owned decision runs the in-crate lane-15 owner SQL
-/// when a pool is supplied. Without a Field port, presence/workspace
-/// stay empty (legacy-only partition, the current PDA posture) and
-/// field commands fail closed.
+/// when a pool is supplied. [`Self::new`] binds the fail-closed
+/// [`UnboundFieldCollaborationPort`]: presence stays false and the
+/// workspace stays legacy-only (the current PDA posture), the
+/// decision fails closed without a pool, and field execution never
+/// falls through to the legacy owner.
 pub struct PgNativeCollaborationBackend {
     work: Arc<dyn CollaborationWorkPort>,
-    field: Option<Arc<dyn FieldCollaborationPort>>,
+    field: Arc<dyn FieldCollaborationPort>,
     decision_pool: Option<DatabasePool>,
 }
 
@@ -208,7 +256,7 @@ impl PgNativeCollaborationBackend {
     pub fn new(work: Arc<dyn CollaborationWorkPort>) -> Self {
         Self {
             work,
-            field: None,
+            field: Arc::new(UnboundFieldCollaborationPort),
             decision_pool: None,
         }
     }
@@ -220,7 +268,7 @@ impl PgNativeCollaborationBackend {
     ) -> Self {
         Self {
             work,
-            field: Some(field),
+            field,
             decision_pool: Some(decision_pool),
         }
     }
@@ -255,20 +303,14 @@ impl NativeCollaborationBackend for PgNativeCollaborationBackend {
         &'a self,
         request: NativeCollaborationRequest<'a>,
     ) -> NativeCollaborationFuture<'a, bool> {
-        match &self.field {
-            Some(field) => field.presence(request),
-            None => Box::pin(async { Ok(false) }),
-        }
+        self.field.presence(request)
     }
 
     fn field_workspace<'a>(
         &'a self,
         request: NativeCollaborationRequest<'a>,
     ) -> NativeCollaborationFuture<'a, Option<Value>> {
-        match &self.field {
-            Some(field) => field.workspace(request),
-            None => Box::pin(async { Ok(None) }),
-        }
+        self.field.workspace(request)
     }
 
     fn field_decision<'a>(
@@ -311,16 +353,7 @@ impl NativeCollaborationBackend for PgNativeCollaborationBackend {
         raw_body: &str,
         key: &str,
     ) -> NativeCollaborationFuture<'a, Value> {
-        match &self.field {
-            Some(field) => field.command(request, raw_body, key),
-            None => Box::pin(async {
-                Err(BusinessError::new(
-                    FailureKind::Unavailable,
-                    "NATIVE_FIELD_COLLABORATION_UNAVAILABLE",
-                    "Field collaboration is unavailable.",
-                ))
-            }),
-        }
+        self.field.command(request, raw_body, key)
     }
 }
 
@@ -424,8 +457,15 @@ pub async fn read_workspace(
             .await?
             .ok_or_else(workspace_invalid)?;
         let legacy = workspace_read_model(&data);
+        // TS gates the Field fetch on the actor's `field_service`
+        // module: without it the legacy model answers alone and the
+        // Field owner is never read. With it, a missing or invalid
+        // Field model fails closed — never a silent partial merge.
+        if !found.backend.field_presence(ctx).await? {
+            return Ok(legacy);
+        }
         match found.backend.field_workspace(ctx).await? {
-            None => Ok(legacy),
+            None => Err(field_response_invalid()),
             Some(model) => {
                 if !valid_field_collaboration_model(&model) {
                     return Err(field_response_invalid());
@@ -596,6 +636,8 @@ mod tests {
         field_model: Option<Value>,
         field_owned: bool,
         tamper_receipt: bool,
+        field_presence: Option<bool>,
+        field_workspace_fails: bool,
     }
 
     fn valid_field_model() -> Value {
@@ -669,10 +711,29 @@ mod tests {
             })
         }
 
+        fn field_presence<'a>(
+            &'a self,
+            request: NativeCollaborationRequest<'a>,
+        ) -> NativeCollaborationFuture<'a, bool> {
+            match self.field_presence {
+                Some(presence) => Box::pin(async move { Ok(presence) }),
+                None => Box::pin(async move { Ok(self.field_workspace(request).await?.is_some()) }),
+            }
+        }
+
         fn field_workspace<'a>(
             &'a self,
             _request: NativeCollaborationRequest<'a>,
         ) -> NativeCollaborationFuture<'a, Option<Value>> {
+            if self.field_workspace_fails {
+                return Box::pin(async {
+                    Err(BusinessError::new(
+                        FailureKind::Unavailable,
+                        "TEST_FIELD_READ_FAILED",
+                        "Field read failed.",
+                    ))
+                });
+            }
             Box::pin(async move { Ok(self.field_model.clone()) })
         }
 
@@ -789,7 +850,7 @@ mod tests {
         );
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let text = String::from_utf8(bytes.to_vec()).unwrap();
-        assert_eq!(headers["etag"], format!("\"{}\"", sha256_hex(&text)));
+        assert_eq!(headers["etag"], sha256_hex(&text));
         assert!(text.starts_with("\"kind\",\"id\""));
         assert_eq!(*backend.exports.lock().unwrap(), 1);
     }
@@ -904,6 +965,151 @@ mod tests {
         assert_eq!(
             value["error"]["code"],
             "NATIVE_FIELD_COLLABORATION_RESPONSE_INVALID"
+        );
+    }
+
+    #[tokio::test]
+    async fn absent_field_actor_skips_the_field_read() {
+        // TS: without the `field_service` module the Field transport
+        // is never called; a failing Field read cannot break the
+        // legacy workspace answer.
+        let backend = Arc::new(FakeBackend {
+            field_presence: Some(false),
+            field_workspace_fails: true,
+            ..FakeBackend::default()
+        });
+        let response = read_workspace(
+            State(state(backend)),
+            Path("acme".into()),
+            Query(ReadQuery { format: None }),
+            get_request(),
+        )
+        .await;
+        let (status, value) = body(response).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["data"]["relations"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn field_actor_without_a_model_fails_closed() {
+        // TS: a `field_service` actor whose Field reply carries no
+        // valid model gets 503 RESPONSE_INVALID, never a silent
+        // legacy-only merge.
+        let backend = Arc::new(FakeBackend {
+            field_presence: Some(true),
+            ..FakeBackend::default()
+        });
+        let response = read_workspace(
+            State(state(backend)),
+            Path("acme".into()),
+            Query(ReadQuery { format: None }),
+            get_request(),
+        )
+        .await;
+        let (status, value) = body(response).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            value["error"]["code"],
+            "NATIVE_FIELD_COLLABORATION_RESPONSE_INVALID"
+        );
+    }
+
+    struct StubWorkPort;
+
+    impl CollaborationWorkPort for StubWorkPort {
+        fn workspace<'a>(
+            &'a self,
+            _request: NativeCollaborationRequest<'a>,
+        ) -> NativeCollaborationFuture<'a, Option<CollaborationWorkspaceData>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn export<'a>(
+            &'a self,
+            _request: NativeCollaborationRequest<'a>,
+        ) -> NativeCollaborationFuture<'a, CollaborationExportData> {
+            Box::pin(async {
+                Ok(CollaborationExportData::new(
+                    "collaboration-export-test-1",
+                    &[],
+                    &[],
+                ))
+            })
+        }
+
+        fn command<'a>(
+            &'a self,
+            _request: NativeCollaborationRequest<'a>,
+            _change: Change,
+            _input: Value,
+            _key: CommandKey,
+        ) -> NativeCollaborationFuture<'a, Receipt> {
+            Box::pin(async {
+                Ok(Receipt {
+                    id: "record-relation-test".into(),
+                    version: 1,
+                    status: "active",
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn unbound_pg_backend_fails_closed_owner_side() {
+        // Owner-side fail-closed preparation (§g1): until composition
+        // binds the Field port, the Pg backend serves the legacy-only
+        // partition and refuses every field execution path.
+        let headers = HeaderMap::new();
+        let actor = NativeCollaborationActor {
+            company_id: "co-1".into(),
+            assignment_id: None,
+            revision: None,
+            assignment_version: None,
+            branch_slug: None,
+            department_slug: None,
+        };
+        let ctx = NativeCollaborationRequest {
+            host: "acme.example.test",
+            holding_slug: "acme",
+            headers: &headers,
+            actor: &actor,
+        };
+        let backend = PgNativeCollaborationBackend::new(Arc::new(StubWorkPort));
+        assert!(!backend.field_presence(ctx).await.unwrap());
+        assert!(backend.field_workspace(ctx).await.unwrap().is_none());
+        let projection = FieldCommandProjection {
+            entity: "card".into(),
+            id: Some("card-1".into()),
+            source_type: None,
+            target_type: None,
+        };
+        assert_eq!(
+            backend
+                .field_decision(ctx, &projection)
+                .await
+                .unwrap_err()
+                .code,
+            "NATIVE_COLLABORATION_LANE15_UNAVAILABLE"
+        );
+        assert_eq!(
+            backend
+                .field_command(ctx, "{}", "collaboration-key-0003")
+                .await
+                .unwrap_err()
+                .code,
+            "NATIVE_FIELD_COLLABORATION_UNAVAILABLE"
+        );
+        // The named unbound port carries the same posture directly.
+        let unbound = UnboundFieldCollaborationPort;
+        assert!(!unbound.presence(ctx).await.unwrap());
+        assert!(unbound.workspace(ctx).await.unwrap().is_none());
+        assert_eq!(
+            unbound
+                .command(ctx, "{}", "collaboration-key-0003")
+                .await
+                .unwrap_err()
+                .code,
+            "NATIVE_FIELD_COLLABORATION_UNAVAILABLE"
         );
     }
 }
