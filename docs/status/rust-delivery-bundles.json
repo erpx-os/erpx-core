@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44840,
+    "revision": 44845,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -455783,19 +455783,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r06",
-          "claimedAt": "2026-12-15T05:34:35.030Z",
-          "heartbeatAt": "2026-12-15T05:34:35.030Z",
-          "expiresAt": "2026-12-15T06:04:35.030Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r06/REPORT.md",
+            "result": "passed",
+            "sourceSha": "9f85201d6afc268bbd40226b63825821009329dc",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -455810,7 +455811,7 @@
         "resources": [
           "owner:reproof-r06"
         ],
-        "nextAction": "READ-ONLY: byte-exact spec for f04/f16 lanes A+B composition authority + FilesBackend overrides + PDA merges + pins, post-r12i02. Write REPORT.md only."
+        "nextAction": "r06 stamped"
       },
       {
         "goalId": "G4",
@@ -456779,6 +456780,40 @@
           "owner:workprojection-dailyplan-presentation"
         ],
         "nextAction": "Per .scratch/dev/lanes/r13r27/REPORT.md: producer families emit no presentation (title/detail/status/dueAt/nextAction dropped) — implement presentation facts in work-projection daily-plan slice so composition adapter can map in-process facts. File list may need sibling daily_plan_* files in same dir — stay in adapters/daily_plan* + domain/daily_plan*; report BLOCKED-paths if scope insufficient instead of editing outside. Tests + cargo test work-projection daily_plan filter. Write .scratch/dev/lanes/r12i26/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r33",
+          "claimedAt": "2026-12-15T05:59:12.169Z",
+          "heartbeatAt": "2026-12-15T05:59:12.169Z",
+          "expiresAt": "2026-12-15T06:29:12.169Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r33.uploads-put",
+        "owner": "files",
+        "kind": "inventory",
+        "title": "Spec: uploads PUT content composition wiring",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r33/**"
+        ],
+        "resources": [
+          "owner:reproof-r33"
+        ],
+        "nextAction": "READ-ONLY byte-exact spec for f16 PUT /uploads/{id}/content composition leg: GenericUpload* port impls, compat-bind outcome wiring, PDA merge, pin, fence lifts; provider gates (ClamAV daemon, quarantine roots) named with owners. Use .scratch/dev/lanes/f16/REPORT.md + r13r06 sequencing. Write REPORT.md only."
       }
     ],
     "migrationProgress": {
@@ -456801,7 +456836,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T05:58:38.232Z",
+    "updatedAt": "2026-12-15T05:59:12.177Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
