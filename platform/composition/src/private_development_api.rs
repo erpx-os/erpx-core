@@ -17240,6 +17240,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             request.uri().path(),
             "/api/v1/account/iam/mfa/enroll" | "/api/v1/account/iam/mfa/verify"
         );
+    let account_join = request.method() == axum::http::Method::POST && path == "/api/v1/join" && host == state.policy.account_host;
     let time_preference = path == "/api/v1/account/time-preference";
     let service_packages = state.service_package_provider_host.as_deref() == Some(host)
         && matches!(
@@ -21133,7 +21134,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
     let allowed = (matches!(
         request.uri().path(),
         "/api/auth/get-session" | "/api/health" | "/api/ready"
-    ) || account_mfa
+    ) || account_mfa || account_join
         || time_preference
         || pos_command
         || operations
@@ -21265,6 +21266,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             || directory_source
             || directory_connection
             || account_mfa
+            || account_join
             || time_preference
             || service_packages
             || platform_iam

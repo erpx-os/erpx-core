@@ -7,24 +7,18 @@
 //! commands (`native_r3_overtime_commands`). Reads keep the
 //! header-actor owner ports (the expenses reads precedent).
 //!
-//! The commands router is mounted fail-closed: no production
-//! `OvertimePreviewPort` / `OvertimeCommandPort` impl exists at HEAD
-//! (only owner-local test fakes). The retained preview/command
-//! orchestration (`application/overtime.ts`: preview computation,
-//! approval open/prepare/close, attachment binding, notification,
-//! purchase-cast replay/commit) has no landed Rust engine yet, so
-//! `UnavailableOvertimePreview` / `UnavailableOvertimeCommand` return
-//! the owner `unavailable()` (`503
-//! PEOPLE_PAYROLL_OVERTIME_COMMAND_UNAVAILABLE`) — the expenses
-//! settlement fail-closed precedent (`expenses_r3.rs`). The eight
-//! People-owned write statements stay behind
-//! `OvertimeCommandPorts::with_pg`, ready for the engine lane.
-//!
-//! Gateway sequencing (lead): the read pins may land with this mount.
-//! The command pins must NOT land until a real preview/command engine
-//! replaces the `Unavailable*` ports below; the private service is
-//! loopback-only, so an unpinned commands router receives no traffic
-//! and the retained TypeScript handler keeps serving.
+//! The commands router binds the landed owner Pg ports:
+//! `PgOvertimeCreate` serves root `POST|PATCH` create (gateway-pinned),
+//! and `PgOvertimePreview` is bound but unpinned until its purchased-read
+//! gate parity lands. The `command` / `eligibility` arms of
+//! `PgOvertimeCreate` stay fail-closed (`503
+//! PEOPLE_PAYROLL_OVERTIME_COMMAND_UNAVAILABLE`) until slices C/D land,
+//! so the retained TypeScript catch-all keeps serving the
+//! preview / `{id}`-command / eligibility subpaths. Root create runs
+//! with the thin header actor (no purchased-command gate bound); pinning
+//! is accepted in `disabled` enforcement only until the authority
+//! envelope extension lands — TS-written idempotency receipts will not
+//! replay against Rust and vice versa in the interim.
 //!
 //! Lead integration line:
 //!
@@ -33,66 +27,15 @@
 use crate::private_development_api::DevelopmentApiConfiguration;
 use axum::Router;
 use erpx_people_payroll_server::public::native_r3_overtime_commands::{
-    OvertimeActor as CommandActor, OvertimeCommandPort, OvertimeCommandPorts, OvertimeFuture,
-    OvertimePreviewPort, OvertimeTarget as CommandTarget, router as commands_router, unavailable,
+    OvertimeActor as CommandActor, OvertimeCommandPort, OvertimeCommandPorts,
+    OvertimeTarget as CommandTarget, PgOvertimeCreate, PgOvertimePreview,
+    router as commands_router,
 };
 use erpx_people_payroll_server::public::native_r3_overtime_requests::{
     OvertimePorts, OvertimeTarget as ReadTarget, router as reads_router,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
-use serde_json::Value;
 use std::{collections::BTreeSet, sync::Arc};
-
-/// Fail-closed preview port until the retained `previewOvertime`
-/// engine lands in Rust (see module docs).
-struct UnavailableOvertimePreview;
-
-impl OvertimePreviewPort for UnavailableOvertimePreview {
-    fn preview<'a>(
-        &'a self,
-        _actor: &'a CommandActor,
-        _details: &'a Value,
-        _actual: bool,
-        _exclude_id: Option<&'a str>,
-    ) -> OvertimeFuture<'a, Value> {
-        Box::pin(async move { Err(unavailable()) })
-    }
-}
-
-/// Fail-closed command port until the retained
-/// `createOvertime` / `commandOvertime` / `setOvertimeEligibility`
-/// orchestration lands in Rust (see module docs).
-struct UnavailableOvertimeCommand;
-
-impl OvertimeCommandPort for UnavailableOvertimeCommand {
-    fn create<'a>(
-        &'a self,
-        _actor: &'a CommandActor,
-        _details: &'a Value,
-        _key: &'a str,
-    ) -> OvertimeFuture<'a, Value> {
-        Box::pin(async move { Err(unavailable()) })
-    }
-
-    fn command<'a>(
-        &'a self,
-        _actor: &'a CommandActor,
-        _id: &'a str,
-        _body: &'a Value,
-        _key: &'a str,
-    ) -> OvertimeFuture<'a, Value> {
-        Box::pin(async move { Err(unavailable()) })
-    }
-
-    fn eligibility<'a>(
-        &'a self,
-        _actor: &'a CommandActor,
-        _body: &'a Value,
-        _key: &'a str,
-    ) -> OvertimeFuture<'a, Value> {
-        Box::pin(async move { Err(unavailable()) })
-    }
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct OvertimeMountTarget {
@@ -151,9 +94,9 @@ fn validate_targets(targets: &[OvertimeMountTarget]) -> Result<(), &'static str>
 
 /// Merge the native overtime reads + commands routers. `pools[0]` is
 /// the Control pool; `pools[i + 1]` is the registered Holding pool for
-/// `config.holdings[i]`. Commands stay fail-closed (see module docs):
-/// mount this before the gateway read pins land, never before the
-/// command pins.
+/// `config.holdings[i]`. Root create is gateway-pinned; the
+/// preview/command/eligibility subpaths stay on the retained TypeScript
+/// catch-all until slices C/D land (see module docs).
 pub fn mount(
     router: Router,
     config: &DevelopmentApiConfiguration,
@@ -190,8 +133,8 @@ pub fn mount(
                     },
                     OvertimeCommandPorts::with_pg(
                         pools[index + 1].clone(),
-                        Arc::new(UnavailableOvertimePreview),
-                        Arc::new(UnavailableOvertimeCommand),
+                        Arc::new(PgOvertimePreview::new(pools[index + 1].clone())),
+                        Arc::new(PgOvertimeCreate::new(pools[index + 1].clone())),
                     ),
                 )
             })
@@ -243,9 +186,30 @@ mod tests {
     }
 
     #[test]
-    fn command_ports_fail_closed_until_engine_lands() {
-        let who = actor();
-        let body = serde_json::json!({});
+    fn pg_command_arms_stay_fail_closed_until_slices_land() {
+        use std::str::FromStr;
+        let (command, eligibility) = block_on(async {
+            let options = sqlx::postgres::PgConnectOptions::from_str(
+                "postgres://erpx_test_admin@127.0.0.1:5432/postgres",
+            )
+            .unwrap();
+            let config =
+                erpx_platform_runtime_server::public::postgres::DatabaseConfig::from_options(
+                    options,
+                )
+                .unwrap();
+            let pool = erpx_platform_runtime_server::public::postgres::connect_pool_lazy(
+                &config,
+                erpx_platform_runtime_server::public::postgres::PoolLimits::default(),
+            )
+            .unwrap();
+            let port = PgOvertimeCreate::new(pool);
+            let who = actor();
+            let body = serde_json::json!({});
+            let command = port.command(&who, "ot-1", &body, "k-1").await;
+            let eligibility = port.eligibility(&who, &body, "k-1").await;
+            (command, eligibility)
+        });
         let expect_unavailable = |error: erpx_platform_shared_server::public::BusinessError| {
             assert_eq!(error.code, "PEOPLE_PAYROLL_OVERTIME_COMMAND_UNAVAILABLE");
             assert_eq!(
@@ -253,19 +217,7 @@ mod tests {
                 erpx_platform_shared_server::public::FailureKind::Unavailable
             );
         };
-        expect_unavailable(
-            block_on(UnavailableOvertimePreview.preview(&who, &body, false, None))
-                .unwrap_err(),
-        );
-        expect_unavailable(
-            block_on(UnavailableOvertimeCommand.create(&who, &body, "k-1")).unwrap_err(),
-        );
-        expect_unavailable(
-            block_on(UnavailableOvertimeCommand.command(&who, "ot-1", &body, "k-1"))
-                .unwrap_err(),
-        );
-        expect_unavailable(
-            block_on(UnavailableOvertimeCommand.eligibility(&who, &body, "k-1")).unwrap_err(),
-        );
+        expect_unavailable(command.unwrap_err());
+        expect_unavailable(eligibility.unwrap_err());
     }
 }

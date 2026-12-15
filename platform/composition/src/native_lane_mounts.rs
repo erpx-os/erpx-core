@@ -2828,7 +2828,8 @@ pub fn mount(
     router = crate::expenses_r3::mount(router, config, pools)?;
 
     // People & Payroll: native overtime reads (real Pg) + commands
-    // (fail-closed until the preview/command engine lands; see overtime_r3).
+    // (root create bound to Pg, gateway-pinned; command/eligibility arms
+    // fail-closed until slices C/D land; see overtime_r3).
     router = crate::overtime_r3::mount(router, config, pools)?;
 
     // People & Payroll: people-core reads, DORMANT (no gateway pins).

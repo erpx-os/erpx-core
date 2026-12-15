@@ -1,7 +1,7 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "40a84d5f64a1d36e0085283f86b86c7109692882",
+  "sourceSha": "dc80b2b8865d206062c28334e24fb1ed4bcbd993",
   "generatedAt": "2026-12-15T02:59:57Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
@@ -8186,9 +8186,9 @@
         "apps/account/src/app/api/v1/join/route.ts"
       ],
       "blockers": [
-        "No Rust route for /api/v1/join",
-        "TS owner still performs invitation lookup, assignment/review guards and beta-team SQL",
-        "Gateway still serves the Next route (tests/unit/shared.runtime/native-proxy.test.ts:381); no native entry"
+        "PDA boundary arm landed (account_join admission on account host, mirrors account_mfa)",
+        "WAIVER: no AccountJoinBackend composition impl exists (PgAccountJoin is the lower unit; acceptMember session/verified-email/Holding binding unwired) and account_join_router has zero mount call sites — gateway pin + TS deletion blocked on backend+mount landing",
+        "TS handler is a thin forward (schema + betaBody guard + canonicalDestinationLinks envelope) to nativeAccountJoin bridge"
       ],
       "gatewayEntries": [],
       "deletionPlan": [
@@ -11137,19 +11137,31 @@
       "class": "R3-ts-read",
       "catchAll": true,
       "deleteReady": false,
-      "rust": [],
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holdingSlug}/overtime-requests",
+          "methods": [
+            "GET",
+            "POST",
+            "PATCH"
+          ],
+          "owner": "people-payroll native_r3_overtime_requests + native_r3_overtime_commands"
+        }
+      ],
       "consumers": [
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/overtime-requests/[[...path]]/route.ts",
         "apps/people/src/app/api/v1/holdings/[holdingSlug]/overtime-requests/[[...path]]/route.ts"
       ],
       "blockers": [
-        "No Rust route for /overtime-requests or any of its subpaths (root, {id}, preview, eligibility)",
-        "R3: raw SELECT in overtime/overtime-read adapters and R2 nativePpStatement binding remain",
-        "Catch-all also exports PATCH=POST; every subpath and method must be native before the file can be deleted"
+        "Root POST/PATCH create is native-bound (PgOvertimeCreate) and gateway-pinned; preview is bound (PgOvertimePreview) but unpinned pending purchased-read gate parity",
+        "WAIVER: {id} command + eligibility arms fail-closed (503) until slices C/D land; TS catch-all keeps serving preview/command/eligibility subpaths — file deletion blocked on C/D",
+        "Thin header actor divergence accepted in disabled enforcement only (no purchased-command gate; TS receipts do not replay against Rust)"
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/overtime-requests",
-        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/overtime-requests/{}"
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/overtime-requests/{}",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/overtime-requests",
+        "acme.jesadakorn.com|PATCH|/api/v1/holdings/{holdingSlug}/overtime-requests"
       ],
       "deletionPlan": [
         "keep handler until every blocker is cleared",

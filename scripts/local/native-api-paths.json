@@ -472,6 +472,14 @@
       "path": "overtime-requests/{id}"
     },
     {
+      "method": "POST",
+      "path": "overtime-requests"
+    },
+    {
+      "method": "PATCH",
+      "path": "overtime-requests"
+    },
+    {
       "method": "GET",
       "path": "expenses"
     },
