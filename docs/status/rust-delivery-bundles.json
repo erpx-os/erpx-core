@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44341,
+    "revision": 44344,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -452586,19 +452586,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r11w16",
-          "claimedAt": "2026-12-15T04:38:43.127Z",
-          "heartbeatAt": "2026-12-15T04:42:16.728Z",
-          "expiresAt": "2026-12-15T05:12:16.728Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "e72da8ee4dbcddea758a85e139266ff23dd46289",
+        "lastPushedSha": "e72da8ee4dbcddea758a85e139266ff23dd46289",
+        "checks": [
+          {
+            "command": "report .scratch/dev/lanes/r11w16/REPORT.md (418 lines)",
+            "result": "passed",
+            "sourceSha": "e72da8ee4dbcddea758a85e139266ff23dd46289",
+            "sourceKind": "committed",
+            "note": "Assembly map complete: PgWorkIntakeReviewBackend 7/13 in-crate, 6 detail bindings verified in-file, mount/boundary/pin/register insertion points exact; LeavePurchaseProbe missing (lead writes)"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -452613,7 +452614,7 @@
         "resources": [
           "owner:work-review-backend-design"
         ],
-        "nextAction": "Read-only assembly map for lead: per trait method exact owner fn to call (PgWorkIntakeReviewPeople intake branches, records details+request_access, operations task_detail vs records G2/G3 decision, people-payroll w09 details, workflow flow w10, actor_context w13), tx/connection boundaries, headers/cookie forwarding, mount+boundary+pins steps. REPORT only."
+        "nextAction": "Lead composition tranche: wrapper backend (delegate 7 + 6 details), LeavePurchaseProbe via Commercial people.workforce reader, mount at native_lane_mounts:2833 + boundary arm + GET pins; expense/leave details fail-closed until w09 lands."
       },
       {
         "id": "cutover.pos.startup_route",
@@ -452738,7 +452739,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T04:43:30.089Z",
+    "updatedAt": "2026-12-15T04:43:45.120Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
