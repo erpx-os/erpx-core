@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44365,
+    "revision": 44370,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -452688,19 +452688,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r11w18",
-          "claimedAt": "2026-12-15T04:43:28.337Z",
-          "heartbeatAt": "2026-12-15T04:48:21.157Z",
-          "expiresAt": "2026-12-15T05:18:21.157Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "9520536d89a8ea2a0814746f335b054c618333a8",
+        "lastPushedSha": "9520536d89a8ea2a0814746f335b054c618333a8",
+        "checks": [
+          {
+            "command": "report .scratch/dev/lanes/r11w18/REPORT.md (169 lines)",
+            "result": "passed",
+            "sourceSha": "9520536d89a8ea2a0814746f335b054c618333a8",
+            "sourceKind": "committed",
+            "note": "7 entries verdict: 1 READY-MOUNT, 6 NEEDS-IMPL (composition FilesBackend overrides/mounts/pins missing layer), 8-lane breakdown A-H; register blockers stale"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -452715,7 +452716,7 @@
         "resources": [
           "owner:files-attachment-proof"
         ],
-        "nextAction": "Read-only: register entries attachment-sets{,/{setId}/links,/files,/bind} + uploads{,/{id}/content} + attachment-links content: TS handlers, existing Rust routes in files crate/composition, per-entry verdict table (READY-MOUNT / NEEDS-IMPL / PROVIDER-BLOCKED) + lane breakdown. REPORT only."
+        "nextAction": "Lead composition: FilesBackend authority/write overrides + PDA merges + pins per r11w18 lanes A-G; deletion sweep H after parity. GET attachment-sets READY-MOUNT needs parity proof + handler deletion."
       },
       {
         "goalId": "G4",
@@ -452855,6 +452856,40 @@
         "nextAction": "Per r11w19 lane2: new images http router (upload content-stream + GET byte serve) with file/attachment store port trait, add catalog.image to PosOperation::parse (domain/commands.rs:223-280) + application branch mirroring pos-core.ts:1276-1287; tests; REPORT composition mount+boundary+pins. Lane4 (customer/bootstrap parse edits) sequences after this lands.",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.inventory.initial_stock_client",
+        "goalId": "G4",
+        "owner": "inventory",
+        "kind": "migration",
+        "title": "Initial-stock client URL cutover to inventory exact routes",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/inventory/ui/src/lib/pos-initial-physical-stock-count-command.ts"
+        ],
+        "resources": [
+          "owner:inventory-initial-stock-client"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w23",
+          "claimedAt": "2026-12-15T04:49:01.479Z",
+          "heartbeatAt": "2026-12-15T04:49:01.479Z",
+          "expiresAt": "2026-12-15T05:19:01.479Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Per r11w19 lane5: rewrite client URLs (lines 39,78) from pos/initial-physical-stock to mounted inventory exact paths per REPORT section 3 mapping; verify POST create response shape parity vs TS; REPORT exact gateway entries + TS handler deletion steps for lead. No pos server edits.",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -452863,11 +452898,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3796,
+      "totalPackets": 3797,
       "migratedPackets": 3655,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 3,
+        "in_progress": 4,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3655,
@@ -452877,7 +452912,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T04:48:38.945Z",
+    "updatedAt": "2026-12-15T04:49:01.488Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
