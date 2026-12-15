@@ -95,10 +95,9 @@ fn inbox_cursor_is_opaque_bounded_and_round_trips() {
 }
 
 // ---------------------------------------------------------------------------
-// Signed-PG parity: PgInboxUnit vs the retained TypeScript inbox reader
-// (`modules/collaboration/server/src/application/inbox.ts` inboxPage /
-// resolveCandidate, `adapters/inbox.ts` inboxPage). Every case pins the
-// exact native envelopes/codes that mirror the TS reader: page items
+// Signed-PG parity: PgInboxUnit vs the retired TypeScript inbox reader.
+// Every case pins the exact native envelopes/codes that mirror the former
+// TS reader: page items
 // (camelCase keys, href/source shapes), cursor bytes (base64url of
 // `{"at":..,"id":..}`, byte-identical to the TS Buffer encoding), and
 // BusinessError (kind, code, message) triples. Retained intentional

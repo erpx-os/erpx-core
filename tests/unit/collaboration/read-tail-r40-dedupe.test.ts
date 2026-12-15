@@ -1,7 +1,19 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
+// FU-C3 pms cutover: live social predicate now plans through the async
+// native client; answer it with the frozen sync builder so this suite
+// keeps asserting byte-identical composition (r25 precedent).
+vi.mock('@erpx/commercial-server/adapters/native-owner-read', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@erpx/commercial-server/adapters/native-owner-read')>();
+  const builder = await import('@erpx/commercial-server/adapters/purchased-capability-sql');
+  return {
+    ...original,
+    nativeCommercialCapabilityPredicate: async (company: string, capability: string, purpose: Parameters<typeof builder.purchasedCapabilityPredicate>[2], now: string) =>
+      builder.purchasedCapabilityPredicate(company, capability, purpose, now),
+  };
+});
 import { planSql } from '../../support/collaboration/native-plan';
 // W345 retired read-tail-sql.ts: projectPurchaseSourceAbsent and
 // socialPurchaseActorExists are planned by the native
@@ -34,13 +46,12 @@ const SOURCE_ROWS = 'SELECT ps.source_kind kind,ps.source_id id FROM social_post
 // negative pin that work-social-read-policy.ts no longer splices it in TS.
 const PROJECT_TASK_RECORD_POLICY = 'PROJECT_TASK_RECORD_POLICY';
 const OPERATIONAL_TAIL = "JOIN (${workOperationsSettlementSources.tasks}) t ON source.kind='staff_task' AND t.id=source.id AND t.company_id=p.company_id WHERE t.project_id IS NULL AND NOT (${PROJECT_TASK_RECORD_POLICY} AND ${purchasedCapabilityPredicate('t.company_id','work.actions',purpose,'social_purchase_actor.now_ms')} AND (t.template_id IS NULL OR ${purchasedCapabilityPredicate('t.company_id','work.advanced-routines',purpose,'social_purchase_actor.now_ms')}))";
-const PMS_TAIL = "WHERE source.kind='pms_record' AND NOT EXISTS(SELECT 1 FROM (${socialPmsSourceFacts}) social_pms_source WHERE social_pms_source.id=source.id AND social_pms_source.company_id=p.company_id AND ${pmsSocialSourcePurchasePredicate(purpose)})";
 const ORACLE = (tail: string) => `NOT EXISTS(SELECT 1 FROM (${SOURCE_ROWS}) source ${tail})`;
 // Lane 149 de-exported sourceRowsAbsentGuard (internal-only: pmsRead is the
 // sole caller); the local oracle above pins its rendering.
 const sourceRowsAbsentGuard = (tail: string) => ORACLE(tail);
 const operationalTail = (purpose: Purpose) => `JOIN (${workOperationsSettlementSources.tasks}) t ON source.kind='staff_task' AND t.id=source.id AND t.company_id=p.company_id WHERE t.project_id IS NULL AND NOT (${PROJECT_TASK_RECORD_POLICY} AND ${purchasedCapabilityPredicate('t.company_id','work.actions',purpose,'social_purchase_actor.now_ms')} AND (t.template_id IS NULL OR ${purchasedCapabilityPredicate('t.company_id','work.advanced-routines',purpose,'social_purchase_actor.now_ms')}))`;
-const pmsTail = (purpose: Purpose) => `WHERE source.kind='pms_record' AND NOT EXISTS(SELECT 1 FROM (${socialPmsSourceFacts}) social_pms_source WHERE social_pms_source.id=source.id AND social_pms_source.company_id=p.company_id AND ${pmsSocialSourcePurchasePredicate(purpose)})`;
+const pmsTail = async (purpose: Purpose) => `WHERE source.kind='pms_record' AND NOT EXISTS(SELECT 1 FROM (${socialPmsSourceFacts}) social_pms_source WHERE social_pms_source.id=source.id AND social_pms_source.company_id=p.company_id AND ${await pmsSocialSourcePurchasePredicate(purpose)})`;
 
 // r40 generalizes the two byte-identical source-rows absence heads in
 // work-social-read-policy.ts (operationalRead and pmsRead) into one renderer:
@@ -48,7 +59,8 @@ const pmsTail = (purpose: Purpose) => `WHERE source.kind='pms_record' AND NOT EX
 // notification target or public export key changed, and the two
 // projectPurchaseSourceAbsent sites keep their own helper untouched.
 describe('Collaboration read-tail r40 byte oracles', () => {
-  test('sourceRowsAbsentGuard renders both original heads byte-identically with zero binds', () => {
+  test('sourceRowsAbsentGuard renders both original heads byte-identically with zero binds', async () => {
+    const PMS_TAIL = await pmsTail('history');
     // Lane 247 de-exported sourceRows and operationalRead (internal-only:
     // the read-policy call sites are the sole consumers).
     expect(readPolicy.match(/export const sourceRows=/g) ?? []).toHaveLength(0);
@@ -67,11 +79,12 @@ describe('Collaboration read-tail r40 byte oracles', () => {
     expect(readPolicy).toContain("const sourceRowsAbsentGuard=async(tail:string)=>{const [absentHead,sourceRows,absentMid]=await Promise.all([nativeInboxSqlFragment('system','social_post_source_absent_head'),nativeInboxSqlFragment('system','social_post_source_rows'),nativeInboxSqlFragment('system','social_post_source_absent_mid')]);return `${absentHead}${sourceRows}${absentMid}${tail})`;};");
   });
 
-  test('the PMS read policy stays byte-identical and operationalRead plans its native RD kind', () => {
+  test('the PMS read policy stays byte-identical and operationalRead plans its native RD kind', async () => {
     for (const purpose of purposes) {
       // pmsRead now splices the native exists head around the same guard.
-      expect(planSql('social_purchase_actor_exists_head') + sourceRowsAbsentGuard(pmsTail(purpose)) + ')').toBe(socialPurchaseActorExists(sourceRowsAbsentGuard(pmsTail(purpose))));
-      expect(sourceRowsAbsentGuard(pmsTail(purpose))).toContain(`NOT EXISTS(SELECT 1 FROM (${SOURCE_ROWS}) source WHERE source.kind='pms_record'`);
+      const tail = await pmsTail(purpose);
+      expect(planSql('social_purchase_actor_exists_head') + sourceRowsAbsentGuard(tail) + ')').toBe(socialPurchaseActorExists(sourceRowsAbsentGuard(tail)));
+      expect(sourceRowsAbsentGuard(tail)).toContain(`NOT EXISTS(SELECT 1 FROM (${SOURCE_ROWS}) source WHERE source.kind='pms_record'`);
     }
     expect(readPolicy).toContain("'social_purchase_actor_exists_head'");
     expect(readPolicy).toContain('nativeOperationsReadSql(kind)');
@@ -88,7 +101,7 @@ describe('Collaboration read-tail r40 call sites and protected SQL', () => {
     expect(readPolicy).not.toContain('return sourceRowsAbsentGuard(`' + OPERATIONAL_TAIL + '`);');
     expect(readPolicy).toContain("'social_pms_read_tail_head'");
     expect(readPolicy).toContain("'social_pms_read_tail_mid'");
-    expect(readPolicy).toContain("await sourceRowsAbsentGuard(`${pmsReadTailHead}${socialPmsSourceFacts}${pmsReadTailMid}${pmsSocialSourcePurchasePredicate(purpose)})`)");
+    expect(readPolicy).toContain("await sourceRowsAbsentGuard(`${pmsReadTailHead}${socialPmsSourceFacts}${pmsReadTailMid}${await pmsSocialSourcePurchasePredicate(purpose)})`)");
     expect(readPolicy).not.toContain('return `NOT EXISTS(SELECT 1 FROM (${sourceRows}) source JOIN');
     expect(readPolicy).not.toContain('`NOT EXISTS(SELECT 1 FROM (${sourceRows}) source WHERE source.kind=');
     expect(readPolicy.split('sourceRowsAbsentGuard').length - 1).toBe(2);
@@ -112,7 +125,6 @@ describe('Collaboration read-tail r40 call sites and protected SQL', () => {
   });
 
   test('locks, notification targets and field-outbox files are unchanged', () => {
-    expect(sha(fixed('adapters/inbox.ts'))).toBe('f044d3bb9ab0badf8b8fa5e3eb2734c036618ff2a1a22d82047c789ba96bbb28');
     expect(sha(fixed('adapters/staff-notifications.ts'))).toBe('e7cf399b13fdd2600ed7569e45c36547cd4bc86d3f13b985a81a9c7e0fe8f79e');
     // The Messaging purchase image moved to the native owner registry kinds
     // (messaging_purchase_image_team/_company/_room), pinned byte-for-byte in

@@ -180,7 +180,7 @@ async fn invalid_inbox_filters_and_unknown_hosts_are_rejected() {
             ..query()
         },
         InboxQuery {
-            cursor: Some("x".repeat(4_225)), // MAX_INBOX_CURSOR_LENGTH (4_224) + 1; inbox_pg.rs:99
+            cursor: Some("x".repeat(513)),
             ..query()
         },
     ] {

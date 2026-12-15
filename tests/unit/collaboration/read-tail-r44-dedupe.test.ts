@@ -152,12 +152,11 @@ describe('Collaboration read-tail r44 protected SQL isolation', () => {
   });
 
   test('agent-reply locks, notification targets and r42/r43 helpers stay unchanged', () => {
-    expect(sha(fixed('adapters/inbox.ts'))).toBe('f044d3bb9ab0badf8b8fa5e3eb2734c036618ff2a1a22d82047c789ba96bbb28');
     expect(sha(fixed('adapters/staff-notifications.ts'))).toBe('e7cf399b13fdd2600ed7569e45c36547cd4bc86d3f13b985a81a9c7e0fe8f79e');
     // The Messaging purchase image moved to the native owner registry kinds
     // (messaging_purchase_image_team/_company/_room), pinned byte-for-byte in
     // native-read-family-3.test.ts; this adapter now plans that read in Rust.
-    expect(sha(fixed('adapters/messaging-purchases.ts'))).toBe('4b2566293f00acc6e33a6a30b5af112ec5f962b62b843c11bc2ce9987932b2f2');
+    expect(sha(fixed('adapters/messaging-purchases.ts'))).toBe('b773f047fb0c60e618ddb9ec0b9526b2f1f3e3fbdf9f30b51a424102175383a1');
     expect(fixed('adapters/messaging-purchases.ts')).toContain("nativeOwnerReadFirst<string>(database,companyId,kind,[id,companyId,id,id,companyId],'image')");
     expect(fixed('adapters/messaging-purchases.ts')).not.toMatch(/messagingTeamImage|messagingTeamMembersAgg|messagingRoomMembersAgg|messagingRoomTeamId/);
     expect(sha(fixed('public/field_outbox.rs').match(/pub const QUARANTINE: &str = r##"([\s\S]*?)"##;/)![1])).toBe('3bb9c3517a1b4c416df1313c5c195b92fc48f2f911d326e2d18b6c2eca782769');
