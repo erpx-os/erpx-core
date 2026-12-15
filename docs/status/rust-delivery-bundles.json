@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44731,
+    "revision": 44752,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -455282,19 +455282,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r03",
-          "claimedAt": "2026-12-15T05:31:26.442Z",
-          "heartbeatAt": "2026-12-15T05:31:26.442Z",
-          "expiresAt": "2026-12-15T06:01:26.442Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "reproof report reviewed .scratch/dev/lanes/r03/REPORT.md",
+            "result": "passed",
+            "sourceSha": "98dcf602bb0ddf250b7530df173b356ec05430c1",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -455309,7 +455310,7 @@
         "resources": [
           "owner:reproof-r03"
         ],
-        "nextAction": "READ-ONLY re-proof vs HEAD post-r12i02: verify f04/f16/f23 verdicts, exact composition LinkSetExecutor + mount swap steps for lead. Write .scratch/dev/lanes/r13r03/REPORT.md only."
+        "nextAction": "r03 stamped"
       },
       {
         "goalId": "G4",
@@ -456013,6 +456014,313 @@
           "owner:reproof-r12"
         ],
         "nextAction": "READ-ONLY: decision spec for f33 canonical crate (work-projection vs collaboration) with byte-exact mount steps for chosen + rejected path costs. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-15T05:36:09.097Z",
+          "heartbeatAt": "2026-12-15T05:36:09.097Z",
+          "expiresAt": "2026-12-15T06:06:09.097Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "cutover.lead.work_intake_mount",
+        "owner": "work",
+        "kind": "migration",
+        "title": "f10/r04 READY-MOUNT: work intake PDA mount+boundary+pin",
+        "allowedPaths": [
+          "platform/composition/src/private_development_api.rs",
+          "scripts/local/native-api-paths.json"
+        ],
+        "resources": [
+          "lead:work-intake-mount"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/r13r04/REPORT.md byte-exact spec: PgWorkIntakeReviewBackend targets beside work_home_unread_targets (PDA ~15655) with intake_authorizer clone after ~15683, push ~15784, merge ~15860; boundary work_intake let after work_home_unread let (~20986) + single || work_intake in allowed (~21154); GET work/intake pin after native-api-paths.json:401. Rebuild, restart PDA, smoke, cargo tests, stamp. Review paths stay unpinned (6 details fail-closed)."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r13",
+          "claimedAt": "2026-12-15T05:37:21.256Z",
+          "heartbeatAt": "2026-12-15T05:37:21.256Z",
+          "expiresAt": "2026-12-15T06:07:21.256Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r13.posts-mount",
+        "owner": "collaboration",
+        "kind": "inventory",
+        "title": "Spec: proof.r13r13.posts-mount",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r13/**"
+        ],
+        "resources": [
+          "owner:reproof-r13"
+        ],
+        "nextAction": "READ-ONLY byte-exact spec f06-A: PDA classifier arm + dev pins for posts/{id} GET|POST + /posts/=/feed/ rewrite check + payload parity gate; f06-B BetaTaskCreator binding note. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r14",
+          "claimedAt": "2026-12-15T05:37:22.042Z",
+          "heartbeatAt": "2026-12-15T05:37:22.042Z",
+          "expiresAt": "2026-12-15T06:07:22.042Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r14.people-s3",
+        "owner": "people-payroll",
+        "kind": "inventory",
+        "title": "Spec: proof.r13r14.people-s3",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r14/**"
+        ],
+        "resources": [
+          "owner:reproof-r14"
+        ],
+        "nextAction": "READ-ONLY byte-exact spec people-core S3 wiring (r01 report §3-5): 6 adapter wirings + leave wrapper-gate decision options + x-erpx-context-role minting points. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r15",
+          "claimedAt": "2026-12-15T05:37:22.799Z",
+          "heartbeatAt": "2026-12-15T05:37:22.799Z",
+          "expiresAt": "2026-12-15T06:07:22.799Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r15.pos-images-mount",
+        "owner": "pos",
+        "kind": "inventory",
+        "title": "Spec: proof.r13r15.pos-images-mount",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r15/**"
+        ],
+        "resources": [
+          "owner:reproof-r15"
+        ],
+        "nextAction": "READ-ONLY byte-exact spec: POS images composition backend (files store bind incl draft-to-bound) + PDA merge + gateway pins for catalog.image upload/GET (r02 recount). Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r16",
+          "claimedAt": "2026-12-15T05:37:23.714Z",
+          "heartbeatAt": "2026-12-15T05:37:23.714Z",
+          "expiresAt": "2026-12-15T06:07:23.715Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r16.settlement-finance",
+        "owner": "pos",
+        "kind": "inventory",
+        "title": "Spec: proof.r13r16.settlement-finance",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r16/**"
+        ],
+        "resources": [
+          "owner:reproof-r16"
+        ],
+        "nextAction": "READ-ONLY byte-exact spec: PosFinancePort 4 unimplemented methods in composition (settlement map_external/match fail-closed) — trait, call sites, impl sources, tests. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r17",
+          "claimedAt": "2026-12-15T05:37:24.592Z",
+          "heartbeatAt": "2026-12-15T05:37:24.592Z",
+          "expiresAt": "2026-12-15T06:07:24.592Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r17.legal-import",
+        "owner": "legal",
+        "kind": "inventory",
+        "title": "Spec: proof.r13r17.legal-import",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r17/**"
+        ],
+        "resources": [
+          "owner:reproof-r17"
+        ],
+        "nextAction": "READ-ONLY byte-exact spec f37 lane legal-post-import-ai-misc: POST families, TS map, owner fns, test plan. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r18",
+          "claimedAt": "2026-12-15T05:37:25.491Z",
+          "heartbeatAt": "2026-12-15T05:37:25.491Z",
+          "expiresAt": "2026-12-15T06:07:25.491Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r18.legal-release",
+        "owner": "legal",
+        "kind": "inventory",
+        "title": "Spec: proof.r13r18.legal-release",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r18/**"
+        ],
+        "resources": [
+          "owner:reproof-r18"
+        ],
+        "nextAction": "READ-ONLY byte-exact spec f37 lane legal-post-release-acceptance + binary downloads split: pieces, owners, mount/pin steps. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r19",
+          "claimedAt": "2026-12-15T05:37:26.351Z",
+          "heartbeatAt": "2026-12-15T05:37:26.351Z",
+          "expiresAt": "2026-12-15T06:07:26.351Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r19.overtime-command",
+        "owner": "people-payroll",
+        "kind": "inventory",
+        "title": "Spec: proof.r13r19.overtime-command",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r19/**"
+        ],
+        "resources": [
+          "owner:reproof-r19"
+        ],
+        "nextAction": "READ-ONLY byte-exact spec f42 pieces B-F: OvertimeCommandPort binding over PgOvertimeFlowFacts (submit/decision/withdraw/actuals) + eligibility engine sources. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r20",
+          "claimedAt": "2026-12-15T05:37:27.187Z",
+          "heartbeatAt": "2026-12-15T05:37:27.187Z",
+          "expiresAt": "2026-12-15T06:07:27.187Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r20.access-alias",
+        "owner": "people-payroll",
+        "kind": "inventory",
+        "title": "Spec: proof.r13r20.access-alias",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r20/**"
+        ],
+        "resources": [
+          "owner:reproof-r20"
+        ],
+        "nextAction": "READ-ONLY byte-exact spec f01 lane B: people/access/management alias route (payload at iam/user-management) — Rust route shape, mount, TS caller repoint list. Write REPORT.md only."
       }
     ],
     "migrationProgress": {
@@ -456021,11 +456329,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3823,
+      "totalPackets": 3824,
       "migratedPackets": 3665,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 20,
+        "in_progress": 21,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3665,
@@ -456035,7 +456343,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T05:35:27.847Z",
+    "updatedAt": "2026-12-15T05:42:12.124Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
