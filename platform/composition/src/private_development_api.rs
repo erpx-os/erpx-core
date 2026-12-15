@@ -12291,6 +12291,9 @@ Arc::new(crate::legal::LegalService::new(
                     crate::people_explorer_detail::PeopleExplorerDetail::bind_pg(
                         pools[i + 1].clone(),
                         pools[0].clone(),
+                        std::sync::Arc::new(current_package_catalogue().map_err(|_| "PRIVATE_API_PEOPLE_EXPLORER_CONFIGURATION_INVALID")?),
+                        holding.registration.holding_id.as_str().to_owned(),
+                        None,
                     ),
                 ),
             ),

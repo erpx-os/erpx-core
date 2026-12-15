@@ -1,46 +1,103 @@
 //! People explorer-detail composition assembly (register [5]): lifecycle +
 //! editorNodes legs bound, aggregate fail-closed until remaining legs bind.
 
+use erpx_brand_server::public::branding::{
+    BrandActor, BrandPresentationContext, PgBranding, list_brand_profiles,
+};
+use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
+use erpx_commercial_server::public::people_purchase_controls::{
+    PeopleControlsActor, PgPeoplePurchaseControls, SQL_PEOPLE_CURRENT_ALLOWED_PG,
+    people_enforcement_mode,
+};
+use erpx_commercial_server::public::purchases::{
+    CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode,
+};
+use erpx_operations_server::public::native_lane_28::LEVEL_HISTORY_SQL;
+use erpx_operations_server::public::native_people_core_ports::{
+    AuthorityRoles, DEFAULT_AUTHORITY_PERMISSION, PgPeopleCorePorts,
+};
+use erpx_organization_server::public::authority_overview::{
+    AuthorityOverviewActorInput, AuthorityOverviewActorRead, PgAuthorityOverviewActorRead,
+    compute_overview_actor,
+};
+use erpx_organization_server::public::native_r3_authority::{
+    AuthorityOverviewRead, PgAuthorityOverviewRead, project_overview,
+};
+use erpx_organization_server::public::organization_owner_write::owner_statement;
+use erpx_organization_server::public::organization_work::{
+    OrganizationWorkActor, PgOrganizationWork, can_read_organization_changes,
+};
+use erpx_people_payroll_server::public::native_pay_group_options::{
+    PayGroupOptionsRead, PgPayGroupOptionsRead,
+};
 use erpx_people_payroll_server::public::native_r3_explorer_detail::{
-    unavailable, ExplorerActor, ExplorerDetailPort, ExplorerFuture, SelectionFacts,
+    unavailable, valid_id, ExplorerActor, ExplorerDetailPort, ExplorerFuture, SelectionFacts,
     SelectionKind,
 };
 use erpx_people_payroll_server::public::native_r3_people_core::{
     CoreFuture, DirectoryOptionsPort, LifecyclePort, PeopleCoreActor, PgDirectoryOptions,
 };
+use erpx_people_payroll_server::public::native_read_sql::read_statement;
 use erpx_people_payroll_server::public::people_lifecycle_data::{
     PeopleLifecycleDataActor, PeopleLifecycleDataPort, PgPeopleLifecycleData,
 };
-use erpx_platform_runtime_server::public::postgres::DatabasePool;
-use serde_json::{json, Map, Value};
+use erpx_people_payroll_server::public::people_person_detail::{
+    PersonDetailActor, PersonDetailPort, PgPersonDetail,
+};
+use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
+use erpx_platform_shared_server::public::{
+    AssignmentId, BusinessError, CompanyId, FailureKind, TimestampMillis, UserId,
+};
+use erpx_workflow_server::public::commands::{CommandActor, CommandField};
+use serde_json::{Map, Value, json};
+use sqlx::{Column, Row};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub struct PeopleExplorerDetail {
+    pool: DatabasePool,
     lifecycle: Arc<dyn PeopleLifecycleDataPort>,
     directory_options: Arc<PgDirectoryOptions>,
-    // TODO(leg): bind proven owner reads before the [5] flip; each
-    // unbound leg fails closed in detail() below (never silent nulls
-    // on gated-on tabs). Known shapes at HEAD (r63d04 gap table):
-    //   organization -> search-shaped organizationOverview (r63d04/01)
-    //   privatePerson -> PgPersonDetail (r63d04/02)
-    //   staff/groups/history -> direct binds (r63d04/04)
-    //   branding/administration/authority -> r63d04/03 (W1-W5 gated)
+    organization: Arc<PgOrganizationSearch>,
+    person: Arc<PgPersonDetail>,
+    staff: Arc<PgPeopleCorePorts>,
+    pay_groups: Arc<PgPayGroupOptionsRead>,
+    branding: Arc<BrandingBind>,
+    administration: Arc<AdministrationBind>,
+    authority: Arc<AuthorityBind>,
+    purchased: Arc<PurchasedPeopleRead>,
 }
 
 impl PeopleExplorerDetail {
-    /// Holding pool (`pools[i+1]`) runs both legs (files 01/02);
-    /// control pool kept for parity with PeopleAccessData::bind
-    /// (people_access_data.rs:39-46) and future control-plane legs.
+    /// Full aggregate constructor (assembly): every leg bound;
+    /// `detail()` computes on-gate values only and slice-A http
+    /// re-gates, exactly as TS application gates then returns.
+    #[allow(clippy::too_many_arguments)]
     pub fn bind(
-        holding: DatabasePool,
-        _control: DatabasePool,
+        pool: DatabasePool,
         lifecycle: Arc<dyn PeopleLifecycleDataPort>,
         directory_options: Arc<PgDirectoryOptions>,
+        organization: Arc<PgOrganizationSearch>,
+        person: Arc<PgPersonDetail>,
+        staff: Arc<PgPeopleCorePorts>,
+        pay_groups: Arc<PgPayGroupOptionsRead>,
+        branding: Arc<BrandingBind>,
+        administration: Arc<AdministrationBind>,
+        authority: Arc<AuthorityBind>,
+        purchased: Arc<PurchasedPeopleRead>,
     ) -> Self {
-        let _ = holding;
         Self {
+            pool,
             lifecycle,
             directory_options,
+            organization,
+            person,
+            staff,
+            pay_groups,
+            branding,
+            administration,
+            authority,
+            purchased,
         }
     }
 
@@ -58,12 +115,34 @@ impl PeopleExplorerDetail {
     /// fails closed overall, so no client-visible gap opens. Never
     /// synthesize a role here.
 
-    pub fn bind_pg(holding: DatabasePool, control: DatabasePool) -> Self {
+    pub fn bind_pg(
+        holding: DatabasePool,
+        _control: DatabasePool,
+        catalogue: Arc<CommercialCatalogue>,
+        holding_id: String,
+        holding_name: Option<String>,
+    ) -> Self {
+        // Lifecycle purchases stay None: PurchasedPeopleRead merges the
+        // controls key (no double merge). ReportingIssues and
+        // LivePermissions stay unbound until their owners land; both
+        // fail closed, never a guessed projection.
+        let pay_groups = Arc::new(PgPayGroupOptionsRead::new(holding.clone()));
         Self::bind(
             holding.clone(),
-            control,
             Arc::new(PgPeopleLifecycleData::bind(holding.clone(), None)),
-            Arc::new(PgDirectoryOptions::new(holding)),
+            Arc::new(PgDirectoryOptions::new(holding.clone())),
+            Arc::new(PgOrganizationSearch::new(
+                holding.clone(),
+                pay_groups.clone(),
+                None,
+            )),
+            Arc::new(PgPersonDetail::new(holding.clone())),
+            Arc::new(PgPeopleCorePorts::new(holding.clone())),
+            pay_groups,
+            Arc::new(BrandingBind::new(holding.clone(), holding_id, holding_name)),
+            Arc::new(AdministrationBind::new(holding.clone())),
+            Arc::new(AuthorityBind::new(holding.clone())),
+            Arc::new(PurchasedPeopleRead::new(holding.clone(), catalogue, None)),
         )
     }
 
@@ -136,26 +215,56 @@ impl ExplorerDetailPort for PeopleExplorerDetail {
     fn detail<'a>(
         &'a self,
         actor: &'a ExplorerActor,
-        _kind: SelectionKind,
+        kind: SelectionKind,
         _id: &'a str,
         facts: &'a SelectionFacts,
         tab: &'a str,
         _archived: bool,
-        _changes: &'a [(String, String)],
+        changes: &'a [(String, String)],
     ) -> ExplorerFuture<'a, Value> {
         Box::pin(async move {
-            // Lifecycle leg (file 01): full object on-gate, Null
-            // off-gate (http.rs:387-392 nulls off-gate regardless;
-            // never pay the reads off-gate).
-            let lifecycle = if Self::lifecycle_on_gate(actor, facts, tab) {
-                self.lifecycle
-                    .lifecycle_data(&Self::lifecycle_actor(actor))
-                    .await?
+            // Gates verbatim from TS application/people-explorer-detail
+            // .ts:20-40 (slice-A http re-gates identically, retained).
+            let local = facts.company_id == actor.company_id;
+            let can_manage = actor.can_manage();
+            let can_read_pay = actor.can_read_pay();
+            let restricted = facts.person_id.is_some()
+                && local
+                && (can_manage || can_read_pay);
+            let on = |name: &str| tab.eq_ignore_ascii_case(name);
+            // organization: errors propagate (no catch, :21).
+            let organization = if local
+                && (can_manage
+                    || (can_read_pay
+                        && kind == SelectionKind::Position
+                        && on("compensation")))
+            {
+                self.organization.organization_search(actor, changes).await?
             } else {
                 Value::Null
             };
-            // DirectoryOptions leg (file 02): bare array on-gate,
-            // [] off-gate (TS Promise.resolve([]); http.rs:381).
+            // privatePerson: any Err -> Null (catch, :32 — including
+            // purchased-read denials, retained TS behavior). Pay-only
+            // trim stays in slice-A http (retained).
+            let private_person = if restricted {
+                let person_id = facts.person_id.as_deref().unwrap_or("");
+                match self
+                    .purchased
+                    .gated_person(
+                        actor,
+                        self.person.as_ref(),
+                        person_id,
+                        facts.engagement_id.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(value) => value,
+                    Err(_) => Value::Null,
+                }
+            } else {
+                Value::Null
+            };
+            // editorNodes: retained gate/helper (bare array on-gate).
             let editor_nodes = if Self::editor_nodes_on_gate(actor, facts, tab) {
                 self.directory_options
                     .options(&Self::core_actor(actor))
@@ -163,23 +272,1245 @@ impl ExplorerDetailPort for PeopleExplorerDetail {
             } else {
                 json!([])
             };
+            // staffOptions: errors propagate (:34 no catch).
+            let staff_options = if restricted && can_manage && on("profile") {
+                self.staff
+                    .staff_settings(&actor.assignment_id, &actor.company_id)
+                    .await?
+            } else {
+                Value::Null
+            };
+            // groups: Err -> [] (catch, :35).
+            let groups = if restricted && on("compensation") {
+                match self.pay_groups.options(&actor.company_id).await {
+                    Ok(groups) => Value::Array(
+                        groups
+                            .iter()
+                            .map(|group| {
+                                json!({
+                                    "id": group.id,
+                                    "name": group.name,
+                                    "currency": group.currency,
+                                    "frequency": group.frequency,
+                                })
+                            })
+                            .collect(),
+                    ),
+                    Err(_) => json!([]),
+                }
+            } else {
+                json!([])
+            };
+            // lifecycle: purchased wrapper; errors propagate (:36).
+            let lifecycle = if Self::lifecycle_on_gate(actor, facts, tab) {
+                self.purchased
+                    .gated_lifecycle(actor, self.lifecycle.as_ref(), &Self::lifecycle_actor(actor))
+                    .await?
+            } else {
+                Value::Null
+            };
+            // branding + administration: Promise.all propagate (:37);
+            // props only when organization is non-null (:41-48; http
+            // re-gates organization_empty, retained). base is
+            // canonicalUiHref("/holdings/{slug}") = identity here
+            // (slice-B branding_props precedent); slug is the widened
+            // actor holding_slug (route Path, r65f02 W5).
+            let branding = if can_manage && local && on("settings") {
+                let profiles = self.branding.branding(actor).await?;
+                let admin = self.administration.administration(actor).await?;
+                if organization.is_null() {
+                    Value::Null
+                } else {
+                    let flag = |key: &str| {
+                        admin.get(key).and_then(Value::as_bool).unwrap_or(false)
+                    };
+                    let manage_organization = flag("manageOrganization");
+                    let mut out = Map::new();
+                    out.insert(
+                        "base".to_owned(),
+                        json!(format!("/holdings/{}", actor.holding_slug)),
+                    );
+                    if let Some(profile) = profiles.as_object() {
+                        for (key, value) in profile {
+                            out.insert(key.clone(), value.clone());
+                        }
+                    }
+                    out.insert("canHolding".to_owned(), json!(flag("owner")));
+                    out.insert("canBranches".to_owned(), json!(manage_organization));
+                    out.insert(
+                        "canStorefront".to_owned(),
+                        json!(
+                            manage_organization
+                                && actor.scope_kind.as_deref() == Some("holding")
+                        ),
+                    );
+                    out.insert(
+                        "canReviewPublications".to_owned(),
+                        json!(actor.has("records.review") || actor.has("commerce.approve")),
+                    );
+                    Value::Object(out)
+                }
+            } else {
+                Value::Null
+            };
+            // authority: errors propagate (:38 no catch).
+            let authority = if can_manage
+                && local
+                && matches!(kind, SelectionKind::Department | SelectionKind::Team)
+            {
+                self.authority.authority(actor).await?
+            } else {
+                Value::Null
+            };
+            // history: AFTER person (:40), engagement from the returned
+            // person row (slice-B history precedent); errors propagate.
+            let history = if on("history") && !private_person.is_null() {
+                match private_person
+                    .get("person")
+                    .and_then(|person| person.get("engagement_id"))
+                    .and_then(Value::as_str)
+                {
+                    Some(engagement) if valid_id(engagement) => {
+                        let mut connection =
+                            self.pool.raw().acquire().await.map_err(|_| unavailable())?;
+                        let rows = sqlx::query(LEVEL_HISTORY_SQL)
+                            .bind(engagement)
+                            .fetch_all(&mut *connection)
+                            .await
+                            .map_err(|_| unavailable())?;
+                        let mut out = Vec::with_capacity(rows.len());
+                        for row in &rows {
+                            out.push(json!({
+                                "created_at": row
+                                    .try_get::<i64, _>("created_at")
+                                    .map_err(|_| unavailable())?,
+                                "reason": row
+                                    .try_get::<String, _>("reason")
+                                    .map_err(|_| unavailable())?,
+                                "level_name": row
+                                    .try_get::<Option<String>, _>("level_name")
+                                    .map_err(|_| unavailable())?,
+                                "previous_level_name": row
+                                    .try_get::<Option<String>, _>("previous_level_name")
+                                    .map_err(|_| unavailable())?,
+                            }));
+                        }
+                        Value::Array(out)
+                    }
+                    _ => json!([]),
+                }
+            } else {
+                json!([])
+            };
             let mut out = Map::new();
-            out.insert("lifecycle".to_owned(), lifecycle);
+            out.insert("organization".to_owned(), organization);
+            out.insert("privatePerson".to_owned(), private_person);
+            out.insert("groups".to_owned(), groups);
             out.insert("editorNodes".to_owned(), editor_nodes);
-            // FAIL-CLOSED until every remaining leg binds:
-            // organization / privatePerson / groups / staffOptions /
-            // history / branding / authority (REPORT.md). The two
-            // legs above are exercised only by owner/composition
-            // unit tests until then — http.rs substitutes Null/[]
-            // only for fields the port omits on its OWN gates, so
-            // emitting this partial aggregate would silently null
-            // gated-on tabs. Err(unavailable()) -> 503, never a
-            // half-shape 200. (PDA mount in file 04 is therefore
-            // safe to land before the flip: the route answers 503
-            // for detail until the aggregate completes.)
-            let _ = out;
-            Err(unavailable())
+            out.insert("staffOptions".to_owned(), staff_options);
+            out.insert("lifecycle".to_owned(), lifecycle);
+            out.insert("history".to_owned(), history);
+            out.insert("branding".to_owned(), branding);
+            out.insert("authority".to_owned(), authority);
+            Ok(Value::Object(out))
         })
+    }
+}
+
+// -- Organization search-shaped leg (r63d04 draft 01) -------------------------
+// Full `organizationOverview(actor, search)` port
+// (modules/organization application/organization.ts:36-59) over registry
+// kinds only: org kinds via public `owner_statement` (organization
+// public/organization_owner_write.rs), people-payroll RD kinds via
+// public `read_statement`. `?` -> `$n` renumbering only; every SQL,
+// decode or parse miss fails closed `unavailable()`, never a partial
+// overview. Actor fields role/assignment_scope/scope_kind are the r65f02
+// widened ExplorerActor fields (land r65f02 first); absent scope reads
+// as no change-queue access, never a guessed holding scope.
+
+/// Owed pure port: retained `reportingIssues(person, people, positions,
+/// todayIso)` (organization-ui lib re-export). No Rust successor exists
+/// at HEAD; composition injects the parity-tested pure fn. Unbound ->
+/// `organization_search` fails closed before shaping.
+pub trait ReportingIssuesPort: Send + Sync {
+    fn reporting_issues(
+        &self,
+        person: &Value,
+        people: &[Value],
+        positions: &[Value],
+        today: &str,
+    ) -> Vec<String>;
+}
+
+pub struct PgOrganizationSearch {
+    pool: DatabasePool,
+    pay_groups: Arc<PgPayGroupOptionsRead>,
+    reporting: Option<Arc<dyn ReportingIssuesPort>>,
+}
+
+impl PgOrganizationSearch {
+    pub fn new(
+        pool: DatabasePool,
+        pay_groups: Arc<PgPayGroupOptionsRead>,
+        reporting: Option<Arc<dyn ReportingIssuesPort>>,
+    ) -> Self {
+        Self { pool, pay_groups, reporting }
+    }
+}
+
+fn now_ms() -> i64 {
+    // Precedent: people_lifecycle_data.rs now_ms (TS clock: Date.now).
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// UTC `YYYY-MM-DD` for `now_ms` (TS `toISOString().slice(0,10)`),
+/// Howard Hinnant civil-from-days; no clock crate needed.
+fn today_iso(now: i64) -> String {
+    let days = now.div_euclid(86_400_000);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn numbered(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut index = 0_usize;
+    for ch in sql.chars() {
+        if ch == '?' {
+            index += 1;
+            out.push('$');
+            out.push_str(&index.to_string());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn column_value(row: &sqlx::postgres::PgRow, name: &str) -> Value {
+    if let Ok(Some(value)) = row.try_get::<Option<String>, _>(name) {
+        return Value::String(value);
+    }
+    if let Ok(Some(value)) = row.try_get::<Option<i64>, _>(name) {
+        return json!(value);
+    }
+    if let Ok(Some(value)) = row.try_get::<Option<bool>, _>(name) {
+        return json!(value);
+    }
+    if let Ok(Some(value)) = row.try_get::<Option<f64>, _>(name) {
+        return json!(value);
+    }
+    if let Ok(Some(value)) = row.try_get::<Option<Value>, _>(name) {
+        return value;
+    }
+    Value::Null
+}
+
+fn rows_value(rows: Vec<sqlx::postgres::PgRow>) -> Vec<Value> {
+    rows.into_iter()
+        .map(|row| {
+            let mut object = Map::new();
+            for column in row.columns() {
+                object.insert(column.name().to_owned(), column_value(&row, column.name()));
+            }
+            Value::Object(object)
+        })
+        .collect()
+}
+
+fn query_with_values(
+    sql: String,
+    values: &[Value],
+) -> sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments> {
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(numbered(&sql)));
+    for value in values {
+        query = match value {
+            Value::String(text) => query.bind(text.clone()),
+            Value::Number(number) => {
+                if let Some(int) = number.as_i64() {
+                    query.bind(int)
+                } else if let Some(float) = number.as_f64() {
+                    query.bind(float)
+                } else {
+                    query.bind(None::<String>)
+                }
+            }
+            Value::Bool(flag) => query.bind(*flag),
+            _ => query.bind(None::<String>),
+        };
+    }
+    query
+}
+
+/// One organization registry kind on the caller connection. The returned
+/// bound values govern (owner_statement validates the `?` count).
+async fn fetch_owner(
+    connection: &mut sqlx::PgConnection,
+    kind: &str,
+    values: &[Value],
+) -> Result<Vec<sqlx::postgres::PgRow>, BusinessError> {
+    let (sql, bound) = owner_statement(kind, values).map_err(|_| unavailable())?;
+    query_with_values(sql, &bound)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| unavailable())
+}
+
+/// One people-payroll RD kind on the caller connection.
+async fn fetch_rd(
+    connection: &mut sqlx::PgConnection,
+    kind: &str,
+    binds: &[Option<String>],
+) -> Result<Vec<sqlx::postgres::PgRow>, BusinessError> {
+    let statement = read_statement(kind).ok_or_else(unavailable)?;
+    if statement.sql.matches('?').count() != binds.len() {
+        return Err(unavailable());
+    }
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(numbered(statement.sql)));
+    for value in binds {
+        query = query.bind(value.as_deref());
+    }
+    query
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| unavailable())
+}
+
+fn opt_text(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+fn json_opt(value: &Option<String>) -> Value {
+    match value {
+        Some(text) => json!(text),
+        None => Value::Null,
+    }
+}
+
+/// Retained `organizationChangeFiltersSchema` (domain/organization.ts:
+/// 19-24) catch-defaults per field, read from the slice-A `changes`
+/// pairs (http already bounds lengths and restricts to Changes/Settings
+/// tabs). Returns (changeId, changeState, changeQuery, changePage)
+/// BEFORE the application changeId reset (:45, applied by the caller).
+fn parse_filters(changes: &[(String, String)]) -> (Option<String>, String, String, i64) {
+    let get = |name: &str| {
+        changes
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    };
+    let change_id = get("changeId")
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .map(str::to_owned);
+    let state_raw = get("changeState").unwrap_or("").trim();
+    let change_state = if matches!(
+        state_raw,
+        "open" | "all" | "draft" | "submitted" | "rejected" | "applied" | "cancelled"
+    ) {
+        state_raw.to_owned()
+    } else {
+        "open".to_owned()
+    };
+    let change_query = match get("changeQuery") {
+        Some(value) if value.trim().len() <= 120 => value.trim().to_owned(),
+        _ => String::new(),
+    };
+    let change_page = match get("changePage").and_then(|value| value.trim().parse::<i64>().ok()) {
+        Some(page) if (1..=100_000).contains(&page) => page,
+        _ => 1,
+    };
+    (change_id, change_state, change_query, change_page)
+}
+
+/// Retained `changeSelection` search term (adapters/organization.ts:52):
+/// `%` + backslash-escaped query + `%`.
+fn escape_like(query: &str) -> String {
+    let mut out = String::with_capacity(query.len() + 2);
+    for ch in query.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+impl PgOrganizationSearch {
+    /// `organization_search(actor, changes)`: shaping order verbatim from
+    /// application/organization.ts:37-58. PIN-SAME-PERSON: `canReview`
+    /// uses user-id equality only; retained `iam.personUserIds` aliases
+    /// have no slice-A header source (REPORT B5) and read as unmatched.
+    pub async fn organization_search(
+        &self,
+        actor: &ExplorerActor,
+        changes: &[(String, String)],
+    ) -> Result<Value, BusinessError> {
+        let reporting = self.reporting.as_ref().ok_or_else(unavailable)?;
+        let mut connection = self.pool.raw().acquire().await.map_err(|_| unavailable())?;
+        let company = actor.company_id.clone();
+        let can_manage = actor.has("organization.manage");
+        let can_read_hr = actor.has("people.manage");
+        let can_see_pay = actor.has("people.compensation.read");
+        let now = now_ms();
+        let today = today_iso(now);
+        let branch = actor.branch_id.clone();
+        let department = actor.department_id.clone();
+        // Roster (company-wide SQL; windows shape in Rust, :37-38,55).
+        let people_all = rows_value(
+            fetch_owner(&mut connection, "org_readrosterpeople", &[json!(company)]).await?,
+        );
+        let positions_all = rows_value(
+            fetch_owner(&mut connection, "org_readrosterpositions", &[json!(company)]).await?,
+        );
+        let visible = |person: &Value| {
+            (branch.is_none() || opt_text(person, "branch_id").as_deref() == branch.as_deref())
+                && (department.is_none()
+                    || opt_text(person, "department_id").as_deref() == department.as_deref())
+        };
+        let nodes = rows_value(
+            fetch_owner(
+                &mut connection,
+                "org_read_visible_nodes",
+                &[
+                    json!(company),
+                    json_opt(&branch),
+                    json_opt(&branch),
+                    json_opt(&branch),
+                    json_opt(&department),
+                    json_opt(&department),
+                ],
+            )
+            .await?,
+        );
+        let levels = rows_value(
+            fetch_owner(&mut connection, "org_access_read_levels", &[json!(company)]).await?,
+        );
+        let templates = if can_manage {
+            let rows = rows_value(
+                fetch_owner(&mut connection, "org_access_read_templates", &[json!(company)])
+                    .await?,
+            );
+            let mut out = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let positions_json = opt_text(row, "positions_json").ok_or_else(unavailable)?;
+                let positions: Value =
+                    serde_json::from_str(&positions_json).map_err(|_| unavailable())?;
+                out.push(json!({
+                    "id": row.get("id").cloned().unwrap_or(Value::Null),
+                    "name": row.get("name").cloned().unwrap_or(Value::Null),
+                    "version": row.get("version").cloned().unwrap_or(Value::Null),
+                    "positions": positions,
+                }));
+            }
+            out
+        } else {
+            Vec::new()
+        };
+        let authorized_channel_nodes: Vec<Value> = fetch_rd(
+            &mut connection,
+            "people_payroll_rd_org_channel_member",
+            &[Some(company.clone()), Some(actor.user_id.clone())],
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            row.try_get::<Option<String>, _>("id")
+                .ok()
+                .flatten()
+                .map(Value::String)
+                .unwrap_or(Value::Null)
+        })
+        .collect();
+        let manager_grants = if can_manage {
+            rows_value(
+                fetch_owner(
+                    &mut connection,
+                    "org_read_spending_manager_grants",
+                    &[json!(company), json!(now), json!(now)],
+                )
+                .await?,
+            )
+        } else {
+            Vec::new()
+        };
+        // Retained managerIssues (:43), verbatim message.
+        let manager_issues = |person: &Value| -> Vec<String> {
+            if !can_manage {
+                return Vec::new();
+            }
+            let person_id = opt_text(person, "person_id");
+            let user_id = opt_text(person, "user_id");
+            let blocked = people_all.iter().any(|report| {
+                opt_text(report, "manager_person_id") == person_id
+                    && report.get("status").and_then(Value::as_str) == Some("active")
+                    && visible(report)
+                    && !manager_grants.iter().any(|grant| {
+                        opt_text(grant, "user_id") == user_id
+                            && (opt_text(grant, "scope_kind").as_deref() == Some("holding")
+                                || (opt_text(grant, "scope_kind").as_deref() == Some("branch")
+                                    && opt_text(grant, "scope_node_id")
+                                        == opt_text(report, "branch_id"))
+                                || (opt_text(grant, "scope_kind").as_deref()
+                                    == Some("department")
+                                    && opt_text(grant, "scope_node_id")
+                                        == opt_text(report, "department_id")))
+                    })
+            });
+            if blocked {
+                vec!["People Manager access is missing for one or more reporting teams. Open the profile and review scoped role assignments.".to_owned()]
+            } else {
+                Vec::new()
+            }
+        };
+        // canManageUnits (:41): pure scope predicate && fresh assignment
+        // (organization_work public port; role None binds "" -> miss).
+        let scope_ok = erpx_organization_server::public::organization_work::can_read_organization_change_scope(
+            can_manage,
+            actor.assignment_scope.as_deref().unwrap_or(""),
+            actor.scope_kind.as_deref().unwrap_or(""),
+        );
+        let can_manage_units = if scope_ok {
+            let work_actor = OrganizationWorkActor {
+                can_manage,
+                assignment_scope: actor.assignment_scope.clone().unwrap_or_default(),
+                scope_kind: actor.scope_kind.clone().unwrap_or_default(),
+                company_id: company.clone(),
+                user_id: actor.user_id.clone(),
+                person_user_ids: Vec::new(),
+            };
+            let mut repo = PgOrganizationWork::new(
+                &mut *connection,
+                work_actor.clone(),
+                actor.assignment_id.clone(),
+                actor.role.clone().unwrap_or_default(),
+            );
+            can_read_organization_changes(&mut repo, &work_actor)
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    PgTransactionError::Persistence(_) => unavailable(),
+                })?
+        } else {
+            false
+        };
+        let (change_id, mut change_state, mut change_query, requested_page) =
+            parse_filters(changes);
+        if change_id.is_some() {
+            change_state = "all".to_owned();
+            change_query = String::new();
+        }
+        let page_size: i64 = 20;
+        let total: i64 = if can_manage_units {
+            let search = format!("%{}%", escape_like(&change_query));
+            let state_value: Value = if change_state == "open" || change_state == "all" {
+                Value::Null
+            } else {
+                json!(change_state)
+            };
+            let args: Vec<Value> = vec![
+                json_opt(&change_id),
+                json_opt(&change_id),
+                json!(change_state),
+                json!(change_state),
+                state_value,
+                json!(search),
+                json!(search),
+            ];
+            let mut binds = vec![json!(company)];
+            binds.extend(args.iter().cloned());
+            let rows = fetch_owner(&mut connection, "org_read_change_total", &binds).await?;
+            rows.first()
+                .and_then(|row| row.try_get::<Option<i64>, _>("total").ok().flatten())
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let pages = ((total + page_size - 1) / page_size).max(1);
+        let page = requested_page.min(pages);
+        let mut node_changes: Vec<Value> = if can_manage_units {
+            let search = format!("%{}%", escape_like(&change_query));
+            let state_value: Value = if change_state == "open" || change_state == "all" {
+                Value::Null
+            } else {
+                json!(change_state)
+            };
+            let mut binds = vec![json!(actor.user_id), json!(company)];
+            binds.extend([
+                json_opt(&change_id),
+                json_opt(&change_id),
+                json!(change_state),
+                json!(change_state),
+                state_value,
+                json!(search),
+                json!(search),
+                json!(page_size),
+                json!((page - 1) * page_size),
+            ]);
+            rows_value(fetch_owner(&mut connection, "org_read_change_list", &binds).await?)
+        } else {
+            Vec::new()
+        };
+        if !node_changes.is_empty() {
+            let ids: Vec<Value> = node_changes
+                .iter()
+                .map(|change| change.get("id").cloned().unwrap_or(Value::Null))
+                .collect();
+            let ids_json = serde_json::to_string(&ids).map_err(|_| unavailable())?;
+            let event_rows = rows_value(
+                fetch_owner(
+                    &mut connection,
+                    "org_read_change_events",
+                    &[json!(company), json!(ids_json)],
+                )
+                .await?,
+            );
+            let names: BTreeMap<String, String> = fetch_rd(
+                &mut connection,
+                "people_payroll_rd_work_report_people",
+                &[Some(company.clone())],
+            )
+            .await?
+            .iter()
+            .filter_map(|row| {
+                let user_id = row.try_get::<Option<String>, _>("user_id").ok().flatten()?;
+                let legal_name = row
+                    .try_get::<Option<String>, _>("legal_name")
+                    .ok()
+                    .flatten()?;
+                Some((user_id, legal_name))
+            })
+            .collect();
+            for change in &mut node_changes {
+                let requested_by = opt_text(change, "requested_by");
+                let same_person = requested_by.as_deref() == Some(actor.user_id.as_str());
+                let independent = change
+                    .get("independent_reviewer")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let can_review = change.get("state").and_then(Value::as_str)
+                    == Some("submitted")
+                    && independent
+                    && !same_person;
+                let change_id_value = change.get("id").cloned().unwrap_or(Value::Null);
+                let events: Vec<Value> = event_rows
+                    .iter()
+                    .filter(|event| event.get("change_id") == Some(&change_id_value))
+                    .map(|event| {
+                        let snapshot_json =
+                            opt_text(event, "snapshot_json").unwrap_or_default();
+                        let reason = serde_json::from_str::<Value>(&snapshot_json)
+                            .ok()
+                            .and_then(|snapshot| snapshot.get("reason").cloned())
+                            .unwrap_or(Value::Null);
+                        let actor_id = opt_text(event, "actor_id").unwrap_or_default();
+                        let actor_name =
+                            names.get(&actor_id).cloned().unwrap_or_else(|| actor_id.clone());
+                        json!({
+                            "action": event.get("action").cloned().unwrap_or(Value::Null),
+                            "actor_name": actor_name,
+                            "version": event.get("version").cloned().unwrap_or(Value::Null),
+                            "created_at": event.get("created_at").cloned().unwrap_or(Value::Null),
+                            "reason": reason,
+                        })
+                    })
+                    .collect();
+                if let Some(object) = change.as_object_mut() {
+                    object.insert("canReview".to_owned(), json!(can_review));
+                    object.insert("events".to_owned(), Value::Array(events));
+                }
+            }
+        }
+        // Monthly pay-group options (id/name/currency), canSeeDefaultPay only.
+        let monthly_groups: Vec<Value> = if can_see_pay {
+            let options = self.pay_groups.options(&company).await?;
+            options
+                .iter()
+                .filter(|group| group.frequency == "monthly")
+                .map(|group| {
+                    json!({"id": group.id, "name": group.name, "currency": group.currency})
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let monthly_names: BTreeMap<String, String> = monthly_groups
+            .iter()
+            .filter_map(|group| Some((opt_text(group, "id")?, opt_text(group, "name")?)))
+            .collect();
+        // Defaults (staff-defaults catalog :19-27): leave always; pay only
+        // when canSeeDefaultPay, with {} monthly-name fallback "".
+        let leave_defaults = rows_value(
+            fetch_rd(
+                &mut connection,
+                "people_payroll_rd_org_leave_default_catalog",
+                &[Some(company.clone())],
+            )
+            .await?,
+        );
+        let pay_defaults: Vec<Value> = if can_see_pay {
+            let mut rows = rows_value(
+                fetch_owner(
+                    &mut connection,
+                    "staff_default_catalog_pay",
+                    &[
+                        json!(company),
+                        json_opt(&branch),
+                        json_opt(&branch),
+                        json_opt(&department),
+                        json_opt(&department),
+                    ],
+                )
+                .await?,
+            );
+            for row in &mut rows {
+                let name = opt_text(row, "pay_group_id")
+                    .and_then(|id| monthly_names.get(&id).cloned())
+                    .unwrap_or_default();
+                if let Some(object) = row.as_object_mut() {
+                    object.insert("pay_group_name".to_owned(), json!(name));
+                }
+            }
+            rows
+        } else {
+            Vec::new()
+        };
+        // Spending template (canManage only; key ABSENT off-gate, :55).
+        let spending_template: Option<Value> = if can_manage {
+            let rows = fetch_owner(
+                &mut connection,
+                "spending_template_read",
+                &[json!(company)],
+            )
+            .await?;
+            match rows_value(rows).into_iter().next() {
+                Some(row) => {
+                    let exceptions_json =
+                        opt_text(&row, "exceptions_json").ok_or_else(unavailable)?;
+                    let exceptions: Value = serde_json::from_str(&exceptions_json)
+                        .map_err(|_| unavailable())?;
+                    Some(json!({
+                        "version": row.get("version").cloned().unwrap_or(Value::Null),
+                        "exceptions": exceptions,
+                        "reason": row.get("reason").cloned().unwrap_or(Value::Null),
+                    }))
+                }
+                None => Some(json!({
+                    "version": 1,
+                    "exceptions": [],
+                    "reason": "Company default: reporting supervisor, Accounting, posting and Finance payment.",
+                })),
+            }
+        } else {
+            None
+        };
+        let positions: Vec<Value> = positions_all
+            .into_iter()
+            .filter(|position| {
+                (branch.is_none()
+                    || opt_text(position, "branch_id").is_none()
+                    || opt_text(position, "branch_id").as_deref() == branch.as_deref())
+                    && (department.is_none()
+                        || opt_text(position, "department_id").is_none()
+                        || opt_text(position, "department_id").as_deref()
+                            == department.as_deref())
+            })
+            .collect();
+        let people: Vec<Value> = people_all
+            .iter()
+            .filter(|person| visible(person))
+            .map(|person| {
+                let mut issues = reporting.reporting_issues(person, &people_all, &positions, &today);
+                issues.extend(manager_issues(person));
+                let mut shaped = person.clone();
+                if let Some(object) = shaped.as_object_mut() {
+                    if !can_read_hr {
+                        object.insert("email".to_owned(), Value::Null);
+                        object.insert("start_date".to_owned(), json!(""));
+                        object.insert("end_date".to_owned(), Value::Null);
+                    }
+                    object.insert(
+                        "issues".to_owned(),
+                        Value::Array(issues.into_iter().map(Value::String).collect()),
+                    );
+                }
+                shaped
+            })
+            .collect();
+        let mut out = Map::new();
+        out.insert(
+            "authorizedChannelNodes".to_owned(),
+            Value::Array(authorized_channel_nodes),
+        );
+        if let Some(spending) = spending_template {
+            out.insert("spendingTemplate".to_owned(), spending);
+        }
+        out.insert(
+            "canManageSpending".to_owned(),
+            json!(can_manage && actor.assignment_scope.as_deref() == Some("holding")),
+        );
+        out.insert("positions".to_owned(), Value::Array(positions));
+        out.insert("people".to_owned(), Value::Array(people));
+        out.insert("nodes".to_owned(), Value::Array(nodes));
+        out.insert("levels".to_owned(), Value::Array(levels));
+        out.insert("templates".to_owned(), Value::Array(templates));
+        out.insert("nodeChanges".to_owned(), Value::Array(node_changes));
+        out.insert(
+            "changeQueue".to_owned(),
+            json!({
+                "recordId": json_opt(&change_id),
+                "state": change_state,
+                "query": change_query,
+                "page": page,
+                "pageSize": page_size,
+                "total": total,
+                "pages": pages,
+            }),
+        );
+        out.insert("actorId".to_owned(), json!(actor.user_id));
+        out.insert("canManage".to_owned(), json!(can_manage));
+        out.insert("canManageUnits".to_owned(), json!(can_manage_units));
+        out.insert(
+            "defaults".to_owned(),
+            json!({"pay": pay_defaults, "leave": leave_defaults}),
+        );
+        out.insert("monthlyPayGroups".to_owned(), Value::Array(monthly_groups));
+        Ok(Value::Object(out))
+    }
+}
+
+// -- Branding bind + administration shaping + authority bind (r63d04/03) -----
+// A. Branding EXISTS (brand PgBranding + list_brand_profiles); bind only.
+// B. Administration shaping MISSING at HEAD; pure port below over the
+//    operations company-authority fact (three calls, verbatim sections).
+// C. Authority EXISTS (PgAuthorityOverviewRead + actor read +
+//    project_overview); bind only, BARE projection (no envelope).
+// Actor widening fields (beta/scope_kind/role/assignment_scope/modules)
+// are r65f02's (land first); unbound beta/scope fails closed here.
+
+/// B. Retained `administrationAccess`
+/// (platform/runtime application/administration.ts:6): owner /
+/// companyManager / manageAiProviders via company authority,
+/// managePeople = beta ? owner : people.manage, sections verbatim.
+/// Explorer consumes {owner, manageOrganization} but the full
+/// AdminAccess returns for parity. Default companyManager permission
+/// is `organization.manage` (staff-policy.ts default roles string).
+pub struct AdministrationBind {
+    ports: PgPeopleCorePorts,
+}
+
+impl AdministrationBind {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { ports: PgPeopleCorePorts::new(pool) }
+    }
+
+    pub async fn administration(
+        &self,
+        actor: &ExplorerActor,
+    ) -> Result<Value, BusinessError> {
+        let beta = actor.beta.ok_or_else(unavailable)?;
+        let scope_kind = actor.scope_kind.as_deref().ok_or_else(unavailable)?;
+        let assignment = actor.assignment_id.as_str();
+        let company = actor.company_id.as_str();
+        let now = now_ms();
+        let owner = self
+            .ports
+            .company_authority_at(
+                assignment,
+                company,
+                AuthorityRoles::Roles(&["holding_owner"]),
+                now,
+            )
+            .await?;
+        let company_manager = self
+            .ports
+            .company_authority_at(
+                assignment,
+                company,
+                AuthorityRoles::Permission(DEFAULT_AUTHORITY_PERMISSION),
+                now,
+            )
+            .await?;
+        let manage_ai_providers = self
+            .ports
+            .company_authority_at(
+                assignment,
+                company,
+                AuthorityRoles::Roles(&["holding_owner", "it_admin"]),
+                now,
+            )
+            .await?;
+        let manage_people = if beta { owner } else { actor.can_manage() };
+        let manage_organization = company_manager;
+        let holding_workspace = scope_kind == "holding";
+        let mut sections: Vec<Value> = Vec::new();
+        if manage_people {
+            sections.push(json!("people"));
+        }
+        if manage_organization || (beta && owner) {
+            sections.push(json!("organization"));
+        }
+        if holding_workspace && (!beta || company_manager) {
+            sections.push(json!("approvals"));
+        }
+        if holding_workspace && owner {
+            sections.push(json!("usage"));
+        }
+        if holding_workspace && manage_ai_providers {
+            if owner {
+                sections.push(json!("ai"));
+            } else {
+                sections.insert(0, json!("ai"));
+            }
+        }
+        if actor.has_module("brand") && actor.has("records.read") {
+            sections.push(json!("brand"));
+        }
+        sections.push(json!("feedback"));
+        Ok(json!({
+            "sections": sections,
+            "managePeople": manage_people,
+            "manageOrganization": manage_organization,
+            "owner": owner,
+            "manageAiProviders": manage_ai_providers,
+        }))
+    }
+}
+
+/// A. Branding bind over the brand owner. PIN-NAME: holding display
+/// name has no PDA source at HEAD (ConfiguredAccountHolding carries id +
+/// slug only; TS HTTP forwards x-erpx-holding-name). `holding_name:
+/// None` fails closed until the gateway mints it (REPORT B-pin). PIN-
+/// BASE: workspace API base is holding-level `/api/v1/holdings/{slug}`;
+/// branch/department slug bases (composition branding.rs
+/// workspace_api_base) need slugs slice-A does not carry. Owner
+/// `authorize()` inside list_brand_profiles re-verifies Brand authority.
+pub struct BrandingBind {
+    pool: DatabasePool,
+    holding_id: String,
+    holding_name: Option<String>,
+}
+
+impl BrandingBind {
+    pub fn new(pool: DatabasePool, holding_id: String, holding_name: Option<String>) -> Self {
+        Self { pool, holding_id, holding_name }
+    }
+
+    pub async fn branding(&self, actor: &ExplorerActor) -> Result<Value, BusinessError> {
+        let holding_name = self
+            .holding_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(unavailable)?;
+        let role = actor.role.clone().ok_or_else(unavailable)?;
+        let scope = actor.assignment_scope.clone().ok_or_else(unavailable)?;
+        let command = CommandActor {
+            user_id: UserId::new(actor.user_id.as_str()).map_err(|_| unavailable())?,
+            assignment_id: AssignmentId::new(actor.assignment_id.as_str())
+                .map_err(|_| unavailable())?,
+            role,
+            company_id: CompanyId::new(actor.company_id.as_str())
+                .map_err(|_| unavailable())?,
+            branch_id: match &actor.branch_id {
+                Some(value) => CommandField::Value(value.clone()),
+                None => CommandField::Null,
+            },
+            department_id: match &actor.department_id {
+                Some(value) => CommandField::Value(value.clone()),
+                None => CommandField::Null,
+            },
+            // No session/revision headers on this path (B4); authority
+            // stays Omitted, never synthesized. The owner authorize read
+            // re-derives assignment authority from verified fields.
+            authority: CommandField::Omitted,
+            iam: CommandField::Omitted,
+            assignment_scope_kind: scope,
+            assignment_scope_node_id: None,
+        };
+        let brand_actor = BrandActor::new(
+            self.holding_id.clone(),
+            command,
+            actor.modules.clone(),
+            actor.permissions.clone(),
+        );
+        let context = BrandPresentationContext::new(
+            holding_name,
+            &actor.holding_slug,
+            &format!("/api/v1/holdings/{}", actor.holding_slug),
+            erpx_files_server::public::attachment_features::attachments_v2_readable(),
+        )
+        .map_err(|_| unavailable())?;
+        let mut connection = self.pool.raw().acquire().await.map_err(|_| unavailable())?;
+        let mut ports = PgBranding::new(&mut *connection, &brand_actor, now_ms());
+        let profiles = list_brand_profiles(&mut ports, &context)
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })?;
+        serde_json::to_value(profiles).map_err(|_| unavailable())
+    }
+}
+
+/// C. Authority bind: facts + actor facts + bare projection. `is_owner`
+/// is the authority_overview.rs:39-49 short-circuit via the widened
+/// actor helper; unproven role/scope fails closed (never default false
+/// for a holding owner, which would narrow seats).
+pub struct AuthorityBind {
+    pool: DatabasePool,
+}
+
+impl AuthorityBind {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+
+    pub async fn authority(&self, actor: &ExplorerActor) -> Result<Value, BusinessError> {
+        if actor.role.is_none() || actor.assignment_scope.is_none() {
+            return Err(unavailable());
+        }
+        let input = AuthorityOverviewActorInput {
+            company_id: actor.company_id.clone(),
+            user_id: actor.user_id.clone(),
+            is_owner: actor.is_holding_owner(),
+        };
+        let reader = PgAuthorityOverviewRead::new(self.pool.clone());
+        let facts = reader.read(&input.company_id).await?;
+        let actor_reader = PgAuthorityOverviewActorRead::new(self.pool.clone());
+        let actor_facts = actor_reader.read_actor_facts(&input, now_ms()).await?;
+        let computed = compute_overview_actor(&input, &actor_facts, &facts);
+        Ok(project_overview(facts, &computed))
+    }
+}
+
+// -- Purchased-read wrapper (r63d04 draft 05) --------------------------------
+// Rust successor of TS `withPeoplePurchasedRead`
+// (people-payroll adapters/people-purchases.ts:43-49) for the only two
+// wrapped explorer legs: lifecycle (adapters/people-lifecycle.ts:332)
+// and person (adapters/people-payroll.ts:393). All other legs stay
+// unwrapped, exactly as TS. Disabled mode runs legs verbatim with no
+// capability/current/live reads (dev-default parity exact). Error
+// precedence: package code -> PEOPLE_ACCESS_CHANGED -> inner
+// (leave_gate.rs:5-7). Guard writes are read-equivalent-skipped
+// (leave_gate PgPurchase posture); PIN-DOUBLE-CURRENT: TS runs
+// current() again inside the merges (:96, workforce :51); this wrapper
+// runs it once in `check` (people_purchase_controls re-checks in the
+// lifecycle merge regardless) — lead parity-tests at land.
+
+/// Owed owner read: retained `loadIamAuthority` live permissions
+/// (iam-store). No landed successor on the explorer path at HEAD;
+/// unbound in non-disabled modes fails closed `unavailable()`.
+pub trait LivePermissionsPort: Send + Sync {
+    fn live_permissions<'a>(
+        &'a self,
+        actor: &'a ExplorerActor,
+    ) -> ExplorerFuture<'a, Vec<String>>;
+}
+
+pub struct PurchasedPeopleRead {
+    pool: DatabasePool,
+    catalogue: Arc<CommercialCatalogue>,
+    live: Option<Arc<dyn LivePermissionsPort>>,
+}
+
+fn permission_required() -> BusinessError {
+    // Retained requirePermission (identity-access application/
+    // permissions.ts): 403 PERMISSION_REQUIRED before any SQL.
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PERMISSION_REQUIRED",
+        "Your selected role does not grant this permission.",
+    )
+}
+
+fn access_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PEOPLE_ACCESS_CHANGED",
+        "Choose a current authorized People work role.",
+    )
+}
+
+impl PurchasedPeopleRead {
+    pub fn new(
+        pool: DatabasePool,
+        catalogue: Arc<CommercialCatalogue>,
+        live: Option<Arc<dyn LivePermissionsPort>>,
+    ) -> Self {
+        Self { pool, catalogue, live }
+    }
+
+    /// Legs 1-3 (capability require, current-allowed, live intersect).
+    /// Returns (mode, narrowed permissions): header permissions filtered
+    /// by live permissions (grantablePermissions has no explorer
+    /// consumer; both retained ports read `permissions` only).
+    async fn check(
+        &self,
+        actor: &ExplorerActor,
+        capability: &str,
+        permission: Option<&str>,
+    ) -> Result<(PackageEnforcementMode, Vec<String>), BusinessError> {
+        let mode = people_enforcement_mode()?;
+        if mode == PackageEnforcementMode::Disabled {
+            return Ok((mode, actor.permissions.clone()));
+        }
+        if let Some(required) = permission {
+            if !actor.has(required) {
+                return Err(permission_required());
+            }
+        }
+        let mut connection = self.pool.raw().acquire().await.map_err(|_| unavailable())?;
+        let company =
+            CompanyId::new(actor.company_id.as_str()).map_err(|_| unavailable())?;
+        PgCapabilityDecisionReader::new(company, &mut *connection, &self.catalogue)
+            .require(
+                capability,
+                CapabilityPurpose::History,
+                mode,
+                TimestampMillis::new(now_ms()),
+            )
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })?;
+        // Role None binds SQL NULL -> miss -> 403 (fail-closed;
+        // people_purchase_controls.rs:67-82).
+        let allowed: bool = sqlx::query_scalar(SQL_PEOPLE_CURRENT_ALLOWED_PG)
+            .bind(actor.assignment_id.as_str())
+            .bind(actor.user_id.as_str())
+            .bind(actor.role.as_deref())
+            .bind(actor.company_id.as_str())
+            .bind(actor.branch_id.as_deref())
+            .bind(actor.department_id.as_deref())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| unavailable())?
+            .unwrap_or(false);
+        if !allowed {
+            return Err(access_changed());
+        }
+        let live = self.live.as_ref().ok_or_else(unavailable)?;
+        let live_permissions = live.live_permissions(actor).await?;
+        let narrowed = actor
+            .permissions
+            .iter()
+            .filter(|permission| live_permissions.contains(permission))
+            .cloned()
+            .collect();
+        Ok((mode, narrowed))
+    }
+
+    /// Lifecycle arm (adapters/people-lifecycle.ts:332-333): hrView
+    /// picks people.lifecycle/people.manage else
+    /// foundation.identity/none; purchases merge after inner (always,
+    /// disabled included) via the commercial actor entry. The inner
+    /// lifecycle port binds purchases None on this path (no double
+    /// merge); the wrapper owns the key.
+    pub async fn gated_lifecycle(
+        &self,
+        actor: &ExplorerActor,
+        lifecycle: &dyn PeopleLifecycleDataPort,
+        inner: &PeopleLifecycleDataActor,
+    ) -> Result<Value, BusinessError> {
+        let (capability, permission) = if actor.can_manage() {
+            ("people.lifecycle", Some("people.manage"))
+        } else {
+            ("foundation.identity", None)
+        };
+        let (_mode, narrowed) = self.check(actor, capability, permission).await?;
+        let mut narrowed_actor = inner.clone();
+        narrowed_actor.permissions = narrowed;
+        let mut data = lifecycle.lifecycle_data(&narrowed_actor).await?;
+        let controls_actor = PeopleControlsActor {
+            assignment_id: Some(actor.assignment_id.clone()),
+            user_id: actor.user_id.clone(),
+            role: actor.role.clone(),
+            company_id: actor.company_id.clone(),
+            branch_id: actor.branch_id.clone(),
+            department_id: actor.department_id.clone(),
+        };
+        let controls = PgPeoplePurchaseControls::with_current_catalogue(self.pool.clone())
+            .map_err(|_| unavailable())?;
+        let purchases = controls
+            .people_purchase_controls(&controls_actor, TimestampMillis::new(now_ms()))
+            .await?;
+        match data.as_object_mut() {
+            Some(object) => {
+                object.insert("purchases".to_owned(), purchases);
+                Ok(data)
+            }
+            None => Err(unavailable()),
+        }
+    }
+
+    /// Person arm (adapters/people-payroll.ts:393): people.directory
+    /// capability, no permission arg; workforcePurchase merged iff
+    /// non-disabled (workforce-purchases.ts:51 minimal object).
+    pub async fn gated_person(
+        &self,
+        actor: &ExplorerActor,
+        person: &dyn PersonDetailPort,
+        person_id: &str,
+        engagement_id: Option<&str>,
+    ) -> Result<Value, BusinessError> {
+        let (mode, narrowed) = self.check(actor, "people.directory", None).await?;
+        let detail_actor = PersonDetailActor {
+            company_id: actor.company_id.clone(),
+            user_id: actor.user_id.clone(),
+            branch_id: actor.branch_id.clone(),
+            department_id: actor.department_id.clone(),
+            permissions: narrowed,
+            enforced: mode == PackageEnforcementMode::Enforced,
+        };
+        let mut data = person
+            .person_detail(&detail_actor, person_id, engagement_id)
+            .await?;
+        if mode != PackageEnforcementMode::Disabled {
+            let mut connection = self.pool.raw().acquire().await.map_err(|_| unavailable())?;
+            let company =
+                CompanyId::new(actor.company_id.as_str()).map_err(|_| unavailable())?;
+            let access = PgCapabilityDecisionReader::new(
+                company,
+                &mut *connection,
+                &self.catalogue,
+            )
+            .access(
+                "people.workforce",
+                mode,
+                TimestampMillis::new(now_ms()),
+            )
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })?;
+            let workforce = json!({
+                "newWork": access.new_work,
+                "settleExisting": access.settle_existing,
+                "history": access.history,
+                "revision": access.revision,
+            });
+            match data.as_object_mut() {
+                Some(object) => {
+                    object.insert("workforcePurchase".to_owned(), workforce);
+                }
+                None => return Err(unavailable()),
+            }
+        }
+        Ok(data)
     }
 }
 
