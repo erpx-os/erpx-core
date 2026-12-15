@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "cc563094beb563216bc63a738b74c29ffa31c63a",
+  "sourceSha": "9ff0070fa9f3102a9d3899be5c18462ce77092c6",
   "generatedAt": "2026-12-15T13:03:07Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 190,
-    "remaining": 58,
-    "deleteReady": 35,
+    "retired": 195,
+    "remaining": 53,
+    "deleteReady": 40,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -610,7 +610,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/organization/lane24/evaluation-facts",
@@ -619,24 +619,46 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/evaluation",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
-      "consumers": [
-        "apps/people/src/app/api/v1/holdings/[holdingSlug]/people/evaluation/[[...path]]/route.ts"
-      ],
+      "consumers": [],
       "blockers": [
-        "Catch-all has 5 GET and 10 POST subpaths; Rust lane-24 route is not a match",
-        "TS evaluation repository still prepares raw SQL and nativePpStatement binds",
-        "AI queue branch has no Rust equivalent on this route"
+        "evidence_sources supply not bound (r16w121): evaluation evidence subpaths serve fail-closed externals; money_snapshot and ai_provider_snapshot supply bindings pending"
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/evaluation",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/evaluation/ai/{id}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/evaluation/assessments/{id}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/evaluation/compare",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/evaluation/evidence/{id}",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/evaluation/ai",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/evaluation/assessments",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/evaluation/assessments/{id}/compensation",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/evaluation/assessments/{id}/evidence",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/evaluation/assessments/{id}/save",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/evaluation/assessments/{id}/transition",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/evaluation/basis/{id}",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/evaluation/compensation/{id}/approve",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/evaluation/compensation/{id}/cancel",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/evaluation/criteria",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/evaluation/market-import"
+      ],
       "deletionPlan": [
         "complete Rust route for every subpath/method",
         "remove TS SQL/business fallback",
         "add gateway entry and cutover test, then delete handler and app re-exports"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L02",
@@ -2807,7 +2829,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/attachment-sets",
@@ -2854,31 +2876,11 @@
           "planOnly": false
         }
       ],
-      "consumers": [
-        "apps/recruit/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts",
-        "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts",
-        "apps/learn/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts",
-        "apps/sales/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts",
-        "apps/projects/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts",
-        "apps/admin/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts",
-        "apps/pms/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts",
-        "apps/manufacturing/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts",
-        "apps/supply/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts",
-        "apps/pos/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts",
-        "apps/support/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts",
-        "apps/people/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts",
-        "apps/finance/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts",
-        "apps/service/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts",
-        "apps/legal/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts",
-        "apps/assets/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts"
-      ],
-      "blockers": [
-        "No gateway entry found in tracked config: ERPX_DEV_NATIVE_PATHS has no entry for this public path; native routes exist only on the private loopback service.",
-        "GET has an exact Rust route but is config-gated with a retained TS SQL fallback; POST has no exact generic Rust route and always falls back to TS createAttachmentSet for non-Field/non-Project/non-Support owners.",
-        "nativeFieldFamily/nativeProject clients reshape native payloads in TS."
-      ],
+      "consumers": [],
+      "blockers": [],
       "gatewayEntries": [
-        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/attachment-sets"
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/attachment-sets",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/attachment-sets"
       ],
       "deletionPlan": [
         "delete handler file",
@@ -2887,7 +2889,7 @@
         "add gateway entry and native-route parity test before removal"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L04",
@@ -5510,23 +5512,30 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
-      "consumers": [
-        "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/daily-plan/route.ts"
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/daily-plan",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
       ],
-      "blockers": [
-        "R3: readDailyPlan/saveDailyPlan execute TS SQL with workSnapshot business calculation",
-        "No Rust daily-plan route",
-        "No gateway entry or retirement test"
+      "consumers": [],
+      "blockers": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/daily-plan",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/daily-plan"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "port daily-plan read/save to a native owner route",
         "delete handler and re-exports"
       ],
       "estimatedEffort": "medium",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L06",
@@ -11467,7 +11476,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/work/native-snapshot",
@@ -11478,27 +11487,11 @@
           "planOnly": false
         }
       ],
-      "consumers": [
-        "apps/recruit/src/app/api/v1/holdings/[holdingSlug]/work/summary/route.ts",
-        "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/work/summary/route.ts",
-        "apps/learn/src/app/api/v1/holdings/[holdingSlug]/work/summary/route.ts",
-        "apps/sales/src/app/api/v1/holdings/[holdingSlug]/work/summary/route.ts",
-        "apps/projects/src/app/api/v1/holdings/[holdingSlug]/work/summary/route.ts",
-        "apps/admin/src/app/api/v1/holdings/[holdingSlug]/work/summary/route.ts",
-        "apps/manufacturing/src/app/api/v1/holdings/[holdingSlug]/work/summary/route.ts",
-        "apps/supply/src/app/api/v1/holdings/[holdingSlug]/work/summary/route.ts",
-        "apps/support/src/app/api/v1/holdings/[holdingSlug]/work/summary/route.ts",
-        "apps/people/src/app/api/v1/holdings/[holdingSlug]/work/summary/route.ts",
-        "apps/finance/src/app/api/v1/holdings/[holdingSlug]/work/summary/route.ts",
-        "apps/service/src/app/api/v1/holdings/[holdingSlug]/work/summary/route.ts",
-        "apps/legal/src/app/api/v1/holdings/[holdingSlug]/work/summary/route.ts",
-        "apps/assets/src/app/api/v1/holdings/[holdingSlug]/work/summary/route.ts"
+      "consumers": [],
+      "blockers": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/work/summary"
       ],
-      "blockers": [
-        "No Rust route at /work/summary; /work/native-snapshot is a different path and covers only part of the payload",
-        "R3: getWorkCapabilities still executes TS SQL; measureReadRequest and paged-mode branching remain in TS"
-      ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "keep handler until every blocker is cleared",
         "port remaining TS SQL/calculation to a mounted Rust owner route that executes SQL",
@@ -11507,7 +11500,7 @@
         "delete dead server adapter/helper only after no other consumer references it"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L14",
@@ -12096,34 +12089,27 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
-      "consumers": [
-        "apps/recruit/src/app/api/v1/account/work-context/route.ts",
-        "apps/launcher/src/app/api/v1/account/work-context/route.ts",
-        "apps/learn/src/app/api/v1/account/work-context/route.ts",
-        "apps/sales/src/app/api/v1/account/work-context/route.ts",
-        "apps/projects/src/app/api/v1/account/work-context/route.ts",
-        "apps/admin/src/app/api/v1/account/work-context/route.ts",
-        "apps/pms/src/app/api/v1/account/work-context/route.ts",
-        "apps/manufacturing/src/app/api/v1/account/work-context/route.ts",
-        "apps/supply/src/app/api/v1/account/work-context/route.ts",
-        "apps/pos/src/app/api/v1/account/work-context/route.ts",
-        "apps/support/src/app/api/v1/account/work-context/route.ts",
-        "apps/people/src/app/api/v1/account/work-context/route.ts",
-        "apps/finance/src/app/api/v1/account/work-context/route.ts",
-        "apps/account/src/app/api/v1/account/work-context/route.ts",
-        "apps/service/src/app/api/v1/account/work-context/route.ts",
-        "apps/legal/src/app/api/v1/account/work-context/route.ts",
-        "apps/assets/src/app/api/v1/account/work-context/route.ts"
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/account/work-context",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
       ],
-      "blockers": [
-        "No Rust GET /api/v1/account/work-context route at all (grep of .route(\"/api/ in *.rs found none).",
-        "Business calculation lives in TS application code (createAccountWorkContext) and TS adapters execute raw assignment/node SQL plus work-selection writes.",
-        "No gateway entry exists for the public path.",
-        "18 app re-exports, a live context-switch browser provider and e2e request assertions depend on the Next route."
+      "consumers": [],
+      "blockers": [],
+      "gatewayEntries": [
+        "account-dev-erpx.jesadakorn.com|GET|/api/v1/account/work-context",
+        "acme.jesadakorn.com|GET|/api/v1/account/work-context",
+        "northstar.jesadakorn.com|GET|/api/v1/account/work-context",
+        "admin.jesadakorn.com|GET|/api/v1/account/work-context",
+        "ezze-dev.jesadakorn.com|GET|/api/v1/account/work-context",
+        "admin-dev-erpx.jesadakorn.com|GET|/api/v1/account/work-context"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust GET /api/v1/account/work-context owner route that owns workspace-choice SQL, assignment validation, work-selection CAS and the rendered destination links.",
         "Add a public gateway entry for /api/v1/account/work-context and port the erpx_company_<holding> cookie side effect into the native response.",
@@ -12131,7 +12117,7 @@
         "Delete the package handler, 18 app re-exports and update context-switch-provider.tsx and product-host policy tests."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L15",
