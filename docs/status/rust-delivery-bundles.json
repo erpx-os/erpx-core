@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44293,
+    "revision": 44302,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T04:17:58.757Z",
-      "expiresAt": "2026-12-15T04:47:58.757Z",
+      "heartbeatAt": "2026-12-15T04:21:34.691Z",
+      "expiresAt": "2026-12-15T04:51:34.691Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -452173,8 +452173,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w06",
           "claimedAt": "2026-12-15T04:16:37.137Z",
-          "heartbeatAt": "2026-12-15T04:17:58.757Z",
-          "expiresAt": "2026-12-15T04:47:58.757Z",
+          "heartbeatAt": "2026-12-15T04:21:34.691Z",
+          "expiresAt": "2026-12-15T04:51:34.691Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452202,19 +452202,30 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r11w07",
-          "claimedAt": "2026-12-15T04:16:38.884Z",
-          "heartbeatAt": "2026-12-15T04:17:58.757Z",
-          "expiresAt": "2026-12-15T04:47:58.757Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "67141e5421dd48fd36cb92b7a70661f1191619e3",
+        "lastPushedSha": "67141e5421dd48fd36cb92b7a70661f1191619e3",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-organization-server --lib people_core_facts",
+            "result": "passed",
+            "sourceSha": "67141e5421dd48fd36cb92b7a70661f1191619e3",
+            "sourceKind": "committed",
+            "note": "4 passed (lead re-run)"
+          },
+          {
+            "command": "retirement:ts-writes -- ':(glob)modules/organization/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "67141e5421dd48fd36cb92b7a70661f1191619e3",
+            "sourceKind": "committed",
+            "owner": "organization",
+            "before": 0,
+            "after": 0,
+            "note": "Slice deletes 0 TS writes; standalone people-core facts only. flat-zero via migrated same-owner siblings after=0."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -452229,26 +452240,37 @@
         "resources": [
           "owner:organization-peoplecore"
         ],
-        "nextAction": "Per r11w03: defaultCatalog.leave (staff-defaults.ts:45) as StaffDefaultsPort mirror + organizationOverview (organization.ts:117) as OrganizationOverviewPort mirror, standalone Pg fns/impls in organization crate; tests; REPORT adapter wiring. No composition edits."
+        "nextAction": "Composition: OrgPeopleCoreFacts adapter struct-update over pg_ports (leave_defaults+organization fields; overview position/editor scope gap noted in r11w07 REPORT - gates in composition)."
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r11w08",
-          "claimedAt": "2026-12-15T04:16:40.635Z",
-          "heartbeatAt": "2026-12-15T04:17:58.757Z",
-          "expiresAt": "2026-12-15T04:47:58.757Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "67141e5421dd48fd36cb92b7a70661f1191619e3",
+        "lastPushedSha": "67141e5421dd48fd36cb92b7a70661f1191619e3",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-identity-access-server --lib iam_overview_pg",
+            "result": "passed",
+            "sourceSha": "67141e5421dd48fd36cb92b7a70661f1191619e3",
+            "sourceKind": "committed",
+            "note": "3 passed (lead re-run)"
+          },
+          {
+            "command": "retirement:ts-writes -- ':(glob)modules/identity-access/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "67141e5421dd48fd36cb92b7a70661f1191619e3",
+            "sourceKind": "committed",
+            "owner": "identity-access",
+            "before": 0,
+            "after": 0,
+            "note": "Slice deletes 0 TS writes; PgIamOverview direct trait impl. flat-zero via migrated same-owner siblings after=0."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -452263,7 +452285,7 @@
         "resources": [
           "owner:identity-peoplecore"
         ],
-        "nextAction": "Per r11w03: iamOverview (iam-service-reads.ts:19) as IamOverviewPort mirror, standalone Pg fn/impl in identity-access crate; tests; REPORT adapter wiring. No composition edits."
+        "nextAction": "Composition: PeopleCorePorts.iam = PgIamOverview over holding pool (trait-shape gaps: actor facts derived in-DB, scoped-caller limit, no live-DB run - r11w08 REPORT)."
       },
       {
         "goalId": "G4",
@@ -452275,8 +452297,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w09",
           "claimedAt": "2026-12-15T04:17:39.473Z",
-          "heartbeatAt": "2026-12-15T04:17:58.757Z",
-          "expiresAt": "2026-12-15T04:47:58.757Z",
+          "heartbeatAt": "2026-12-15T04:21:34.691Z",
+          "expiresAt": "2026-12-15T04:51:34.691Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452309,8 +452331,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w10",
           "claimedAt": "2026-12-15T04:17:41.210Z",
-          "heartbeatAt": "2026-12-15T04:17:58.757Z",
-          "expiresAt": "2026-12-15T04:47:58.757Z",
+          "heartbeatAt": "2026-12-15T04:21:34.691Z",
+          "expiresAt": "2026-12-15T04:51:34.691Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452332,6 +452354,40 @@
           "owner:workflow-review-flow"
         ],
         "nextAction": "Per r10w140 section2: implement flow(kind,id)->FlowFact standalone Pg read in workflow crate mirroring trait (work_intake_review_http.rs:105) + TS flow branch semantics; tests; REPORT composition adapter wiring. No composition/work-projection edits."
+      },
+      {
+        "id": "cutover.commercial.peoplecore_purchase_controls",
+        "goalId": "G4",
+        "owner": "commercial",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Implement purchase-controls Pg facts for people-core",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/commercial/server/src/**"
+        ],
+        "resources": [
+          "owner:commercial-peoplecore"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w11",
+          "claimedAt": "2026-12-15T04:22:48.238Z",
+          "heartbeatAt": "2026-12-15T04:22:48.238Z",
+          "expiresAt": "2026-12-15T04:52:48.238Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Per r11w03 table: PurchaseControlsPort (people-payroll application.rs:141) fed by TS peoplePurchaseControls (adapters/people-purchases.ts:94-99 readPurchasedAccesses + current-authority). Implement standalone/direct Pg facts in commercial crate mirroring trait; tests; REPORT composition wiring (optional port).",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -452340,21 +452396,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3788,
-      "migratedPackets": 3645,
+      "totalPackets": 3789,
+      "migratedPackets": 3647,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 5,
+        "in_progress": 4,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3645,
+        "migrated": 3647,
         "blocked": 135,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T04:17:58.765Z",
+    "updatedAt": "2026-12-15T04:22:48.247Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
