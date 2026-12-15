@@ -72,7 +72,7 @@ fn error_body(code: &str, message: &str) -> Value {
     serde_json::json!({"error": {"code": code, "message": message}})
 }
 
-fn error_response(status: StatusCode, code: &str, message: &str) -> Response {
+pub(crate) fn error_response(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(error_body(code, message))).into_response()
 }
 
