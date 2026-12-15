@@ -11,7 +11,7 @@ describe('Commercial read-tail r6 observation shell retirement', () => {
   test('the observation and snapshot builders are deleted', () => {
     expect(() => src('commercial-read-tail-r6-sources.ts')).toThrow();
     expect(() => src('commercial-read-tail-r13-sources.ts')).toThrow();
-    const boundary = src('purchase-command-boundary.ts');
+    const boundary = readFileSync(resolve(__dirname, '../../../modules/commercial/server/src/public/purchase-boundary-client.ts'), 'utf8');
     expect(boundary).not.toContain('purchaseObservationAgg');
     expect(boundary).not.toContain('purchaseScopeRead');
     expect(boundary).toContain("nativeCommercialOwnerDynamic('purchase.observation-eval'");

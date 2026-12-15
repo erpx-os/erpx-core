@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 import { nativeCommercialOwnerRead } from '../../../modules/commercial/server/src/adapters/native-owner-read';
-import { primePurchaseBoundary } from '../../../modules/commercial/server/src/adapters/purchase-command-boundary';
+import { primePurchaseBoundary } from '@erpx/commercial-server/public/purchase-boundary-client';
 
 const src = (name: string) => readFileSync(
   resolve(__dirname, '../../../modules/commercial/server/src', name), 'utf8',
@@ -76,7 +76,7 @@ describe('native purchase-command facts read', () => {
   });
 
   it('keeps the purchase-command boundary on the native-planned assertion boundary', () => {
-    const boundary = src('adapters/purchase-command-boundary.ts');
+    const boundary = src('public/purchase-boundary-client.ts');
     expect(boundary).toContain('readCompanyPurchaseFacts');
     expect(boundary).not.toContain('COALESCE((SELECT jsonb_agg(to_jsonb(g)');
     // The guard eval and the assertion write are both native-planned: the
@@ -102,7 +102,7 @@ describe('native purchase-command facts read', () => {
   });
 
   it('keeps purchase-facts SQL out of both TS purchase-command adapters', () => {
-    for (const name of ['adapters/package-grants.ts', 'adapters/purchase-command-boundary.ts']) {
+    for (const name of ['adapters/package-grants.ts', 'public/purchase-boundary-client.ts']) {
       const source = src(name);
       expect(source, name).not.toContain('FROM company_package_grants');
       expect(source, name).not.toContain('FROM company_package_history_rights');
@@ -226,7 +226,7 @@ describe('primePurchaseBoundary (deferred native purchase-boundary client)', () 
     const client = src('public/purchase-boundary-client.ts');
     expect(client).toContain('primePurchaseBoundary');
     expect(client).toContain('purchaseCommandBoundary');
-    for (const name of ['adapters/purchase-command-boundary.ts', 'public/purchase-boundary-client.ts']) {
+    for (const name of ['public/purchase-boundary-client.ts']) {
       const source = src(name);
       expect(source, name).not.toMatch(/\b(SELECT|INSERT INTO|UPDATE\s+\w+\s+SET|DELETE FROM)\b/);
     }

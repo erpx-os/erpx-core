@@ -87,7 +87,7 @@ describe('native Commercial package-grant lock plans', () => {
   });
 
   it('moves the purchase-command boundary locks into the native contract', () => {
-    const boundary = src('adapters/purchase-command-boundary.ts');
+    const boundary = src('public/purchase-boundary-client.ts');
     expect(boundary).not.toContain('SELECT pg_advisory_xact_lock');
     expect(boundary).not.toContain('SELECT package_id FROM company_package_grants');
     expect(boundary).not.toContain('SELECT company_id,package_id FROM company_package_grants');
