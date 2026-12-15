@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 45446,
+    "revision": 45456,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -460040,19 +460040,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r11",
-          "agentId": "r14r126",
-          "claimedAt": "2026-12-15T06:40:09.969Z",
-          "heartbeatAt": "2026-12-15T06:51:34.000Z",
-          "expiresAt": "2026-12-15T07:21:34.000Z",
-          "generation": 359
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r14r126/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "3e00cb68e892e1b686146cac53ca5c9a228d76bc",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -460067,7 +460068,7 @@
         "resources": [
           "owner:reproof-r14r126"
         ],
-        "nextAction": "READ-ONLY spec WsBackend P-3 port after P-2 (r14r94): byte-exact from r14r52/r14r73 DAG. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
@@ -460589,19 +460590,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r11",
-          "agentId": "r14r124",
-          "claimedAt": "2026-12-15T06:42:43.612Z",
-          "heartbeatAt": "2026-12-15T06:51:34.000Z",
-          "expiresAt": "2026-12-15T07:21:34.000Z",
-          "generation": 359
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r14r124/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "3e00cb68e892e1b686146cac53ca5c9a228d76bc",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -460616,7 +460618,7 @@
         "resources": [
           "owner:reproof-r14r124"
         ],
-        "nextAction": "READ-ONLY exact patch adding actor role (x-erpx-context-role) to RosterActor per r14r93 + people_core precedent. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
@@ -461705,6 +461707,74 @@
           "owner:reproof-r14r170"
         ],
         "nextAction": "READ-ONLY exact Option A writer-home code (pub finance-setup writers + confirm_existing assembly) per r14r83. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r171",
+          "claimedAt": "2026-12-15T06:51:41.287Z",
+          "heartbeatAt": "2026-12-15T06:51:41.287Z",
+          "expiresAt": "2026-12-15T07:21:41.287Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r171.roster-role-checklist",
+        "owner": "people-payroll",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r171.roster-role-checklist",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r171/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r171"
+        ],
+        "nextAction": "READ-ONLY application checklist for roster role patch (3-line) + PDA header render sites per r14r124. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r172",
+          "claimedAt": "2026-12-15T06:51:42.951Z",
+          "heartbeatAt": "2026-12-15T06:51:42.951Z",
+          "expiresAt": "2026-12-15T07:21:42.951Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r172.company-authority-on",
+        "owner": "operations",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r172.company-authority-on",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r172/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r172"
+        ],
+        "nextAction": "READ-ONLY exact company_authority_on prerequisite code per .scratch/dev/lanes/r14r126/REPORT.md. Write REPORT.md only."
       }
     ],
     "migrationProgress": {
@@ -461727,7 +461797,7 @@
       }
     },
     "lastCoordinatorGeneration": 359,
-    "updatedAt": "2026-12-15T06:51:34.010Z",
+    "updatedAt": "2026-12-15T06:51:42.959Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
