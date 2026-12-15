@@ -1945,6 +1945,22 @@
     },
     {
       "method": "GET",
+      "path": "approvals"
+    },
+    {
+      "method": "POST",
+      "path": "approvals"
+    },
+    {
+      "method": "GET",
+      "path": "approvals/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "approvals/{id}"
+    },
+    {
+      "method": "GET",
       "path": "daily-plan"
     },
     {
