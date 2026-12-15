@@ -1,3 +1,4 @@
+pub mod self_service_staff;
 pub mod field_exceptions;
 pub mod native_r3_operations;
 

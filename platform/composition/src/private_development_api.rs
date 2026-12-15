@@ -16359,6 +16359,7 @@ async fn assemble_checked(
     {
         let mut work_card_targets = Vec::new();
         let mut work_snapshot_targets = Vec::new();
+        let mut self_service_summary_targets = Vec::new();
         let mut work_summary_targets = Vec::new();
         let mut work_home_unread_targets = Vec::new();
         let mut work_intake_targets = Vec::new();
@@ -16374,6 +16375,8 @@ let mut daily_plan_parts: Vec<(
             current_package_catalogue()
                 .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
         );
+        let (records_package_mode, commercial_package_mode) =
+            crate::self_service_summary_bind::people_package_modes()?;
         for (i, holding) in config.holdings.iter().enumerate() {
             let authorizer = Arc::new(
                 HoldingWorkAuthorizer::new(
@@ -16392,6 +16395,7 @@ let mut daily_plan_parts: Vec<(
             let navigation_authorizer = authorizer.clone();
             let intake_authorizer = authorizer.clone();
             let summary_authorizer = authorizer.clone();
+            let self_service_authorizer = authorizer.clone();
             layout_holdings.push(
                 erpx_work_projection_server::public::page_layouts_authority::PgLayoutHolding {
                     slug: holding.registration.slug.clone(),
@@ -16617,6 +16621,45 @@ daily_plan_parts.push((
                     ),
                 },
             );
+            let self_service_work = Arc::new(
+                erpx_work_projection_server::public::self_service_work::PgSelfServiceWorkSnapshot::with_domain_probe(
+                    pools[i + 1].clone(),
+                    Arc::new(crate::work_probe::WorkSnapshotProbe::new(
+                        pools[i + 1].clone(),
+                        finance_composition_environment(config),
+                    )),
+                ),
+            );
+            let self_service_bridge = Arc::new(crate::self_service_summary_bind::SelfServiceSummaryBridge::new(
+                self_service_authorizer,
+                config.policy.clone(),
+                Arc::new(FinanceJournalReadScopeHeaders),
+                holding.registration.holding_id.clone(),
+                self_service_work,
+                Arc::new(SharedClock(clock.clone())),
+            ));
+            let self_service_app = erpx_records_server::public::native_r3_self_service_summary::NativeR3SelfServiceSummaryApp::new(
+                self_service_bridge.clone(),
+                Arc::new(erpx_operations_server::public::self_service_staff::PgActiveStaffRead::new(pools[i + 1].clone())),
+                Arc::new(erpx_records_server::public::native_r3_self_service_summary::PgNextShiftRead::with_mode(pools[i + 1].clone(), records_package_mode)),
+                Arc::new(erpx_people_payroll_server::public::self_service_ports::PgSelfServiceLeaveSummary::with_mode(pools[i + 1].clone(), commercial_package_mode)),
+                Arc::new(erpx_people_payroll_server::public::self_service_ports::PgSelfServiceOvertime::new(pools[i + 1].clone())),
+                self_service_bridge,
+            );
+            self_service_summary_targets.push(
+                erpx_records_server::public::native_r3_self_service_summary::NativeR3SelfServiceSummaryTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: config
+                        .policy
+                        .holdings
+                        .iter()
+                        .find(|registered| registered.host == holding.host)
+                        .map(|registered| registered.origin.clone())
+                        .unwrap_or_else(|| format!("https://{}", holding.host)),
+                    backend: Arc::new(self_service_app),
+                },
+            );
         }
         if !work_card_targets.is_empty() {
             router = router.merge(
@@ -16632,6 +16675,14 @@ daily_plan_parts.push((
                     work_snapshot_targets,
                 )
                 .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !self_service_summary_targets.is_empty() {
+            router = router.merge(
+                erpx_records_server::public::native_r3_self_service_summary::native_r3_self_service_summary_router(
+                    self_service_summary_targets,
+                )
+                .map_err(|_| "PRIVATE_API_RECORDS_SELF_SERVICE_SUMMARY_CONFIGURATION_INVALID")?,
             );
         }
         if !work_summary_targets.is_empty() {
@@ -21976,6 +22027,19 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             }
             _ => false,
         };
+    let self_service_summary = request.method() == axum::http::Method::GET
+        && match request
+            .uri()
+            .path()
+            .split('/')
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["", "api", "v1", "holdings", slug, "self-service", "summary"] if !slug.is_empty() => {
+                state.policy.audience(host).is_some()
+            }
+            _ => false,
+        };
     let executive_generate = match (
         request.method(),
         request
@@ -22153,6 +22217,7 @@ _ => false,
         || work_card_preferences
         || work_navigation
         || work_snapshot
+        || self_service_summary
         || work_summary
         || daily_plan
         || work_home_unread

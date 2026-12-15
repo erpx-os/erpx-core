@@ -1,3 +1,4 @@
+pub mod self_service_staff;
 pub(crate) mod field_exceptions;
 
 pub(crate) mod field_policy;

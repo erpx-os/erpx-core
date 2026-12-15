@@ -1,3 +1,4 @@
+pub mod self_service_ports;
 pub mod native_r3_people_evaluation;
 pub mod expense;
 pub mod expense_attachment_read;
