@@ -228,7 +228,7 @@ const fn default_version() -> i64 {
 }
 
 impl SaveProjectBody {
-    fn command(self) -> SaveProjectCommand {
+    pub(crate) fn command(self) -> SaveProjectCommand {
         SaveProjectCommand {
             // Zod `.trim()` uses ECMAScript whitespace only (U+FEFF yes,
             // U+0085 no); Rust `str::trim` differs on both.
