@@ -16,6 +16,9 @@
 //! is only guaranteed consistent between this native workspace and
 //! this native seed capture on the same connection shape.
 
+use crate::adapters::native_command_sql::{
+    RD_SCHEMA_READY_MANUFACTURING, RD_SCHEMA_READY_POS,
+};
 use crate::adapters::flow_purchase_guard::statement_sql;
 use crate::adapters::native_command_sql::RD_STOCK_HISTORY_EXISTS;
 use crate::adapters::native_initial_physical_reads::application::{

@@ -36,6 +36,8 @@
 //! context keys only through this native workspace so key images
 //! stay consistent (see `postgres`).
 
+use super::CAPABILITIES;
+use crate::adapters::native_command_sql::RD_INITIAL_COUNT_SOURCE_PROOF;
 use crate::adapters::flow_purchase_guard::{
     InventoryEnforcementMode, InventoryFlowActor, InventoryPurchaseAccessPort,
     InventoryPurchasedAccess, statement_sql,
@@ -1286,6 +1288,7 @@ pub async fn read_initial_physical_workspace_pg(
         now,
         facts,
         authority,
+        MarkedCountKind::Initial,
     )
     .await?;
     if let Some(count_id) = &selection.count_id {
