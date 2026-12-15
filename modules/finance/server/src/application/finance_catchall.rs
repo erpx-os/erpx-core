@@ -279,6 +279,25 @@ mod tests {
         let ts = classify_post(&["instruments"]).unwrap();
         let e = unserved_error(&ts).expect("ts-only unserved");
         assert_eq!((e.status, e.code), (503, "NATIVE_FINANCE_UNAVAILABLE"));
+        // C2: the book-mappings POSTs and the dimension create
+        // flipped TsOnly -> PINNED (gateway-pinned, served by
+        // their PDA-mounted routers, so the TS catch-all reports
+        // them unserved like any other pin). The route-level key
+        // gate and actor requirement are unchanged.
+        for segments in [
+            &["dimensions"][..],
+            &["book-mappings"][..],
+            &["book-mappings", "rule-1", "approve"][..],
+            &["book-mappings", "rule-1", "reject"][..],
+        ] {
+            let pinned_c2 = classify_post(segments).unwrap();
+            assert_eq!(unserved_error(&pinned_c2), Some(not_found()), "{segments:?}");
+            let keyed = resolve_post(segments, false, true).expect("keyed C2 post");
+            assert!(keyed.requires_actor);
+            assert!(route_requires_key(&keyed.classification.action));
+            let e = resolve_post(segments, false, false).unwrap_err();
+            assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+        }
         // C1: the company-tools POST flipped TsOnly -> PINNED
         // (gateway-pinned, served by its PDA-mounted router, so the
         // TS catch-all reports it unserved like any other pin). The

@@ -1406,10 +1406,10 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
         ));
     }
     if s0 == "dimensions" && n == 1 {
-        return Ok(classified(Action::DimensionCreate, DUE));
+        return Ok(classified(Action::DimensionCreate, PINNED));
     }
     if s0 == "book-mappings" && n == 1 {
-        return Ok(classified(Action::BookRulePrepare, DUE));
+        return Ok(classified(Action::BookRulePrepare, PINNED));
     }
     if s0 == "book-mappings" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
@@ -1418,7 +1418,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                PINNED,
             ));
         }
     }
@@ -2811,6 +2811,38 @@ mod tests {
         assert_eq!(c.action.success_status(), 200);
         assert_eq!(c.action.service(), "setFinanceCompanyTool");
         assert_eq!(post(&["company-tools", "planning"]).unwrap_err(), not_found());
+    }
+
+    #[test]
+    fn book_rule_and_dimension_posts_are_native_pinned() {
+        let c = post(&["dimensions"]).unwrap();
+        assert_eq!(c.action, Action::DimensionCreate);
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "createFinanceDimension");
+        let c = post(&["book-mappings"]).unwrap();
+        assert_eq!(c.action, Action::BookRulePrepare);
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareBookRule");
+        for action in ["approve", "reject"] {
+            let c = post(&["book-mappings", "rule-1", action]).unwrap();
+            assert_eq!(
+                c.action,
+                Action::BookRuleDecide {
+                    id: "rule-1".to_owned(),
+                    action,
+                }
+            );
+            assert_eq!(c.disposition, Disposition::NativePinned);
+            assert_eq!(c.action.success_status(), 200);
+            assert_eq!(c.action.service(), "decideBookRule");
+        }
+        assert_eq!(
+            post(&["book-mappings", "rule-1", "bogus"]).unwrap_err(),
+            not_found()
+        );
+        assert_eq!(post(&["dimensions", "x"]).unwrap_err(), not_found());
     }
 
     #[test]
