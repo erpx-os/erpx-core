@@ -2634,6 +2634,21 @@
       "host": "booking-dev-erpx.jesadakorn.com",
       "method": "POST",
       "path": "/api/public/booking/{holdingSlug}/{action}"
+    },
+    {
+      "host": "admin-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/operations"
+    },
+    {
+      "host": "admin-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/operations/migrate"
+    },
+    {
+      "host": "admin-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/operations/recover"
     }
   ],
   "platformPages": [
