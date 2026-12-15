@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44280,
+    "revision": 44287,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T04:03:15.944Z",
-      "expiresAt": "2026-12-15T04:33:15.945Z",
+      "heartbeatAt": "2026-12-15T04:16:56.856Z",
+      "expiresAt": "2026-12-15T04:46:56.856Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -452162,6 +452162,108 @@
         "nextAction": "Live-PG denied-guard smoke owed (stale revision -> 409 WORK_CONTEXT_CHANGED, row unchanged) before any production exposure; register sourceSha refresh at next regen.",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w06",
+          "claimedAt": "2026-12-15T04:16:37.137Z",
+          "heartbeatAt": "2026-12-15T04:16:56.856Z",
+          "expiresAt": "2026-12-15T04:46:56.856Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "cutover.operations.peoplecore_ports",
+        "owner": "operations",
+        "kind": "migration",
+        "title": "Implement company-authority + staff-settings Pg facts for people-core",
+        "allowedPaths": [
+          "modules/operations/server/src/**"
+        ],
+        "resources": [
+          "owner:operations-peoplecore"
+        ],
+        "nextAction": "Per r11w03 classification: requireCompanyAuthority (staff-policy.ts:87) + staffSettings overview (staff-settings.ts:65) as standalone Pg fns/impls mirroring PeopleCorePorts trait signatures (company,user) in operations crate; tests; REPORT composition adapter wiring. No composition edits."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w07",
+          "claimedAt": "2026-12-15T04:16:38.884Z",
+          "heartbeatAt": "2026-12-15T04:16:56.856Z",
+          "expiresAt": "2026-12-15T04:46:56.856Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "cutover.organization.peoplecore_ports",
+        "owner": "organization",
+        "kind": "migration",
+        "title": "Implement leave-defaults + organization overview Pg facts for people-core",
+        "allowedPaths": [
+          "modules/organization/server/src/**"
+        ],
+        "resources": [
+          "owner:organization-peoplecore"
+        ],
+        "nextAction": "Per r11w03: defaultCatalog.leave (staff-defaults.ts:45) as StaffDefaultsPort mirror + organizationOverview (organization.ts:117) as OrganizationOverviewPort mirror, standalone Pg fns/impls in organization crate; tests; REPORT adapter wiring. No composition edits."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w08",
+          "claimedAt": "2026-12-15T04:16:40.635Z",
+          "heartbeatAt": "2026-12-15T04:16:56.856Z",
+          "expiresAt": "2026-12-15T04:46:56.856Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "cutover.identity_access.peoplecore_ports",
+        "owner": "identity-access",
+        "kind": "migration",
+        "title": "Implement IAM overview Pg facts for people-core",
+        "allowedPaths": [
+          "modules/identity-access/server/src/**"
+        ],
+        "resources": [
+          "owner:identity-peoplecore"
+        ],
+        "nextAction": "Per r11w03: iamOverview (iam-service-reads.ts:19) as IamOverviewPort mirror, standalone Pg fn/impl in identity-access crate; tests; REPORT adapter wiring. No composition edits."
       }
     ],
     "migrationProgress": {
@@ -452170,11 +452272,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3783,
+      "totalPackets": 3786,
       "migratedPackets": 3645,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 0,
+        "in_progress": 3,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3645,
@@ -452184,7 +452286,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T04:16:16.731Z",
+    "updatedAt": "2026-12-15T04:16:56.866Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
