@@ -7,7 +7,7 @@ const { nativeRequest, enforcementMode } = vi.hoisted(() => ({
   enforcementMode: vi.fn(async () => 'shadow' as string),
 }));
 vi.mock('@erpx/platform-runtime-server/public/native-http', () => ({ nativeRequest }));
-vi.mock('@erpx/commercial-server/public/purchase-command-boundary', () => ({
+vi.mock('@erpx/commercial-server/adapters/development-package-enforcement', () => ({
   talentPackageEnforcementMode: enforcementMode,
 }));
 vi.mock('@erpx/platform-catalogue/module-access', () => ({
