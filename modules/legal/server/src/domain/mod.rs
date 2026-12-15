@@ -17,4 +17,3 @@ pub(crate) mod processing;
 pub(crate) mod processing_maintenance;
 pub(crate) mod record_policy;
 pub(crate) mod trust_management;
-pub(crate) mod legal_features;
