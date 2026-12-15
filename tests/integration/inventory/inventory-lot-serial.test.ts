@@ -9,6 +9,16 @@ import { transitLossSchema } from "@erpx/inventory-server/public/inventory-trans
 import {afterEach,beforeAll,beforeEach,expect,it,vi} from 'vitest';
 import {applyMigrations,env} from "../../support/runtime-env";
 import {expenseDb as db,expenseFixture,key} from "../../support/helpers/expense-fixture";
+// Native inbox seeding: retained publishInboxEvent sequencing over the owner
+// literals in collaboration adapters/inbox_write.rs (event insert, lookup by
+// key, one delivery per de-duplicated recipient).
+async function seedInbox(input:{key:string;companyId:string;sourceType:string;sourceId:string;sourceVersion:number;actorUserId?:string|null;category:string;preview:string;recipientIds:string[];createdAt?:number}){
+ const now=input.createdAt??Date.now();
+ await db.prepare("INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,actor_user_id,category,preview,created_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(company_id,event_key) DO NOTHING").bind(key(),input.companyId,input.key,input.sourceType,input.sourceId,input.sourceVersion,input.actorUserId??null,input.category,input.preview,now).run();
+ const eventId=await db.prepare("SELECT id FROM inbox_events WHERE company_id=? AND event_key=?").bind(input.companyId,input.key).first<string>("id");
+ for(const userId of [...new Set(input.recipientIds)])await db.prepare("INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES(?,?,?,?,?) ON CONFLICT(event_id,user_id) DO NOTHING").bind(key(),eventId,input.companyId,userId,now).run();
+ return eventId;
+}
 import {deliveryEvidence} from "../../support/helpers/delivery-evidence";
 import {seedNativeQualityRelease} from "../../../fixtures/quality/hold";
 import {decideCommerceReturn,invoiceFulfillment,orderSchema,requestCommerceReturn,saveMaster,saveOrder,transitionOrder} from '@erpx/commerce-server/public/commerce';
@@ -22,7 +32,6 @@ import {getDomainWork} from "@erpx/work-projection-server/adapters/domain-work";
 import {enrichFlowWork} from "@erpx/workflow-server/public/flow-work";
 import {countSourceReadScope} from "@erpx/inventory-server/public/count-record-purchases";
 import {listStaffNotifications} from "@erpx/collaboration-server/public/staff-notifications";
-import {publishInboxEvent} from "@erpx/collaboration-server/public/inbox";
 import {inboxPageNative} from "../../support/helpers/inbox-fixture";
 import {postInvoice} from '@erpx/finance-server/public/finance';
 import {markFinanceJournalPosted} from '../../support/helpers/finance-journal-seed';
@@ -126,7 +135,7 @@ it('filters physical Count source projections before limits and retains stored n
   const created=await saveCount(f.owner,null,{warehouseId:warehouse,countDate:'2026-09-02',reason:'Actual private projected physical count',lines:[{productId:product,countedQuantity:'0',allocations:[]}]},key());ids.push(String(created.id));await record(String(created.id),'Private physical Count source',now+index+1);
  }
  for(let index=0;index<106;index++)await db.prepare("INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) VALUES(?,?,?,'stock_count',?,?,?,?)").bind(key(),f.company,f.owner.userId,ids[0],index+1,'Review actual physical count',now+index).run();
- await publishInboxEvent(db,{key:key(),companyId:f.company,sourceType:'stock_count',sourceId:ids[0],sourceVersion:107,category:'work',preview:'Review actual physical count',recipientIds:[f.owner.userId]});
+ await seedInbox({key:key(),companyId:f.company,sourceType:'stock_count',sourceId:ids[0],sourceVersion:107,category:'work',preview:'Review actual physical count',recipientIds:[f.owner.userId]});
  vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');
  const scope=await countSourceReadScope(db,f.owner,'records'),rows=(await db.prepare(`SELECT id FROM workspace_records WHERE company_id=? AND ${scope.where} ORDER BY updated_at DESC LIMIT 1`).bind(f.company,...scope.args).all<{id:string}>()).results;
  expect(rows).toEqual([{id:shared}]);expect(await listStaffNotifications(db,f.owner)).toEqual([]);expect((await inboxPageNative(f.owner,{view:'all'})).items).toEqual([]);

@@ -4,6 +4,16 @@ import { transitLossSchema } from "@erpx/inventory-server/public/inventory-trans
 import {beforeAll,beforeEach,afterEach,it,expect,vi} from 'vitest';
 import {applyMigrations,env} from "../../support/runtime-env";
 import {expenseDb as db,expenseFixture,key} from "../../support/helpers/expense-fixture";
+// Native inbox seeding: retained publishInboxEvent sequencing over the owner
+// literals in collaboration adapters/inbox_write.rs (event insert, lookup by
+// key, one delivery per de-duplicated recipient).
+async function seedInbox(input:{key:string;companyId:string;sourceType:string;sourceId:string;sourceVersion:number;actorUserId?:string|null;category:string;preview:string;recipientIds:string[];createdAt?:number}){
+ const now=input.createdAt??Date.now();
+ await db.prepare("INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,actor_user_id,category,preview,created_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(company_id,event_key) DO NOTHING").bind(key(),input.companyId,input.key,input.sourceType,input.sourceId,input.sourceVersion,input.actorUserId??null,input.category,input.preview,now).run();
+ const eventId=await db.prepare("SELECT id FROM inbox_events WHERE company_id=? AND event_key=?").bind(input.companyId,input.key).first<string>("id");
+ for(const userId of [...new Set(input.recipientIds)])await db.prepare("INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES(?,?,?,?,?) ON CONFLICT(event_id,user_id) DO NOTHING").bind(key(),eventId,input.companyId,userId,now).run();
+ return eventId;
+}
 import {packageGrantStore,readCompanyPackageGrants} from "@erpx/commercial-server/public/package-grants";
 import {getDomainWork} from "@erpx/work-projection-server/adapters/domain-work";
 import {assignFlowPrimary,resolveFlow} from '@erpx/workflow-server/public/flow-routing';
@@ -414,8 +424,8 @@ it('filters actual Transfer and Transit projections before limits while retainin
  const id=await approved(),transferId=String((await getTransit(f.owner,id)).transfer_id),shared=key(),now=Date.now();
  for(const [recordId,title,at] of [[shared,'Shared Stock reference',now],[transferId,'Private approved warehouse transfer',now+1],[id,'Private warehouse transit',now+2]] as const)await db.prepare("INSERT INTO workspace_records(module_id,id,section_id,title,description,status,fields_json,company_id,created_by,updated_by,created_at,updated_at) VALUES('inventory',?,'transfers',?,'','draft','{}',?,?,?,?,?)").bind(recordId,title,f.company,f.owner.userId,f.owner.userId,at,at).run();
  for(let index=0;index<103;index++)await db.prepare("INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) VALUES(?,?,?,'inventory_transit',?,?,?,?)").bind(key(),f.company,f.owner.userId,id,index+10,'Retained private warehouse transit',now+index+3).run();
- const {transferSourceReadScope}=await import('@erpx/inventory-server/public/transfer-record-purchases'),{listStaffNotifications}=await import('@erpx/collaboration-server/public/staff-notifications'),{publishInboxEvent}=await import('@erpx/collaboration-server/public/inbox'),{inboxPageNative}=await import('../../support/helpers/inbox-fixture');
- await publishInboxEvent(db,{key:key(),companyId:f.company,sourceType:'inventory_transit',sourceId:id,sourceVersion:1000,category:'work',preview:'Retained private warehouse transit',recipientIds:[f.owner.userId]});
+ const {transferSourceReadScope}=await import('@erpx/inventory-server/public/transfer-record-purchases'),{listStaffNotifications}=await import('@erpx/collaboration-server/public/staff-notifications'),{inboxPageNative}=await import('../../support/helpers/inbox-fixture');
+ await seedInbox({key:key(),companyId:f.company,sourceType:'inventory_transit',sourceId:id,sourceVersion:1000,category:'work',preview:'Retained private warehouse transit',recipientIds:[f.owner.userId]});
  vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');
  const {calendarData}=await import('@erpx/work-projection-server/public/calendar/index');
  const calendar=()=>calendarData(db,f.owner,{date:'2026-09-04',view:'day',mode:'team',layers:'stock_transit',timezone:'Asia/Bangkok'});

@@ -7,6 +7,16 @@ async function recordsPage(actor:WorkContext,moduleId:string,sectionId:string,qu
 import {beforeAll,beforeEach,expect,it,vi} from 'vitest';
 import {applyMigrations,env} from "../../support/runtime-env";
 import {expenseDb as db,expenseFixture,key} from "../../support/helpers/expense-fixture";
+// Native inbox seeding: retained publishInboxEvent sequencing over the owner
+// literals in collaboration adapters/inbox_write.rs (event insert, lookup by
+// key, one delivery per de-duplicated recipient).
+async function seedInbox(input:{key:string;companyId:string;sourceType:string;sourceId:string;sourceVersion:number;actorUserId?:string|null;category:string;preview:string;recipientIds:string[];createdAt?:number}){
+ const now=input.createdAt??Date.now();
+ await db.prepare("INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,actor_user_id,category,preview,created_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(company_id,event_key) DO NOTHING").bind(key(),input.companyId,input.key,input.sourceType,input.sourceId,input.sourceVersion,input.actorUserId??null,input.category,input.preview,now).run();
+ const eventId=await db.prepare("SELECT id FROM inbox_events WHERE company_id=? AND event_key=?").bind(input.companyId,input.key).first<string>("id");
+ for(const userId of [...new Set(input.recipientIds)])await db.prepare("INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES(?,?,?,?,?) ON CONFLICT(event_id,user_id) DO NOTHING").bind(key(),eventId,input.companyId,userId,now).run();
+ return eventId;
+}
 import {maintenanceDetail} from "@erpx/maintenance-server/adapters/work";
 import {readSourceRecord} from "@erpx/records-server/public/source-record-policy";
 import {calendarData} from "@erpx/work-projection-server/public/calendar/index";
@@ -157,6 +167,13 @@ it('hands current preventive plan and work sources to Collaboration without gran
  for(const a of [f.owner,f.head,f.tie,f.claimant])a.modules.push('collaboration');
  const relation=await seedRelation(f.owner,{sourceType:'maintenance_plan',sourceId:id,sourceVersion:2,targetType:'maintenance_work',targetId:work,relation:'related',reason:'Preserve approved schedule and generated inspection context'},key(),f.branch,f.department);
  const card=await seedCard(f.owner,{sourceType:'maintenance_work',sourceId:work,title:'Review first preventive inspection checklist',ownerId:f.claimant.userId,dueAt:Date.now()+60000,reason:'Independent colleague checks completed inspection evidence'},key(),f.branch,f.department);
+ // Collaboration reads fail closed outside a request scope because there is
+ // no session cookie to forward; install the headers holder with the minted
+ // cookie (native-records-plumbing pattern). The mint is held by the
+ // companies/active persistence failure (W1158 fix 3), so the holder
+ // installs only once the mint succeeds; until then the calls below keep
+ // their current gate error and this block is inert.
+ try{const rich=await richRecordsActor(f.claimant),collab=JSON.parse(process.env.ERPX_NATIVE_COLLABORATION_CONFIG??'{}') as {holdings?:{origin?:string;holdingSlug?:string;holdingId?:string}[]},hit=collab.holdings?.find(h=>h.holdingSlug===f.claimant.holdingSlug&&h.holdingId===f.claimant.holdingId);(globalThis as {__recordsHeaders?:Headers}).__recordsHeaders=new Headers({host:hit?.origin?new URL(hit.origin).host:'acme.jesadakorn.com',cookie:rich.cookie});}catch{/* holder activates once the session mint succeeds */}
  expect((await collaborationActionDetail(f.claimant,String(card.id))).card).toMatchObject({source_type:'maintenance_work',source_id:work,source_version:1});
  const restricted={...f.claimant,modules:['collaboration']};
  await expect(collaborationActionDetail(restricted,String(card.id))).rejects.toMatchObject({status:404});
@@ -165,15 +182,16 @@ it('hands current preventive plan and work sources to Collaboration without gran
  await completeActionCard(f.claimant,String(card.id),{evidence:'Current preventive inspection source and checklist verified.',reason:'Independent source follow-up completed'},key());
  expect((await collaborationActionDetail(f.claimant,String(card.id))).card).toMatchObject({status:'completed',version:2});
  await expect(db.prepare('UPDATE maintenance_preventive_plans SET next_due_at=next_due_at+60000 WHERE id=?').bind(id).run()).rejects.toThrow('MAINTENANCE_PREVENTIVE_EVENT_REQUIRED');
+ delete (globalThis as {__recordsHeaders?:Headers}).__recordsHeaders;
 });
 
 it('filters actual Asset, preventive and Work sources before shared limits and keeps purchased history scoped to the current selected role',async()=>{
  await applyMigrations(env.CONTROL_DB,env.CONTROL_TEST_MIGRATIONS);
- const {listStaffNotifications,notificationsPage}=await import("@erpx/collaboration-server/public/staff-notifications"),{publishInboxEvent}=await import("@erpx/collaboration-server/public/inbox"),{inboxPageNative}=await import("../../support/helpers/inbox-fixture");
+ const {listStaffNotifications,notificationsPage}=await import("@erpx/collaboration-server/public/staff-notifications"),{inboxPageNative}=await import("../../support/helpers/inbox-fixture");
  const {id,works}=await seedPlan({status:'active',version:2,nextDueLocal:DUE_LOCAL,nextDueAt:DUE_AT,occurrences:[{planVersion:2,dueLocal:DUE_LOCAL,dueAt:DUE_AT,workStatus:'scheduled'}]}),work=works[0],now=Date.now(),shared=key(),recordActor={...f.owner,modules:["assets","maintenance"]};
  const records=[{module:"assets",section:"asset-register",id:assetId,title:"Private original physical Asset"},{module:"maintenance",section:"work-orders",id:work,title:"Private original Maintenance Work"},{module:"maintenance",section:"work-orders",id,title:"Private original Preventive Plan"},{module:"assets",section:"asset-register",id:shared,title:"Shared independent asset reference"}];
  for(const record of records)await db.prepare("INSERT INTO workspace_records(module_id,id,section_id,title,description,status,fields_json,company_id,created_by,updated_by,created_at,updated_at) VALUES(?,?,?,?,'','draft','[]',?,?,?,?,?)").bind(record.module,record.id,record.section,record.title,f.company,f.owner.userId,f.owner.userId,now,now).run();
- for(let index=0;index<106;index++){const sourceId=index===0?id:index===1?work:key(),type=index===1?"maintenance_work":"maintenance_plan",message=index<2?"Actual retained maintenance source":"Missing Maintenance source must not consume cursor";await db.prepare("INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(key(),f.company,f.owner.userId,type,sourceId,index+100,message,now+index).run();await publishInboxEvent(db,{key:key(),companyId:f.company,sourceType:type,sourceId,sourceVersion:index+100,category:"work",preview:message,recipientIds:[f.owner.userId]});}
+ for(let index=0;index<106;index++){const sourceId=index===0?id:index===1?work:key(),type=index===1?"maintenance_work":"maintenance_plan",message=index<2?"Actual retained maintenance source":"Missing Maintenance source must not consume cursor";await db.prepare("INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(key(),f.company,f.owner.userId,type,sourceId,index+100,message,now+index).run();await seedInbox({key:key(),companyId:f.company,sourceType:type,sourceId,sourceVersion:index+100,category:"work",preview:message,recipientIds:[f.owner.userId]});}
  const date=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Bangkok",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date()),calendar=()=>calendarData(db,f.owner,{view:"month",date,mode:"team",layers:"maintenance",timezone:"Asia/Bangkok"});
  vi.stubEnv("ERPX_ASSETS_PACKAGE_ENFORCEMENT","enforced");await expect(richReadSourceRecord(f.owner,{kind:"asset",id:assetId})).rejects.toMatchObject({code:"SOURCE_RECORD_NOT_FOUND"}); // Maintenance source visibility oracle moved to rust-record-source-postgres
  expect((await recordsPage(recordActor,"assets","asset-register",{},null)).items.map(row=>row.id)).toEqual([shared]);expect((await searchReferences(recordActor,"Private original",null)).flatMap(row=>"id" in row?[row.id]:[])).toEqual([]);await expect(getRecordTitle(recordActor,"assets",assetId,null)).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});expect(await listStaffNotifications(db,f.owner)).toEqual([]);expect((await inboxPageNative(f.owner,{view:"all"})).items).toEqual([]);expect((await calendar()).items).toEqual([]);

@@ -6,7 +6,6 @@ import {findModule} from "@erpx/platform-catalogue/module-registry";
 import {requireFlowAccess} from "@erpx/workflow-server/public/flow-access";
 import {enrichFlowWork} from "@erpx/workflow-server/public/flow-work";
 import {invoiceRecordWorkspace} from "@erpx/finance-server/public/record-presentation";
-import {publishInboxEvent,sendNotice} from "@erpx/collaboration-server/public/inbox";
 import {inboxPageNative} from "../../support/helpers/inbox-fixture";
 import {nativeInboxSummarySSR} from "@erpx/collaboration-server/public/native-inbox-page";
 import {listStaffNotifications,notificationsPage,visibleNotifications} from "@erpx/collaboration-server/public/staff-notifications";
@@ -17,6 +16,24 @@ import { journalDetail, workJournalRows } from "@erpx/finance-server/public/ledg
 import { beforeAll,beforeEach,afterEach,describe,expect,it,vi } from "vitest";
 import { applyMigrations,env,type TestMigration } from "../../support/runtime-env";
 import { expenseDb as db,expenseFixture,key } from "../../support/helpers/expense-fixture";
+// Native inbox seeding: retained publishInboxEvent sequencing over the owner
+// literals in collaboration adapters/inbox_write.rs (event insert, lookup by
+// key, one delivery per de-duplicated recipient).
+async function seedInbox(input:{key:string;companyId:string;sourceType:string;sourceId:string;sourceVersion:number;actorUserId?:string|null;category:string;preview:string;recipientIds:string[];createdAt?:number}){
+ const now=input.createdAt??Date.now();
+ await db.prepare("INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,actor_user_id,category,preview,created_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(company_id,event_key) DO NOTHING").bind(key(),input.companyId,input.key,input.sourceType,input.sourceId,input.sourceVersion,input.actorUserId??null,input.category,input.preview,now).run();
+ const eventId=await db.prepare("SELECT id FROM inbox_events WHERE company_id=? AND event_key=?").bind(input.companyId,input.key).first<string>("id");
+ for(const userId of [...new Set(input.recipientIds)])await db.prepare("INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES(?,?,?,?,?) ON CONFLICT(event_id,user_id) DO NOTHING").bind(key(),eventId,input.companyId,userId,now).run();
+ return eventId;
+}
+// Native notice seeding: the retained named-recipient sendNotice rows
+// (inbox_notices + notice event/deliveries) without the retired TS writer.
+async function seedNotice(actor:{userId:string;companyId:string},input:{title:string;body:string;recipients:string[]},command:string){
+ const now=Date.now(),id=`notice-${command}`,ids=[...new Set(input.recipients.filter(v=>v!==actor.userId))];
+ await db.prepare("INSERT INTO inbox_notices(id,company_id,sender_user_id,title,body,audience_json,recipient_count,created_at) VALUES(?,?,?,?,?,?::jsonb,?,?)").bind(id,actor.companyId,actor.userId,input.title,input.body,JSON.stringify({kind:"named",ids}),ids.length,now).run();
+ await seedInbox({key:`notice:${id}`,companyId:actor.companyId,sourceType:"notice",sourceId:id,sourceVersion:1,actorUserId:actor.userId,category:"notice",preview:`${input.title} — ${input.body}`,recipientIds:ids,createdAt:now});
+ return{id,recipientCount:ids.length};
+}
 import {approvePayment,bankWorkspace,calculateCloseReconciliations,confirmPayment,createInvoice,createParty,createPayment,importBankStatement,invoicesPage,postInvoice,releasePayment,reversePayment,workInvoiceRows,financeChartListNative,getPayment} from '@erpx/finance-server/public/finance';
 import {nativeChartAccounts,type NativeJournalPageContext} from "@erpx/finance-ui/public/server";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
@@ -240,8 +257,8 @@ it("generic Finance history and cross-module reference search intersect purchase
 });
 it("financial Inbox and legacy notifications filter source access before limits and retain delivery identity through grant and revocation",async()=>{
  const {invoice}=await payable(),journal=await seedFinanceJournal(db,{companyId:f.company,chartId:f.chart,periodId:f.period,entryDate:"2026-09-12",currency:"THB",memo:"Notification original journal",key:key(),createdBy:f.reviewer.userId,lines:[{accountId:f.accounts.expense,debit:"1",credit:"0"},{accountId:f.accounts.cash,debit:"0",credit:"1"}]});
- await sendNotice(db,f.owner,{title:"Retained nonfinancial handoff",body:"The earlier visible notice stays available.",recipients:[f.manager.userId]},key());
- for(let index=0;index<105;index++)await publishInboxEvent(db,{key:key(),companyId:f.company,sourceType:index%2?"journal":"invoice",sourceId:String(index%2?journal.id:invoice.id),sourceVersion:1,category:"work",preview:"Financial source review",recipientIds:[f.manager.userId],createdAt:Date.now()+index});
+ await seedNotice(f.owner,{title:"Retained nonfinancial handoff",body:"The earlier visible notice stays available.",recipients:[f.manager.userId]},key());
+ for(let index=0;index<105;index++)await seedInbox({key:key(),companyId:f.company,sourceType:index%2?"journal":"invoice",sourceId:String(index%2?journal.id:invoice.id),sourceVersion:1,category:"work",preview:"Financial source review",recipientIds:[f.manager.userId],createdAt:Date.now()+index});
  const delivery=`financial-notice-${key()}`;await db.prepare("INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) VALUES(?,?,?,'invoice',?,1,'Retained invoice review',?)").bind(delivery,f.company,f.manager.userId,invoice.id,Date.now()).run();
  vi.stubEnv("ERPX_FINANCE_PACKAGE_ENFORCEMENT","enforced");expect((await listStaffNotifications(db,f.manager)).filter(row=>row.record_type==="invoice"||row.record_type==="journal")).toEqual([]);const page=await inboxPageNative(f.manager,{view:"all",limit:10});expect(page.items.some(item=>item.message.includes("Retained nonfinancial handoff"))).toBe(true);expect(page.items.some(item=>item.sourceType==="invoice"||item.sourceType==="journal")).toBe(false);expect((await nativeInboxSummarySSR(f.manager)).categories.work).toBe(0);
  await financePackage();const visible=await listStaffNotifications(db,f.manager);expect(visible.find(row=>row.id===delivery)).toMatchObject({record_version:1,source:{kind:"invoice",id:invoice.id,version:2}});expect((await notificationsPage(db,f.manager,{view:"all"})).items.some(row=>row.id===delivery)).toBe(true);expect((await inboxPageNative(f.manager,{view:"all",limit:10})).items.some(item=>item.sourceType==="invoice"||item.sourceType==="journal")).toBe(true);
