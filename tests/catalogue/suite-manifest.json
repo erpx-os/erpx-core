@@ -57698,6 +57698,98 @@
       ]
     },
     {
+      "id": "identity_access.platform-iam-route-gone.unit",
+      "lane": "unit",
+      "owner": "identity_access",
+      "modules": [
+        "identity_access",
+        "manage_erpx"
+      ],
+      "files": [
+        "tests/unit/identity_access/platform-iam-route-gone.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Platform IAM TS tunnel retired: route files gone, five commands served by native owner router behind PDA boundary and admin gateway pins."
+      },
+      "framework": "vitest",
+      "apps": [
+        "account",
+        "admin"
+      ],
+      "packages": [
+        "@erpx/agent-server",
+        "@erpx/assets-server",
+        "@erpx/benefits-server",
+        "@erpx/benefits-ui",
+        "@erpx/billing-ui",
+        "@erpx/brand-server",
+        "@erpx/collaboration-server",
+        "@erpx/collaboration-ui",
+        "@erpx/commerce-server",
+        "@erpx/commerce-ui",
+        "@erpx/commercial-server",
+        "@erpx/crm-server",
+        "@erpx/customer-360-server",
+        "@erpx/customer-authority-server",
+        "@erpx/ecommerce-server",
+        "@erpx/files-server",
+        "@erpx/finance-server",
+        "@erpx/finance-ui",
+        "@erpx/identity-access-server",
+        "@erpx/identity-access-ui",
+        "@erpx/inventory-server",
+        "@erpx/inventory-ui",
+        "@erpx/learning-server",
+        "@erpx/legal-server",
+        "@erpx/maintenance-server",
+        "@erpx/manage-erpx-server",
+        "@erpx/manufacturing-server",
+        "@erpx/marketing-server",
+        "@erpx/marketing-ui",
+        "@erpx/operations-server",
+        "@erpx/organization-server",
+        "@erpx/organization-ui",
+        "@erpx/people-payroll-server",
+        "@erpx/people-payroll-ui",
+        "@erpx/planning-server",
+        "@erpx/platform-administration-server",
+        "@erpx/platform-administration-ui",
+        "@erpx/platform-catalogue",
+        "@erpx/platform-contracts",
+        "@erpx/platform-native-sdk",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-runtime-ui",
+        "@erpx/platform-shared-server",
+        "@erpx/platform-shared-ui",
+        "@erpx/platform-workplace",
+        "@erpx/pms-server",
+        "@erpx/pos-server",
+        "@erpx/procurement-server",
+        "@erpx/procurement-ui",
+        "@erpx/product-admin-ui",
+        "@erpx/projects-server",
+        "@erpx/projects-ui",
+        "@erpx/quality-server",
+        "@erpx/quality-ui",
+        "@erpx/records-server",
+        "@erpx/records-ui",
+        "@erpx/sales-server",
+        "@erpx/sales-ui",
+        "@erpx/support-server",
+        "@erpx/support-ui",
+        "@erpx/talent-server",
+        "@erpx/work-projection-server",
+        "@erpx/work-projection-ui",
+        "@erpx/workflow-server"
+      ]
+    },
+    {
       "lane": "unit",
       "owner": "identity_access",
       "modules": [
@@ -152941,66 +153033,66 @@
       ]
     },
     {
-     "id": "people_payroll.talent-command-plan-cutover.unit",
-     "lane": "unit",
-     "owner": "people_payroll",
-     "modules": [
-      "people_payroll",
-      "talent"
-     ],
-     "files": [
-      "tests/unit/people_payroll/talent-command-plan-cutover.test.ts"
-     ],
-     "fixture": "none",
-     "requires": {
-      "jobs": false,
-      "scanner": false
-     },
-     "apps": [],
-     "packages": [
-      "@erpx/people-payroll-server",
-      "@erpx/talent-server"
-     ],
-     "ci": {
-      "critical": false,
-      "reason": "Development dependency selection exercises this suite when affected; historical PR metadata is retained only for older receipt readers."
-     },
-     "verificationInputs": [
-      "modules/people-payroll/server/src/adapters/people-handoffs.ts",
-      "modules/people-payroll/server/src/adapters/hire-handoff-workspace.ts",
-      "modules/people-payroll/server/src/adapters/hire-handoff-pay-group.ts",
-      "tests/unit/people_payroll/talent-command-plan-cutover.test.ts"
-     ]
+      "id": "people_payroll.talent-command-plan-cutover.unit",
+      "lane": "unit",
+      "owner": "people_payroll",
+      "modules": [
+        "people_payroll",
+        "talent"
+      ],
+      "files": [
+        "tests/unit/people_payroll/talent-command-plan-cutover.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "apps": [],
+      "packages": [
+        "@erpx/people-payroll-server",
+        "@erpx/talent-server"
+      ],
+      "ci": {
+        "critical": false,
+        "reason": "Development dependency selection exercises this suite when affected; historical PR metadata is retained only for older receipt readers."
+      },
+      "verificationInputs": [
+        "modules/people-payroll/server/src/adapters/people-handoffs.ts",
+        "modules/people-payroll/server/src/adapters/hire-handoff-workspace.ts",
+        "modules/people-payroll/server/src/adapters/hire-handoff-pay-group.ts",
+        "tests/unit/people_payroll/talent-command-plan-cutover.test.ts"
+      ]
     },
     {
-     "id": "shared.testing.talent-evidence-metrics-cutover.unit",
-     "lane": "unit",
-     "owner": "shared.testing",
-     "modules": [
-      "talent"
-     ],
-     "files": [
-      "tests/unit/shared.testing/talent-evidence-metrics-cutover.test.ts"
-     ],
-     "fixture": "none",
-     "requires": {
-      "jobs": false,
-      "scanner": false
-     },
-     "apps": [],
-     "packages": [
-      "@erpx/platform-runtime-server",
-      "@erpx/talent-server"
-     ],
-     "ci": {
-      "critical": false,
-      "reason": "Development dependency selection exercises this suite when affected; historical PR metadata is retained only for older receipt readers."
-     },
-     "verificationInputs": [
-      "platform/runtime/server/src/adapters/executive/talent-evidence.ts",
-      "platform/runtime/server/src/adapters/executive/metrics.ts",
-      "tests/unit/shared.testing/talent-evidence-metrics-cutover.test.ts"
-     ]
+      "id": "shared.testing.talent-evidence-metrics-cutover.unit",
+      "lane": "unit",
+      "owner": "shared.testing",
+      "modules": [
+        "talent"
+      ],
+      "files": [
+        "tests/unit/shared.testing/talent-evidence-metrics-cutover.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "apps": [],
+      "packages": [
+        "@erpx/platform-runtime-server",
+        "@erpx/talent-server"
+      ],
+      "ci": {
+        "critical": false,
+        "reason": "Development dependency selection exercises this suite when affected; historical PR metadata is retained only for older receipt readers."
+      },
+      "verificationInputs": [
+        "platform/runtime/server/src/adapters/executive/talent-evidence.ts",
+        "platform/runtime/server/src/adapters/executive/metrics.ts",
+        "tests/unit/shared.testing/talent-evidence-metrics-cutover.test.ts"
+      ]
     },
     {
       "id": "shared.ui.application-hmr.e2e",

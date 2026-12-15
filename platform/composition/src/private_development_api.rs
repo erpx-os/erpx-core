@@ -5491,6 +5491,21 @@ async fn assemble_checked(
                     backend: platform_iam_backend.clone(),
                 },
             );
+            for product in config.policy.products.iter().filter(|p| {
+                p.holding_id == holding.registration.holding_id
+                    && matches!(
+                        p.host.as_str(),
+                        "admin.jesadakorn.com" | "erpx-internal.jesadakorn.com"
+                    )
+            }) {
+                platform_iam_targets.push(
+                    erpx_identity_access_server::public::iam_roles_http::IamPlatformRolesReviewsHttpTarget {
+                        host: product.host.clone(),
+                        origin: format!("https://{}", product.host),
+                        backend: platform_iam_backend.clone(),
+                    },
+                );
+            }
             platform_assignment_targets.push(
                 erpx_identity_access_server::public::assignment_http::IamPlatformAssignmentHttpTarget {
                     host: holding.host.clone(),
@@ -17207,6 +17222,22 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             )
         );
     let path_segments = path.split('/').collect::<Vec<_>>();
+    let platform_iam = request.method() == axum::http::Method::POST
+        && (state.platform_targets.iter().any(|(h, _)| h.as_str() == host)
+            || (!state.platform_targets.is_empty()
+                && matches!(
+                    host,
+                    "admin.jesadakorn.com" | "erpx-internal.jesadakorn.com"
+                )))
+        && matches!(
+            path_segments.as_slice(),
+            ["", "api", "v1", "platform", "iam", "roles"]
+                | ["", "api", "v1", "platform", "iam", "access-reviews"]
+                | ["", "api", "v1", "platform", "iam", "reviews", _, "decide"]
+                | ["", "api", "v1", "platform", "iam", "access-review-items", _, "decide"]
+                | ["", "api", "v1", "platform", "iam", "access-reviews", _, "cancel"]
+        )
+        && (path_segments.len() != 8 || !path_segments[6].is_empty());
     let attachment_withdrawal = request.method() == axum::http::Method::POST
         && matches!(path_segments.as_slice(), ["", "api", "v1", "holdings", slug, "attachment-links", id, "withdraw"]
             if !id.is_empty() && state.withdrawal_targets.contains(&(host.to_owned(), (*slug).to_owned())));
@@ -21115,6 +21146,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || customer_access
         || sales_review_counts
         || service_packages
+        || platform_iam
         || field_work_roles
         || work_card_preferences
         || work_navigation
@@ -21187,6 +21219,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             || account_mfa
             || time_preference
             || service_packages
+            || platform_iam
             || field_work_roles
             || field_inbox_state
             || field_evidence

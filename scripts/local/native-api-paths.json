@@ -1823,6 +1823,31 @@
   "platform": [
     {
       "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/iam/roles"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/iam/reviews/{id}/decide"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/iam/access-reviews"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/iam/access-review-items/{id}/decide"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/iam/access-reviews/{id}/cancel"
+    },
+    {
+      "host": "admin.jesadakorn.com",
       "method": "GET",
       "path": "/api/v1/platform/operations"
     },

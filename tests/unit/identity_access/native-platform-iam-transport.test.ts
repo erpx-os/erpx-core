@@ -236,97 +236,25 @@ describe('native Platform IAM transport', () => {
   });
 });
 
-describe('retired platform access-review command route', () => {
-  const route = () =>
-    import(
-      '../../../products/admin/ui/src/routes/api/v1/platform/iam/[[...path]]/route'
-    );
-
-  it('fails closed for access-review POST instead of falling back to TypeScript', async () => {
-    const previous = process.env.ERPX_NATIVE_PLATFORM_IAM_CONFIG;
-    delete process.env.ERPX_NATIVE_PLATFORM_IAM_CONFIG;
-    try {
-      const { POST } = await route();
-      const response = await POST(
-        new Request('https://erpx-internal.example.test/api/v1/platform/iam/access-reviews', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            name: 'Quarterly access certification',
-            dueAt: 1_000_000,
-            reason: 'Confirm every active company assignment',
-          }),
-        }),
-        { params: Promise.resolve({ path: ['access-reviews'] }) } as never,
-      );
-      expect(response.status).toBe(503);
-      expect(await response.json()).toMatchObject({
-        error: { code: 'NATIVE_PLATFORM_IAM_REQUIRED' },
-      });
-    } finally {
-      if (previous === undefined) delete process.env.ERPX_NATIVE_PLATFORM_IAM_CONFIG;
-      else process.env.ERPX_NATIVE_PLATFORM_IAM_CONFIG = previous;
-    }
-  });
-});
-
-describe('retired platform role-save command route', () => {
-  const route = () =>
-    import(
-      '../../../products/admin/ui/src/routes/api/v1/platform/iam/[[...path]]/route'
-    );
-
-  it('fails closed for role-save POST instead of falling back to TypeScript', async () => {
-    const previous = process.env.ERPX_NATIVE_PLATFORM_IAM_CONFIG;
-    delete process.env.ERPX_NATIVE_PLATFORM_IAM_CONFIG;
-    try {
-      const { POST } = await route();
-      const response = await POST(
-        new Request('https://erpx-internal.example.test/api/v1/platform/iam/roles', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            name: 'Platform ledger viewer',
-            expectedVersion: 0,
-            permissions: ['finance.read'],
-            scopes: ['platform'],
-            reason: 'Read-only Platform work',
-          }),
-        }),
-        { params: Promise.resolve({ path: ['roles'] }) } as never,
-      );
-      expect(response.status).toBe(503);
-      expect(await response.json()).toMatchObject({
-        error: { code: 'NATIVE_PLATFORM_IAM_REQUIRED' },
-      });
-    } finally {
-      if (previous === undefined) delete process.env.ERPX_NATIVE_PLATFORM_IAM_CONFIG;
-      else process.env.ERPX_NATIVE_PLATFORM_IAM_CONFIG = previous;
-    }
-  });
-});
-
 describe('platform iam route branches (native pins)', () => {
   const root = resolve(__dirname, '../../..');
   const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
   const routePath =
     'products/admin/ui/src/routes/api/v1/platform/iam/[[...path]]/route.ts';
-  const route = () => read(routePath);
 
-  it('keeps the admin app re-export pointing at the product-admin route', () => {
-    const stub = 'apps/admin/src/app/api/v1/platform/iam/[[...path]]/route.ts';
-    expect(existsSync(resolve(root, stub)), stub).toBe(true);
-    expect(read(stub)).toContain(
-      'export { GET, POST } from "@erpx/product-admin-ui/routes/api/v1/platform/iam/[[...path]]/route";',
+  it('has no Next handler or app re-export for platform iam (native-owned)', () => {
+    expect(existsSync(resolve(root, routePath))).toBe(false);
+    expect(
+      existsSync(
+        resolve(root, 'apps/admin/src/app/api/v1/platform/iam/[[...path]]/route.ts'),
+      ),
+    ).toBe(false);
+    expect(read('products/admin/ui/package.json')).not.toContain(
+      'platform/iam/[[...path]]/route',
     );
   });
 
   it('dispatches the five commands natively, fails closed, and keeps no iamApi fallback', () => {
-    expect(route()).not.toContain('iamApi');
-    expect(route()).not.toContain('public/iam-api');
-    expect(route()).toContain('nativePlatformIamCommand(');
-    expect(route()).toContain('NATIVE_PLATFORM_IAM_REQUIRED');
-    expect(route()).toContain('new ApiError(404, "NOT_FOUND", "Not found.")');
     const http = read('modules/identity-access/server/src/adapters/iam_roles_http.rs');
     expect(http).toContain('"/api/v1/platform/iam/roles"');
     expect(http).toContain('"/api/v1/platform/iam/reviews/{review_id}/decide"');
@@ -346,29 +274,4 @@ describe('platform iam route branches (native pins)', () => {
     ).toContain('ERPX_NATIVE_PLATFORM_IAM_CONFIG');
   });
 
-  it('fails closed with 404 for GET reads and unknown POST paths', async () => {
-    const { GET, POST } = await import(
-      '../../../products/admin/ui/src/routes/api/v1/platform/iam/[[...path]]/route'
-    );
-    const getResponse = await GET(
-      new Request('https://erpx-internal.example.test/api/v1/platform/iam/overview'),
-      { params: Promise.resolve({ path: ['overview'] }) } as never,
-    );
-    expect(getResponse.status).toBe(404);
-    expect(await getResponse.json()).toMatchObject({
-      error: { code: 'NOT_FOUND' },
-    });
-    const postResponse = await POST(
-      new Request('https://erpx-internal.example.test/api/v1/platform/iam/nope', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{}',
-      }),
-      { params: Promise.resolve({ path: ['nope'] }) } as never,
-    );
-    expect(postResponse.status).toBe(404);
-    expect(await postResponse.json()).toMatchObject({
-      error: { code: 'NOT_FOUND' },
-    });
-  });
 });

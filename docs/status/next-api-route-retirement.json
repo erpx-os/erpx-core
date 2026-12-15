@@ -6,11 +6,11 @@
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 176,
-    "remaining": 72,
-    "deleteReady": 21,
+    "retired": 177,
+    "remaining": 71,
+    "deleteReady": 22,
     "catchAlls": 31,
-    "R3-ts-read": 67,
+    "R3-ts-read": 66,
     "R2-native-exec": 1,
     "R5-provider": 4,
     "R4-transport": 0,
@@ -3636,7 +3636,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/platform/iam/roles",
@@ -3682,17 +3682,19 @@
       "consumers": [
         "apps/admin/src/app/api/v1/platform/iam/[[...path]]/route.ts"
       ],
-      "blockers": [
-        "Catch-all retains iamApi for every GET and all non-command paths",
-        "R3: retained IAM TS adapter executes SQL",
-        "Native coverage is limited to five reviewed POST commands"
+      "blockers": [],
+      "gatewayEntries": [
+        "admin.jesadakorn.com|POST|/api/v1/platform/iam/roles",
+        "admin.jesadakorn.com|POST|/api/v1/platform/iam/reviews/{}/decide",
+        "admin.jesadakorn.com|POST|/api/v1/platform/iam/access-reviews",
+        "admin.jesadakorn.com|POST|/api/v1/platform/iam/access-review-items/{}/decide",
+        "admin.jesadakorn.com|POST|/api/v1/platform/iam/access-reviews/{}/cancel"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "Port IAM read surface to native, then delete catch-all and re-exports"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L05",
