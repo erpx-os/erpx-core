@@ -825,7 +825,7 @@ pub async fn bind_ready_shared_generic_in_unit<C: Clock + Sync, I: IdentifierSou
 /// Permission-catalogue ids for dispatcher authorization, extracted once
 /// from the checked-in generated catalogue (OC99 §3.1 precedent).
 #[cfg(feature = "existing-business")]
-fn permission_ids() -> &'static Vec<String> {
+pub(crate) fn permission_ids() -> &'static Vec<String> {
     static IDS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     IDS.get_or_init(|| {
         let document: serde_json::Value = serde_json::from_str(include_str!(

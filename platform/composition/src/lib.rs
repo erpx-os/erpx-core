@@ -112,6 +112,8 @@ pub mod account_r3;
 #[cfg(feature = "existing-business")]
 pub mod attachment_dispatcher_ports;
 #[cfg(feature = "existing-business")]
+mod uploads_impls;
+#[cfg(feature = "existing-business")]
 pub mod media_publication_manage;
 #[cfg(feature = "existing-business")]
 pub mod files_link_set;

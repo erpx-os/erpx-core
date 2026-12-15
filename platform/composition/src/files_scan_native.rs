@@ -122,6 +122,9 @@ impl<C: Clock + Send + Sync + 'static> NativeFilesScanWorker<C> {
     ) -> &erpx_files_server::public::attachment_scan::AttachmentScanScope {
         self.transactions.scope()
     }
+    pub fn sanitizer(&self) -> NativeAttachmentSanitizer {
+        self.sanitizer.clone()
+    }
     pub fn request_shutdown(&self) {
         self.stopping.store(true, Ordering::Release);
         self.sanitizer.request_shutdown();

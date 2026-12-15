@@ -17620,6 +17620,196 @@ if !daily_plan_parts.is_empty() {
     {
         router = router.merge(files_router);
     }
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+{
+    use crate::field_attachment_intake_http::FieldIntakeProviderReadiness;
+    use erpx_files_server::public::native_r3_uploads as uploads;
+    use std::sync::Arc as StdArc;
+    let uploads_clock = StdArc::new(SharedClock(clock.clone()));
+    let catalogue = StdArc::new(
+        current_package_catalogue()
+            .map_err(|_| "PRIVATE_API_UPLOADS_CONFIGURATION_INVALID")?,
+    );
+    let mut peel_targets: BTreeMap<String, crate::uploads_impls::PeelTarget> = BTreeMap::new();
+    for (i, holding) in config.holdings.iter().enumerate() {
+        let holding_id = &holding.registration.holding_id;
+        let Some(writer) = field_file_writers.get(holding_id) else {
+            continue;
+        };
+        if !generic_attachment_targets
+            .contains(&(holding.host.clone(), holding.registration.slug.clone()))
+        {
+            continue;
+        }
+        peel_targets.insert(
+            holding_id.as_str().to_owned(),
+            crate::uploads_impls::PeelTarget::new(
+                holding_id.clone(),
+                pools[i + 1].raw().clone(),
+                (*writer).clone(),
+                catalogue.clone(),
+            ),
+        );
+    }
+    let peel_targets = StdArc::new(peel_targets);
+    let empty_configs = StdArc::new(BTreeMap::new());
+    let mut finance_configs: BTreeMap<
+        (String, String),
+        crate::finance_journal_create::FinanceJournalCreateConfiguration,
+    > = BTreeMap::new();
+    for (holding_id, companies) in &config.finance_journal_reads {
+        for company in companies {
+            finance_configs.insert(
+                (holding_id.as_str().to_owned(), company.as_str().to_owned()),
+                crate::finance_journal_create::FinanceJournalCreateConfiguration::new(
+                    finance_composition_environment(&config),
+                    holding_id.clone(),
+                    company.clone(),
+                    catalogue.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_UPLOADS_CONFIGURATION_INVALID")?,
+            );
+        }
+    }
+    let finance_configs = StdArc::new(finance_configs);
+    let peel = StdArc::new(uploads::DelegatingPeelDispatch::new(
+        Some(StdArc::new(crate::uploads_impls::NativePeelLeg::new(
+            erpx_files_server::public::field_visit_intake::IntakeOwner::FieldJournal,
+            peel_targets.clone(),
+            finance_configs.clone(),
+            uploads_clock.clone(),
+        ))),
+        Some(StdArc::new(crate::uploads_impls::NativePeelLeg::new(
+            erpx_files_server::public::field_visit_intake::IntakeOwner::FinancePayment,
+            peel_targets.clone(),
+            finance_configs.clone(),
+            uploads_clock.clone(),
+        ))),
+        Some(StdArc::new(crate::uploads_impls::NativePeelLeg::new(
+            erpx_files_server::public::field_visit_intake::IntakeOwner::FieldVisit,
+            peel_targets.clone(),
+            empty_configs.clone(),
+            uploads_clock.clone(),
+        ))),
+    ));
+    let workers = files_workers.lock().await;
+    let mut uploads_targets: Vec<(uploads::Target, StdArc<dyn uploads::UploadsBackend>)> =
+        Vec::new();
+    for (i, holding) in config.holdings.iter().enumerate() {
+        let holding_id = holding.registration.holding_id.clone();
+        let Some(writer) = field_file_writers.get(&holding_id) else {
+            continue;
+        };
+        if !generic_attachment_targets
+            .contains(&(holding.host.clone(), holding.registration.slug.clone()))
+        {
+            continue;
+        }
+        let Some(worker) = workers
+            .iter()
+            .find(|worker| worker.cleanup_scope().holding_id == holding_id)
+        else {
+            continue;
+        };
+        let probe = worker
+            .probe()
+            .await
+            .map_err(|_| "PRIVATE_API_UPLOADS_CONFIGURATION_INVALID")?;
+        let authorizer = StdArc::new(
+            HoldingWorkAuthorizer::new(
+                pools[0].clone(),
+                pools[i + 1].clone(),
+                holding_id.clone(),
+                (*config.policy).clone(),
+                clock.clone(),
+                config.holdings_registry.clone(),
+            )
+            .map_err(|_| "PRIVATE_API_UPLOADS_CONFIGURATION_INVALID")?,
+        );
+        let dispatcher_ports = StdArc::new(
+            crate::attachment_dispatcher_ports::StaffAttachmentDispatcherPorts::new(),
+        );
+        let actor_resolver = StdArc::new(crate::uploads_impls::UploadsActorResolverImpl::new(
+            pools[i + 1].raw().clone(),
+            holding_id.clone(),
+        ));
+        let create_authority = uploads::DispatcherCreateSetAuthority::new(
+            dispatcher_ports.clone(),
+            actor_resolver.clone(),
+            StdArc::new(uploads::UnboundUploadsLeaveLock),
+            StdArc::new(uploads::StaticUploadsReadinessProbe::new(
+                probe.scanner_enabled,
+                probe.scanner_ready,
+                probe.preview_ready,
+            )),
+        );
+        let backend: StdArc<dyn uploads::UploadsBackend> = StdArc::new(uploads::PgUploads::new(
+            pools[i + 1].clone(),
+            uploads::UploadsPorts {
+                authority: StdArc::new(uploads::HeaderUploadsAuthority::new(
+                    config.policy.clone(),
+                    crate::uploads_impls::UploadsSessionResolverImpl::new(
+                        authorizer.clone(),
+                        holding_id.clone(),
+                    ),
+                )),
+                create_authority,
+                task_state: StdArc::new(uploads::PgUploadsTaskState),
+                generic_authority: StdArc::new(uploads::DispatcherGenericUploadAuthority::new(
+                    dispatcher_ports.clone(),
+                    actor_resolver.clone(),
+                )),
+                quarantine: StdArc::new(uploads::LocalGenericUploadQuarantineWriter::new(
+                    (*writer).clone(),
+                )),
+                scanner: StdArc::new(uploads::GenericUploadScannerImpl::new(
+                    holding_id.clone(),
+                    worker.sanitizer(),
+                    StdArc::new(SharedClock(clock.clone())),
+                    crate::uploads_impls::UploadIdentifiers,
+                )),
+                compat_bind: StdArc::new(uploads::CompatBindImpl::new(
+                    StdArc::new(crate::uploads_impls::UploadsCompatFactory::new(clock.clone())),
+                    StdArc::new(SharedClock(clock.clone())),
+                    crate::uploads_impls::UploadIdentifiers,
+                    dispatcher_ports.clone(),
+                    StdArc::new(crate::finance_attachment_binding::FinanceVersionPort),
+                    actor_resolver.clone(),
+                )),
+                peel: peel.clone(),
+                upload_url_prefix: uploads::derive_upload_url_prefix(
+                    &holding.registration.slug,
+                    None,
+                    None,
+                )
+                .map_err(|_| "PRIVATE_API_UPLOADS_CONFIGURATION_INVALID")?,
+                now: uploads::system_now_millis,
+            },
+        ));
+        uploads_targets.push((
+            uploads::Target {
+                host: holding.host.clone(),
+                holding_slug: holding.registration.slug.clone(),
+                origin: format!("https://{}", holding.host),
+            },
+            backend,
+        ));
+    }
+    drop(workers);
+    if !uploads_targets.is_empty() {
+        let mut seen_uploads = BTreeSet::new();
+        let uploads_targets: Vec<_> = uploads_targets
+            .into_iter()
+            .filter(|(target, _)| {
+                seen_uploads.insert((target.host.clone(), target.holding_slug.clone()))
+            })
+            .collect();
+        router = router.merge(
+            uploads::uploads_router(uploads_targets)
+                .map_err(|_| "PRIVATE_API_UPLOADS_CONFIGURATION_INVALID")?,
+        );
+    }
+}
     #[cfg(feature = "files-scan-worker")]
     {
         let catalogue = Arc::new(
@@ -22427,6 +22617,18 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         (
             &axum::http::Method::POST,
             ["", "api", "v1", "holdings", slug, "attachment-sets", id, "bind"],
+        ) if !id.is_empty() => state
+            .generic_attachment_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        (
+            &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", slug, "uploads"],
+        ) => state
+            .generic_attachment_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        (
+            &axum::http::Method::PUT,
+            ["", "api", "v1", "holdings", slug, "uploads", id, "content"],
         ) if !id.is_empty() => state
             .generic_attachment_targets
             .contains(&(host.to_owned(), (*slug).to_owned())),

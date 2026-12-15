@@ -731,7 +731,7 @@ fn biz(error: PgTransactionError<BusinessError>) -> BusinessError {
 }
 
 #[cfg(feature = "existing-business")]
-fn string_list(text: &str) -> Result<Vec<String>, BusinessError> {
+pub(crate) fn string_list(text: &str) -> Result<Vec<String>, BusinessError> {
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|_| enrichment_unavailable())?;
     value
@@ -747,7 +747,7 @@ fn string_list(text: &str) -> Result<Vec<String>, BusinessError> {
 }
 
 #[cfg(feature = "existing-business")]
-fn work_scope(kind: &str) -> Result<WorkScopeKind, BusinessError> {
+pub(crate) fn work_scope(kind: &str) -> Result<WorkScopeKind, BusinessError> {
     match kind {
         "holding" => Ok(WorkScopeKind::Holding),
         "branch" => Ok(WorkScopeKind::Branch),
@@ -788,7 +788,7 @@ const SQL_SAME_PERSON: &str = "SELECT COALESCE(iam_same_person($1,$2,$3),false)"
 /// derives them: the member's person (else the People fallback by
 /// user), every member user of that person, request user first.
 #[cfg(feature = "existing-business")]
-async fn person_user_ids(
+pub(crate) async fn person_user_ids(
     c: &mut PgConnection,
     company_id: &str,
     user_id: &str,
@@ -839,7 +839,7 @@ async fn person_user_ids(
 /// evaluation (seat holder, active unmerged person with an active
 /// engagement, same person as the requesting principal).
 #[cfg(feature = "existing-business")]
-async fn hr_appointment(
+pub(crate) async fn hr_appointment(
     c: &mut PgConnection,
     company_id: &str,
     user_id: &str,
