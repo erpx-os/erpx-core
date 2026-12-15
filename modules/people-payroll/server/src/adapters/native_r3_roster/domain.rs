@@ -22,6 +22,10 @@ pub struct RosterActor {
     pub user_id: String,
     pub assignment_id: String,
     pub permissions: Vec<String>,
+    /// Selected role (`x-erpx-context-role`); feeds the `iam_role_allows`
+    /// probe in the command engine. Absent fails closed there; the GET
+    /// read never requires it.
+    pub role: Option<String>,
     pub branch_id: Option<String>,
     pub department_id: Option<String>,
 }
@@ -78,7 +82,7 @@ fn optional_id(body: &Value, key: &str) -> bool {
 /// JSON integer value: serde integers directly, integral floats by value
 /// (zod `.int()` accepts `2.0`; JSON.stringify never emits it, but the
 /// retained parser would).
-fn int_value(value: &Value) -> Option<i64> {
+pub(crate) fn int_value(value: &Value) -> Option<i64> {
     value
         .as_i64()
         .or_else(|| value.as_u64().map(|n| n.min(i64::MAX as u64) as i64))
@@ -233,6 +237,74 @@ pub fn invalid(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::invalid(code, message)
 }
 
+/// Retained `fail()` default status is 409 (`domain/people-roster.ts`).
+pub fn conflict(code: &'static str, message: &'static str) -> BusinessError {
+    BusinessError::new(FailureKind::Conflict, code, message)
+}
+
+pub fn forbidden(code: &'static str, message: &'static str) -> BusinessError {
+    BusinessError::new(FailureKind::Forbidden, code, message)
+}
+
+pub fn unprocessable(code: &'static str, message: &'static str) -> BusinessError {
+    BusinessError::new(FailureKind::InvalidInput, code, message)
+}
+
+/// Retained `expected(actual, supplied)` (`domain/people-roster.ts`).
+pub fn expected(actual: i64, supplied: Option<i64>) -> Result<(), BusinessError> {
+    if Some(actual) != supplied {
+        return Err(conflict(
+            "ROSTER_CHANGED",
+            "This roster changed. Refresh before trying again.",
+        ));
+    }
+    Ok(())
+}
+
+/// Retained `future(shift, now)`.
+pub fn future(starts_at: i64, now: i64) -> Result<(), BusinessError> {
+    if starts_at <= now {
+        return Err(conflict(
+            "ROSTER_STARTED",
+            "A shift that has started can no longer be changed.",
+        ));
+    }
+    Ok(())
+}
+
+/// Retained `publishedReason(weekOrShift, reason)`: `state` is the
+/// week's `state` (or a shift's `week_state`).
+pub fn published_reason(state: &str, reason: &str) -> Result<(), BusinessError> {
+    if state == "published" && reason.trim().chars().count() < 3 {
+        return Err(unprocessable(
+            "ROSTER_REASON",
+            "Explain the change to this published roster.",
+        ));
+    }
+    Ok(())
+}
+
+/// Retained `rosterPurchasePurpose` (`adapters/roster-purchases.ts`):
+/// cancellations and request decisions settle existing work.
+pub fn roster_purchase_purpose(action: &str) -> &'static str {
+    match action {
+        "shift.cancel" | "request.decide" => "settle-existing",
+        _ => "new-work",
+    }
+}
+
+pub fn roster_week_not_found() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Roster week not found.")
+}
+
+pub fn roster_request_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "NOT_FOUND",
+        "Roster request not found.",
+    )
+}
+
 pub fn not_found() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
@@ -248,6 +320,63 @@ pub fn origin_forbidden() -> BusinessError {
         "ORIGIN_FORBIDDEN",
         "Use the application origin for this action.",
     )
+}
+
+/// Retained department scope failure (`rosterData`): an explicit department
+/// outside the caller's roster departments is a 403, not an empty page.
+pub fn scope_error() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "ROSTER_SCOPE",
+        "This department is outside your roster access.",
+    )
+}
+
+/// Retained `rosterData` selection over the scoped department list: an
+/// explicit department must be in the list, otherwise the staff department
+/// wins, else the first scoped department. `None` when the list is empty.
+pub fn select_department(
+    departments: &[Value],
+    explicit: Option<&str>,
+    staff_department: Option<&str>,
+) -> Result<Option<String>, BusinessError> {
+    let has = |id: &str| {
+        departments
+            .iter()
+            .any(|row| row.get("id").and_then(Value::as_str) == Some(id))
+    };
+    if let Some(id) = explicit {
+        return if has(id) {
+            Ok(Some(id.to_owned()))
+        } else {
+            Err(scope_error())
+        };
+    }
+    if let Some(id) = staff_department.filter(|id| has(id)) {
+        return Ok(Some(id.to_owned()));
+    }
+    Ok(departments
+        .first()
+        .and_then(|row| row.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned))
+}
+
+/// Retained `eligible()` match: exactly one roster-required staff row for
+/// this person in the week's branch. Staff rows are the raw
+/// `rosterStaffPeople` JSON objects (`branch_id` may be null).
+pub fn staff_eligible<'a>(
+    rows: &'a [Value],
+    person_id: &str,
+    branch_id: Option<&str>,
+) -> Option<&'a Value> {
+    let mut matches = rows.iter().filter(|row| {
+        row.get("person_id").and_then(Value::as_str) == Some(person_id)
+            && row.get("branch_id").and_then(Value::as_str) == branch_id
+            && row.get("roster_required").and_then(Value::as_i64) == Some(1)
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }
 
 /// Retained beta-workspace gate (`actor.beta` in `rosterData`/`rosterCommand`).
@@ -388,6 +517,13 @@ pub fn add_days(value: &str, days: i64) -> Option<String> {
     Some(format_date(days_from_civil(year, month, day) + days))
 }
 
+/// Whole days from `from` to `to` (`week.create` copy offset).
+pub fn date_diff_days(from: &str, to: &str) -> Option<i64> {
+    let (fy, fm, fd) = parse_date(from)?;
+    let (ty, tm, td) = parse_date(to)?;
+    Some(days_from_civil(ty, tm, td) - days_from_civil(fy, fm, fd))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,11 +602,113 @@ mod tests {
     }
 
     #[test]
+    fn department_selection_matches_retained() {
+        use serde_json::json;
+        let departments = vec![
+            json!({"id": "dept-a"}),
+            json!({"id": "dept-b"}),
+            json!({"id": "dept-c"}),
+        ];
+        // Explicit must be scoped in.
+        assert_eq!(
+            select_department(&departments, Some("dept-b"), None).unwrap(),
+            Some("dept-b".into())
+        );
+        let error = select_department(&departments, Some("dept-z"), Some("dept-a")).unwrap_err();
+        assert_eq!(error.code, "ROSTER_SCOPE");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        // No explicit: staff department wins, else the first scoped row.
+        assert_eq!(
+            select_department(&departments, None, Some("dept-c")).unwrap(),
+            Some("dept-c".into())
+        );
+        assert_eq!(
+            select_department(&departments, None, Some("dept-z")).unwrap(),
+            Some("dept-a".into())
+        );
+        assert_eq!(select_department(&departments, None, None).unwrap(), Some("dept-a".into()));
+        assert_eq!(select_department(&[], None, None).unwrap(), None);
+        assert!(select_department(&[], Some("dept-a"), None).is_err());
+    }
+
+    #[test]
+    fn staff_eligibility_requires_the_unique_roster_required_match() {
+        use serde_json::json;
+        let rows = vec![
+            json!({"person_id": "p-1", "branch_id": "br-1", "roster_required": 1}),
+            json!({"person_id": "p-2", "branch_id": "br-1", "roster_required": 0}),
+            json!({"person_id": "p-3", "branch_id": null, "roster_required": 1}),
+        ];
+        assert!(staff_eligible(&rows, "p-1", Some("br-1")).is_some());
+        assert!(staff_eligible(&rows, "p-1", Some("br-2")).is_none());
+        assert!(staff_eligible(&rows, "p-2", Some("br-1")).is_none());
+        assert!(staff_eligible(&rows, "p-3", None).is_some());
+        assert!(staff_eligible(&rows, "p-9", None).is_none());
+        let doubled = vec![
+            json!({"person_id": "p-1", "branch_id": "br-1", "roster_required": 1}),
+            json!({"person_id": "p-1", "branch_id": "br-1", "roster_required": 1}),
+        ];
+        assert!(staff_eligible(&doubled, "p-1", Some("br-1")).is_none());
+    }
+
+    #[test]
     fn bounds_are_pure() {
         assert!(valid_id("wk-1"));
         assert!(!valid_id("bad id"));
         assert!(!valid_slug("Acme"));
         assert!(valid_origin("https://acme.test"));
         assert!(!valid_origin("acme.test"));
+    }
+
+    #[test]
+    fn command_predicates_pin_retained_errors() {
+        let error = expected(2, Some(1)).unwrap_err();
+        assert_eq!(error.code, "ROSTER_CHANGED");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(
+            error.message,
+            "This roster changed. Refresh before trying again."
+        );
+        assert!(expected(2, None).is_err());
+        assert!(expected(2, Some(2)).is_ok());
+        let error = future(100, 100).unwrap_err();
+        assert_eq!(error.code, "ROSTER_STARTED");
+        assert_eq!(
+            error.message,
+            "A shift that has started can no longer be changed."
+        );
+        assert!(future(101, 100).is_ok());
+        let error = published_reason("published", " no ").unwrap_err();
+        assert_eq!(error.code, "ROSTER_REASON");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(
+            error.message,
+            "Explain the change to this published roster."
+        );
+        assert!(published_reason("published", "long enough").is_ok());
+        assert!(published_reason("draft", "no").is_ok());
+        assert_eq!(roster_week_not_found().message, "Roster week not found.");
+        assert_eq!(
+            roster_request_not_found().message,
+            "Roster request not found."
+        );
+    }
+
+    #[test]
+    fn purchase_purpose_settles_only_cancel_and_decide() {
+        for action in [
+            "template.save",
+            "week.create",
+            "week.publish",
+            "shift.save",
+            "request.create",
+        ] {
+            assert_eq!(roster_purchase_purpose(action), "new-work", "{action}");
+        }
+        assert_eq!(roster_purchase_purpose("shift.cancel"), "settle-existing");
+        assert_eq!(roster_purchase_purpose("request.decide"), "settle-existing");
+        assert_eq!(date_diff_days("2026-11-16", "2026-11-23"), Some(7));
+        assert_eq!(date_diff_days("2026-11-23", "2026-11-16"), Some(-7));
+        assert_eq!(date_diff_days("bad", "2026-11-16"), None);
     }
 }

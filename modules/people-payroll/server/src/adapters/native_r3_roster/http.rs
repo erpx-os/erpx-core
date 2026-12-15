@@ -3,11 +3,11 @@
 //! rules mirror the retired Next route; the People-owned rows are read with
 //! SQLx in `postgres` and the command engine stays a composition port.
 
-use super::application::{RosterCommandPort, RosterFuture, RosterRead};
+use super::application::{RosterCommandPort, RosterFuture, RosterPurchasePort, RosterRead};
 use super::domain::{
     MAX_BODY, MAX_KEY, RosterActor, RosterTarget, configuration_invalid, invalid, not_found,
-    origin_forbidden, roster_unavailable, valid_id, valid_monday, valid_origin, valid_slug,
-    validate_roster_command,
+    origin_forbidden, roster_unavailable, scope_error, valid_id, valid_monday, valid_origin,
+    valid_slug, validate_roster_command,
 };
 use super::postgres::PgRosterRead;
 use erpx_platform_runtime_server::public::http_support::{
@@ -24,16 +24,20 @@ const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 const CONTEXT_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
 const CONTEXT_PERMISSIONS: HeaderName = HeaderName::from_static("x-erpx-context-permissions");
 const CONTEXT_PERSON: HeaderName = HeaderName::from_static("x-erpx-context-person");
+const CONTEXT_ROLE: HeaderName = HeaderName::from_static("x-erpx-context-role");
 const WORKSPACE_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
 const WORKSPACE_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-workspace-department");
 const ORIGIN_HEADER: HeaderName = HeaderName::from_static("origin");
 const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
 
 /// Everything the owner needs to serve roster. Composition injects the
-/// command engine alongside the Pg reader.
+/// command engine alongside the Pg reader; the purchase gate is optional
+/// exactly as enforcement-disabled is in the retained adapter (`None`
+/// port or a `None` result both leave the payload untouched).
 pub struct RosterPorts {
     pub read: Arc<dyn RosterRead>,
     pub command: Arc<dyn RosterCommandPort>,
+    pub purchase: Option<Arc<dyn RosterPurchasePort>>,
 }
 
 impl RosterPorts {
@@ -41,7 +45,41 @@ impl RosterPorts {
         Arc::new(Self {
             read: Arc::new(PgRosterRead::new(pool)),
             command,
+            purchase: None,
         })
+    }
+
+    pub fn with_pg_and_purchase(
+        pool: DatabasePool,
+        command: Arc<dyn RosterCommandPort>,
+        purchase: Arc<dyn RosterPurchasePort>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            read: Arc::new(PgRosterRead::new(pool)),
+            command,
+            purchase: Some(purchase),
+        })
+    }
+}
+
+/// Retained adapter purchase merge: attach `purchase`, and without
+/// settle-existing authority clear every request's permitted actions.
+fn apply_purchase(data: &mut Value, purchase: &Value) {
+    let settle = purchase
+        .get("settleExisting")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !settle
+        && let Some(requests) = data.get_mut("requests").and_then(Value::as_array_mut)
+    {
+        for request in requests {
+            if let Some(object) = request.as_object_mut() {
+                object.insert("permittedActions".to_owned(), json!([]));
+            }
+        }
+    }
+    if let Some(object) = data.as_object_mut() {
+        object.insert("purchase".to_owned(), purchase.clone());
     }
 }
 
@@ -104,6 +142,9 @@ fn actor(headers: &HeaderMap) -> Result<RosterActor, BusinessError> {
         user_id: required(headers, CONTEXT_USER)?,
         assignment_id: required(headers, CONTEXT_ASSIGNMENT)?,
         permissions,
+        role: unique(headers, CONTEXT_ROLE)?
+            .filter(|value| valid_id(value))
+            .map(str::to_owned),
         branch_id: unique(headers, WORKSPACE_BRANCH)?
             .filter(|value| valid_id(value))
             .map(str::to_owned),
@@ -256,18 +297,17 @@ async fn data(
         if who.permissions.iter().any(|p| p == "beta") {
             return Err(roster_unavailable());
         }
-        // Retained selection: explicit department, else the staff
-        // department (the workspace department in the native context),
-        // else no department. An empty parameter counts as absent.
+        // Retained selection inputs: only the explicit department query
+        // value crosses the port (an empty parameter counts as absent);
+        // scoped selection against staff/first department happens in the
+        // reader, where the department list is read. A malformed explicit
+        // department can never be scoped in, so it fails as retained.
         let department = match query_param(query.as_deref(), "department") {
             Some(department) if !department.is_empty() => Some(department),
-            _ => who.department_id.clone(),
+            _ => None,
         };
         if department.as_deref().is_some_and(|d| !valid_id(d)) {
-            return Err(invalid(
-                "ROSTER_SCOPE",
-                "This department is outside your roster access.",
-            ));
+            return Err(scope_error());
         }
         let week = query_param(query.as_deref(), "week");
         // A missing week defaults to the current Bangkok Monday in the
@@ -275,10 +315,16 @@ async fn data(
         if week.as_deref().is_some_and(|value| !valid_monday(value)) {
             return Err(invalid("ROSTER_WEEK", "Choose a valid Monday."));
         }
+        // Retained adapter order: the purchase gate runs before the data
+        // read and fails the GET before any roster row is read.
+        let purchase = match &ports.purchase {
+            Some(port) => port.purchased_access(&who).await?,
+            None => None,
+        };
         let person = unique(&headers, CONTEXT_PERSON)?
             .filter(|v| valid_id(v))
             .map(str::to_owned);
-        ports
+        let mut value = ports
             .read
             .data(
                 &who,
@@ -286,7 +332,11 @@ async fn data(
                 week.as_deref(),
                 person.as_deref(),
             )
-            .await
+            .await?;
+        if let Some(purchase) = &purchase {
+            apply_purchase(&mut value, purchase);
+        }
+        Ok(value)
     }
     .await;
     match result {
@@ -350,7 +400,8 @@ mod tests {
             let department = department.map(str::to_owned);
             let week = week.map(str::to_owned);
             Box::pin(async move {
-                Ok(json!({"departmentId": department, "weekStart": week, "weeks": []}))
+                Ok(json!({"departmentId": department, "weekStart": week, "weeks": [],
+                          "requests": [{"id": "rq-1", "permittedActions": ["withdraw"]}]}))
             })
         }
     }
@@ -359,12 +410,13 @@ mod tests {
     impl RosterCommandPort for FakeCommand {
         fn command<'a>(
             &'a self,
-            _: &'a RosterActor,
+            actor: &'a RosterActor,
             body: &'a Value,
             _: &'a str,
         ) -> RosterFuture<'a, Value> {
             let action = body.get("action").cloned().unwrap_or(Value::Null);
-            Box::pin(async move { Ok(json!({"id": "rec-1", "action": action})) })
+            let role = actor.role.clone();
+            Box::pin(async move { Ok(json!({"id": "rec-1", "action": action, "role": role})) })
         }
     }
 
@@ -380,10 +432,43 @@ mod tests {
         }
     }
 
+    struct FakePurchase(bool);
+    impl RosterPurchasePort for FakePurchase {
+        fn purchased_access<'a>(
+            &'a self,
+            _: &'a RosterActor,
+        ) -> RosterFuture<'a, Option<Value>> {
+            let settle = self.0;
+            Box::pin(async move {
+                Ok(Some(json!({"newWork": true, "settleExisting": settle,
+                                "history": true, "revision": "rev-1"})))
+            })
+        }
+    }
+
+    struct DownPurchase;
+    impl RosterPurchasePort for DownPurchase {
+        fn purchased_access<'a>(
+            &'a self,
+            _: &'a RosterActor,
+        ) -> RosterFuture<'a, Option<Value>> {
+            Box::pin(async move { Err(unavailable()) })
+        }
+    }
+
     fn ports(command: Arc<dyn RosterCommandPort>) -> Arc<RosterPorts> {
         Arc::new(RosterPorts {
             read: Arc::new(FakeRead),
             command,
+            purchase: None,
+        })
+    }
+
+    fn ports_with_purchase(purchase: Arc<dyn RosterPurchasePort>) -> Arc<RosterPorts> {
+        Arc::new(RosterPorts {
+            read: Arc::new(FakeRead),
+            command: Arc::new(FakeCommand),
+            purchase: Some(purchase),
         })
     }
 
@@ -478,15 +563,25 @@ mod tests {
         assert_eq!(code, 422);
         assert_eq!(body["error"]["code"], json!("ROSTER_WEEK"));
 
-        // The workspace department is the fallback selection, as the staff
-        // department was in the retained assembly.
+        // Without an explicit department the reader applies the retained
+        // scoped selection; the workspace department header alone is not
+        // the query selection and crosses only as a department-list bind.
         let scoped = format!(
             "GET /api/v1/holdings/acme/people/roster HTTP/1.1\r\n{}x-erpx-workspace-department: dept-9\r\nConnection: close\r\n\r\n",
             headers()
         );
         let (code, body) = serve(ports(Arc::new(FakeCommand)), scoped).await;
         assert_eq!(code, 200);
-        assert_eq!(body["data"]["departmentId"], json!("dept-9"));
+        assert_eq!(body["data"]["departmentId"], Value::Null);
+
+        // A malformed explicit department can never be scoped in.
+        let malformed = format!(
+            "GET /api/v1/holdings/acme/people/roster?department=bad%20id HTTP/1.1\r\n{}Connection: close\r\n\r\n",
+            headers()
+        );
+        let (code, body) = serve(ports(Arc::new(FakeCommand)), malformed).await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], json!("ROSTER_SCOPE"));
 
         // Missing week is passed through for the reader-side Monday default.
         let defaulted = format!(
@@ -496,6 +591,58 @@ mod tests {
         let (code, body) = serve(ports(Arc::new(FakeCommand)), defaulted).await;
         assert_eq!(code, 200);
         assert_eq!(body["data"]["weekStart"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn get_purchase_gate_attaches_and_clears_actions() {
+        let request = format!(
+            "GET /api/v1/holdings/acme/people/roster?week=2026-11-23 HTTP/1.1\r\n{}Connection: close\r\n\r\n",
+            headers()
+        );
+        // No settle-existing authority: purchase attaches and every
+        // request action is cleared, as the retained adapter did.
+        let (code, body) = serve(
+            ports_with_purchase(Arc::new(FakePurchase(false))),
+            request.clone(),
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(body["data"]["purchase"]["settleExisting"], json!(false));
+        assert_eq!(body["data"]["purchase"]["revision"], json!("rev-1"));
+        assert_eq!(
+            body["data"]["requests"][0]["permittedActions"],
+            json!([])
+        );
+
+        // Settle-existing authority keeps the reader's actions.
+        let (code, body) = serve(
+            ports_with_purchase(Arc::new(FakePurchase(true))),
+            request.clone(),
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(body["data"]["purchase"]["settleExisting"], json!(true));
+        assert_eq!(
+            body["data"]["requests"][0]["permittedActions"],
+            json!(["withdraw"])
+        );
+
+        // A failing purchase gate fails the GET before the read.
+        let (code, _) = serve(ports_with_purchase(Arc::new(DownPurchase)), request).await;
+        assert_eq!(code, 503);
+
+        // Without a purchase port (enforcement disabled) nothing changes.
+        let (code, body) = serve(ports(Arc::new(FakeCommand)), format!(
+            "GET /api/v1/holdings/acme/people/roster?week=2026-11-23 HTTP/1.1\r\n{}Connection: close\r\n\r\n",
+            headers()
+        ))
+        .await;
+        assert_eq!(code, 200);
+        assert!(body["data"].get("purchase").is_none());
+        assert_eq!(
+            body["data"]["requests"][0]["permittedActions"],
+            json!(["withdraw"])
+        );
     }
 
     #[tokio::test]
@@ -557,5 +704,31 @@ mod tests {
             ok_body
         )).await;
         assert_eq!(code, 503);
+    }
+
+    #[tokio::test]
+    async fn post_role_header_reaches_command_port() {
+        let ok_body =
+            "{\"action\":\"week.create\",\"departmentId\":\"dept-1\",\"weekStart\":\"2026-11-23\"}";
+        let with_role = format!(
+            "POST /api/v1/holdings/acme/people/roster HTTP/1.1\r\n{}x-erpx-context-role: hr_admin\r\nIdempotency-Key: k1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            headers(),
+            ok_body.len(),
+            ok_body
+        );
+        let (code, body) = serve(ports(Arc::new(FakeCommand)), with_role).await;
+        assert_eq!(code, 200);
+        assert_eq!(body["data"]["role"], json!("hr_admin"));
+
+        // Absent on GET and POST alike: the read never requires it.
+        let without_role = format!(
+            "POST /api/v1/holdings/acme/people/roster HTTP/1.1\r\n{}Idempotency-Key: k1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            headers(),
+            ok_body.len(),
+            ok_body
+        );
+        let (code, body) = serve(ports(Arc::new(FakeCommand)), without_role).await;
+        assert_eq!(code, 200);
+        assert_eq!(body["data"]["role"], Value::Null);
     }
 }
