@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43685,
+    "revision": 43711,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T01:53:28.113Z",
-      "expiresAt": "2026-12-15T02:23:28.113Z",
+      "heartbeatAt": "2026-12-15T02:02:37.314Z",
+      "expiresAt": "2026-12-15T02:32:37.314Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -47153,8 +47153,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-15T01:31:17.203Z",
-          "heartbeatAt": "2026-12-15T01:53:28.113Z",
-          "expiresAt": "2026-12-15T02:23:28.113Z",
+          "heartbeatAt": "2026-12-15T02:02:37.314Z",
+          "expiresAt": "2026-12-15T02:32:37.314Z",
           "generation": 358
         },
         "baseSha": null,
@@ -62056,14 +62056,21 @@
         "resources": [
           "lane:retire-commercial-purchase-boundary"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w37",
+          "claimedAt": "2026-12-15T02:02:41.535Z",
+          "heartbeatAt": "2026-12-15T02:02:41.535Z",
+          "expiresAt": "2026-12-15T02:32:41.535Z",
+          "generation": 358
+        },
         "baseSha": "7356a8ecf6743fce13b9efaf40db29166c2fd4e3",
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "r10w04 owner step done: stale pin retired in native-purchase-command-read.test.ts (+6/-2; oracle 26/26, cargo owner_read 12/12). Deletion blocked: 234 importers of purchase-command-boundary remain — lead consumer cutover needed (package-grants ~90 importers + projection runtime-jobs consumer separate slices). Patch .scratch/dev/lanes/r10w04/deletion.patch apply-check OK. Report .scratch/dev/lanes/r10w04/REPORT.md.",
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
@@ -126400,8 +126407,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w20",
           "claimedAt": "2026-12-15T01:31:39.020Z",
-          "heartbeatAt": "2026-12-15T01:53:28.113Z",
-          "expiresAt": "2026-12-15T02:23:28.113Z",
+          "heartbeatAt": "2026-12-15T02:02:37.314Z",
+          "expiresAt": "2026-12-15T02:32:37.314Z",
           "generation": 358
         },
         "baseSha": null,
@@ -266016,18 +266023,11 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w26",
-          "claimedAt": "2026-12-15T01:53:11.773Z",
-          "heartbeatAt": "2026-12-15T01:53:28.113Z",
-          "expiresAt": "2026-12-15T02:23:28.113Z",
-          "generation": 358
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "6ab243c72b82be21652ede0e52e5b9037fc4e72b",
         "lastPushedSha": "6ab243c72b82be21652ede0e52e5b9037fc4e72b",
@@ -266046,14 +266046,14 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "handoff",
         "handoff": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "at": "2026-12-14T16:47:03.202Z",
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w26",
+          "at": "2026-12-15T02:02:19.450Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "Binding landed 6ab243c72b: PgInboxUnit signed qualification (inbox_qualification.rs + inbox_http widening same commit). Remaining: signed-PG parity suite, 5 runner proxy IDs + enforcement env, 18-suite catalogued run with G7 pins, G8 dispositions, then delete TS inbox reader (application/inbox.ts, adapters/inbox.ts inboxPage surface, public/inbox.ts) and stamp migrated at deletion SHA. Line 51 container proof stays separate-parked."
+          "nextAction": "r10w26 parity PASS (.scratch/dev/lanes/r10w26/REPORT.md): 9 inbox_parity_* signed-PG cases green (collaboration_pg 13/13, inbox lib 219/219, drop 4/4); TS reader untouched. Deletion blocked: 3 live work-projection writer importers (publishInboxEvent calendar/reminders, markStaffNotificationRead staff-api) outside lane paths. Patch A read-surface (~-190 lines) + Patch B whole-file in report. Lead: work-projection writer cutover slice, then Patch A in train."
         },
         "scopeRefinementRequired": false,
         "id": "retire.collaboration.native-inbox-read",
@@ -266088,7 +266088,7 @@
         "resources": [
           "lane:retire-collaboration-native-inbox-read"
         ],
-        "nextAction": "Binding landed 6ab243c72b: PgInboxUnit signed qualification (inbox_qualification.rs + inbox_http widening same commit). Remaining: signed-PG parity suite, 5 runner proxy IDs + enforcement env, 18-suite catalogued run with G7 pins, G8 dispositions, then delete TS inbox reader (application/inbox.ts, adapters/inbox.ts inboxPage surface, public/inbox.ts) and stamp migrated at deletion SHA. Line 51 container proof stays separate-parked."
+        "nextAction": "r10w26 parity PASS (.scratch/dev/lanes/r10w26/REPORT.md): 9 inbox_parity_* signed-PG cases green (collaboration_pg 13/13, inbox lib 219/219, drop 4/4); TS reader untouched. Deletion blocked: 3 live work-projection writer importers (publishInboxEvent calendar/reminders, markStaffNotificationRead staff-api) outside lane paths. Patch A read-surface (~-190 lines) + Patch B whole-file in report. Lead: work-projection writer cutover slice, then Patch A in train."
       },
       {
         "goalId": "G4",
@@ -292584,14 +292584,14 @@
         "lastPushedSha": "72ab07a14982eb1ccb2db15d02d06c66b667f438",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": "handoff",
         "handoff": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "at": "2026-12-14T08:36:24.290Z",
-          "previousStatus": "blocked",
-          "reason": "released with work preserved",
-          "nextAction": "Same Stripe/gateway/composition gate as round-6 (W96); park until gate lands."
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w35",
+          "at": "2026-12-15T01:55:18.125Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w35 round-5 proven zero-edit at 27aad1bfec (.scratch/dev/lanes/r10w35/REPORT.md): approve-target mount/pin/dispatch landed, deletion patch ready smoke-gated, shared payment gate missing lead-side (BillingPaymentBackend + StripePaymentPort impl + composition mount, atomic pins 447->457, inventory registration, Stripe-test smoke). Cargo 23/35/16 + vitest 114 reproduced. Fail-closed retained."
         },
         "scopeRefinementRequired": false,
         "id": "retire.billing.actions-round-5",
@@ -292604,7 +292604,7 @@
         "resources": [
           "lane:retire-billing-actions-round-5"
         ],
-        "nextAction": "Same Stripe/gateway/composition gate as round-6 (W96); park until gate lands."
+        "nextAction": "r10w35 round-5 proven zero-edit at 27aad1bfec (.scratch/dev/lanes/r10w35/REPORT.md): approve-target mount/pin/dispatch landed, deletion patch ready smoke-gated, shared payment gate missing lead-side (BillingPaymentBackend + StripePaymentPort impl + composition mount, atomic pins 447->457, inventory registration, Stripe-test smoke). Cargo 23/35/16 + vitest 114 reproduced. Fail-closed retained."
       },
       {
         "goalId": "G4",
@@ -445760,23 +445760,23 @@
         "resources": [
           "owner:talent"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w30",
-          "claimedAt": "2026-12-15T01:48:36.251Z",
-          "heartbeatAt": "2026-12-15T01:53:28.113Z",
-          "expiresAt": "2026-12-15T02:23:28.113Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w02/REPORT.md rows 5-11 and the transport sources (native-talent-read.ts, native-talent-exec.ts). Replace each transport import (nativeTalentPlan/Guard/Statement) with native execution: mounted talent command-plan/evidence routers and owner-read kinds already exist; move any needed logic into talent Rust ports inside modules/talent/server/src/** only if in allowedPaths, else use existing native clients. Final state: no TS SQL execution of Rust plans, no imports from the 7 transport files. Targeted vitest + cargo tests. Report to .scratch/dev/lanes/r10w30/REPORT.md.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w30 partial (.scratch/dev/lanes/r10w30/REPORT.md): row6 native-metric-gate.ts CONVERTED to native probe (zero transport imports; vitest 24+28 pass, tsc clean, cargo exec 4 pass; WT edits preserved). Rows 5,7,8,9,10,11 BLOCKED on transactional Rust ports outside lane paths: W1 talent owner-read route (rows 7reads+9), W2 files purchase-boundary->Rust (rows7guard+8), W3 package settlement composition (row5), W4 attachment-read transaction port (rows10+11), W5 optional metric verdict endpoint. Lead adds W1 task next; W2-W4 queue as widening slices. Talent deletion still blocked.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w30",
+          "at": "2026-12-15T01:55:17.441Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w30 partial (.scratch/dev/lanes/r10w30/REPORT.md): row6 native-metric-gate.ts CONVERTED to native probe (zero transport imports; vitest 24+28 pass, tsc clean, cargo exec 4 pass; WT edits preserved). Rows 5,7,8,9,10,11 BLOCKED on transactional Rust ports outside lane paths: W1 talent owner-read route (rows 7reads+9), W2 files purchase-boundary->Rust (rows7guard+8), W3 package settlement composition (row5), W4 attachment-read transaction port (rows10+11), W5 optional metric verdict endpoint. Lead adds W1 task next; W2-W4 queue as widening slices. Talent deletion still blocked."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -445795,23 +445795,23 @@
         "resources": [
           "owner:files"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w31",
-          "claimedAt": "2026-12-15T01:48:37.025Z",
-          "heartbeatAt": "2026-12-15T01:53:28.113Z",
-          "expiresAt": "2026-12-15T02:23:28.113Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w02/REPORT.md row 1 and sensitive-policy.ts imports (nativeTalentGuard, nativeTalentReadFirst, nativeTalentWriteStatement from talent transports). Replace with native execution paths (mounted talent command-plan router / owner-read kinds; add files-crate Rust port only inside modules/files/server/src/** if needed and in scope — note scope currently only sensitive-policy.ts + tests, so prefer existing native clients or report scope widening needed). Final state: zero imports from talent transport files, no TS SQL execution. Targeted tests. Report to .scratch/dev/lanes/r10w31/REPORT.md.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w31 complete: caller #1 cut over in-tree (sensitive-policy.ts +372/-5 files-owned inline client to mounted talent command-plan router; zero talent-transport imports; tests 13/13 + talent regression 14/14, tsc clean). Inline because Files planner lacks the 6 Talent kinds (registry edit out of scope); deletion-ready for talent patch. Optional widening for literal zero-TS-execution in report (register kinds in Files planner + ERPX_NATIVE_FILES_CONFIG rename). Lead: commit WT files. Remaining talent rows: w30 (7 talent-internal) + w33 (3 people-payroll) running. Report .scratch/dev/lanes/r10w31/REPORT.md.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w31",
+          "at": "2026-12-15T01:53:54.132Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w31 complete: caller #1 cut over in-tree (sensitive-policy.ts +372/-5 files-owned inline client to mounted talent command-plan router; zero talent-transport imports; tests 13/13 + talent regression 14/14, tsc clean). Inline because Files planner lacks the 6 Talent kinds (registry edit out of scope); deletion-ready for talent patch. Optional widening for literal zero-TS-execution in report (register kinds in Files planner + ERPX_NATIVE_FILES_CONFIG rename). Lead: commit WT files. Remaining talent rows: w30 (7 talent-internal) + w33 (3 people-payroll) running. Report .scratch/dev/lanes/r10w31/REPORT.md."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -445831,23 +445831,23 @@
         "resources": [
           "owner:runtime"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w32",
-          "claimedAt": "2026-12-15T01:48:37.823Z",
-          "heartbeatAt": "2026-12-15T01:53:28.113Z",
-          "expiresAt": "2026-12-15T02:23:28.113Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w02/REPORT.md rows 12-13. talent-evidence.ts imports executiveEvidenceSources and metrics.ts imports readExecutiveMetricProjection from talent public barrel (transport files slated for deletion). Replace with direct native execution: talent evidence/metrics routers are mounted (router_for_holdings in native_lane_mounts.rs:2592); use existing native client patterns in platform/runtime or report exact blocker. Final state: zero imports from talent transport barrel exports. Targeted tests. Report to .scratch/dev/lanes/r10w32/REPORT.md.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w32 complete: rows 12-13 cut over in-tree (talent-evidence.ts native exec search transport, metrics.ts native metric transport as readers.talent; zero stamped-transport imports; retained talentMetricHistoryAccessFromNative from public/metric-purchases per r10w02). New cutover test 3 pass, talent suite 18 pass, tsc 0 in edited files. Lead: register new test file in suite catalogue + commit WT files (platform/runtime 2 files + test). Talent deletion still waits rows 1-11 (w30/w31/w33 running). Report .scratch/dev/lanes/r10w32/REPORT.md.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w32",
+          "at": "2026-12-15T01:53:42.466Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w32 complete: rows 12-13 cut over in-tree (talent-evidence.ts native exec search transport, metrics.ts native metric transport as readers.talent; zero stamped-transport imports; retained talentMetricHistoryAccessFromNative from public/metric-purchases per r10w02). New cutover test 3 pass, talent suite 18 pass, tsc 0 in edited files. Lead: register new test file in suite catalogue + commit WT files (platform/runtime 2 files + test). Talent deletion still waits rows 1-11 (w30/w31/w33 running). Report .scratch/dev/lanes/r10w32/REPORT.md."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -445868,13 +445868,101 @@
         "resources": [
           "owner:people_payroll"
         ],
+        "status": "blocked",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": "handoff",
+        "nextAction": "r10w33 complete in-tree (.scratch/dev/lanes/r10w33/REPORT.md): 3 hire-handoff callers cut over via people-payroll-local command-plan client (zero talent imports, zero TS-authored SQL, 14 kinds preserved, no Talent SQL duplication); test 9/9 (scratch config), regressions 11+27 pass, cargo registries 22 pass. Lead registers test in catalogue + commits + stamps in train-2. Remaining talent rows: internal W1-W4 (w30 mapped, W1 landed r10w36).",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w33",
+          "at": "2026-12-15T02:02:18.745Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w33 complete in-tree (.scratch/dev/lanes/r10w33/REPORT.md): 3 hire-handoff callers cut over via people-payroll-local command-plan client (zero talent imports, zero TS-authored SQL, 14 kinds preserved, no Talent SQL duplication); test 9/9 (scratch config), regressions 11+27 pass, cargo registries 22 pass. Lead registers test in catalogue + commits + stamps in train-2. Remaining talent rows: internal W1-W4 (w30 mapped, W1 landed r10w36)."
+        },
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "migrate.talent.owner-read-route",
+        "goalId": "G3",
+        "owner": "talent",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Standalone talent owner-read Rust route (W1) unblocking transport caller rows 7/9",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/talent/server/src/**",
+          "tests/unit/talent/**"
+        ],
+        "resources": [
+          "owner:talent"
+        ],
+        "status": "migrated",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": "0002cadabc9bd573a783f40421a7b2122e564f90",
+        "lastPushedSha": "0002cadabc9bd573a783f40421a7b2122e564f90",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- :(glob)modules/talent/server/src/**/*.ts",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "0002cadabc9bd573a783f40421a7b2122e564f90",
+            "evidence": "Lead census at train: 26 talent TS files, split(SELECT )=0 before=after. W1 adds native execution route; TS transports remain until caller waves W2-W4 land."
+          },
+          {
+            "command": "cargo test -p erpx-talent-server --lib native_talent_owner_read",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "0002cadabc9bd573a783f40421a7b2122e564f90",
+            "evidence": "r10w36: 11 passed (allow-list, renumbering, HTTP envelope, fail-closed); read_sql 21 + evidence 11 no regression; routes mounted in PDA + pin POST talent/owner-read in train commit 0002cadabc."
+          }
+        ],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Stamped migrated by lead r10 at 0002cadabc9bd573a783f40421a7b2122e564f90: standalone talent owner-read route (14 kinds, caller-unit executor), PDA mount + gateway pin landed in train-2. TS statement census talent 0=0.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w36",
+          "at": "2026-12-15T02:00:36.631Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w36 W1 complete in WT (.scratch/dev/lanes/r10w36/REPORT.md): standalone POST talent/owner-read route, 14 allow-listed kinds, caller-transaction executor + one PgUnitOfWork per request; cargo owner_read 11 + read_sql 21 + evidence 11 pass, vitest 25 pass. Locks/gd/package-facts/source-images (except candidate/offer _file) fail-closed 422 here (W2/W4). Lead: mount via report line in PDA + pin POST talent/owner-read, commit talent WT files, stamp. Row9 fully unblocked; row7 reads partial (witness caveat in report)."
+        },
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.work_projection.inbox-writers",
+        "goalId": "G4",
+        "owner": "work_projection",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Cut over work-projection inbox writers (publishInboxEvent, markStaffNotificationRead) to native",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/work-projection/server/src/**",
+          "tests/unit/work-projection/**",
+          "tests/integration/work-projection/**"
+        ],
+        "resources": [
+          "owner:work_projection"
+        ],
         "status": "in_progress",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w33",
-          "claimedAt": "2026-12-15T01:53:11.030Z",
-          "heartbeatAt": "2026-12-15T01:53:28.113Z",
-          "expiresAt": "2026-12-15T02:23:28.113Z",
+          "agentId": "r10w38",
+          "claimedAt": "2026-12-15T02:02:42.226Z",
+          "heartbeatAt": "2026-12-15T02:02:42.226Z",
+          "expiresAt": "2026-12-15T02:32:42.226Z",
           "generation": 358
         },
         "baseSha": null,
@@ -445883,7 +445971,7 @@
         "checks": [],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w02/REPORT.md rows 2-4 and .scratch/dev/lanes/r10w27/REPORT.md talent section (12 kinds listed with file/line). Owner-boundary decision (lead r10): do NOT duplicate Talent-owned SQL into the people-payroll registry. Replace talent transport imports (nativeTalentPlan/Guard/Statement/WriteStatement) with direct calls to the mounted native talent command-plan router (talent_requisition_http_router) via existing native client patterns, preserving exact semantics incl. talent-owner-source assertion and beginTalentProductSourceRead behavior (re-home that helper if needed inside allowedPaths or report blocker). Final state: zero imports from talent transport files, zero TS SQL execution. Targeted vitest + cargo. Report to .scratch/dev/lanes/r10w33/REPORT.md.",
+        "nextAction": "Read .scratch/dev/lanes/r10w26/REPORT.md (parity PASS, Patch A/B). Migrate the 3 live writer importers of public/inbox (publishInboxEvent in calendar commands + reminders; markStaffNotificationRead in staff-api) to native inbox write ports (inbox_post_http / PgInboxUnit write side already native). Final state: zero production imports of collaboration public/inbox writer surface; then TS reader files deletable whole (Patch B) or Patch A read-surface retirement. Targeted cargo + vitest. Report to .scratch/dev/lanes/r10w38/REPORT.md.",
         "handoff": null,
         "scopeRefinementRequired": false
       }
@@ -445894,21 +445982,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3673,
-      "migratedPackets": 3576,
+      "totalPackets": 3675,
+      "migratedPackets": 3577,
       "statusCounts": {
         "pending": 1,
-        "in_progress": 7,
+        "in_progress": 4,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3576,
-        "blocked": 89,
+        "migrated": 3577,
+        "blocked": 93,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T01:53:28.122Z",
+    "updatedAt": "2026-12-15T02:02:42.234Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
