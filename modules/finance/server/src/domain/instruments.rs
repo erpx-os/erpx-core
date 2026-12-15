@@ -69,7 +69,7 @@ pub struct InstrumentInput {
     pub reason: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstrumentScheduleRow {
     pub ordinal: u32,

@@ -276,9 +276,31 @@ mod tests {
         }
         let rust = classify_get(&["planning"], GetQuery::default()).unwrap();
         assert_eq!(unserved_error(&rust), None);
-        let ts = classify_post(&["instruments"]).unwrap();
+        let ts = classify_post(&["asset-policies"]).unwrap();
         let e = unserved_error(&ts).expect("ts-only unserved");
         assert_eq!((e.status, e.code), (503, "NATIVE_FINANCE_UNAVAILABLE"));
+        // C3: the instrument POSTs flipped TsOnly -> PINNED
+        // (gateway-pinned, served by their PDA-mounted router, so
+        // the TS catch-all reports them unserved like any other
+        // pin). The route-level key gate and actor requirement
+        // are unchanged.
+        for segments in [
+            &["instruments"][..],
+            &["instruments", "instrument-1", "approve"][..],
+            &["instruments", "instrument-1", "reject"][..],
+            &["instruments", "instrument-1", "runs"][..],
+            &["instrument-runs", "run-1", "post"][..],
+            &["instrument-runs", "run-1", "reject"][..],
+            &["instrument-runs", "run-1", "reverse"][..],
+        ] {
+            let pinned_c3 = classify_post(segments).unwrap();
+            assert_eq!(unserved_error(&pinned_c3), Some(not_found()), "{segments:?}");
+            let keyed = resolve_post(segments, false, true).expect("keyed C3 post");
+            assert!(keyed.requires_actor);
+            assert!(route_requires_key(&keyed.classification.action));
+            let e = resolve_post(segments, false, false).unwrap_err();
+            assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+        }
         // C2: the book-mappings POSTs and the dimension create
         // flipped TsOnly -> PINNED (gateway-pinned, served by
         // their PDA-mounted routers, so the TS catch-all reports

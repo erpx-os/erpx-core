@@ -48,6 +48,8 @@ pub(crate) mod finance_due_workspace;
 pub(crate) mod finance_due_workspace_http;
 pub(crate) mod finance_instrument_workspace;
 pub(crate) mod finance_instrument_workspace_http;
+pub(crate) mod finance_instrument_command;
+pub(crate) mod finance_instrument_command_http;
 pub(crate) mod finance_asset_policy_workspace;
 pub(crate) mod finance_asset_policy_workspace_http;
 pub(crate) mod finance_book_adjustment_workspace;

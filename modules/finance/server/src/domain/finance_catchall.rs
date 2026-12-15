@@ -1094,7 +1094,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
         }
     }
     if s0 == "instruments" && n == 1 {
-        return Ok(classified(Action::InstrumentPrepare, DUE));
+        return Ok(classified(Action::InstrumentPrepare, PINNED));
     }
     if s0 == "instruments" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
@@ -1103,7 +1103,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                PINNED,
             ));
         }
         if segments[2] == "runs" {
@@ -1111,7 +1111,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 Action::InstrumentRunPrepare {
                     id: id(segments, 1),
                 },
-                DUE,
+                PINNED,
             ));
         }
     }
@@ -1122,7 +1122,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                PINNED,
             ));
         }
         if segments[2] == "reverse" {
@@ -1130,7 +1130,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 Action::InstrumentRunReverse {
                     id: id(segments, 1),
                 },
-                DUE,
+                PINNED,
             ));
         }
     }
@@ -2843,6 +2843,70 @@ mod tests {
             not_found()
         );
         assert_eq!(post(&["dimensions", "x"]).unwrap_err(), not_found());
+    }
+
+    #[test]
+    fn instrument_posts_are_native_pinned() {
+        let c = post(&["instruments"]).unwrap();
+        assert_eq!(c.action, Action::InstrumentPrepare);
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareInstrument");
+        for action in ["approve", "reject"] {
+            let c = post(&["instruments", "instrument-1", action]).unwrap();
+            assert_eq!(
+                c.action,
+                Action::InstrumentDecide {
+                    id: "instrument-1".to_owned(),
+                    action,
+                }
+            );
+            assert_eq!(c.disposition, Disposition::NativePinned);
+            assert_eq!(c.action.success_status(), 200);
+            assert_eq!(c.action.service(), "decideInstrument");
+        }
+        let c = post(&["instruments", "instrument-1", "runs"]).unwrap();
+        assert_eq!(
+            c.action,
+            Action::InstrumentRunPrepare {
+                id: "instrument-1".to_owned(),
+            }
+        );
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareInstrumentRun");
+        for action in ["post", "reject"] {
+            let c = post(&["instrument-runs", "run-1", action]).unwrap();
+            assert_eq!(
+                c.action,
+                Action::InstrumentRunDecide {
+                    id: "run-1".to_owned(),
+                    action,
+                }
+            );
+            assert_eq!(c.disposition, Disposition::NativePinned);
+            assert_eq!(c.action.success_status(), 200);
+            assert_eq!(c.action.service(), "decideInstrumentRun");
+        }
+        let c = post(&["instrument-runs", "run-1", "reverse"]).unwrap();
+        assert_eq!(
+            c.action,
+            Action::InstrumentRunReverse {
+                id: "run-1".to_owned(),
+            }
+        );
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 200);
+        assert_eq!(c.action.service(), "reverseInstrumentRun");
+        assert_eq!(
+            post(&["instruments", "instrument-1", "bogus"]).unwrap_err(),
+            not_found()
+        );
+        assert_eq!(post(&["instruments", "instrument-1"]).unwrap_err(), not_found());
+        assert_eq!(
+            post(&["instrument-runs", "run-1", "approve"]).unwrap_err(),
+            not_found()
+        );
     }
 
     #[test]
