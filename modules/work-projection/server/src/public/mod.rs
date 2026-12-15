@@ -14,6 +14,7 @@ pub mod navigation_destinations;
 pub mod other_flow_work;
 pub mod owner_write;
 pub mod owner_write_http;
+pub mod page_layouts_authority;
 pub mod page_layouts_http;
 pub mod quick_access_preferences;
 pub mod work_capabilities;

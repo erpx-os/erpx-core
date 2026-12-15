@@ -455,6 +455,10 @@ pub struct PmsSnapshot {
     pub records: Vec<PmsRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_meta: Option<PmsListMeta>,
+    /// Retained dashboard-view field (`loadPms` conditional spread); the
+    /// bare workspace sets it only for the dashboard selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dashboard_has_stays: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -497,6 +501,9 @@ pub struct PmsWorkspace {
     pub counter_refunds: Vec<serde_json::Value>,
     pub booking_refunds: Vec<serde_json::Value>,
     pub booking_delivery: Vec<serde_json::Value>,
+    /// Retained top-level payload field: always present, empty when the
+    /// bank-evidence gate is closed.
+    pub transfer_bank_evidence: Vec<serde_json::Value>,
     pub ledger: Option<serde_json::Value>,
     pub control_balances: Option<serde_json::Value>,
     pub day_controls: Option<serde_json::Value>,
