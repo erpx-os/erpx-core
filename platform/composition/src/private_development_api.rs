@@ -121,6 +121,24 @@ use erpx_identity_access_server::public::{
     },
 };
 use erpx_identity_access_server::public::{
+    account_entry_http::{AccountEntryFuture, FrontQuickAccessApp},
+    native_r3_account_quick_access::{
+        PgQuickAccessAccess, PgQuickAccessSession, QuickAccessHoldingEntry,
+    },
+    native_r3_front_quick_access::{
+        FrontPreferenceScope, FrontQuickAccessChange, FrontQuickAccessPorts,
+        native_r3_front_quick_access_router,
+    },
+    private_session_preferences::{SessionPreferenceChange, SessionPreferenceScope},
+};
+use erpx_organization_server::public::workspace_choices::{HoldingIdentity, PgWorkspaceChoices};
+use erpx_platform_runtime_server::public::http_support::HeaderMap;
+use erpx_work_projection_server::public::{
+    front_app::FrontAppKind,
+    front_catalogue_postgres::PgFrontCataloguePorts,
+    front_quick_access::{front_company_choice_ids, front_company_choices},
+};
+use erpx_identity_access_server::public::{
     command_metadata::project_queued_command_iam, work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::{
@@ -1532,6 +1550,134 @@ fn session_preference_business(error: PgTransactionError<BusinessError>) -> Busi
     match error {
         PgTransactionError::Business(error) => error,
         PgTransactionError::Persistence(_) => session_preference_persistence(),
+    }
+}
+
+fn front_preference_persistence() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "SESSION_PREFERENCE_PERSISTENCE",
+        "Your personal shortcuts could not be saved.",
+    )
+}
+
+fn front_session_revoked() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "SESSION_REVOKED",
+        "Sign in again to edit your account.",
+    )
+}
+
+pub struct PdaFrontQuickAccessPorts {
+    session: Arc<PgQuickAccessSession>,
+    preferences: Arc<dyn SessionPreferenceCommandPort>,
+    // Concrete type, not Arc<dyn FrontCataloguePorts>: the trait uses
+    // `impl Future` returns (front_quick_access.rs:51-68), so it is not
+    // dyn-usable. §4 defines PdaFrontCataloguePorts.
+    catalogue: PgFrontCataloguePorts,
+}
+
+impl PdaFrontQuickAccessPorts {
+    async fn actor(
+        &self,
+        headers: &HeaderMap,
+        user_id: &str,
+    ) -> Result<SessionPreferenceActor, BusinessError> {
+        let verified = self.session.session(headers).await?;
+        if verified.user_id != user_id {
+            return Err(front_session_revoked());
+        }
+        Ok(SessionPreferenceActor {
+            user_id: verified.user_id,
+            session_id: verified.session_id,
+            audience: Some(verified.audience),
+            environment: Some(verified.environment),
+            verified_recipient: false,
+            email: None,
+        })
+    }
+}
+
+impl FrontQuickAccessPorts for PdaFrontQuickAccessPorts {
+    fn session_user_id<'a>(
+        &'a self,
+        _host: &'a str,
+        headers: &'a HeaderMap,
+    ) -> AccountEntryFuture<'a, String> {
+        Box::pin(async move { Ok(self.session.session(headers).await?.user_id) })
+    }
+
+    fn company_choice_ids<'a>(
+        &'a self,
+        _host: &'a str,
+        headers: &'a HeaderMap,
+        app: FrontQuickAccessApp,
+    ) -> AccountEntryFuture<'a, Vec<String>> {
+        let kind = match app {
+            FrontQuickAccessApp::Pms => FrontAppKind::Pms,
+            FrontQuickAccessApp::Pos => FrontAppKind::Pos,
+        };
+        Box::pin(async move {
+            let choices = front_company_choices(&self.catalogue, kind, headers).await?;
+            Ok(front_company_choice_ids(&choices))
+        })
+    }
+
+    fn read_preference<'a>(
+        &'a self,
+        _host: &'a str,
+        headers: &'a HeaderMap,
+        user_id: &'a str,
+        scope: &'a FrontPreferenceScope,
+    ) -> AccountEntryFuture<'a, Value> {
+        Box::pin(async move {
+            let actor = self.actor(headers, user_id).await?;
+            let result = self
+                .preferences
+                .execute(
+                    actor,
+                    SessionPreferenceCommand::Read(SessionPreferenceScope {
+                        surface: scope.surface.clone(),
+                        context_key: scope.context_key.clone(),
+                        available_ids: scope.available_ids.clone(),
+                    }),
+                )
+                .await?;
+            serde_json::to_value(result).map_err(|_| front_preference_persistence())
+        })
+    }
+
+    fn save_preference<'a>(
+        &'a self,
+        _host: &'a str,
+        headers: &'a HeaderMap,
+        user_id: &'a str,
+        scope: &'a FrontPreferenceScope,
+        change: &'a FrontQuickAccessChange,
+    ) -> AccountEntryFuture<'a, Value> {
+        Box::pin(async move {
+            let actor = self.actor(headers, user_id).await?;
+            let result = self
+                .preferences
+                .execute(
+                    actor,
+                    SessionPreferenceCommand::Save(
+                        SessionPreferenceScope {
+                            surface: scope.surface.clone(),
+                            context_key: scope.context_key.clone(),
+                            available_ids: scope.available_ids.clone(),
+                        },
+                        SessionPreferenceChange {
+                            pinned_ids: change.pinned_ids.clone(),
+                            expected_version: change.expected_version,
+                            request_key: change.request_key.clone(),
+                        },
+                    ),
+                )
+                .await?;
+            serde_json::to_value(result).map_err(|_| front_preference_persistence())
+        })
     }
 }
 
@@ -5550,6 +5696,103 @@ async fn assemble_checked(
         account_credentials_router(auth.clone(), credentials.clone())
             .map_err(|_| "PRIVATE_API_ACCOUNT_UNAVAILABLE")?,
     );
+    #[cfg(feature = "existing-business")]
+    {
+        let front_session = Arc::new(PgQuickAccessSession::with_clock(
+            pools[0].clone(),
+            config.policy.clone(),
+            config.holdings_registry.clone(),
+            clock.clone(),
+        ));
+        let front_access_entries = config
+            .holdings
+            .iter()
+            .enumerate()
+            .map(|(index, holding)| {
+                Ok(QuickAccessHoldingEntry {
+                    slug: holding.registration.slug.clone(),
+                    host: holding.host.clone(),
+                    holding_id: holding.registration.holding_id.as_str().to_owned(),
+                    pool: pools[index + 1].clone(),
+                    inspector: PgQuickAccessAccess::inspector(
+                        pools[0].clone(),
+                        pools[index + 1].clone(),
+                        holding.registration.holding_id.clone(),
+                        &config.policy,
+                        clock.clone(),
+                        config.holdings_registry.clone(),
+                    )?,
+                })
+            })
+            .collect::<Result<Vec<_>, BusinessError>>()
+            .map_err(|_| "PRIVATE_API_FRONT_QUICK_ACCESS_INVALID")?;
+        let front_access = Arc::new(
+            PgQuickAccessAccess::new(
+                config.policy.clone(),
+                front_session.clone(),
+                front_access_entries,
+            )
+            .map_err(|_| "PRIVATE_API_FRONT_QUICK_ACCESS_INVALID")?,
+        );
+        let front_holdings = config
+            .holdings
+            .iter()
+            .map(|holding| HoldingIdentity {
+                id: holding.registration.holding_id.as_str().to_owned(),
+                slug: holding.registration.slug.clone(),
+                display_name: holding.registration.slug.clone(),
+            })
+            .collect::<Vec<_>>();
+        let front_choices = PgWorkspaceChoices::new(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(index, holding)| {
+                    (holding.registration.slug.clone(), pools[index + 1].clone())
+                })
+                .collect(),
+        );
+        let front_catalogue = PgFrontCataloguePorts::new(
+            front_choices,
+            front_holdings,
+            front_session.clone(),
+            front_access,
+        );
+        let front_ports: Arc<dyn FrontQuickAccessPorts> =
+            Arc::new(PdaFrontQuickAccessPorts {
+                session: front_session,
+                preferences: Arc::new(PrivateSessionPreferencesBackend::new(
+                    pools[0].clone(),
+                    clock.clone(),
+                )),
+                catalogue: front_catalogue,
+            });
+        let pms_host = config
+            .policy
+            .products
+            .iter()
+            .find(|product| product.audience == "pms")
+            .map(|product| product.host.clone());
+        let pos_host = config
+            .policy
+            .products
+            .iter()
+            .find(|product| product.audience == "pos")
+            .map(|product| product.host.clone());
+        if let (Some(pms_host), Some(pos_host)) = (pms_host, pos_host) {
+            router = router.merge(
+                native_r3_front_quick_access_router(
+                    vec![
+                        (pms_host.clone(), format!("https://{pms_host}"), FrontQuickAccessApp::Pms),
+                        (pos_host.clone(), format!("https://{pos_host}"), FrontQuickAccessApp::Pos),
+                    ],
+                    front_ports,
+                )
+                .map_err(|_| "PRIVATE_API_FRONT_QUICK_ACCESS_INVALID")?,
+            );
+        }
+    }
     let invitations_repository = Arc::new(PostgresAccountInvitations::new(
         pools[0].clone(),
         config
