@@ -5901,6 +5901,42 @@ async fn assemble_checked(
             ),
         );
     }
+    let executive_mcp_pools: Arc<
+        dyn erpx_platform_runtime_server::public::executive_mcp::ExecutiveMcpHoldingPools,
+    > = Arc::new(
+        erpx_platform_runtime_server::public::executive_mcp::StaticMcpHoldingPools::new(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        holding.registration.holding_id.as_str().to_owned(),
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        ),
+    );
+    let executive_mcp_backend: Arc<
+        dyn erpx_platform_runtime_server::public::executive_mcp::ExecutiveMcpBackend,
+    > = Arc::new(
+        erpx_platform_runtime_server::public::executive_mcp::PgExecutiveMcpBackend::new(
+            pools[0].clone(),
+            executive_mcp_pools.clone(),
+            Arc::new(
+                erpx_platform_runtime_server::public::executive_mcp::FailClosedMcpPrincipalGate,
+            ),
+            Arc::new(crate::executive_seams::ExecutiveMcpEngine::new(
+                executive_mcp_pools,
+            )),
+        ),
+    );
+    let executive_mcp_origins: std::collections::BTreeMap<String, String> = config
+        .holdings
+        .iter()
+        .map(|holding| (holding.host.clone(), format!("https://{}", holding.host)))
+        .collect();
     router = router
         .merge(
             erpx_platform_runtime_server::public::executive_connections::executive_connections_router(
@@ -5909,6 +5945,15 @@ async fn assemble_checked(
             .map_err(|_| "PRIVATE_API_EXECUTIVE_CONNECTIONS_CONFIGURATION_INVALID")?,
         )
         .merge(executive_mcp_rate_limit);
+    if !executive_mcp_origins.is_empty() {
+        router = router.merge(
+            erpx_platform_runtime_server::public::executive_mcp::executive_mcp_router_with_origins(
+                executive_mcp_backend,
+                executive_mcp_origins,
+            )
+            .map_err(|_| "PRIVATE_API_EXECUTIVE_MCP_CONFIGURATION_INVALID")?,
+        );
+    }
     if !platform_administration_targets.is_empty() {
         router = router.merge(
             erpx_platform_administration_server::public::platform_operations::platform_router(
@@ -6739,6 +6784,7 @@ async fn assemble_checked(
         > = std::collections::BTreeMap::new();
         let mut work_cursor_targets: Vec<(String, String, String)> = Vec::new();
         let mut executive_evidence_targets = Vec::new();
+        let mut executive_evidence_read_targets = Vec::new();
         let mut billing_evidence_transfer_targets = Vec::new();
         let mut billing_evidence_scan_targets = Vec::new();
         let mut rfq_targets = Vec::new();
@@ -7972,6 +8018,31 @@ async fn assemble_checked(
                                 pools[i + 1].clone(),
                                 holding.registration.holding_id.clone(),
                                 Arc::new(SharedClock(clock.clone())),
+                            ),
+                        ),
+                    },
+                );
+                executive_evidence_read_targets.push(
+                    erpx_platform_runtime_server::public::executive_evidence::ExecutiveEvidenceReadHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        backend: Arc::new(
+                            erpx_platform_runtime_server::public::executive_evidence::PgExecutiveEvidenceReadBackend::new(
+                                pools[i + 1].clone(),
+                                holding.registration.holding_id.clone(),
+                                Arc::new({ let clock = clock.clone(); move || clock.now().get() }),
+                                Arc::new(crate::executive_seams::ExecutiveEvidenceResolver::new(
+                                    holding.host.clone(),
+                                    holding.registration.slug.clone(),
+                                    holding.registration.holding_id.clone(),
+                                    companies.iter().cloned().collect(),
+                                    config.policy.clone(),
+                                    Arc::new(FinanceJournalReadScopeHeaders),
+                                    authorizer.clone(),
+                                )),
+                                Arc::new(
+                                    erpx_platform_runtime_server::public::executive_evidence::FailClosedEvidenceDispatch,
+                                ),
                             ),
                         ),
                     },
@@ -13539,6 +13610,14 @@ async fn assemble_checked(
                     executive_evidence_targets,
                 )
                 .map_err(|_| "PRIVATE_API_EXECUTIVE_EVIDENCE_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !executive_evidence_read_targets.is_empty() {
+            router = router.merge(
+                erpx_platform_runtime_server::public::executive_evidence::executive_evidence_read_http_router(
+                    executive_evidence_read_targets,
+                )
+                .map_err(|_| "PRIVATE_API_EXECUTIVE_EVIDENCE_READ_CONFIGURATION_INVALID")?,
             );
         }
         if !billing_evidence_transfer_targets.is_empty() {

@@ -22,6 +22,7 @@ use crate::public::http_support::{
 use crate::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -218,6 +219,9 @@ fn business_status(kind: FailureKind) -> u16 {
 struct ExecutiveMcpState {
     backend: Arc<dyn ExecutiveMcpBackend>,
     public_origin: String,
+    /// Host -> public origin pins (multi-host mount). Empty keeps the
+    /// single-origin pin above.
+    origins: BTreeMap<String, String>,
 }
 
 /// Build the owner router for `/api/mcp/executive`. The lead mounts it
@@ -237,6 +241,38 @@ pub fn executive_mcp_router(
         .with_state(Arc::new(ExecutiveMcpState {
             backend,
             public_origin,
+            origins: BTreeMap::new(),
+        })))
+}
+
+/// Multi-host variant: one router serving every registered Holding host,
+/// each pinned to its own `https://{host}` origin (selected by the `Host`
+/// header, as the sibling target routers select their target). Requests
+/// carrying an `Origin` must match the pin for their host; requests
+/// without one (typical MCP clients) pass on any host, as before.
+pub fn executive_mcp_router_with_origins(
+    backend: Arc<dyn ExecutiveMcpBackend>,
+    origins: BTreeMap<String, String>,
+) -> Result<Router, BusinessError> {
+    let invalid = || {
+        BusinessError::invalid(
+            "EXECUTIVE_MCP_CONFIGURATION_INVALID",
+            "Use the registered public origins.",
+        )
+    };
+    if origins.is_empty()
+        || origins.iter().any(|(host, origin)| {
+            host.is_empty() || !origin.starts_with("https://") || origin.len() <= 8
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(Router::new()
+        .route("/api/mcp/executive", routing::any(handle))
+        .with_state(Arc::new(ExecutiveMcpState {
+            backend,
+            public_origin: String::new(),
+            origins,
         })))
 }
 
@@ -338,7 +374,16 @@ async fn handle(State(state): State<Arc<ExecutiveMcpState>>, request: Request) -
             .get(header::ORIGIN)
             .and_then(|v| v.to_str().ok())
         {
-            if origin != state.public_origin {
+            let allowed = if state.origins.is_empty() {
+                origin == state.public_origin
+            } else {
+                headers
+                    .get(header::HOST)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|host| state.origins.get(host))
+                    .is_some_and(|pinned| pinned == origin)
+            };
+            if !allowed {
                 return Err(HttpFailure::new(
                     403,
                     "ORIGIN_FORBIDDEN",
@@ -821,6 +866,66 @@ mod tests {
                 }
             })
         }
+    }
+
+    #[tokio::test]
+    async fn multi_origin_router_matches_origin_per_host() {
+        // Configuration boundary: empty map and non-https pins fail closed.
+        let fake = Arc::new(Fake::default());
+        assert!(executive_mcp_router_with_origins(fake.clone(), BTreeMap::new()).is_err());
+        assert!(
+            executive_mcp_router_with_origins(
+                fake.clone(),
+                BTreeMap::from([(
+                    "acme.example.test".to_owned(),
+                    "http://acme.example.test".to_owned()
+                )]),
+            )
+            .is_err()
+        );
+        let origins = BTreeMap::from([
+            ("127.0.0.1".to_owned(), "https://127.0.0.1".to_owned()),
+            (
+                "acme.example.test".to_owned(),
+                "https://acme.example.test".to_owned(),
+            ),
+        ]);
+        let router = executive_mcp_router_with_origins(fake, origins).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = crate::public::http_support::serve(listener, router).await;
+        });
+        let ping = |host: &str, origin: Option<&str>| {
+            let origin_line = origin.map_or(String::new(), |value| format!("Origin: {value}\r\n"));
+            let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+            format!(
+                "POST /api/mcp/executive HTTP/1.1\r\nHost: {host}\r\n{origin_line}Authorization: Bearer [REDACTED]\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        // Origin matching the request host's pin passes the origin gate.
+        let (status, _, _) = raw_http(
+            addr,
+            ping("acme.example.test", Some("https://acme.example.test")),
+        )
+        .await;
+        assert_ne!(status, 403);
+        // Another registered host's origin does not pass on this host.
+        let (status, _, _) =
+            raw_http(addr, ping("acme.example.test", Some("https://127.0.0.1"))).await;
+        assert_eq!(status, 403);
+        // Unregistered host with an Origin never passes.
+        let (status, _, _) = raw_http(
+            addr,
+            ping("foreign.example.test", Some("https://foreign.example.test")),
+        )
+        .await;
+        assert_eq!(status, 403);
+        // No Origin (typical MCP client) passes on any host.
+        let (status, _, _) = raw_http(addr, ping("acme.example.test", None)).await;
+        assert_ne!(status, 403);
+        server.abort();
     }
 
     async fn start(fake: Arc<Fake>) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {

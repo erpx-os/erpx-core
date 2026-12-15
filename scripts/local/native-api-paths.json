@@ -1922,6 +1922,30 @@
     {
       "method": "POST",
       "path": "daily-plan"
+    },
+    {
+      "method": "GET",
+      "path": "executive/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "executive/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "executive/{id}/data"
+    },
+    {
+      "method": "GET",
+      "path": "executive/{id}/context"
+    },
+    {
+      "method": "GET",
+      "path": "executive/{id}/evidence"
+    },
+    {
+      "method": "GET",
+      "path": "executive/{id}/evidence/{metric}/{recordId}"
     }
   ],
   "platform": [
@@ -2900,6 +2924,67 @@
       "host": "admin-dev-erpx.jesadakorn.com",
       "method": "GET",
       "path": "/api/v1/account/work-context"
+    }
+  ,
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "DELETE",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "DELETE",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "DELETE",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/mcp/executive"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "DELETE",
+      "path": "/api/mcp/executive"
     }
   ],
   "platformPages": [

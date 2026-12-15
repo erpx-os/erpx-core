@@ -5,7 +5,12 @@
 //! Control token touch/audit writes (`PgExecutiveMcpControl`).
 pub use crate::adapters::executive_mcp::{
     ExecutiveMcpAudit, ExecutiveMcpBackend, ExecutiveMcpFuture, ExecutiveMcpPrincipal,
-    PgExecutiveMcpControl, executive_mcp_router,
+    PgExecutiveMcpControl, executive_mcp_router, executive_mcp_router_with_origins,
+};
+pub use crate::adapters::executive_mcp_postgres::{
+    DASHBOARD_IDS_SQL, ExecutiveMcpHoldingPools, ExecutiveMcpMetricEngine,
+    ExecutiveMcpPrincipalGate, FailClosedMcpMetricEngine, FailClosedMcpPrincipalGate,
+    PgExecutiveMcpBackend, StaticMcpHoldingPools, TOKEN_ACTIVE_SQL, TOKEN_BY_HASH_SQL,
 };
 pub use crate::application::executive_mcp::{
     ExecutiveMcpTools, McpAccessView, McpActor, McpToolFuture, execute_tool,
