@@ -77,7 +77,7 @@ use erpx_pms_server::public::pms_http::{
     PmsHttpStaffBookingChangeRequest, PmsHttpStaffBookingSearchRequest,
     PmsHttpStripeRefundRequest, PmsHttpWorkspaceCommandRequest,
     PmsHttpWorkspaceRequest,
-    PmsRefundContextSelection, PmsWorkspaceSelection, PmsWorkspaceView,
+    PmsRefundContextSelection, PmsWorkspaceSelection,
 };
 use erpx_pms_server::public::refund::{
     PgPmsRefundRepository, PmsBoardFuture, PmsPosting, PmsProviderReceipt, PmsProviderRefund,
@@ -101,10 +101,10 @@ use erpx_pms_server::public::reservation::{
 };
 use erpx_pms_server::public::room_board::{
     PgPmsBoardRead, PmsBoardActor, PmsBoardEntitlement, PmsBoardEntitlementPort,
-    PmsBoardRepository, PmsBoardSelection, PmsPropertyRow, PmsRecord, PmsSnapshot, PmsStaff,
-    PmsStaffDirectory, PmsWorkspace, booking_readiness, default_date,
-    not_found as pms_property_not_found, pms_room_board, read_invalid, read_room_board,
-    readiness_from_facts, redact_config, validate_properties, visible_records,
+    PmsBoardRepository, PmsBoardSelection, PmsPropertyRow, PmsRecord, PmsStaff,
+    PmsStaffDirectory,
+    not_found as pms_property_not_found, pms_room_board,
+    validate_properties,
 };
 use erpx_pms_server::public::pms_workspace::{
     PgPmsWorkspaceRead, PmsWorkspaceCrossOwner, PmsWorkspaceRepository, pms_workspace,
@@ -3804,19 +3804,9 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         let actor = pms_actor(current)?;
                         let now = clock.now().get();
                         actor.require_action("pms.read", now)?;
-                        if current.beta() {
-                            return Err(BusinessError::new(
-                                FailureKind::Forbidden,
-                                "PMS_BRANCH_REQUIRED",
-                                "Select a company or branch area.",
-                            )
-                            .into());
-                        }
-                        let mut entitlement = PmsEntitlementImpl;
-                        let _ = entitlement
-                            .entitlement(&actor.company_id)
-                            .await?
-                            .require_history()?;
+                        // Beta and history gates run inside the owner use
+                        // case (beta_required / entitlement.require_history);
+                        // `current.beta()` is passed through below.
                         let mut repository = PgPmsBoardRead::new(connection);
                         let properties = validate_properties(
                             &actor,
@@ -3834,103 +3824,41 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                             ),
                             None => properties.first().cloned(),
                         };
-                        let served = matches!(
-                            selection.view,
-                            PmsWorkspaceView::Setup | PmsWorkspaceView::Report
-                        );
-                        if !served {
-                            return Err(BusinessError::new(
-                                FailureKind::Unavailable,
-                                "PMS_WORKSPACE_UNAVAILABLE",
-                                "The native Hotel workspace is unavailable.",
-                            )
-                            .into());
-                        }
-                        let (snapshot, readiness, booking) = match selected {
-                            None => (None, Vec::new(), Default::default()),
-                            Some(selected) => {
-                                let data = read_room_board(
-                                    connection,
-                                    &selected.id,
-                                    &PmsBoardSelection::default(),
-                                    actor.visibility(),
-                                )
-                                .await?;
-                                if data.property.company_id != actor.company_id
-                                    || actor
-                                        .branch_id
-                                        .as_ref()
-                                        .is_some_and(|branch| branch != &data.property.branch_id)
-                                    || data.property.id != selected.id
-                                {
-                                    return Err(read_invalid().into());
-                                }
-                                let mut property = data.property.view()?;
-                                let readiness = readiness_from_facts(&property, data.setup);
-                                let booking = booking_readiness(&property);
-                                redact_config(&actor, &mut property);
-                                let records = if matches!(selection.view, PmsWorkspaceView::Setup) {
-                                    visible_records(
-                                        &actor,
-                                        data.records
-                                            .into_iter()
-                                            .filter(|record| {
-                                                matches!(
-                                                    record.kind.as_str(),
-                                                    "room_type" | "room" | "rate"
-                                                )
-                                            })
-                                            .collect(),
-                                    )?
-                                } else {
-                                    Vec::new()
-                                };
-                                (
-                                    Some(PmsSnapshot {
-                                        property,
-                                        records,
-                                        dashboard_has_stays: None,
-                                        list_meta: None,
-                                    }),
-                                    readiness,
-                                    booking,
-                                )
-                            }
-                        };
-                        let workspace = PmsWorkspace {
-                            properties: properties.iter().map(PmsPropertyRow::summary).collect(),
-                            snapshot,
-                            default_date: default_date(now),
-                            readiness,
-                            front_ready: None,
-                            can_review_booking_media: actor.can_review_booking_media(),
-                            booking_readiness: booking,
-                            can_manage_setup: actor.can_manage_setup(),
-                            permissions: actor.permissions(),
-                            available_payment_methods: vec!["cash".to_owned()],
-                            user_id: actor.user_id.clone(),
-                            branches: Vec::new(),
-                            staff: Vec::new(),
-                            accounts: Vec::new(),
-                            charts: Vec::new(),
-                            parties: Vec::new(),
-                            products: Vec::new(),
-                            warehouses: Vec::new(),
-                            documents: Vec::new(),
-                            transfer_requests: Vec::new(),
-                            transfer_bank_evidence: Vec::new(),
-                            charge_corrections: Vec::new(),
-                            stripe_connection_ready: false,
-                            stripe_payments: Vec::new(),
-                            counter_refunds: Vec::new(),
-                            booking_refunds: Vec::new(),
-                            booking_delivery: Vec::new(),
-                            ledger: None,
-                            control_balances: None,
-                            day_controls: None,
-                        };
+                        // Cross-owner facts are read on this connection
+                        // before PgPmsWorkspaceRead borrows it (night-audit
+                        // guard precedent, pms.rs:4926-4933). `selected`
+                        // mirrors the owner resolution (property_id find,
+                        // else first); the owner re-resolves on the
+                        // workspace repository.
+                        let mut cross_owner = precompute_workspace_cross_owner(
+                            connection,
+                            &actor,
+                            selected.as_ref(),
+                        )
+                        .await?;
+                        let mut repository = PgPmsWorkspaceRead::new(connection);
+                        let mut staff_directory = PmsStaffDirectoryImpl;
+                        let mut entitlement = PmsEntitlementImpl;
+                        let data = pms_workspace(
+                            &actor,
+                            current.beta(),
+                            &selection,
+                            &mut repository,
+                            &mut cross_owner,
+                            &mut staff_directory,
+                            &mut entitlement,
+                            now,
+                        )
+                        .await?;
+                        // data is PmsWorkspaceData: its dashboard_has_stays
+                        // already rides on snapshot and its
+                        // transfer_bank_evidence clone already rides on
+                        // workspace (domain/room_board.rs:461,503-505), so
+                        // only workspace.value() is served. The TS wrapper's
+                        // `purchases` attachment has no binding here yet
+                        // (register [38] S2; port verified in REPORT.md).
                         Ok(PmsHttpResponse {
-                            data: workspace.value(),
+                            data: data.workspace.value(),
                             context: context(current),
                         })
                     })

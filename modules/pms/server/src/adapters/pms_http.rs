@@ -355,16 +355,15 @@ pub trait PmsHttpBackend: Send + Sync {
     /// `/pms` path. Rooms/housekeeping/front-desk list views never reach
     /// this method: the ingress refuses them and the native subpaths own
     /// them. Composition must opt in explicitly; the default fails closed.
-    /// An in-crate Pg backend cannot supply this yet: the request carries
-    /// no Account proof, Company scope or actor (composition's authorizer
-    /// owns that execution), there is no Rust port assembling the
-    /// selection views (dashboard/list/choices/calendar/detail/setup/
-    /// report) or the cross-owner sections (branches, Finance
-    /// accounts/charts/parties/ledger, Commerce products/warehouses,
-    /// staff assignments), and the room-board projection renders those
-    /// sections empty, so serving it here would degrade the retained TS
-    /// payload. Composition opts in once those ports exist behind its
-    /// authorizer-bound unit.
+    /// Composition opts in behind its authorizer-bound unit: the owner
+    /// `pms_workspace` use case assembles every selection view over
+    /// `PgPmsWorkspaceRead` plus cross-owner facts precomputed on the
+    /// same connection (`precompute_workspace_cross_owner`). Serving
+    /// still requires full payload parity with the retained TS
+    /// `pmsWorkspace` before any gateway pin: the TS wrapper's
+    /// `purchases` attachment (and its history gate) and the staff
+    /// assignments section have no composition binding yet — see
+    /// register [38] S1/S2. The trait default stays fail-closed.
     fn workspace<'a>(
         &'a self,
         _request: PmsHttpWorkspaceRequest<'a>,
