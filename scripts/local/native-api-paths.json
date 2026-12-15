@@ -2870,6 +2870,37 @@
       "method": "POST",
       "path": "/api/pos/stripe/webhook"
     }
+  ,
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/work-context"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/work-context"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/work-context"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/work-context"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/work-context"
+    },
+    {
+      "host": "admin-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/work-context"
+    }
   ],
   "platformPages": [
     {

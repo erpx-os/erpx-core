@@ -12230,6 +12230,71 @@ async fn assemble_checked(
                 .map_err(|_| "PRIVATE_API_ACCOUNT_JOIN_CONFIGURATION_INVALID")?,
             );
         }
+        let account_work_context_holding_pools: Vec<(String, DatabasePool)> = config
+            .holdings
+            .iter()
+            .zip(pools.iter().skip(1))
+            .map(|(holding, pool)| (holding.registration.slug.clone(), pool.clone()))
+            .collect();
+        let account_work_context_ports = std::sync::Arc::new(
+            erpx_identity_access_server::public::native_r3_account_work_context::PgWorkContextPorts::new(
+                pools[0].clone(),
+                config.policy.clone(),
+                config.holdings_registry.clone(),
+                std::sync::Arc::new(SharedClock(clock.clone())),
+                account_work_context_holding_pools,
+                config
+                    .policy
+                    .products
+                    .iter()
+                    .find(|product| product.audience == "admin")
+                    .map(|product| product.host.clone()),
+            )
+            .map_err(|_| "PRIVATE_API_ACCOUNT_WORK_CONTEXT_CONFIGURATION_INVALID")?,
+        );
+        let account_work_context_backend = std::sync::Arc::new(
+            erpx_identity_access_server::public::native_r3_account_work_context::NativeAccountWorkContextBackend::new(
+                account_work_context_ports.clone(),
+                account_work_context_ports.clone(),
+            ),
+        );
+        let mut account_work_context_hosts: std::collections::BTreeMap<
+            String,
+            String,
+        > = std::collections::BTreeMap::new();
+        account_work_context_hosts.insert(
+            config.account_host().to_owned(),
+            format!("https://{}", config.account_host()),
+        );
+        for holding in &config.holdings {
+            account_work_context_hosts
+                .entry(holding.host.clone())
+                .or_insert_with(|| format!("https://{}", holding.host));
+        }
+        for product in &config.policy.products {
+            account_work_context_hosts
+                .entry(product.host.clone())
+                .or_insert_with(|| product.origin.clone());
+        }
+        let account_work_context_targets: Vec<erpx_identity_access_server::public::account_entry_http::AccountWorkContextTarget> =
+            account_work_context_hosts
+                .into_iter()
+                .map(|(host, origin)| {
+                    erpx_identity_access_server::public::account_entry_http::AccountWorkContextTarget {
+                        host,
+                        origin,
+                        backend: account_work_context_backend.clone(),
+                    }
+                })
+                .collect();
+        if !account_work_context_targets.is_empty() {
+            router = router.merge(
+                erpx_identity_access_server::public::account_entry_http::account_work_context_router(
+                    account_work_context_targets,
+                )
+                .map_err(|_| "PRIVATE_API_ACCOUNT_WORK_CONTEXT_CONFIGURATION_INVALID")?,
+            );
+        }
         router = router.merge(
             crate::account_time_preference_http::identity_owner_write_router(
                 pools[0].clone(),
@@ -17908,6 +17973,14 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             "/api/v1/account/iam/mfa/enroll" | "/api/v1/account/iam/mfa/verify"
         );
     let account_join = request.method() == axum::http::Method::POST && path == "/api/v1/join" && host == state.policy.account_host;
+    let account_work_context = request.method() == axum::http::Method::GET
+        && path == "/api/v1/account/work-context"
+        && (host == state.policy.account_host
+            || state.sso_product_hosts.contains(host)
+            || state
+                .holding_targets
+                .iter()
+                .any(|(target_host, _)| target_host.as_str() == host));
     let time_preference = path == "/api/v1/account/time-preference";
     let service_packages = state.service_package_provider_host.as_deref() == Some(host)
         && matches!(
@@ -21885,7 +21958,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
     let allowed = (matches!(
         request.uri().path(),
         "/api/auth/get-session" | "/api/health" | "/api/ready"
-    ) || account_mfa || account_join
+    ) || account_mfa || account_join || account_work_context
         || time_preference
         || pos_command
         || operations
@@ -22022,7 +22095,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             || directory_source
             || directory_connection
             || account_mfa
-            || account_join
+            || account_join || account_work_context
             || time_preference
             || service_packages
             || platform_iam
