@@ -708,6 +708,7 @@ fn serialized_workspace_matches_the_next_transport_field_names() {
         warehouses: Vec::new(),
         documents: Vec::new(),
         transfer_requests: Vec::new(),
+        transfer_bank_evidence: Vec::new(),
         charge_corrections: Vec::new(),
         stripe_connection_ready: false,
         stripe_payments: Vec::new(),
