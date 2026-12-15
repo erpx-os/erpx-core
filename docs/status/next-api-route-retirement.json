@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "bacaa64278124b1c732bebaa6f7c96b07df6e6e2",
-  "generatedAt": "2026-12-15T17:54:41Z",
+  "sourceSha": "cadf49c3e5f6187f5ef65e86b45e5073baa6519e",
+  "generatedAt": "2026-12-15T17:54:51Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 225,
-    "remaining": 23,
-    "deleteReady": 70,
+    "retired": 226,
+    "remaining": 22,
+    "deleteReady": 71,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -4072,20 +4072,96 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
-          "path": "/api/v1/holdings/{holdingSlug}/beta/comment-uploads",
+          "path": "/api/v1/holdings/{holding_slug}/beta/settings",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false,
+          "owner": "manage-erpx beta_catchall (landed ed8df2efd48a26e3c31118c81d6b262ce0b8d085, mounted 8d7b5c07986bdd373f0c00f63295c1ee59a6c45f)"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/beta/feedback",
           "methods": [
             "POST"
           ],
+          "executesSql": true,
+          "planOnly": false,
+          "owner": "manage-erpx beta_catchall"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/beta/branches",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false,
+          "owner": "manage-erpx beta_catchall"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/beta/invitations",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false,
+          "owner": "manage-erpx beta_catchall"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/beta/revoke",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false,
+          "owner": "manage-erpx beta_catchall"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/beta/billing",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false,
+          "owner": "manage-erpx beta_catchall"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/beta/comment-uploads",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false,
           "owner": "manage-erpx beta_uploads (r15w08)"
         },
         {
-          "path": "/api/v1/holdings/{holdingSlug}/beta/post-edit-uploads",
+          "path": "/api/v1/holdings/{holding_slug}/beta/comment-uploads/{draft_id}",
           "methods": [
             "POST"
           ],
+          "executesSql": true,
+          "planOnly": false,
+          "owner": "manage-erpx beta_uploads (r15w08)"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/beta/post-edit-uploads",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false,
+          "owner": "manage-erpx beta_uploads (r15w08)"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/beta/post-edit-uploads/{draft_id}",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false,
           "owner": "manage-erpx beta_uploads (r15w08)"
         }
       ],
@@ -4093,17 +4169,27 @@
         "apps/admin/src/app/api/v1/holdings/[holdingSlug]/beta/[[...path]]/route.ts"
       ],
       "blockers": [
-        "WAIVER W2: GET beta/meta, GET beta/suggestions, POST beta/agent-replies/{id} sit behind BetaHttpBackend port with no production backend binding (test Probe only)",
-        "WAIVER W1: beta_uploads_router delivered (r15w08, committed) but BetaUploadsBackend port unbound in composition",
-        "WAIVER W3: beta_catchall branches/invitations/revoke/billing + 404 fallthroughs exist only in uncommitted foreign WIP (1591 lines) \u2014 HEAD lacks them; lead must land or discard",
-        "TS catch-all deletion also waits on sibling posts/{id}/task|task-source|ai-drafts handlers sharing beta-api.ts"
+        "WAIVER: bare /beta and wrong-method on pinned subpaths return native catchall 404 fallthroughs (mounted in 8d7b5c07986bdd373f0c00f63295c1ee59a6c45f); unknown subpaths have no gateway pin and 404 at the gateway; no TS allowlist existed on admin host to mirror"
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/beta",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/beta/settings",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta/feedback",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta/branches",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta/invitations",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta/revoke",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta/billing",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta/comment-uploads",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta/comment-uploads/{id}",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta/post-edit-uploads",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/beta/post-edit-uploads/{id}"
+      ],
       "deletionPlan": [
-        "Port remaining Beta surface to native before deleting catch-all"
+        "done: ed8df2efd48a26e3c31118c81d6b262ce0b8d085+8d7b5c07986bdd373f0c00f63295c1ee59a6c45f landed catchall + beta_http/uploads mounts; admin-host gateway pins added; TS products/admin beta handler + admin re-export deleted (SS3 L05) with route-gone parity test; bare /beta + pinned subpaths serve native catchall (unknown subpaths have no pin and 404 at the gateway); beta-api.ts retained until routes[93]+[95] retire"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L05",

@@ -84455,6 +84455,33 @@
       "framework": "vitest"
     },
     {
+      "id": "manage_erpx.beta-catchall-route-gone.unit",
+      "lane": "unit",
+      "owner": "manage_erpx",
+      "modules": [
+        "manage_erpx"
+      ],
+      "files": [
+        "tests/unit/manage_erpx/beta-catchall-route-gone.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Beta catchall route-gone, native route and gateway assertions."
+      },
+      "apps": [
+        "admin"
+      ],
+      "packages": [
+        "@erpx/manage-erpx-server",
+        "@erpx/product-admin-ui"
+      ]
+    },
+    {
       "id": "manage_erpx.native-onboarding-transport.unit",
       "lane": "unit",
       "owner": "manage_erpx",
