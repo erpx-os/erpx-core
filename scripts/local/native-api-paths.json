@@ -1692,6 +1692,22 @@
       "path": "finance/book-mappings"
     },
     {
+      "method": "POST",
+      "path": "finance/book-mappings"
+    },
+    {
+      "method": "POST",
+      "path": "finance/book-mappings/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/book-mappings/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/dimensions"
+    },
+    {
       "method": "GET",
       "path": "finance/accounting-profiles"
     },
