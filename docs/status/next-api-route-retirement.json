@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "ee3296040df1fe4a11ef9d0f1b031d0a776132da",
-  "generatedAt": "2026-12-15T21:01:57Z",
+  "sourceSha": "d5430faaffd70935d3571a8033bb8e7bbbbc08e9",
+  "generatedAt": "2026-12-15T21:10:14Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 236,
-    "remaining": 12,
-    "deleteReady": 82,
+    "retired": 237,
+    "remaining": 11,
+    "deleteReady": 83,
     "catchAlls": 10,
     "R3-ts-read": 13,
     "R2-native-exec": 0,
@@ -8211,7 +8211,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/stock-counts",
@@ -8228,24 +8228,86 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/initial-physical-stock",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/initial-physical-stock/{id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/initial-physical-stock/{id}/flow",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/initial-physical-stock",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/initial-physical-stock/{id}/flow",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/initial-physical-stock/{id}/{action}",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
         "apps/pos/src/app/api/v1/holdings/[holdingSlug]/pos/initial-physical-stock/[[...path]]/route.ts"
       ],
       "blockers": [
-        "Catch-all: GET selection/detail and {id}/flow have no Rust GET route; only POST save/transition are native",
-        "TS seed and flow-assign still execute owner/commerce/finance SQL in modules/inventory/server/src/adapters/pos-initial-physical-stock-count.ts",
-        "No gateway entry and no retirement test for this catch-all"
+        "WAIVER W-PARITY: PDA binary smoke pending rebuild; disposable-Holding parity matrix owed (GET selection/detail/flow incl. 422 query shapes, POST create/replay, flow assign, five actions, post-guard 409s).",
+        "WAIVER W-GUARD: lead decision - owner fresh-post guard kept on POS wire (stricter than former TS forwarder, matches retained TS domain fn); wire code INITIAL_PHYSICAL_STOCK_SOURCE_CHANGED accepted (no POS_ prefix).",
+        "WAIVER W-MFG: 0002 lands same train; Manufacturing workspace/flow reads now derive Manufacturing caps/proof - Manufacturing proof owed.",
+        "WAIVER W-ADAPTER: TS adapter pos-initial-physical-stock-count.ts retained for settings-page in-process imports; HTTP catch-all + app re-export deleted."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pos/initial-physical-stock",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pos/initial-physical-stock/{id}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pos/initial-physical-stock/{id}/flow",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/initial-physical-stock",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/initial-physical-stock/{id}/flow",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/initial-physical-stock/{id}/{action}",
+        "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pos/initial-physical-stock",
+        "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pos/initial-physical-stock/{id}",
+        "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pos/initial-physical-stock/{id}/flow",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/initial-physical-stock",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/initial-physical-stock/{id}/flow",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/initial-physical-stock/{id}/{action}"
+      ],
       "deletionPlan": [
         "Add Rust GET selection/detail/flow routes for POS initial physical stock with real SQL",
         "Move TS seed/flow-assign logic into the native owner",
         "Cut over browser client to gateway/Rust, then delete catch-all handler and both app re-exports"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L10",
