@@ -1,3 +1,10 @@
+pub mod leave_gate {
+    pub use crate::application::leave_gate::{
+        AuthorityPort, GateFuture, InnerPort, PgPurchase, PurchasePort, gated_administration,
+    };
+    pub use crate::domain::leave_gate::{GateActor, LEAVE_POLICY_PERMISSION};
+}
+
 pub mod self_service_ports;
 pub mod native_r3_people_evaluation;
 pub mod expense;

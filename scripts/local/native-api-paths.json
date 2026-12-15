@@ -1484,6 +1484,10 @@
       "path": "people/roster"
     },
     {
+      "method": "GET",
+      "path": "people/hr-settings"
+    },
+    {
       "method": "POST",
       "path": "authority/flows/preview"
     },

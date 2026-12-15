@@ -431,7 +431,7 @@ pub async fn hr_settings_data_with_ports(
         return Ok(Value::Object(data));
     }
     if let Some(position) = input.position.as_deref() {
-        if !valid_id(position) {
+        if !(1..=180).contains(&position.len()) {
             return Err(invalid());
         }
         need_both(&input.permissions)?;
@@ -454,8 +454,8 @@ pub async fn hr_settings_data_with_ports(
     }
 
     if let Some(engagement) = input.engagement.as_deref() {
-        if !valid_id(engagement) || !has(&input.permissions, "people.manage") {
-            return Err(if !valid_id(engagement) {
+        if !(1..=180).contains(&engagement.len()) || !has(&input.permissions, "people.manage") {
+            return Err(if !(1..=180).contains(&engagement.len()) {
                 invalid()
             } else {
                 forbidden(
@@ -536,10 +536,18 @@ pub async fn hr_settings_data_with_ports(
         let can_read_pay = ["people.compensation.read", "people.compensation.payroll"]
             .iter()
             .any(|permission| has(&input.permissions, permission));
-        let shifts = store.future_shifts(company, &ids, now_ms()).await?;
+        let shifts = if can_read_roster {
+            store.future_shifts(company, &ids, now_ms()).await?
+        } else {
+            Vec::new()
+        };
         let leaves = store.future_leaves(company, &today, &ids).await?;
         let policies = store.current_policies(company, &ids, &today).await?;
-        let groups = store.engagement_groups(company, &ids).await?;
+        let groups = if can_read_pay {
+            store.engagement_groups(company, &ids).await?
+        } else {
+            Vec::new()
+        };
         let rows = people
             .into_iter()
             .map(|person| {
@@ -618,7 +626,11 @@ pub async fn hr_settings_data_with_ports(
 }
 
 fn valid_impact_ids(ids: &[String]) -> bool {
-    !ids.is_empty() && ids.len() <= super::domain::MAX_IDS && ids.iter().all(|id| valid_id(id))
+    !ids.is_empty()
+        && ids.len() <= super::domain::MAX_IDS
+        && ids
+            .iter()
+            .all(|id| (1..=180).contains(&id.len()))
 }
 
 /// Exact `{data: ...}` payload of `GET .../hire-handoffs/{id}/pay-groups`.
@@ -849,17 +861,17 @@ mod tests {
     struct FakePorts;
 
     impl CompanyAuthorityPort for FakePorts {
-        fn require_company_authority(&self, _: &str, _: &str) -> CoreFuture<'_, ()> {
+        fn require_company_authority(&self, _: &PeopleCoreActor) -> CoreFuture<'_, ()> {
             Box::pin(async { Ok(()) })
         }
     }
     impl LeaveAdministrationPort for FakePorts {
-        fn administration(&self, _: &str, _: &str) -> CoreFuture<'_, Value> {
+        fn administration(&self, _: &PeopleCoreActor) -> CoreFuture<'_, Value> {
             Box::pin(async { Ok(json!({"policies": [], "source": "leave"})) })
         }
     }
     impl OrganizationOverviewPort for FakePorts {
-        fn overview(&self, _: &str, _: &str) -> CoreFuture<'_, Value> {
+        fn overview(&self, _: &PeopleCoreActor) -> CoreFuture<'_, Value> {
             Box::pin(async {
                 Ok(json!({
                     "templates": [{"id": "t-1"}],

@@ -2989,10 +2989,13 @@ pub fn mount(
     // fail-closed until slices C/D land; see overtime_r3).
     router = crate::overtime_r3::mount(router, config, pools)?;
 
-    // People & Payroll: people-core reads, DORMANT (no gateway pins).
-    // pg_ports wires the same-owner subset; leave_administration stays None
-    // until composition supplies the TS company-authority + purchase wrapper
-    // (r11w03 gate), so leave/calendars keep failing closed 503.
+    // People & Payroll: people-core reads. Ports completed by the
+    // composition HR-settings bind (gated leave + cross-owner adapters);
+    // templates/directory/lifecycle stay None and fail closed 503.
+    let people_core_catalogue = Arc::new(
+        erpx_commercial_server::public::purchases::current_package_catalogue()
+            .map_err(|_| "PRIVATE_API_PEOPLE_CORE_CONFIGURATION_INVALID")?,
+    );
     router = router.merge(
         erpx_people_payroll_server::public::native_r3_people_core::router(
             config
@@ -3000,15 +3003,12 @@ pub fn mount(
                 .iter()
                 .enumerate()
                 .map(|(i, holding)| {
-                    let ports = Arc::new(
-                        erpx_people_payroll_server::public::native_r3_people_core::PeopleCorePorts {
-                            leave_administration: None,
-                            ..erpx_people_payroll_server::public::native_r3_people_core::pg_ports(
-                                pools[i + 1].clone(),
-                            )
-                        },
-                    );
-                    erpx_people_payroll_server::public::native_r3_people_core::PeopleCoreTarget::new(
+                    let ports = Arc::new(crate::people_hr_settings_bind::bind_people_core_ports(
+                        pools[i + 1].clone(),
+                        pools[0].clone(),
+                        people_core_catalogue.clone(),
+                    )?);
+                    Ok(erpx_people_payroll_server::public::native_r3_people_core::PeopleCoreTarget::new(
                         holding.host.clone(),
                         holding.registration.slug.clone(),
                         format!("https://{}", holding.host),
@@ -3018,9 +3018,10 @@ pub fn mount(
                             ),
                         ),
                     )
-                    .with_ports(ports)
+                    .with_ports(ports))
                 })
-                .collect(),
+                .collect::<Result<Vec<_>, erpx_platform_shared_server::public::BusinessError>>()
+                .map_err(|_| "PRIVATE_API_PEOPLE_CORE_CONFIGURATION_INVALID")?,
         )
         .map_err(|_| "PRIVATE_API_PEOPLE_CORE_CONFIGURATION_INVALID")?,
     );
