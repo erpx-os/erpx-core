@@ -8,7 +8,7 @@ import {projectSocialAttachmentSourceReadLocks} from '@erpx/projects-server/publ
 import {socialPmsAttachmentSourceReadLocks} from '@erpx/pms-server/public/social-source-facts';
 import {lockWorkOperationsSettlementSources} from '@erpx/operations-server/public/work-package-obligation-sources';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
-import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {attachmentReadSource,attachmentPrivateReadSourceLocks,assertAttachmentReadRoute,requirePrivateAttachmentReaderCurrent,bufferedAttachmentRead,type AttachmentReadRoute,type AttachmentReadSource} from '@erpx/files-server/public/private-attachment-reads';
 import {attachmentDeniedReadAudits} from '@erpx/files-server/public/attachment-denied-read-audits';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';

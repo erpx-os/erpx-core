@@ -15,7 +15,7 @@ import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-avail
 import {iamMutationGuards} from '@erpx/identity-access-server/public/iam-store';
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 
-import {readPurchasedAccesses, checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccesses, checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {appsPackageEnforcementMode, projectsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {nativeOwnerReadAll,nativeOwnerReadFirst} from './native-owner-read';

@@ -29,7 +29,7 @@ import {lockQueuedCommandAuthority} from '@erpx/identity-access-server/public/qu
 import {nativeOwnerReadAll,nativeOwnerReadFirst} from './native-owner-read';
 
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
-import { checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure } from '@erpx/commercial-server/public/purchase-command-boundary';
+import { checkPurchasedCapability, companyPurchaseReadLocks, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure } from '@erpx/commercial-server/public/purchase-boundary-client';
 
 import { operationalHandoverReceiptPredicate } from '@erpx/collaboration-server/adapters/work-social-source';
 import {workTaskSocialAudienceSourceLocks} from '@erpx/collaboration-server/adapters/work-task-purchase-source';
@@ -90,7 +90,7 @@ export async function withWorkSocialCommand<Result>(owner:SqlDatabase,actor:Staf
   if(receipt&&(receipt.operation!==command.operation||receipt.actor_id!==actor.userId))throw new ApiError(409,'IDEMPOTENCY_CONFLICT','This command key belongs to another original Social action.');
   const published=command.publishedDraftReplay&&command.id?await nativeOwnerReadFirst(database,actor.companyId,'work_social_published_replay_read',[command.id,actor.companyId,actor.userId]):null;
   const retained=command.operation==='work.handover.publish'&&command.id?await nativeOwnerReadFirst(database,actor.companyId,'work_social_handover_author_guard',[command.id,actor.companyId,actor.userId]):null;
-  const purpose=receipt||published||retained?'history':command.purpose,key=`work-social:${randomUUID()}`,sources=await actualSources(database,actor,command),source=await sourceFacts(database,actor.companyId,sources),codes=await capabilities(database,actor,command,sources,purpose),scopes=[...codes.map(capability=>({mode:capability.startsWith('projects.')?project:mode,companyId:actor.companyId,capability,purpose})),...await pmsSocialSourcePurchaseScopes(database,actor,sources.filter(source=>source.kind==='pms_record').map(source=>source.id),purpose)],fences=scopes.flatMap((scope,index)=>{const boundary= purchaseCommandBoundary(database,scope.mode,`${key}:${index}`,scope);return boundary?[{...scope,key:`${key}:${index}`,boundary}]:[];});
+  const purpose=receipt||published||retained?'history':command.purpose,key=`work-social:${randomUUID()}`,sources=await actualSources(database,actor,command),source=await sourceFacts(database,actor.companyId,sources),codes=await capabilities(database,actor,command,sources,purpose),scopes=[...codes.map(capability=>({mode:capability.startsWith('projects.')?project:mode,companyId:actor.companyId,capability,purpose})),...await pmsSocialSourcePurchaseScopes(database,actor,sources.filter(source=>source.kind==='pms_record').map(source=>source.id),purpose)],fences=(await Promise.all(scopes.map(async (scope,index)=>{const boundary=await primePurchaseBoundary(database,scope.mode,`${key}:${index}`,scope);return boundary?[{...scope,key:`${key}:${index}`,boundary}]:[];}))).flat();
   const audiences=await Promise.all((await actualAudienceProjects(database,actor,command)).map(async id=>({id,image:await socialProjectAudienceSource(database,actor,id)})));
   // The original private handover owner hides revoked sources before exposing
   // command authority. Final deferred authority checks still run in this unit.
