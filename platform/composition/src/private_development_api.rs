@@ -11924,6 +11924,7 @@ async fn assemble_checked(
             );
         }
         for (i, holding) in config.holdings.iter().enumerate() {
+            let routing_holding_id = holding.registration.holding_id.clone();
             routing_attention_targets.push(
                 erpx_workflow_server::public::native_r3_routing_attention::RoutingAttentionTarget {
                     host: holding.host.clone(),
@@ -11933,11 +11934,11 @@ async fn assemble_checked(
                         erpx_workflow_server::public::native_r3_routing_attention::PgRoutingAttentionBackend::new(
                             pools[i + 1].raw().clone(),
                             erpx_workflow_server::public::native_r3_routing_attention::ports_of(
-                                |_flow_actor| {
+                                move |_flow_actor| {
                                     erpx_workflow_server::public::flow_resolution::PgCombinedFlowResolver::new(
                                         erpx_workflow_server::public::flow_resolution::PgInventoryFlowResolver::with_authority(
                                             crate::work_probe::OtherFlowInventoryGuard {
-                                                holding: holding.registration.holding_id.clone(),
+                                                holding: routing_holding_id.clone(),
                                             },
                                             crate::work_probe::OtherFlowMarkedAuthority,
                                         ),
@@ -11949,7 +11950,7 @@ async fn assemble_checked(
                                         ),
                                         erpx_workflow_server::public::flow_resolution::PgOrderFlowResolver::new(
                                             crate::work_probe::OrderFlowGuard {
-                                                holding: holding.registration.holding_id.clone(),
+                                                holding: routing_holding_id.clone(),
                                             },
                                             crate::work_probe::OrderFlowFactsAdapter,
                                         ),
