@@ -330,7 +330,7 @@ impl<C: Clock + Send + Sync + 'static> SocialHandoverFactsSource for HandoverFac
                                 || current.selection().workspace().company_id.as_str() != company_id
                                 || current.user_id().as_str() != user_id
                             {
-                                return Err(scope_error());
+                                return Err(PgTransactionError::Business(scope_error()));
                             }
                             snapshot_source
                                 .snapshot(connection, current, TimestampMillis::new(now_ms))
@@ -429,7 +429,7 @@ impl<C: Clock + Send + Sync + 'static> SocialHandoverFactsSource for HandoverFac
                                 || current.selection().workspace().company_id.as_str() != company_id
                                 || current.user_id().as_str() != user_id
                             {
-                                return Err(scope_error());
+                                return Err(PgTransactionError::Business(scope_error()));
                             }
                             // Retained 404 skip: no `pms.read`, no PMS
                             // purchase history, or unreadable source all
@@ -439,7 +439,7 @@ impl<C: Clock + Send + Sync + 'static> SocialHandoverFactsSource for HandoverFac
                             }
                             let company = current.selection().workspace().company_id.clone();
                             let now = clock.now().get();
-                            if !pms_history(connection, &company, now).await? {
+                            if !pms_history(connection, &company, now).await.map_err(PgTransactionError::Business)? {
                                 return Ok(None);
                             }
                             let assignment_id =
@@ -451,12 +451,12 @@ impl<C: Clock + Send + Sync + 'static> SocialHandoverFactsSource for HandoverFac
                                 &user_id,
                                 Some(&assignment_id),
                             )
-                            .await?
+                            .await.map_err(PgTransactionError::Business)?
                             {
                                 return Ok(None);
                             }
                             Ok(pms_social_source_for_company(connection, &id, &company_id)
-                                .await?
+                                .await.map_err(PgTransactionError::Business)?
                                 .map(|source| source.version))
                         })
                     },
