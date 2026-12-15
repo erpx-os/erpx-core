@@ -12,7 +12,7 @@ import {workTaskSocialSourceLocks,workTaskSocialAudienceSourceLocks} from '@erpx
 import {projectSocialSourceReadLocks} from '@erpx/projects-server/public/social-purchase-sources';
 import {socialPmsSourceReadLocks} from '@erpx/pms-server/public/social-source-facts';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
-import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {taskPrivateAttachmentSource,type TaskPrivateAttachmentSource} from '@erpx/files-server/public/task-private-read-sources';
 import {attachmentReadSource,attachmentPrivateReadSourceLocks,assertAttachmentReadRoute,type AttachmentReadRoute} from '@erpx/files-server/public/private-attachment-reads';

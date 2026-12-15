@@ -11,7 +11,7 @@ import {workTaskSocialReadPolicy} from '@erpx/collaboration-server/public/work-t
 import {projectSocialSourceReadLocks} from '@erpx/projects-server/public/social-purchase-sources';
 import {socialPmsSourceReadLocks} from '@erpx/pms-server/public/social-source-facts';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
-import {companyPurchaseReadLocks, checkPurchasedCapability, purchaseCommandBoundary, observePurchaseResults} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks, checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {appsPackageEnforcementMode, pmsPackageEnforcementMode, projectsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {financeDeferredEffectStatements} from '@erpx/finance-server/public/finance-transactions';
@@ -135,7 +135,7 @@ export async function workTaskAttachmentSourceReadLocks(database:SqlDatabase,sco
 }
 export async function workTaskAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly WorkTaskAttachmentPurchase[]){
  const mode=await appsPackageEnforcementMode();if(!scopes.length||mode==='disabled')return;
- const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.targetId}:${scope.purpose}:${scope.actor.userId}`,scope])).values()],boundaries=unique.flatMap(scope=>scope.capabilities.map(capability=>{const key=`work-task-file-purchase:${randomUUID()}`;return {key,boundary:purchaseCommandBoundary(database,mode,key,{companyId:scope.companyId,capability,purpose:scope.purpose})!};}));
+ const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.targetId}:${scope.purpose}:${scope.actor.userId}`,scope])).values()],boundaries=await Promise.all(unique.flatMap(scope=>scope.capabilities.map(async capability=>{const key=`work-task-file-purchase:${randomUUID()}`;return {key,boundary:(await primePurchaseBoundary(database,mode,key,{companyId:scope.companyId,capability,purpose:scope.purpose}))!};})));
  const social=await Promise.all(unique.map(scope=>workTaskSocialReadPolicy(database,scope.actor,scope.targetId)));
  const [projectMode,pmsMode]=await Promise.all([projectsPackageEnforcementMode(),pmsPackageEnforcementMode()]);
  /** The social-source guard dispatches its 15 auth-present census shapes

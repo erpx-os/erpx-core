@@ -9,7 +9,7 @@ import type {WorkContext} from '@erpx/identity-access-server/public/authorizatio
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import type {WorkItem} from '@erpx/work-projection-ui/lib/work-item';
-import {readPurchasedAccess, readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccess, readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {appsPackageEnforcementMode, projectsPackageEnforcementMode, pmsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 
 import {workTaskPurchaseAccess,workTaskReadScope} from '@erpx/operations-server/adapters/work-task-purchases';
