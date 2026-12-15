@@ -150,6 +150,7 @@ pub mod native_r3_people_access;
 pub mod native_r3_evaluation;
 pub mod native_r3_roster;
 pub mod native_r3_explorer_detail;
+pub mod people_lifecycle_data;
 pub mod native_r3_leave_admin;
 
 pub mod assistant_quota_sql;

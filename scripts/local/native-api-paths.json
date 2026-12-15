@@ -2937,6 +2937,10 @@
     },
     {
       "method": "GET",
+      "path": "people/explorer-detail"
+    },
+    {
+      "method": "GET",
       "path": "iam/user-management"
     }
   ],

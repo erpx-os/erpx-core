@@ -4,7 +4,8 @@
 //! organization overview, staff settings, purchase controls, IAM).
 //! Cross-owner adapters live in composition because people-payroll has
 //! no operations/organization/identity-access deps. Missing ports stay
-//! `None` (templates/directory/lifecycle) and fail closed 503 in B.
+//! `None` (templates) and fail closed 503 in B; directory_options and
+//! lifecycle bind their Pg ports below (editor branch).
 
 use erpx_commercial_server::public::people_purchase_controls::people_enforcement_mode;
 use erpx_commercial_server::public::people_purchase_controls::PgPeoplePurchaseControls;
@@ -18,9 +19,10 @@ use erpx_people_payroll_server::public::leave_gate::{
 };
 use erpx_people_payroll_server::public::native_r3_people_core::{
     CompanyAuthorityPort, CoreFuture, IamOverviewPort, LeaveAdministrationPort,
-    OrganizationOverviewPort, PeopleCoreActor, PeopleCorePorts, PurchaseControlsPort,
-    StaffSettingsPort, pg_ports, unavailable,
+    OrganizationOverviewPort, PeopleCoreActor, PeopleCorePorts, PgDirectoryOptions,
+    PurchaseControlsPort, StaffSettingsPort, pg_ports, unavailable,
 };
+use erpx_people_payroll_server::public::people_lifecycle_data::PgPeopleLifecycleData;
 use erpx_people_payroll_server::public::native_r3_staff::StaffDefaultsPort;
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
@@ -248,12 +250,16 @@ impl PurchaseControlsPort for PgPurchases {
 /// Populate every draftable `PeopleCorePorts` field. `pool` is the holding
 /// pool (`pools[i + 1]`), `control_pool` the identity control pool
 /// (`pools[0]`), `catalogue` the hoisted shared catalogue for the gated
-/// purchase leg. Templates/directory/lifecycle stay `None` (fail closed).
+/// purchase leg. Templates stays `None` (fail closed). One hoisted
+/// PgPurchases Arc is shared by purchase_controls and the lifecycle port.
 pub fn bind_people_core_ports(
     pool: DatabasePool,
     control_pool: DatabasePool,
     catalogue: Arc<erpx_commercial_server::public::purchases::CommercialCatalogue>,
 ) -> Result<PeopleCorePorts, BusinessError> {
+    let purchases: Arc<dyn PurchaseControlsPort> = Arc::new(PgPurchases {
+        controls: PgPeoplePurchaseControls::with_current_catalogue(pool.clone())?,
+    });
     Ok(PeopleCorePorts {
         company_authority: Some(Arc::new(PgCompanyAuthority {
             ports: PgPeopleCorePorts::new(pool.clone()),
@@ -266,19 +272,21 @@ pub fn bind_people_core_ports(
         ))),
         organization: Some(Arc::new(PgOrgOverview { pool: pool.clone() })),
         templates: None,
-        lifecycle: None,
+        lifecycle: Some(Arc::new(
+            crate::people_explorer_detail::LifecycleCoreAdapter(Arc::new(
+                PgPeopleLifecycleData::bind(pool.clone(), Some(purchases.clone())),
+            )),
+        )),
         iam: Some(Arc::new(
             erpx_identity_access_server::public::iam_overview_pg::PgIamOverview::new(
                 pool.clone(),
                 control_pool,
             ),
         )),
-        directory_options: None,
+        directory_options: Some(Arc::new(PgDirectoryOptions::new(pool.clone()))),
         staff_settings: Some(Arc::new(PgStaffSettings {
             ports: PgPeopleCorePorts::new(pool.clone()),
         })),
-        purchase_controls: Some(Arc::new(PgPurchases {
-            controls: PgPeoplePurchaseControls::with_current_catalogue(pool)?,
-        })),
+        purchase_controls: Some(purchases),
     })
 }

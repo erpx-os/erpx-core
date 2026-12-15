@@ -7841,6 +7841,8 @@ async fn assemble_checked(
         let mut people_evaluation_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut people_access_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut people_explorer_targets = Vec::new();
         let mut people_catchall_read_targets = Vec::new();
         let mut people_country_pack_targets = Vec::new();
         let mut people_payroll_money_read_targets = Vec::new();
@@ -12247,6 +12249,22 @@ Arc::new(crate::legal::LegalService::new(
                         },
                     ),
                 ));
+        #[cfg(feature = "existing-business")]
+        people_explorer_targets.push((
+            erpx_people_payroll_server::public::native_r3_explorer_detail::ExplorerTarget {
+                host: holding.host.clone(),
+                holding_slug: holding.registration.slug.clone(),
+            },
+            erpx_people_payroll_server::public::native_r3_explorer_detail::ExplorerPorts::with_pg(
+                pools[i + 1].clone(),
+                std::sync::Arc::new(
+                    crate::people_explorer_detail::PeopleExplorerDetail::bind_pg(
+                        pools[i + 1].clone(),
+                        pools[0].clone(),
+                    ),
+                ),
+            ),
+        ));
                 people_catchall_read_targets.push((
                     erpx_people_payroll_server::public::native_r3_people_catchall_reads::CatchallReadsTarget {
                         host: holding.host.clone(),
@@ -17129,6 +17147,15 @@ Arc::new(crate::legal::LegalService::new(
             );
         }
         #[cfg(feature = "existing-business")]
+        #[cfg(feature = "existing-business")]
+        if !people_explorer_targets.is_empty() {
+            router = router.merge(
+                erpx_people_payroll_server::public::native_r3_explorer_detail::router(
+                    people_explorer_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,
+            );
+        }
         if !people_access_targets.is_empty() {
             router = router.merge(
                 erpx_people_payroll_server::public::native_r3_people_access::router(
