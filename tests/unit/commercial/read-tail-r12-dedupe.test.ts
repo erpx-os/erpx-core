@@ -10,7 +10,7 @@ const plans = () => JSON.parse(src('commercial-native-plans.json')) as {
 describe('Commercial read-tail r12 purchase-scope shell retirement', () => {
   test('the purchase-scope TS renderer is deleted', () => {
     expect(() => src('commercial-read-tail-r12-sources.ts')).toThrow();
-    const boundary = src('purchase-command-boundary.ts');
+    const boundary = readFileSync(resolve(__dirname, '../../../modules/commercial/server/src/public/purchase-boundary-client.ts'), 'utf8');
     expect(boundary).not.toContain('purchaseScopeRead');
     expect(boundary).toContain("nativeCommercialOwnerDynamic('purchase.assertion-eval'");
     expect(boundary).toContain("nativeCommercialOwnerDynamic('purchase.observation-eval'");

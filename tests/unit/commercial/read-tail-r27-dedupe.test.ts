@@ -16,7 +16,7 @@ describe('Commercial read-tail r27 retained package-source head', () => {
   });
 
   test('the purchase boundary no longer owns a SELECT shell', () => {
-    const boundary = src('purchase-command-boundary.ts');
+    const boundary = readFileSync(resolve(__dirname, '../../../modules/commercial/server/src/public/purchase-boundary-client.ts'), 'utf8');
     expect(boundary).not.toContain('purchaseScopeRead');
     expect(boundary).not.toContain('purchaseObservationAgg');
     expect(boundary).toContain("nativeCommercialOwnerDynamic('purchase.assertion-eval'");
