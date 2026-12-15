@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44222,
+    "revision": 44228,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T03:41:22.300Z",
-      "expiresAt": "2026-12-15T04:11:22.300Z",
+      "heartbeatAt": "2026-12-15T03:43:43.407Z",
+      "expiresAt": "2026-12-15T04:13:43.407Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -451601,8 +451601,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w01",
           "claimedAt": "2026-12-15T03:41:02.411Z",
-          "heartbeatAt": "2026-12-15T03:41:22.300Z",
-          "expiresAt": "2026-12-15T04:11:22.300Z",
+          "heartbeatAt": "2026-12-15T03:43:43.407Z",
+          "expiresAt": "2026-12-15T04:13:43.407Z",
           "generation": 358
         },
         "baseSha": null,
@@ -451635,8 +451635,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w02",
           "claimedAt": "2026-12-15T03:41:04.148Z",
-          "heartbeatAt": "2026-12-15T03:41:22.300Z",
-          "expiresAt": "2026-12-15T04:11:22.300Z",
+          "heartbeatAt": "2026-12-15T03:43:43.407Z",
+          "expiresAt": "2026-12-15T04:13:43.407Z",
           "generation": 358
         },
         "baseSha": null,
@@ -451658,6 +451658,74 @@
           "owner:work-projection-platform-alias"
         ],
         "nextAction": "Determine TS platform route semantics in page-layouts.ts (pageLayoutRequest undefined arg), then add platform-path route registration to native_r3_page_layouts_read http resolving holding by Host target, wire via existing authority traits (no composition edits), add tests; REPORT.md integration package for lead mount."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w03",
+          "claimedAt": "2026-12-15T03:43:25.192Z",
+          "heartbeatAt": "2026-12-15T03:43:43.407Z",
+          "expiresAt": "2026-12-15T04:13:43.407Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "cutover.people_payroll.hr_settings_ports",
+        "owner": "people-payroll",
+        "kind": "migration",
+        "title": "Implement same-owner Pg ports for people-core hr-settings topics",
+        "allowedPaths": [
+          "modules/people-payroll/server/src/**"
+        ],
+        "resources": [
+          "owner:people-payroll-hr-settings-ports"
+        ],
+        "nextAction": "Per r10w142 REPORT #2: classify the 11 PeopleCorePorts (application.rs:148-160) by owner; implement Pg impls in-crate for people-payroll-owned SQL topics (levels/leave-defaults/templates/lifecycle etc. as evidence dictates) behind existing traits with tests; document composition-supplied remainder exactly. No composition edits."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w04",
+          "claimedAt": "2026-12-15T03:43:27.010Z",
+          "heartbeatAt": "2026-12-15T03:43:43.407Z",
+          "expiresAt": "2026-12-15T04:13:43.407Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "cutover.records.detail_ports",
+        "owner": "records",
+        "kind": "migration",
+        "title": "Implement Pg detail reads for work review (request/task detail)",
+        "allowedPaths": [
+          "modules/records/server/src/**"
+        ],
+        "resources": [
+          "owner:records-detail-ports"
+        ],
+        "nextAction": "Per r10w140 REPORT section 2: locate TS request/task detail reads, implement Pg read functions/impls in records crate matching retained SQL + wire shapes, tests; REPORT exact composition wiring for WorkIntakeReviewBackend detail methods. No composition/work-projection edits."
       }
     ],
     "migrationProgress": {
@@ -451666,11 +451734,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3774,
+      "totalPackets": 3776,
       "migratedPackets": 3636,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 1,
+        "in_progress": 3,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3636,
@@ -451680,7 +451748,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T03:41:22.308Z",
+    "updatedAt": "2026-12-15T03:43:43.417Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
