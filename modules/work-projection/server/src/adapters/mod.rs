@@ -1,3 +1,4 @@
+pub mod self_service_work;
 pub(crate) mod identity_selection_preferences;
 
 pub mod account_switcher_backend;

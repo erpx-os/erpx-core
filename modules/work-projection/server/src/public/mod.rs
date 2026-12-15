@@ -1,3 +1,4 @@
+pub mod self_service_work;
 pub mod identity_selection_preferences;
 pub mod work_role_store;
 
