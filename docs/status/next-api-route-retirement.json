@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "69b946d70e6436566d98269e9093dc84c087fcb2",
+  "sourceSha": "c7402bbdfa4207d6aea7fe20b0a072e55798b024",
   "generatedAt": "2026-12-15T02:59:57Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 183,
-    "remaining": 65,
-    "deleteReady": 28,
+    "retired": 184,
+    "remaining": 64,
+    "deleteReady": 29,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -503,24 +503,46 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/roster",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/roster",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/people/src/app/api/v1/holdings/[holdingSlug]/people/roster/route.ts"
       ],
       "blockers": [
-        "No exact Rust route for /people/roster",
-        "rosterData/rosterCommand still execute TS SQL via holdingResources(write)",
-        "No gateway entry for native roster path"
+        "waiver g3: purchase-boundary prime/run + company purchase read locks unbound in shadow/enforced modes (command fails closed 503 PEOPLE_PAYROLL_ROSTER_UNAVAILABLE); disabled mode fully bound. Authority envelope (session/revision/IAM) at HTTP layer also waived: thin actor, receipts do not replay against TS full-envelope receipts (r15w12 REPORT)."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/roster",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/roster",
+        "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/roster",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/roster",
+        "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/roster",
+        "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/roster"
+      ],
       "deletionPlan": [
         "complete Rust route for every subpath/method",
         "remove TS SQL/business fallback",
         "add gateway entry and cutover test, then delete handler and app re-exports"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L02",

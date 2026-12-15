@@ -69,9 +69,7 @@ fn apply_purchase(data: &mut Value, purchase: &Value) {
         .get("settleExisting")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if !settle
-        && let Some(requests) = data.get_mut("requests").and_then(Value::as_array_mut)
-    {
+    if !settle && let Some(requests) = data.get_mut("requests").and_then(Value::as_array_mut) {
         for request in requests {
             if let Some(object) = request.as_object_mut() {
                 object.insert("permittedActions".to_owned(), json!([]));
@@ -400,8 +398,10 @@ mod tests {
             let department = department.map(str::to_owned);
             let week = week.map(str::to_owned);
             Box::pin(async move {
-                Ok(json!({"departmentId": department, "weekStart": week, "weeks": [],
-                          "requests": [{"id": "rq-1", "permittedActions": ["withdraw"]}]}))
+                Ok(
+                    json!({"departmentId": department, "weekStart": week, "weeks": [],
+                          "requests": [{"id": "rq-1", "permittedActions": ["withdraw"]}]}),
+                )
             })
         }
     }
@@ -434,10 +434,7 @@ mod tests {
 
     struct FakePurchase(bool);
     impl RosterPurchasePort for FakePurchase {
-        fn purchased_access<'a>(
-            &'a self,
-            _: &'a RosterActor,
-        ) -> RosterFuture<'a, Option<Value>> {
+        fn purchased_access<'a>(&'a self, _: &'a RosterActor) -> RosterFuture<'a, Option<Value>> {
             let settle = self.0;
             Box::pin(async move {
                 Ok(Some(json!({"newWork": true, "settleExisting": settle,
@@ -448,10 +445,7 @@ mod tests {
 
     struct DownPurchase;
     impl RosterPurchasePort for DownPurchase {
-        fn purchased_access<'a>(
-            &'a self,
-            _: &'a RosterActor,
-        ) -> RosterFuture<'a, Option<Value>> {
+        fn purchased_access<'a>(&'a self, _: &'a RosterActor) -> RosterFuture<'a, Option<Value>> {
             Box::pin(async move { Err(unavailable()) })
         }
     }
@@ -609,10 +603,7 @@ mod tests {
         assert_eq!(code, 200);
         assert_eq!(body["data"]["purchase"]["settleExisting"], json!(false));
         assert_eq!(body["data"]["purchase"]["revision"], json!("rev-1"));
-        assert_eq!(
-            body["data"]["requests"][0]["permittedActions"],
-            json!([])
-        );
+        assert_eq!(body["data"]["requests"][0]["permittedActions"], json!([]));
 
         // Settle-existing authority keeps the reader's actions.
         let (code, body) = serve(

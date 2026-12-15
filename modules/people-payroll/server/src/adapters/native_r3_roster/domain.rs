@@ -626,7 +626,10 @@ mod tests {
             select_department(&departments, None, Some("dept-z")).unwrap(),
             Some("dept-a".into())
         );
-        assert_eq!(select_department(&departments, None, None).unwrap(), Some("dept-a".into()));
+        assert_eq!(
+            select_department(&departments, None, None).unwrap(),
+            Some("dept-a".into())
+        );
         assert_eq!(select_department(&[], None, None).unwrap(), None);
         assert!(select_department(&[], Some("dept-a"), None).is_err());
     }

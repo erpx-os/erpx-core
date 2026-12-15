@@ -24,9 +24,9 @@
 
 use super::domain::{
     RosterActor, add_days, conflict, date_diff_days, expected, forbidden, future, int_value,
-    invalid, published_reason, roster_pending, roster_request_not_found,
-    roster_week_not_found, scope_error, shift_not_found, staff_eligible, unprocessable,
-    unavailable, valid_monday, validate_roster_command,
+    invalid, published_reason, roster_pending, roster_request_not_found, roster_week_not_found,
+    scope_error, shift_not_found, staff_eligible, unavailable, unprocessable, valid_monday,
+    validate_roster_command,
 };
 use super::postgres::{
     SQL_ROSTER_ACTIVE_STAFF, SQL_ROSTER_DEPARTMENTS, SQL_ROSTER_GAPS, SQL_ROSTER_SHIFT,
@@ -49,8 +49,7 @@ pub struct RosterCommandOutcome {
 /// Identity `pc_role_allows_query` (binds role, company, permission).
 pub const SQL_ROSTER_ROLE_ALLOWS: &str = "SELECT 1 WHERE iam_role_allows($1,$2,$3)";
 /// `people_payroll_rd_roster_week` (binds company, id per SQL text).
-pub const SQL_ROSTER_WEEK_BY_ID: &str =
-    "SELECT to_jsonb(w) row_json FROM (SELECT * FROM people_roster_weeks WHERE company_id=$1 AND id=$2) w";
+pub const SQL_ROSTER_WEEK_BY_ID: &str = "SELECT to_jsonb(w) row_json FROM (SELECT * FROM people_roster_weeks WHERE company_id=$1 AND id=$2) w";
 /// `people_payroll_rd_roster_times` (10 binds; see `times`).
 pub const SQL_ROSTER_TIMES: &str = "SELECT (extract(epoch FROM ($1::timestamp AT TIME ZONE $2))*1000)::bigint starts_at, (extract(epoch FROM ($3::timestamp AT TIME ZONE $4))*1000)::bigint ends_at, to_char(($5::timestamp AT TIME ZONE $6) AT TIME ZONE $7,'YYYY-MM-DD HH24:MI') local_start, to_char(($8::timestamp AT TIME ZONE $9) AT TIME ZONE $10,'YYYY-MM-DD HH24:MI') local_end";
 /// `people_payroll_rd_roster_capacity` (binds shift, exclude list).
@@ -100,8 +99,7 @@ pub const SQL_ROSTER_LOCK_SHIFTS: &str =
 /// `people_roster_stmt_7`/`stmt_4` company lock bump (binds company).
 pub const SQL_ROSTER_LOCK_COMPANY: &str = "INSERT INTO people_roster_locks(company_id) VALUES($1) ON CONFLICT(company_id) DO UPDATE SET version=people_roster_locks.version+1";
 /// `people_roster_stmt_1` assignment insert (id, shift, person, engagement).
-pub const SQL_ROSTER_ASSIGN_INSERT: &str =
-    "INSERT INTO people_roster_assignments(id,shift_id,person_id,engagement_id) VALUES($1,$2,$3,$4)";
+pub const SQL_ROSTER_ASSIGN_INSERT: &str = "INSERT INTO people_roster_assignments(id,shift_id,person_id,engagement_id) VALUES($1,$2,$3,$4)";
 /// `people_roster_stmt_2` history insert (11 binds; id minted here
 /// as TS `identifiers.next()`).
 pub const SQL_ROSTER_HISTORY_INSERT: &str = "INSERT INTO people_roster_history(id,company_id,department_id,week_id,request_id,record_id,action,actor_id,reason,evidence_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)";
@@ -116,13 +114,11 @@ pub const SQL_ROSTER_WEEK_INSERT: &str = "INSERT INTO people_roster_weeks(id,com
 /// `people_roster_stmt_10` shift insert (10 binds).
 pub const SQL_ROSTER_SHIFT_INSERT: &str = "INSERT INTO people_roster_shifts(id,week_id,template_id,name,local_date,start_time,end_time,starts_at,ends_at,capacity) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)";
 /// `people_roster_stmt_11` week publish (published_by, now, week id).
-pub const SQL_ROSTER_WEEK_PUBLISH: &str =
-    "UPDATE people_roster_weeks SET state='published',published_by=$1,version=version+1,updated_at=$2 WHERE id=$3";
+pub const SQL_ROSTER_WEEK_PUBLISH: &str = "UPDATE people_roster_weeks SET state='published',published_by=$1,version=version+1,updated_at=$2 WHERE id=$3";
 /// `people_roster_stmt_12` shift upsert (11 binds).
 pub const SQL_ROSTER_SHIFT_UPSERT: &str = "INSERT INTO people_roster_shifts(id,week_id,template_id,name,local_date,start_time,end_time,starts_at,ends_at,capacity,version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)\n        ON CONFLICT(id) DO UPDATE SET template_id=excluded.template_id,name=excluded.name,local_date=excluded.local_date,start_time=excluded.start_time,end_time=excluded.end_time,starts_at=excluded.starts_at,ends_at=excluded.ends_at,capacity=excluded.capacity,version=excluded.version";
 /// `people_roster_stmt_13`/`stmt_16` release assignments by shift.
-pub const SQL_ROSTER_RELEASE_BY_SHIFT: &str =
-    "UPDATE people_roster_assignments SET state='released',version=version+1 WHERE shift_id=$1 AND state='assigned'";
+pub const SQL_ROSTER_RELEASE_BY_SHIFT: &str = "UPDATE people_roster_assignments SET state='released',version=version+1 WHERE shift_id=$1 AND state='assigned'";
 /// `people_roster_stmt_14` week bump (now, week id).
 pub const SQL_ROSTER_WEEK_BUMP: &str =
     "UPDATE people_roster_weeks SET version=version+1,updated_at=$1 WHERE id=$2";
@@ -161,9 +157,7 @@ fn id_list(ids: &[String]) -> String {
 fn opt_millis(row: &Value, key: &str) -> Option<i64> {
     match row.get(key) {
         Some(Value::Null) | None => None,
-        Some(value) => value
-            .as_i64()
-            .or_else(|| value.as_f64().map(|n| n as i64)),
+        Some(value) => value.as_i64().or_else(|| value.as_f64().map(|n| n as i64)),
     }
 }
 
@@ -187,17 +181,39 @@ fn conflict_message(issues: &[String]) -> &'static str {
         (STAFF_ISSUE, issues.len() == 1 && has(STAFF_ISSUE)),
     ];
     match parts.map(|(_, present)| present) {
-        [true, true, true, true, false] => "The staff engagement changed; reassign this shift. Shift falls outside the staff engagement dates. Approved leave overlaps this shift. Another assigned shift overlaps this time.",
-        [true, true, true, false, false] => "The staff engagement changed; reassign this shift. Shift falls outside the staff engagement dates. Approved leave overlaps this shift.",
-        [true, true, false, true, false] => "The staff engagement changed; reassign this shift. Shift falls outside the staff engagement dates. Another assigned shift overlaps this time.",
-        [true, false, true, true, false] => "The staff engagement changed; reassign this shift. Approved leave overlaps this shift. Another assigned shift overlaps this time.",
-        [false, true, true, true, false] => "Shift falls outside the staff engagement dates. Approved leave overlaps this shift. Another assigned shift overlaps this time.",
-        [true, true, false, false, false] => "The staff engagement changed; reassign this shift. Shift falls outside the staff engagement dates.",
-        [true, false, true, false, false] => "The staff engagement changed; reassign this shift. Approved leave overlaps this shift.",
-        [true, false, false, true, false] => "The staff engagement changed; reassign this shift. Another assigned shift overlaps this time.",
-        [false, true, true, false, false] => "Shift falls outside the staff engagement dates. Approved leave overlaps this shift.",
-        [false, true, false, true, false] => "Shift falls outside the staff engagement dates. Another assigned shift overlaps this time.",
-        [false, false, true, true, false] => "Approved leave overlaps this shift. Another assigned shift overlaps this time.",
+        [true, true, true, true, false] => {
+            "The staff engagement changed; reassign this shift. Shift falls outside the staff engagement dates. Approved leave overlaps this shift. Another assigned shift overlaps this time."
+        }
+        [true, true, true, false, false] => {
+            "The staff engagement changed; reassign this shift. Shift falls outside the staff engagement dates. Approved leave overlaps this shift."
+        }
+        [true, true, false, true, false] => {
+            "The staff engagement changed; reassign this shift. Shift falls outside the staff engagement dates. Another assigned shift overlaps this time."
+        }
+        [true, false, true, true, false] => {
+            "The staff engagement changed; reassign this shift. Approved leave overlaps this shift. Another assigned shift overlaps this time."
+        }
+        [false, true, true, true, false] => {
+            "Shift falls outside the staff engagement dates. Approved leave overlaps this shift. Another assigned shift overlaps this time."
+        }
+        [true, true, false, false, false] => {
+            "The staff engagement changed; reassign this shift. Shift falls outside the staff engagement dates."
+        }
+        [true, false, true, false, false] => {
+            "The staff engagement changed; reassign this shift. Approved leave overlaps this shift."
+        }
+        [true, false, false, true, false] => {
+            "The staff engagement changed; reassign this shift. Another assigned shift overlaps this time."
+        }
+        [false, true, true, false, false] => {
+            "Shift falls outside the staff engagement dates. Approved leave overlaps this shift."
+        }
+        [false, true, false, true, false] => {
+            "Shift falls outside the staff engagement dates. Another assigned shift overlaps this time."
+        }
+        [false, false, true, true, false] => {
+            "Approved leave overlaps this shift. Another assigned shift overlaps this time."
+        }
         [true, false, false, false, false] => ENGAGEMENT_ISSUE,
         [false, true, false, false, false] => DATES_ISSUE,
         [false, false, true, false, false] => LEAVE_ISSUE,
@@ -291,10 +307,7 @@ fn evidence(input: &Value, action: &str) -> String {
             if let Some(capacity) = version_of(input, "capacity") {
                 push!("capacity", json!(capacity));
             }
-            let active = input
-                .get("active")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
+            let active = input.get("active").and_then(Value::as_bool).unwrap_or(true);
             push!("active", json!(active));
         }
         "week.create" => {
@@ -340,15 +353,9 @@ fn evidence(input: &Value, action: &str) -> String {
         }
         "request.create" => {
             push_opt_str!("kind", opt_id(input, "kind"));
-            push_opt_str!(
-                "sourceAssignmentId",
-                opt_id(input, "sourceAssignmentId")
-            );
+            push_opt_str!("sourceAssignmentId", opt_id(input, "sourceAssignmentId"));
             push_opt_str!("targetShiftId", opt_id(input, "targetShiftId"));
-            push_opt_str!(
-                "targetAssignmentId",
-                opt_id(input, "targetAssignmentId")
-            );
+            push_opt_str!("targetAssignmentId", opt_id(input, "targetAssignmentId"));
             push!("reason", json!(reason_of(input, true)));
         }
         "request.decide" => {
@@ -609,8 +616,8 @@ async fn validate_assignment(
     exclude: &[String],
     engagement_id: Option<&str>,
 ) -> Result<Value, BusinessError> {
-    let issues = assignment_issues(connection, week, shift, person_id, exclude, engagement_id)
-        .await?;
+    let issues =
+        assignment_issues(connection, week, shift, person_id, exclude, engagement_id).await?;
     if !issues.is_empty() {
         return Err(conflict("ROSTER_CONFLICT", conflict_message(&issues)));
     }
@@ -841,7 +848,9 @@ async fn invalidate(
     for request in &rows {
         let request_id = need_text(request, "id")?;
         let department = need_text(request, "department_id")?;
-        let note = text(request, "decision_note").unwrap_or_default().to_owned();
+        let note = text(request, "decision_note")
+            .unwrap_or_default()
+            .to_owned();
         write_history(
             connection,
             actor,
@@ -936,9 +945,7 @@ fn assignment_value(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError>
 }
 
 /// Assignment rows from a locked or unlocked shift read.
-async fn assignment_rows(
-    rows: Vec<sqlx::postgres::PgRow>,
-) -> Result<Vec<Value>, BusinessError> {
+async fn assignment_rows(rows: Vec<sqlx::postgres::PgRow>) -> Result<Vec<Value>, BusinessError> {
     rows.iter().map(assignment_value).collect()
 }
 
@@ -1036,7 +1043,10 @@ async fn request_check(
                 && millis(row, "version") == opt_millis(request, "source_version")
         });
         if !valid {
-            return Err(conflict("ROSTER_CHANGED", "The original assignment changed."));
+            return Err(conflict(
+                "ROSTER_CHANGED",
+                "The original assignment changed.",
+            ));
         }
         let found = found.expect("validated above");
         let source_shift_id = need_text(&found, "shift_id")?;
@@ -1176,10 +1186,7 @@ async fn template_save(
         .and_then(|row| millis(row, "version"))
         .unwrap_or(0)
         + 1;
-    let active = input
-        .get("active")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    let active = input.get("active").and_then(Value::as_bool).unwrap_or(true);
     sqlx::query(SQL_ROSTER_TEMPLATE_UPSERT)
         .bind(record_id)
         .bind(&actor.company_id)
@@ -1329,15 +1336,8 @@ async fn week_create(
             let source_id = need_text(shift, "id")?;
             for assignment in assignments_by_shift(connection, &source_id).await? {
                 let person = need_text(&assignment, "person_id")?;
-                let staff_row = validate_assignment(
-                    connection,
-                    &week,
-                    &copy_shift,
-                    &person,
-                    &[],
-                    None,
-                )
-                .await?;
+                let staff_row =
+                    validate_assignment(connection, &week, &copy_shift, &person, &[], None).await?;
                 assign(connection, &copy_id_new, &staff_row).await?;
             }
         }
@@ -1365,7 +1365,10 @@ async fn week_publish(
         version_of(input, "expectedVersion"),
     )?;
     if text(&week, "state") != Some("draft") {
-        return Err(conflict("ROSTER_CHANGED", "This roster is already published."));
+        return Err(conflict(
+            "ROSTER_CHANGED",
+            "This roster is already published.",
+        ));
     }
     let shifts = rows_json(
         sqlx::query(SQL_ROSTER_SHIFTS_ACTIVE)
@@ -1578,9 +1581,8 @@ async fn shift_save(
             .fetch_optional(&mut *connection)
             .await
             .map_err(|_| unavailable())?;
-        people.push(
-            validate_assignment(connection, &week, &shift, person_id, &old_ids, None).await?,
-        );
+        people
+            .push(validate_assignment(connection, &week, &shift, person_id, &old_ids, None).await?);
     }
     sqlx::query(SQL_ROSTER_SHIFT_UPSERT)
         .bind(record_id)
@@ -1605,14 +1607,7 @@ async fn shift_save(
     for person in &people {
         assign(connection, record_id, person).await?;
     }
-    invalidate(
-        connection,
-        actor,
-        &[record_id.to_owned()],
-        &old_ids,
-        "",
-    )
-    .await?;
+    invalidate(connection, actor, &[record_id.to_owned()], &old_ids, "").await?;
     sqlx::query(SQL_ROSTER_WEEK_BUMP)
         .bind(now_ms())
         .bind(&week_id_input)
@@ -1721,9 +1716,6 @@ async fn shift_cancel(
         None,
     ))
 }
-
-
-
 
 async fn request_create(
     connection: &mut PgConnection,
@@ -2130,7 +2122,10 @@ mod tests {
         assert!(SQL_ROSTER_TEMPLATE_BY_ID.contains("department_id=$3"));
         assert!(SQL_ROSTER_TIMEZONE.contains("pg_timezone_names"));
         assert!(SQL_ROSTER_WEEK_EXISTS.contains("week_start=$3::date"));
-        assert!(SQL_ROSTER_NOTIFY_MANAGERS.contains("iam_role_allows(a.role,a.company_id,'roster.approve')"));
+        assert!(
+            SQL_ROSTER_NOTIFY_MANAGERS
+                .contains("iam_role_allows(a.role,a.company_id,'roster.approve')")
+        );
         assert!(SQL_ROSTER_LOCK_ASSIGNMENTS.ends_with("FOR UPDATE"));
         assert!(SQL_ROSTER_LOCK_SHIFTS.contains("ORDER BY id FOR UPDATE"));
         assert!(SQL_ROSTER_INVALIDATE.contains("RETURNING *"));
@@ -2217,7 +2212,11 @@ mod tests {
             "roster-k1"
         );
         assert_eq!(
-            record_id(&json!({"action":"template.save","id":"t-1"}), "template.save", "k1"),
+            record_id(
+                &json!({"action":"template.save","id":"t-1"}),
+                "template.save",
+                "k1"
+            ),
             "t-1"
         );
         assert_eq!(
@@ -2225,21 +2224,26 @@ mod tests {
             "roster-k1"
         );
         assert_eq!(
-            record_id(&json!({"action":"shift.save","weekId":"w-1"}), "shift.save", "k9"),
+            record_id(
+                &json!({"action":"shift.save","weekId":"w-1"}),
+                "shift.save",
+                "k9"
+            ),
             "roster-k9"
         );
         assert_eq!(
-            record_id(&json!({"action":"week.publish","id":"wk-1"}), "week.publish", "k1"),
+            record_id(
+                &json!({"action":"week.publish","id":"wk-1"}),
+                "week.publish",
+                "k1"
+            ),
             "wk-1"
         );
     }
 
     #[test]
     fn conflict_message_joins_closed_issue_set() {
-        assert_eq!(
-            conflict_message(&[STAFF_ISSUE.to_owned()]),
-            STAFF_ISSUE
-        );
+        assert_eq!(conflict_message(&[STAFF_ISSUE.to_owned()]), STAFF_ISSUE);
         assert_eq!(
             conflict_message(&[ENGAGEMENT_ISSUE.to_owned(), LEAVE_ISSUE.to_owned()]),
             "The staff engagement changed; reassign this shift. Approved leave overlaps this shift."

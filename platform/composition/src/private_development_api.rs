@@ -19918,6 +19918,21 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             }
             _ => false,
         };
+    let people_roster = matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::POST
+    ) && match request
+        .uri()
+        .path()
+        .split('/')
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["", "api", "v1", "holdings", slug, "people", "roster"] => state
+            .holding_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        _ => false,
+    };
     let me_page_layouts = matches!(
         *request.method(),
         axum::http::Method::GET | axum::http::Method::POST
@@ -21232,6 +21247,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || platform_operations
         || platform_layouts
         || people_core_read
+        || people_roster
         || me_page_layouts
         || crm
         || crm_sales_report

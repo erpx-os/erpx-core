@@ -1264,6 +1264,14 @@
       "path": "people/organization/positions/{position_id}/default-pay"
     },
     {
+      "method": "GET",
+      "path": "people/roster"
+    },
+    {
+      "method": "POST",
+      "path": "people/roster"
+    },
+    {
       "method": "POST",
       "path": "authority/flows/preview"
     },

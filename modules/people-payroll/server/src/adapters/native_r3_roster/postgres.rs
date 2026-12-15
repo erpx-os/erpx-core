@@ -214,18 +214,10 @@ pub(crate) async fn assignment_issues(
     let local_date = text(shift, "local_date")
         .ok_or_else(unavailable)?
         .to_owned();
-    let rows = staff_people(
-        connection,
-        &company,
-        &department,
-        &local_date,
-        &local_date,
-    )
-    .await?;
+    let rows = staff_people(connection, &company, &department, &local_date, &local_date).await?;
     let Some(person) = staff_eligible(&rows, person_id, text(week, "branch_id")) else {
         return Ok(vec![
-            "Choose staff whose active Position requires a roster in this department."
-                .to_owned(),
+            "Choose staff whose active Position requires a roster in this department.".to_owned(),
         ]);
     };
     let person = person.clone();
@@ -426,8 +418,10 @@ impl RosterRead for PgRosterRead {
                         .then(|| staff_rows.into_iter().next())
                         .flatten();
                     let (self_person, roster_required) = match &staff {
-                        Some(row) if text(row, "roster_required") == Some("1")
-                            || row.get("roster_required").and_then(Value::as_i64) == Some(1) =>
+                        Some(row)
+                            if text(row, "roster_required") == Some("1")
+                                || row.get("roster_required").and_then(Value::as_i64)
+                                    == Some(1) =>
                         {
                             (text(row, "person_id").map(str::to_owned), true)
                         }
@@ -552,8 +546,7 @@ impl RosterRead for PgRosterRead {
                             .fetch_one(&mut *connection)
                             .await
                             .map_err(|_| unavailable())?;
-                        let today: String =
-                            today_row.try_get("day").map_err(|_| unavailable())?;
+                        let today: String = today_row.try_get("day").map_err(|_| unavailable())?;
                         let current = monday_of(&today)
                             .ok_or_else(|| invalid("ROSTER_WEEK", "Choose a valid Monday."))
                             .map_err(PgTransactionError::Business)?;
@@ -764,9 +757,7 @@ impl RosterRead for PgRosterRead {
                             }
                             for assignment in assigned {
                                 let person_id = text(assignment, "person_id");
-                                if !manager
-                                    && person_id != person.as_deref()
-                                {
+                                if !manager && person_id != person.as_deref() {
                                     continue;
                                 }
                                 let Some(person_id) = person_id else {

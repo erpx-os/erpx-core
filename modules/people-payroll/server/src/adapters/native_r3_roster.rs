@@ -19,10 +19,11 @@
 //! caller's serializable connection; production purchase, receipt
 //! replay/commit and guard ports live in
 //! `crate::application::native_r3_roster` (`PgRosterPurchasePort`,
-//! `PgRosterCommandPort`) with composition-supplied receipt/guard
-//! traits. No TypeScript SQL or fallback is added, and the retained
-//! Next route is left in place for the lead to delete after
-//! composition mounts this router and supplies those ports.
+//! `PgRosterCommandPort`, `PgRosterReceiptPort`, `PgRosterGuardPort`)
+//! and are wired by [`pg_roster_ports`] so composition only calls
+//! that helper. No TypeScript SQL or fallback is added, and the
+//! retained Next route is left in place for the lead to delete after
+//! composition mounts this router.
 //!
 //! This file is the module root for the `native_r3_roster/`
 //! submodules (replacing the former directory `mod.rs`); lead wiring
@@ -45,10 +46,10 @@ pub use command::{
     SQL_ROSTER_REQUEST_INSERT, SQL_ROSTER_REQUEST_PENDING, SQL_ROSTER_ROLE_ALLOWS,
     SQL_ROSTER_SHIFT_CANCEL, SQL_ROSTER_SHIFT_INSERT, SQL_ROSTER_SHIFT_UPSERT,
     SQL_ROSTER_SHIFTS_ACTIVE, SQL_ROSTER_SHIFTS_ACTIVE_ORDER, SQL_ROSTER_TEMPLATE_ACTIVE,
-    SQL_ROSTER_TEMPLATE_BY_ID, SQL_ROSTER_TEMPLATE_UPSERT, SQL_ROSTER_TIMEZONE,
-    SQL_ROSTER_TIMES, SQL_ROSTER_WEEK_BUMP, SQL_ROSTER_WEEK_BUMP_MANY,
-    SQL_ROSTER_WEEK_BUMP_RETURNING, SQL_ROSTER_WEEK_BY_ID, SQL_ROSTER_WEEK_EXISTS,
-    SQL_ROSTER_WEEK_INSERT, SQL_ROSTER_WEEK_PUBLISH, apply_roster_command_on,
+    SQL_ROSTER_TEMPLATE_BY_ID, SQL_ROSTER_TEMPLATE_UPSERT, SQL_ROSTER_TIMES, SQL_ROSTER_TIMEZONE,
+    SQL_ROSTER_WEEK_BUMP, SQL_ROSTER_WEEK_BUMP_MANY, SQL_ROSTER_WEEK_BUMP_RETURNING,
+    SQL_ROSTER_WEEK_BY_ID, SQL_ROSTER_WEEK_EXISTS, SQL_ROSTER_WEEK_INSERT, SQL_ROSTER_WEEK_PUBLISH,
+    apply_roster_command_on,
 };
 pub use domain::{
     MAX_BODY, MAX_KEY, RosterActor, RosterTarget, add_days, configuration_invalid, conflict,
@@ -62,31 +63,35 @@ pub use http::{RosterPorts, router, router_with_ports};
 pub use postgres::{
     PgRosterRead, SQL_ROSTER_ACTIVE_STAFF, SQL_ROSTER_ASSIGNMENTS, SQL_ROSTER_DATA_ASSIGNMENT,
     SQL_ROSTER_DEPARTMENTS, SQL_ROSTER_GAPS, SQL_ROSTER_HISTORY, SQL_ROSTER_ISSUE_TIME,
-    SQL_ROSTER_LEAVE_ISSUE, SQL_ROSTER_OVERLAP_ISSUE, SQL_ROSTER_PARTICIPANTS,
-    SQL_ROSTER_REQUESTS, SQL_ROSTER_SHIFT, SQL_ROSTER_SHIFTS, SQL_ROSTER_STAFF_PEOPLE,
-    SQL_ROSTER_TEMPLATES, SQL_ROSTER_TODAY, SQL_ROSTER_WEEKS,
+    SQL_ROSTER_LEAVE_ISSUE, SQL_ROSTER_OVERLAP_ISSUE, SQL_ROSTER_PARTICIPANTS, SQL_ROSTER_REQUESTS,
+    SQL_ROSTER_SHIFT, SQL_ROSTER_SHIFTS, SQL_ROSTER_STAFF_PEOPLE, SQL_ROSTER_TEMPLATES,
+    SQL_ROSTER_TODAY, SQL_ROSTER_WEEKS,
 };
 
 /// Exact native route (TS register path, axum form).
 pub const ROSTER_ROUTE: &str = "/api/v1/holdings/{holding_slug}/people/roster";
 
 /// Production ports for one Holding target: Pg reader, the
-/// production command port (receipt replay/commit via composition
-/// ports around the owner engine) and the production GET purchase
-/// gate. Composition must supply the receipt and guard ports;
+/// production command port (owner receipt replay/commit + guard
+/// staging around the owner engine) and the production GET purchase
+/// gate. Composition only calls this helper with the Holding pool;
 /// there is no engine-only shortcut.
 pub fn pg_roster_ports(
     pool: erpx_platform_runtime_server::public::postgres::DatabasePool,
-    receipts: std::sync::Arc<dyn crate::application::native_r3_roster::RosterReceiptPort>,
-    guards: std::sync::Arc<dyn crate::application::native_r3_roster::RosterGuardPort>,
 ) -> std::sync::Arc<RosterPorts> {
+    let guards: std::sync::Arc<dyn crate::application::native_r3_roster::RosterGuardPort> =
+        std::sync::Arc::new(crate::application::native_r3_roster::PgRosterGuardPort::new());
     RosterPorts::with_pg_and_purchase(
         pool.clone(),
-        std::sync::Arc::new(crate::application::native_r3_roster::PgRosterCommandPort::new(
-            pool.clone(),
-            receipts,
-            guards.clone(),
-        )),
+        std::sync::Arc::new(
+            crate::application::native_r3_roster::PgRosterCommandPort::new(
+                pool.clone(),
+                std::sync::Arc::new(
+                    crate::application::native_r3_roster::PgRosterReceiptPort::new(),
+                ),
+                guards.clone(),
+            ),
+        ),
         std::sync::Arc::new(
             crate::application::native_r3_roster::PgRosterPurchasePort::new(pool, guards),
         ),
@@ -105,6 +110,9 @@ mod tests {
 
     #[test]
     fn route_path_matches_register() {
-        assert_eq!(super::ROSTER_ROUTE, "/api/v1/holdings/{holding_slug}/people/roster");
+        assert_eq!(
+            super::ROSTER_ROUTE,
+            "/api/v1/holdings/{holding_slug}/people/roster"
+        );
     }
 }
