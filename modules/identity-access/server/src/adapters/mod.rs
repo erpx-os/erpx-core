@@ -67,6 +67,7 @@ pub(crate) mod account_group_recovery;
 pub(crate) mod account_mfa_crypto;
 pub(crate) mod account_mfa_postgres;
 pub(crate) mod account_security_http;
+pub(crate) mod account_iam_postgres;
 pub(crate) mod account_security_postgres;
 pub(crate) mod recovery_http;
 pub(crate) mod recovery_postgres;

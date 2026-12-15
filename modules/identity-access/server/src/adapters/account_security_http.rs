@@ -15,26 +15,40 @@ use axum::{
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::sync::Arc;
 
+fn private_headers<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Router<S> {
+    router.layer(axum::middleware::from_fn(
+        |request: Request, next: axum::middleware::Next| async move {
+            let mut response = private(next.run(request).await, None);
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("private, no-store"),
+            );
+            response.headers_mut().insert(
+                header::REFERRER_POLICY,
+                axum::http::HeaderValue::from_static("no-referrer"),
+            );
+            response
+        },
+    ))
+}
+
 /// Explicit private composition only; this does not mount into the old runtime.
 pub fn account_security_router(service: Arc<AccountSecurity>) -> Router {
-    Router::new()
-        .route("/api/v1/account/iam/mfa/enroll", post(enroll))
-        .route("/api/v1/account/iam/mfa/verify", post(verify))
-        .route("/api/v1/account/security", get(read).post(revoke))
-        .layer(axum::middleware::from_fn(
-            |request: Request, next: axum::middleware::Next| async move {
-                let mut response = private(next.run(request).await, None);
-                response.headers_mut().insert(
-                    header::CACHE_CONTROL,
-                    axum::http::HeaderValue::from_static("private, no-store"),
-                );
-                response.headers_mut().insert(
-                    header::REFERRER_POLICY,
-                    axum::http::HeaderValue::from_static("no-referrer"),
-                );
-                response
-            },
-        ))
+    private_headers(
+        Router::new()
+            .route("/api/v1/account/iam/mfa/enroll", post(enroll))
+            .route("/api/v1/account/iam/mfa/verify", post(verify))
+            .route("/api/v1/account/security", get(read).post(revoke)),
+    )
+    .with_state(service)
+}
+
+/// Security surface only (`/api/v1/account/security`), for
+/// compositions that mount the IAM catch-all router
+/// (`account_iam_router`, which owns the MFA passthrough) beside
+/// this owner instead of duplicating the MFA routes.
+pub fn account_security_only_router(service: Arc<AccountSecurity>) -> Router {
+    private_headers(Router::new().route("/api/v1/account/security", get(read).post(revoke)))
         .with_state(service)
 }
 fn audience(
