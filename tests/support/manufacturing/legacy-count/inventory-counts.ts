@@ -4,7 +4,7 @@ import {posInitialPhysicalStockMarkedRows,posInitialPhysicalStockCountSourceRows
 import {manufacturingInitialPhysicalStockMarkedRows,manufacturingInitialPhysicalStockCountSourceRows} from '@erpx/inventory-server/adapters/manufacturing-initial-physical-stock-count-source-sql';
 import {initialPhysicalStockMarkedRows,initialPhysicalStockCountSourceRows} from '@erpx/inventory-server/adapters/initial-physical-stock-count-source-sql';
 import {requireQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
-import {commercePackageEnforcementMode} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {packageClockSql} from "@erpx/commercial-server/public/purchased-capability-sql";
 import {countSourcePurchasePredicate} from "@erpx/inventory-server/adapters/count-record-purchases";
 import {countSourceAccess} from "@erpx/inventory-server/adapters/count-purchases";

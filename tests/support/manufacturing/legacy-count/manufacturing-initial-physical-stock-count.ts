@@ -6,7 +6,7 @@ import type {WorkContext} from '@erpx/identity-access-server/public/authorizatio
 import {loadIamAuthority} from '@erpx/identity-access-server/public/iam-store';
 import {assignmentReadSql} from '@erpx/identity-access-server/public/record-source-authority';
 import {platformOwnerProjectionSources as identitySources} from '@erpx/identity-access-server/public/platform-owner-projection-sources';
-import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {packageClockSql,purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import {manufacturingInitialPhysicalStockCommerceSource,initialPhysicalStockMasterChoices,initialPhysicalStockMasterSource} from '@erpx/commerce-server/public/manufacturing-initial-physical-stock-sources';
 import {manufacturingInitialPhysicalStockHistory} from '@erpx/manufacturing-server/public/initial-physical-stock-sources';
