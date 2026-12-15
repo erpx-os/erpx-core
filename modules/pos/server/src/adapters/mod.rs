@@ -41,5 +41,9 @@ pub mod stripe_webhook;
 
 pub mod stripe_http;
 pub(crate) mod stripe_host_webhook;
+pub(crate) mod startup_backend;
+pub(crate) mod startup_commands_pg;
+pub(crate) mod startup_reads_pg;
+pub(crate) mod startup_commands_http;
 pub(crate) mod startup_http;
 pub(crate) mod images_http;

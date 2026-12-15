@@ -13,5 +13,7 @@ pub mod service_policy;
 
 pub mod startup;
 
+pub mod startup_commands;
+
 pub mod stripe;
 pub mod images;
