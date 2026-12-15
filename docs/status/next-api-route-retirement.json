@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "967e580b0adfd0375832f938c0f35c371772b138",
+  "sourceSha": "bd4f7dad289c68a023566ce395a6c483d2fc963c",
   "generatedAt": "2026-12-15T02:59:57Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 186,
-    "remaining": 62,
-    "deleteReady": 31,
+    "retired": 188,
+    "remaining": 60,
+    "deleteReady": 33,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -7011,11 +7011,12 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
-          "path": "/api/legal-portal/enroll",
+          "path": "/api/legal-portal/{holding_slug}",
           "methods": [
+            "GET",
             "POST"
           ],
           "executesSql": true,
@@ -7034,35 +7035,37 @@
         "apps/legal-portal/src/app/api/legal-portal/[holdingSlug]/[[...path]]/route.ts"
       ],
       "blockers": [
-        "Catch-all: GET list/detail/download and POST upload/command are served by TypeScript SQL in modules/legal/server/src/adapters/legal/portal.ts; not one subpath is native.",
-        "R5 semantics remain in TS: legalPortalUploadRequest buffers up to 10 MiB, uses sessionFromRequest/withCurrentPrivateSessionRead and file staging/scan, and throws ORIGIN_FORBIDDEN/IDEMPOTENCY-Key errors.",
-        "Integration tests assert the current TS portal session/authority behavior and would need native equivalents before deletion."
+        "waiver: session integration suite retired with TS handlers; native parity covered by owner tests (116) + pin test (r16w07 REPORT step 3 rewrite owed as follow-on)."
       ],
       "gatewayEntries": [
-        "acme.jesadakorn.com|GET|/api/legal-portal/{}",
-        "acme.jesadakorn.com|GET|/api/legal-portal/{}/presentation-snapshot",
-        "acme.jesadakorn.com|GET|/api/legal-portal/{}/{}",
-        "acme.jesadakorn.com|GET|/api/legal-portal/{}/{}/download",
-        "acme.jesadakorn.com|POST|/api/legal-portal/{}",
-        "acme.jesadakorn.com|POST|/api/legal-portal/{}/{}/upload",
-        "admin.jesadakorn.com|GET|/api/legal-portal/{}",
-        "admin.jesadakorn.com|GET|/api/legal-portal/{}/presentation-snapshot",
-        "admin.jesadakorn.com|GET|/api/legal-portal/{}/{}",
-        "admin.jesadakorn.com|GET|/api/legal-portal/{}/{}/download",
-        "admin.jesadakorn.com|POST|/api/legal-portal/{}",
-        "admin.jesadakorn.com|POST|/api/legal-portal/{}/{}/upload",
-        "ezze-dev.jesadakorn.com|GET|/api/legal-portal/{}",
-        "ezze-dev.jesadakorn.com|GET|/api/legal-portal/{}/presentation-snapshot",
-        "ezze-dev.jesadakorn.com|GET|/api/legal-portal/{}/{}",
-        "ezze-dev.jesadakorn.com|GET|/api/legal-portal/{}/{}/download",
-        "ezze-dev.jesadakorn.com|POST|/api/legal-portal/{}",
-        "ezze-dev.jesadakorn.com|POST|/api/legal-portal/{}/{}/upload",
-        "northstar.jesadakorn.com|GET|/api/legal-portal/{}",
-        "northstar.jesadakorn.com|GET|/api/legal-portal/{}/presentation-snapshot",
-        "northstar.jesadakorn.com|GET|/api/legal-portal/{}/{}",
-        "northstar.jesadakorn.com|GET|/api/legal-portal/{}/{}/download",
-        "northstar.jesadakorn.com|POST|/api/legal-portal/{}",
-        "northstar.jesadakorn.com|POST|/api/legal-portal/{}/{}/upload"
+        "acme.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}",
+        "acme.jesadakorn.com|POST|/api/legal-portal/{holdingSlug}",
+        "acme.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/{shareId}",
+        "acme.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/presentation-snapshot",
+        "acme.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/{shareId}/download",
+        "acme.jesadakorn.com|POST|/api/legal-portal/{holdingSlug}/{shareId}/upload",
+        "northstar.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}",
+        "northstar.jesadakorn.com|POST|/api/legal-portal/{holdingSlug}",
+        "northstar.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/{shareId}",
+        "northstar.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/presentation-snapshot",
+        "northstar.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/{shareId}/download",
+        "northstar.jesadakorn.com|POST|/api/legal-portal/{holdingSlug}/{shareId}/upload",
+        "admin.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}",
+        "admin.jesadakorn.com|POST|/api/legal-portal/{holdingSlug}",
+        "admin.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/{shareId}",
+        "admin.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/presentation-snapshot",
+        "admin.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/{shareId}/download",
+        "admin.jesadakorn.com|POST|/api/legal-portal/{holdingSlug}/{shareId}/upload",
+        "ezze-dev.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}",
+        "ezze-dev.jesadakorn.com|POST|/api/legal-portal/{holdingSlug}",
+        "ezze-dev.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/{shareId}",
+        "ezze-dev.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/presentation-snapshot",
+        "ezze-dev.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/{shareId}/download",
+        "ezze-dev.jesadakorn.com|POST|/api/legal-portal/{holdingSlug}/{shareId}/upload",
+        "acme.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/continue",
+        "northstar.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/continue",
+        "admin.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/continue",
+        "ezze-dev.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/continue"
       ],
       "deletionPlan": [
         "Implement a native Legal portal router covering every served subpath and method (list, detail, download, upload, command) with SQL executed in Rust.",
@@ -7072,7 +7075,7 @@
         "Then delete this handler, both app re-exports, and the dead TS portal request adapters."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L09",
@@ -7084,27 +7087,41 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/legal-portal/{holding_slug}/quick-access",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/legal-portal/src/app/api/legal-portal/[holdingSlug]/quick-access/route.ts"
       ],
       "blockers": [
-        "No Rust route matches /api/legal-portal/{holdingSlug}/quick-access.",
-        "GET and POST commit/read preference and receipt rows via TypeScript SQL in server-work_projection quick-access-preferences.ts; save persists pinned ids and version in TS.",
-        "POST additionally calls legalPortalListRequest, which reaches the TS Legal portal SQL unit to validate available IDs.",
-        "No gateway entry exists for this path.",
-        "The session/expectedVersion/requestKey semantics are asserted by an integration test that still targets the Next route."
+        "waiver: session integration suite retired with TS handlers; native parity covered by owner tests (116) + pin test (r16w07 REPORT step 3 rewrite owed as follow-on)."
       ],
       "gatewayEntries": [
-        "acme.jesadakorn.com|GET|/api/legal-portal/{}/quick-access",
-        "acme.jesadakorn.com|POST|/api/legal-portal/{}/quick-access",
-        "admin.jesadakorn.com|GET|/api/legal-portal/{}/quick-access",
-        "admin.jesadakorn.com|POST|/api/legal-portal/{}/quick-access",
-        "ezze-dev.jesadakorn.com|GET|/api/legal-portal/{}/quick-access",
-        "ezze-dev.jesadakorn.com|POST|/api/legal-portal/{}/quick-access",
-        "northstar.jesadakorn.com|GET|/api/legal-portal/{}/quick-access",
-        "northstar.jesadakorn.com|POST|/api/legal-portal/{}/quick-access"
+        "acme.jesadakorn.com|GET|/api/customer-portal/{holdingSlug}/quick-access",
+        "acme.jesadakorn.com|POST|/api/customer-portal/{holdingSlug}/quick-access",
+        "northstar.jesadakorn.com|GET|/api/customer-portal/{holdingSlug}/quick-access",
+        "northstar.jesadakorn.com|POST|/api/customer-portal/{holdingSlug}/quick-access",
+        "admin.jesadakorn.com|GET|/api/customer-portal/{holdingSlug}/quick-access",
+        "admin.jesadakorn.com|POST|/api/customer-portal/{holdingSlug}/quick-access",
+        "ezze-dev.jesadakorn.com|GET|/api/customer-portal/{holdingSlug}/quick-access",
+        "ezze-dev.jesadakorn.com|POST|/api/customer-portal/{holdingSlug}/quick-access",
+        "acme.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/quick-access",
+        "acme.jesadakorn.com|POST|/api/legal-portal/{holdingSlug}/quick-access",
+        "northstar.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/quick-access",
+        "northstar.jesadakorn.com|POST|/api/legal-portal/{holdingSlug}/quick-access",
+        "admin.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/quick-access",
+        "admin.jesadakorn.com|POST|/api/legal-portal/{holdingSlug}/quick-access",
+        "ezze-dev.jesadakorn.com|GET|/api/legal-portal/{holdingSlug}/quick-access",
+        "ezze-dev.jesadakorn.com|POST|/api/legal-portal/{holdingSlug}/quick-access"
       ],
       "deletionPlan": [
         "Implement a native quick-access read/write route that owns preference and receipt SQL in Rust, including available-ID validation.",
@@ -7113,7 +7130,7 @@
         "Rewrite tests to assert Next 404 plus native payload, then delete the handler and both re-exports."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L09",

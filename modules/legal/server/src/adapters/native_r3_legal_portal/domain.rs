@@ -350,6 +350,31 @@ pub fn valid_key(value: &str) -> bool {
     !value.is_empty() && value.encode_utf16().count() <= MAX_KEY_UNITS
 }
 
+/// Exact registered public origin admitted for a portal target: an
+/// `https://` origin with a non-empty host (no path/query/fragment or
+/// userinfo authority tricks) and an optional numeric port in
+/// `1..=65535`. Composition configures targets from the same validated
+/// envelope the retired TS bridge accepted (`URL.origin` equality), so a
+/// malformed target fails closed at router assembly instead of weakening
+/// the POST origin gate.
+pub fn valid_origin(origin: &str) -> bool {
+    origin.strip_prefix("https://").is_some_and(|rest| {
+        let (host, port) = match rest.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (rest, None),
+        };
+        !host.is_empty()
+            && !host
+                .bytes()
+                .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
+            && port.is_none_or(|port| {
+                (1..=5).contains(&port.len())
+                    && port.bytes().all(|byte| byte.is_ascii_digit())
+                    && port.parse::<u16>().is_ok_and(|value| value > 0)
+            })
+    })
+}
+
 /// Parentheses balance outside single-quoted literals (`''` is an escaped
 /// quote), so a fragment cannot smuggle an unbalanced tail past the shape
 /// checks.
@@ -1164,6 +1189,19 @@ mod tests {
         assert_eq!(command_scope("holding-1", "user-1", "session-1"), expected);
         assert_eq!(expected.len(), 64);
         assert_ne!(command_scope("holding-1", "user-1", "session-2"), expected);
+    }
+
+    #[test]
+    fn origin_requires_https_a_clean_host_and_a_bounded_port() {
+        assert!(valid_origin("https://legal.example.test"));
+        assert!(valid_origin("https://legal.example.test:3443"));
+        assert!(!valid_origin("http://legal.example.test"));
+        assert!(!valid_origin("https://"));
+        assert!(!valid_origin("https://legal.example.test/path"));
+        assert!(!valid_origin("https://user@legal.example.test"));
+        assert!(!valid_origin("https://legal.example.test:0"));
+        assert!(!valid_origin("https://legal.example.test:99999"));
+        assert!(!valid_origin("https://legal.example.test:abc"));
     }
 
     #[test]

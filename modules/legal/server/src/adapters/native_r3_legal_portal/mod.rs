@@ -93,8 +93,8 @@ pub use domain::{
     legal_enrollment_return_path, legal_kind_capability, portal_continue_target,
     portal_item_predicate, portal_original_plan, portal_purchase_predicate,
     portal_purchase_predicate_for, stage_proves_not_applied, upload_fingerprint_input, valid_body,
-    valid_enroll_body, valid_key, valid_portal_alias, valid_predicate, valid_purchase_fragment,
-    valid_share_id, valid_slug, valid_upload_media, valid_uuid,
+    valid_enroll_body, valid_key, valid_origin, valid_portal_alias, valid_predicate,
+    valid_purchase_fragment, valid_share_id, valid_slug, valid_upload_media, valid_uuid,
 };
 pub use http::{
     PortalActionPorts, PortalEnrollConfig, PortalEnrollPorts, PortalTarget, continue_router,

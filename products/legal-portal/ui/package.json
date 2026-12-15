@@ -4,9 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./routes/legal-portal/[holdingSlug]/page": "./src/routes/legal-portal/[holdingSlug]/page.tsx",
-    "./routes/api/legal-portal/[holdingSlug]/[[...path]]/route": "./src/routes/api/legal-portal/[holdingSlug]/[[...path]]/route.ts",
-    "./routes/api/legal-portal/[holdingSlug]/quick-access/route": "./src/routes/api/legal-portal/[holdingSlug]/quick-access/route.ts"
+    "./routes/legal-portal/[holdingSlug]/page": "./src/routes/legal-portal/[holdingSlug]/page.tsx"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

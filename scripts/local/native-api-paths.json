@@ -2773,6 +2773,26 @@
     {
       "method": "POST",
       "path": "/api/pos/stripe/webhook"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/continue"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/continue"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/continue"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/legal-portal/{holdingSlug}/continue"
     }
   ],
   "platformPages": [

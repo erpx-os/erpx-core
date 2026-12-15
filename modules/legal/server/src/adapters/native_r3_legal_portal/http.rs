@@ -26,18 +26,18 @@ use super::application::{
     PortalContinueSource, PortalDetailAudit, PortalDetailRequest, PortalDetailSource,
     PortalDownloadAudit, PortalDownloadRequest, PortalDownloadSource, PortalEnrollAccess,
     PortalEnrollAccount, PortalEnrollAttempt, PortalEnrollEmail, PortalEnrollOutcome,
-    PortalEnrollRequest, PortalFileBytes, PortalIdentifiers, PortalPreferences,
+    PortalEnrollRequest, PortalFileBytes, PortalFuture, PortalIdentifiers, PortalPreferences,
     PortalPurchasePorts, PortalReadRequest, PortalSaveRequest, PortalSnapshotRequest,
     PortalSnapshotSource, PortalSource, PortalUploadRecoverySource, PortalUploadRequest,
-    PortalUploadStage, PortalUploadStore, UnavailablePortalPurchasePorts, portal_command,
-    portal_context_check, portal_continue, portal_detail, portal_download, portal_enroll,
-    portal_list, portal_quick_access_get, portal_quick_access_post, portal_snapshot, portal_upload,
-    portal_upload_recovery,
+    PortalUploadStage, PortalUploadStore, PortalVerified, PortalVerifyRequest,
+    UnavailablePortalPurchasePorts, portal_command, portal_context_check, portal_continue,
+    portal_detail, portal_download, portal_enroll, portal_list, portal_quick_access_get,
+    portal_quick_access_post, portal_snapshot, portal_upload, portal_upload_recovery,
 };
 use super::domain::{
     BODY_LIMIT, COMMAND_BODY_LIMIT, ENROLL_BODY_LIMIT, PortalDetailWire, PortalShareWire,
     PortalSnapshotWire, QuickAccessPreferenceWire, UPLOAD_BODY_LIMIT, UPLOAD_RECOVERY_HEADER,
-    UPLOAD_RECOVERY_VALUE, encode_uri_component, valid_predicate, valid_slug,
+    UPLOAD_RECOVERY_VALUE, encode_uri_component, valid_origin, valid_predicate, valid_slug,
 };
 
 const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
@@ -96,8 +96,30 @@ fn key_required() -> BusinessError {
     invalid("COMMAND_KEY_REQUIRED", "A command key is required.")
 }
 
-fn too_large() -> BusinessError {
-    invalid("INPUT_TOO_LARGE", "Shorten the content before saving.")
+/// The authority composition supplies must verify the same Holding
+/// binding the target registered: the retired TS derived `context_key`
+/// from the Holding binding in the same request, so a divergent
+/// composition binding is a configuration error, never a silent
+/// re-scope of the preference/detail/download reads.
+struct ScopedAuthority {
+    inner: Arc<dyn PortalAuthority>,
+    expected: Arc<BTreeMap<(String, String), String>>,
+}
+
+impl PortalAuthority for ScopedAuthority {
+    fn verify<'a>(&'a self, request: PortalVerifyRequest<'a>) -> PortalFuture<'a, PortalVerified> {
+        Box::pin(async move {
+            let key = (request.host.to_owned(), request.holding_slug.to_owned());
+            let verified = self.inner.verify(request).await?;
+            match self.expected.get(&key) {
+                Some(expected) if *expected == verified.context_key => Ok(verified),
+                _ => Err(invalid(
+                    "LEGAL_PORTAL_CONFIG_INVALID",
+                    "Use exact distinct registered portal targets.",
+                )),
+            }
+        })
+    }
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -213,32 +235,47 @@ async fn quick_post(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
-    let result: Result<QuickAccessPreferenceWire, BusinessError> = async {
-        let (host, entry) = target(&state, &headers, &slug)?;
-        if unique_header(&headers, header::ORIGIN)? != Some(entry.origin.as_str()) {
-            return Err(origin_forbidden());
-        }
-        let key = unique_header(&headers, KEY_HEADER.clone())?
-            .filter(|value| !value.is_empty())
-            .ok_or_else(key_required)?;
-        let bytes = to_bytes(request.into_body(), BODY_LIMIT + 1)
-            .await
-            .map_err(|_| too_large())?;
-        portal_quick_access_post(
-            state.authority.as_ref(),
-            state.source.as_ref(),
-            state.preferences.as_ref(),
-            state.predicate.as_ref(),
-            PortalSaveRequest {
-                host: &host,
-                holding_slug: &slug,
-                headers: &headers,
-                body: &bytes,
-                key,
-            },
-        )
-        .await
+    let (host, entry) = match target(&state, &headers, &slug) {
+        Ok(found) => found,
+        Err(error) => return error_response(error),
+    };
+    match unique_header(&headers, header::ORIGIN) {
+        Ok(origin) if origin == Some(entry.origin.as_str()) => {}
+        Ok(_) => return error_response(origin_forbidden()),
+        Err(error) => return error_response(error),
     }
+    let key = match unique_header(&headers, KEY_HEADER.clone()) {
+        Ok(value) => match value.filter(|value| !value.is_empty()) {
+            Some(key) => key,
+            None => return error_response(key_required()),
+        },
+        Err(error) => return error_response(error),
+    };
+    // The retired route read the body with `boundedBody(request, 4096)`,
+    // whose excess error is this exact 413 (`readBoundedLegalBody`).
+    let bytes = match to_bytes(request.into_body(), BODY_LIMIT + 1).await {
+        Ok(bytes) if bytes.len() <= BODY_LIMIT => bytes,
+        _ => {
+            return direct_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "BODY_TOO_LARGE",
+                "Request exceeds 4 KB.",
+            );
+        }
+    };
+    let result = portal_quick_access_post(
+        state.authority.as_ref(),
+        state.source.as_ref(),
+        state.preferences.as_ref(),
+        state.predicate.as_ref(),
+        PortalSaveRequest {
+            host: &host,
+            holding_slug: &slug,
+            headers: &headers,
+            body: &bytes,
+            key,
+        },
+    )
     .await;
     match result {
         Ok(preference) => private_json(serde_json::json!({"data": preference})),
@@ -438,35 +475,50 @@ async fn command(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
-    let result: Result<serde_json::Value, BusinessError> = async {
-        let (host, entry) = target(&state, &headers, &slug)?;
-        if unique_header(&headers, header::ORIGIN)? != Some(entry.origin.as_str()) {
-            return Err(origin_forbidden());
-        }
-        let key = unique_header(&headers, KEY_HEADER.clone())?
-            .filter(|value| !value.is_empty())
-            .ok_or_else(key_required)?;
-        let (Some(store), Some(identifiers)) = (&state.command_store, &state.identifiers) else {
-            return Err(portal_unavailable());
-        };
-        let bytes = to_bytes(request.into_body(), COMMAND_BODY_LIMIT + 1)
-            .await
-            .map_err(|_| too_large())?;
-        portal_command(
-            state.authority.as_ref(),
-            store.as_ref(),
-            identifiers.as_ref(),
-            state.predicate.as_ref(),
-            PortalCommandRequest {
-                host: &host,
-                holding_slug: &slug,
-                headers: &headers,
-                body: &bytes,
-                key,
-            },
-        )
-        .await
+    let (host, entry) = match target(&state, &headers, &slug) {
+        Ok(found) => found,
+        Err(error) => return error_response(error),
+    };
+    match unique_header(&headers, header::ORIGIN) {
+        Ok(origin) if origin == Some(entry.origin.as_str()) => {}
+        Ok(_) => return error_response(origin_forbidden()),
+        Err(error) => return error_response(error),
     }
+    let key = match unique_header(&headers, KEY_HEADER.clone()) {
+        Ok(value) => match value.filter(|value| !value.is_empty()) {
+            Some(key) => key,
+            None => return error_response(key_required()),
+        },
+        Err(error) => return error_response(error),
+    };
+    let (Some(store), Some(identifiers)) = (&state.command_store, &state.identifiers) else {
+        return error_response(portal_unavailable());
+    };
+    // The retired POST read the command body with
+    // `boundedBody(req, 500000)`: this exact 413 on excess.
+    let bytes = match to_bytes(request.into_body(), COMMAND_BODY_LIMIT + 1).await {
+        Ok(bytes) if bytes.len() <= COMMAND_BODY_LIMIT => bytes,
+        _ => {
+            return direct_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "BODY_TOO_LARGE",
+                "Request exceeds 488 KB.",
+            );
+        }
+    };
+    let result = portal_command(
+        state.authority.as_ref(),
+        store.as_ref(),
+        identifiers.as_ref(),
+        state.predicate.as_ref(),
+        PortalCommandRequest {
+            host: &host,
+            holding_slug: &slug,
+            headers: &headers,
+            body: &bytes,
+            key,
+        },
+    )
     .await;
     match result {
         Ok(value) => private_json(serde_json::json!({"data": value})),
@@ -480,32 +532,58 @@ async fn upload(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
-    let result: Result<serde_json::Value, BusinessError> = async {
-        let (host, entry) = target(&state, &headers, &slug)?;
-        if unique_header(&headers, header::ORIGIN)? != Some(entry.origin.as_str()) {
-            return Err(origin_forbidden());
-        }
-        let key = unique_header(&headers, KEY_HEADER.clone())?
-            .filter(|value| !value.is_empty())
-            .ok_or_else(key_required)?;
-        let (Some(source), Some(stage), Some(store), Some(identifiers)) = (
-            &state.download_source,
-            &state.upload_stage,
-            &state.upload_store,
-            &state.identifiers,
-        ) else {
-            return Err(portal_unavailable());
-        };
-        let name = unique_header(&headers, HeaderName::from_static("x-file-name"))?
+    let (host, entry) = match target(&state, &headers, &slug) {
+        Ok(found) => found,
+        Err(error) => return error_response(error),
+    };
+    match unique_header(&headers, header::ORIGIN) {
+        Ok(origin) if origin == Some(entry.origin.as_str()) => {}
+        Ok(_) => return error_response(origin_forbidden()),
+        Err(error) => return error_response(error),
+    }
+    let key = match unique_header(&headers, KEY_HEADER.clone()) {
+        Ok(value) => match value.filter(|value| !value.is_empty()) {
+            Some(key) => key,
+            None => return error_response(key_required()),
+        },
+        Err(error) => return error_response(error),
+    };
+    let (Some(source), Some(stage), Some(store), Some(identifiers)) = (
+        &state.download_source,
+        &state.upload_stage,
+        &state.upload_store,
+        &state.identifiers,
+    ) else {
+        return error_response(portal_unavailable());
+    };
+    let name = match unique_header(&headers, HeaderName::from_static("x-file-name")) {
+        Ok(name) => name
             .map(decode_name)
-            .unwrap_or_else(|| "Document".to_owned());
-        let media_type = unique_header(&headers, header::CONTENT_TYPE)?.unwrap_or("");
-        let recovery_requested =
-            unique_header(&headers, HeaderName::from_static(UPLOAD_RECOVERY_HEADER))?
-                == Some(UPLOAD_RECOVERY_VALUE);
-        let bytes = to_bytes(request.into_body(), UPLOAD_BODY_LIMIT + 1)
-            .await
-            .map_err(|_| too_large())?;
+            .unwrap_or_else(|| "Document".to_owned()),
+        Err(error) => return error_response(error),
+    };
+    let media_type = match unique_header(&headers, header::CONTENT_TYPE) {
+        Ok(media_type) => media_type.unwrap_or(""),
+        Err(error) => return error_response(error),
+    };
+    let recovery_requested =
+        match unique_header(&headers, HeaderName::from_static(UPLOAD_RECOVERY_HEADER)) {
+            Ok(header) => header == Some(UPLOAD_RECOVERY_VALUE),
+            Err(error) => return error_response(error),
+        };
+    // The retired route bounded the upload with
+    // `boundedBody(req, 10 * 1024 * 1024)`: this exact 413 on excess.
+    let bytes = match to_bytes(request.into_body(), UPLOAD_BODY_LIMIT + 1).await {
+        Ok(bytes) if bytes.len() <= UPLOAD_BODY_LIMIT => bytes,
+        _ => {
+            return direct_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "BODY_TOO_LARGE",
+                "Request exceeds 10240 KB.",
+            );
+        }
+    };
+    let result: Result<serde_json::Value, BusinessError> = async {
         let outcome = portal_upload(
             state.authority.as_ref(),
             source.as_ref(),
@@ -888,6 +966,51 @@ async fn enrollment_continue(
     }
 }
 
+/// Validate registered targets once for every builder and scope the
+/// authority to them: duplicate or malformed targets (empty host,
+/// non-https origin, empty context key, invalid slug) fail closed
+/// before any route is installed, and the returned authority refuses
+/// a verified binding that diverges from the registered `context_key`.
+fn configure_targets(
+    authority: Arc<dyn PortalAuthority>,
+    targets: Vec<PortalTarget>,
+) -> Result<(BTreeMap<(String, String), Entry>, Arc<dyn PortalAuthority>), BusinessError> {
+    let invalid_targets = || {
+        invalid(
+            "LEGAL_PORTAL_CONFIG_INVALID",
+            "Use exact distinct registered portal targets.",
+        )
+    };
+    let mut configured = BTreeMap::new();
+    let mut expected = BTreeMap::new();
+    for target in targets {
+        if target.host.is_empty()
+            || !valid_origin(&target.origin)
+            || target.context_key.is_empty()
+            || !valid_slug(&target.holding_slug)
+            || configured
+                .insert(
+                    (target.host.clone(), target.holding_slug.clone()),
+                    Entry {
+                        origin: target.origin.clone(),
+                    },
+                )
+                .is_some()
+        {
+            return Err(invalid_targets());
+        }
+        expected.insert((target.host, target.holding_slug), target.context_key);
+    }
+    if configured.is_empty() {
+        return Err(invalid_targets());
+    }
+    let authority: Arc<dyn PortalAuthority> = Arc::new(ScopedAuthority {
+        inner: authority,
+        expected: Arc::new(expected),
+    });
+    Ok((configured, authority))
+}
+
 /// `GET /api/legal-portal/{holdingSlug}/continue`: the bounded
 /// enrollment-continuation recheck ingress. Composition supplies the
 /// verified authority (the same instance the portal router holds) and
@@ -900,33 +1023,7 @@ pub fn continue_router(
     authority: Arc<dyn PortalAuthority>,
     source: Arc<dyn PortalContinueSource>,
 ) -> Result<Router, BusinessError> {
-    let mut configured = BTreeMap::new();
-    for target in targets {
-        if target.host.is_empty()
-            || target.origin.is_empty()
-            || target.context_key.is_empty()
-            || !valid_slug(&target.holding_slug)
-            || configured
-                .insert(
-                    (target.host, target.holding_slug),
-                    Entry {
-                        origin: target.origin,
-                    },
-                )
-                .is_some()
-        {
-            return Err(invalid(
-                "LEGAL_PORTAL_CONFIG_INVALID",
-                "Use exact distinct registered portal targets.",
-            ));
-        }
-    }
-    if configured.is_empty() {
-        return Err(invalid(
-            "LEGAL_PORTAL_CONFIG_INVALID",
-            "Use exact distinct registered portal targets.",
-        ));
-    }
+    let (configured, authority) = configure_targets(authority, targets)?;
     Ok(Router::new()
         .route(
             "/api/legal-portal/{holding_slug}/continue",
@@ -972,33 +1069,7 @@ pub fn router(
             "Use the verified unenforced purchase predicate.",
         ));
     }
-    let mut configured = BTreeMap::new();
-    for target in targets {
-        if target.host.is_empty()
-            || target.origin.is_empty()
-            || target.context_key.is_empty()
-            || !valid_slug(&target.holding_slug)
-            || configured
-                .insert(
-                    (target.host, target.holding_slug),
-                    Entry {
-                        origin: target.origin,
-                    },
-                )
-                .is_some()
-        {
-            return Err(invalid(
-                "LEGAL_PORTAL_CONFIG_INVALID",
-                "Use exact distinct registered portal targets.",
-            ));
-        }
-    }
-    if configured.is_empty() {
-        return Err(invalid(
-            "LEGAL_PORTAL_CONFIG_INVALID",
-            "Use exact distinct registered portal targets.",
-        ));
-    }
+    let (configured, authority) = configure_targets(authority, targets)?;
     Ok(build(
         configured,
         predicate.as_ref(),
@@ -1032,33 +1103,7 @@ pub fn router_with_detail(
             "Use the verified unenforced purchase predicate.",
         ));
     }
-    let mut configured = BTreeMap::new();
-    for target in targets {
-        if target.host.is_empty()
-            || target.origin.is_empty()
-            || target.context_key.is_empty()
-            || !valid_slug(&target.holding_slug)
-            || configured
-                .insert(
-                    (target.host, target.holding_slug),
-                    Entry {
-                        origin: target.origin,
-                    },
-                )
-                .is_some()
-        {
-            return Err(invalid(
-                "LEGAL_PORTAL_CONFIG_INVALID",
-                "Use exact distinct registered portal targets.",
-            ));
-        }
-    }
-    if configured.is_empty() {
-        return Err(invalid(
-            "LEGAL_PORTAL_CONFIG_INVALID",
-            "Use exact distinct registered portal targets.",
-        ));
-    }
+    let (configured, authority) = configure_targets(authority, targets)?;
     Ok(build(
         configured,
         predicate.as_ref(),
@@ -1094,33 +1139,7 @@ pub fn router_with_actions(
             "Use the verified unenforced purchase predicate.",
         ));
     }
-    let mut configured = BTreeMap::new();
-    for target in targets {
-        if target.host.is_empty()
-            || target.origin.is_empty()
-            || target.context_key.is_empty()
-            || !valid_slug(&target.holding_slug)
-            || configured
-                .insert(
-                    (target.host, target.holding_slug),
-                    Entry {
-                        origin: target.origin,
-                    },
-                )
-                .is_some()
-        {
-            return Err(invalid(
-                "LEGAL_PORTAL_CONFIG_INVALID",
-                "Use exact distinct registered portal targets.",
-            ));
-        }
-    }
-    if configured.is_empty() {
-        return Err(invalid(
-            "LEGAL_PORTAL_CONFIG_INVALID",
-            "Use exact distinct registered portal targets.",
-        ));
-    }
+    let (configured, authority) = configure_targets(authority, targets)?;
     Ok(build(
         configured,
         predicate.as_ref(),
@@ -1159,33 +1178,7 @@ pub fn router_with_snapshot(
             "Use the verified unenforced purchase predicate.",
         ));
     }
-    let mut configured = BTreeMap::new();
-    for target in targets {
-        if target.host.is_empty()
-            || target.origin.is_empty()
-            || target.context_key.is_empty()
-            || !valid_slug(&target.holding_slug)
-            || configured
-                .insert(
-                    (target.host, target.holding_slug),
-                    Entry {
-                        origin: target.origin,
-                    },
-                )
-                .is_some()
-        {
-            return Err(invalid(
-                "LEGAL_PORTAL_CONFIG_INVALID",
-                "Use exact distinct registered portal targets.",
-            ));
-        }
-    }
-    if configured.is_empty() {
-        return Err(invalid(
-            "LEGAL_PORTAL_CONFIG_INVALID",
-            "Use exact distinct registered portal targets.",
-        ));
-    }
+    let (configured, authority) = configure_targets(authority, targets)?;
     Ok(build(
         configured,
         predicate.as_ref(),
@@ -1534,6 +1527,20 @@ mod tests {
             (vec![target.clone(), target.clone()], "TRUE"),
             (
                 vec![PortalTarget {
+                    origin: "http://legal.example.test".into(),
+                    ..target.clone()
+                }],
+                "TRUE",
+            ),
+            (
+                vec![PortalTarget {
+                    context_key: String::new(),
+                    ..target.clone()
+                }],
+                "TRUE",
+            ),
+            (
+                vec![PortalTarget {
                     holding_slug: "Acme".into(),
                     ..target
                 }],
@@ -1644,6 +1651,123 @@ mod tests {
         )
         .await;
         assert_eq!(unregistered.status(), StatusCode::NOT_FOUND);
+    }
+
+    fn request_with_body(
+        method: &str,
+        origin: Option<&str>,
+        key: Option<&str>,
+        body: Vec<u8>,
+    ) -> Request {
+        let mut builder = Request::builder()
+            .method(method)
+            .header(header::HOST, "legal.example.test");
+        if let Some(origin) = origin {
+            builder = builder.header(header::ORIGIN, origin);
+        }
+        if let Some(key) = key {
+            builder = builder.header(KEY_HEADER.clone(), key);
+        }
+        builder.body(Body::from(body)).expect("request")
+    }
+
+    #[tokio::test]
+    async fn oversized_bodies_are_the_retired_413s() {
+        // Quick-access: `boundedBody(request, 4096)` in the retired route.
+        let response = quick_post(
+            State(state(Arc::new(Preferences::default()))),
+            Path("acme".to_owned()),
+            request_with_body(
+                "POST",
+                Some("https://legal.example.test"),
+                Some("key-1"),
+                vec![b'x'; BODY_LIMIT + 1],
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            body_json(response).await,
+            serde_json::json!({"error":{"code":"BODY_TOO_LARGE","message":"Request exceeds 4 KB."}})
+        );
+
+        // Portal command: `boundedBody(req, 500000)` in the retired route.
+        let response = command(
+            State(action_state()),
+            Path("acme".to_owned()),
+            request_with_body(
+                "POST",
+                Some("https://legal.example.test"),
+                Some("key-1"),
+                vec![b'x'; COMMAND_BODY_LIMIT + 1],
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            body_json(response).await,
+            serde_json::json!({"error":{"code":"BODY_TOO_LARGE","message":"Request exceeds 488 KB."}})
+        );
+
+        // Portal upload: `boundedBody(req, 10 * 1024 * 1024)`.
+        let response = upload(
+            State(action_state()),
+            Path(("acme".to_owned(), "s1".to_owned())),
+            request_with_body(
+                "POST",
+                Some("https://legal.example.test"),
+                Some("key-1"),
+                vec![b'x'; UPLOAD_BODY_LIMIT + 1],
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            body_json(response).await,
+            serde_json::json!({"error":{"code":"BODY_TOO_LARGE","message":"Request exceeds 10240 KB."}})
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_authority_requires_the_registered_verified_binding() {
+        use tower::ServiceExt as _;
+
+        let target = |context_key: &str| PortalTarget {
+            host: "legal.example.test".into(),
+            origin: "https://legal.example.test".into(),
+            holding_slug: "acme".into(),
+            context_key: context_key.into(),
+        };
+        // The stub authority verifies binding `holding-1`.
+        let matching = router(
+            vec![target("holding-1")],
+            "TRUE",
+            Arc::new(Authority),
+            Arc::new(Source),
+            Arc::new(Preferences::default()),
+        )
+        .unwrap();
+        let mut matching_request = request("GET", None, None, b"");
+        *matching_request.uri_mut() = "/api/legal-portal/acme/quick-access".parse().unwrap();
+        let response = matching.oneshot(matching_request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let divergent = router(
+            vec![target("holding-2")],
+            "TRUE",
+            Arc::new(Authority),
+            Arc::new(Source),
+            Arc::new(Preferences::default()),
+        )
+        .unwrap();
+        let mut divergent_request = request("GET", None, None, b"");
+        *divergent_request.uri_mut() = "/api/legal-portal/acme/quick-access".parse().unwrap();
+        let response = divergent.oneshot(divergent_request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            body_json(response).await,
+            serde_json::json!({"error":{"code":"LEGAL_PORTAL_CONFIG_INVALID","message":"Use exact distinct registered portal targets."}})
+        );
     }
 
     #[test]

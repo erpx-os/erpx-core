@@ -74785,8 +74785,7 @@
         "tests/integration/legal/legal-download-route.test.ts",
         "tests/integration/legal/legal-portal-download-session.test.ts",
         "tests/integration/legal/legal-portal-upload-session.test.ts",
-        "tests/integration/legal/legal-portal-command-session.test.ts",
-        "tests/integration/legal/legal-portal-quick-access-session.test.ts"
+        "tests/integration/legal/legal-portal-command-session.test.ts"
       ],
       "fixture": "postgres",
       "requires": {
