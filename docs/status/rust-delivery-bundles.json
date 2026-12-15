@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44317,
+    "revision": 44323,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T04:29:04.790Z",
-      "expiresAt": "2026-12-15T04:59:04.790Z",
+      "heartbeatAt": "2026-12-15T04:34:09.856Z",
+      "expiresAt": "2026-12-15T05:04:09.856Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -452308,8 +452308,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w09",
           "claimedAt": "2026-12-15T04:17:39.473Z",
-          "heartbeatAt": "2026-12-15T04:29:04.790Z",
-          "expiresAt": "2026-12-15T04:59:04.790Z",
+          "heartbeatAt": "2026-12-15T04:34:09.856Z",
+          "expiresAt": "2026-12-15T05:04:09.856Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452437,22 +452437,33 @@
         "resources": [
           "owner:records-request-access"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r11w12",
-          "claimedAt": "2026-12-15T04:26:02.165Z",
-          "heartbeatAt": "2026-12-15T04:29:04.790Z",
-          "expiresAt": "2026-12-15T04:59:04.790Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "55b5a7fc2754d6038efb86baf81def4f6e4812d7",
+        "lastPushedSha": "55b5a7fc2754d6038efb86baf81def4f6e4812d7",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-records-server --lib request_access",
+            "result": "passed",
+            "sourceSha": "55b5a7fc2754d6038efb86baf81def4f6e4812d7",
+            "sourceKind": "committed",
+            "note": "10 passed (lead re-run); employee_request 49 passed per lane; Pg integration env-gated not live"
+          },
+          {
+            "command": "retirement:ts-writes -- ':(glob)modules/records/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "55b5a7fc2754d6038efb86baf81def4f6e4812d7",
+            "sourceKind": "committed",
+            "owner": "records",
+            "before": 0,
+            "after": 0,
+            "note": "Slice deletes 0 TS writes. flat-zero via migrated retire.records siblings after=0."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Per r11w04 G1: read domain/request_access.rs port + TS application/employee-requests.ts requestAccess; implement Pg binding (pool/route/handlers/stage/team facts -> EmployeeRequestWorkAccess) in records crate on caller connection; tests; REPORT composition wiring for work-review request_detail visibility gate.",
+        "nextAction": "Composition: WorkIntakeReviewBackend.request_detail visibility gate via resolve_employee_request_access on backend connection (r11w12 wiring snippet); finance-stage/resource routes stay Unavailable in records binding (composition EmployeeRequestPortsImpl is route-complete alternative).",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -452476,8 +452487,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w13",
           "claimedAt": "2026-12-15T04:31:13.989Z",
-          "heartbeatAt": "2026-12-15T04:31:13.989Z",
-          "expiresAt": "2026-12-15T05:01:13.989Z",
+          "heartbeatAt": "2026-12-15T04:34:09.856Z",
+          "expiresAt": "2026-12-15T05:04:09.856Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452489,6 +452500,40 @@
         "nextAction": "Per r10w140 section2: actor_context (requireWorkContext parity: workspace base/company/user/assignment/workforce facts) + creation_kinds capability gate (work_capability_probes Pg) as standalone resolver fns in work-projection crate for composition WorkIntakeReviewBackend; tests; REPORT adapter wiring. No composition edits.",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.commercial.purchase_controls_actor",
+        "goalId": "G4",
+        "owner": "commercial",
+        "kind": "migration",
+        "title": "Actor-bound purchase controls entry (shadow/enforced parity)",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/commercial/server/src/**"
+        ],
+        "resources": [
+          "owner:commercial-purchase-actor"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w14",
+          "claimedAt": "2026-12-15T04:34:54.184Z",
+          "heartbeatAt": "2026-12-15T04:34:54.184Z",
+          "expiresAt": "2026-12-15T05:04:54.184Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Per r11w11 gap: implement actor-bound people_purchase_controls entry (explicit actor facts mirroring TS current() binds) exact in disabled/shadow/enforced in commercial crate; (company,user) entry stays fail-closed; tests; REPORT composition wiring for trait-widened PurchaseControlsPort.",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -452497,21 +452542,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3791,
-      "migratedPackets": 3650,
+      "totalPackets": 3792,
+      "migratedPackets": 3651,
       "statusCounts": {
         "pending": 3,
         "in_progress": 3,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3650,
+        "migrated": 3651,
         "blocked": 135,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T04:31:13.998Z",
+    "updatedAt": "2026-12-15T04:34:54.194Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
