@@ -13,7 +13,6 @@ type SocialSourcePorts<T> = Parameters<typeof createSocialSourceApplication<T>>[
 type SocialTextPorts<T> = Parameters<typeof createSocialTextApplication<T>>[0];
 type SocialHomePorts<T> = Parameters<typeof createSocialHomeApplication<T>>[0];
 type SocialAiPorts<T> = Parameters<typeof createSocialAiApplication<T>>[0];
-type InboxPorts<T> = Parameters<typeof createInboxApplication<T>>[0];
 type MessagingPorts<T> = Parameters<typeof createMessagingApplication<T>>[0];
 type SocialTaskPorts<T> = Parameters<typeof createSocialTaskApplication<T>>[0];
 type SocialAgentPorts<T> = Parameters<typeof createSocialAgentApplication<T>>[0];
@@ -63,8 +62,6 @@ import {createSocialHomeApplication,type SocialHomeRepository} from "@erpx/colla
 import {audienceScope,selectedAudience,type PostDraft,postDraftSchema} from "@erpx/collaboration-server/domain/social-home";
 import {createSocialAiApplication,type SocialAiRepository} from "@erpx/collaboration-server/application/social-ai";
 import {createMessagingFileApplication,type MessagingFilePorts} from "@erpx/collaboration-server/application/messaging-files";
-import {createInboxApplication,type InboxRepository} from "@erpx/collaboration-server/application/inbox";
-import type {Candidate} from "@erpx/collaboration-server/domain/inbox";
 const draft:PostDraft={id:'draft',author_id:actor.userId,company_id:actor.companyId,branch_id:null,audience_kind:'company',audience_id:null,participants_json:'[]',sources_json:'[]',purpose:'update',body:'Draft text',department_id:null,version:1,published_post_id:null,mentions_json:'[]',content_json:null,rich_content_json:null,comment_parent_post_id:null,published_comment_id:null,cancelled_at:null,edit_post_id:null,edit_post_version:null,edit_saved_version:null};
 function home(facts:Partial<SocialHomeRepository<string>>={}){const calls:string[]=[],ports=repository<SocialHomePorts<string>>({repository:repository<SocialHomeRepository<string>>({draft:async()=>({...draft}),commentDraftExists:async()=>null,richDraftExists:async()=>null,publishDraft:async()=>({...draft}),...facts},calls),clock:{now:()=>42},identifiers:{next:()=> 'id'},readablePost:async()=>({...post}),sourceGuard:()=> 'source',validateMentions:async()=>[],commands:{async replay<Result>():Promise<Result|null>{calls.push('replay');return null;},async commit<Result>(_actor:Pick<WorkContext,"userId"|"assignmentId"|"role"|"companyId"|"branchId"|"departmentId"|"iam"|"authority">,_key:string,operation:string,_input:unknown,_id:string,_version:number,result:Result,effects:string[]){calls.push('commit:'+operation+':'+effects.join(','));return result;}}},calls);return {calls,ports,app:createSocialHomeApplication<string>(ports)};}
 const aiResult={summary:'Reviewed source',title:null,description:null,assigneeUserId:null,reviewerUserId:null,dueAt:null,missing:[],citations:['post']};
@@ -89,13 +86,14 @@ describe('Social provider reservations and authoritative completion',()=>{
 // endpoint validation, origin rules and preference windows are owned by
 // domain/push_session.rs + domain/web_push.rs unit tests and
 // rust-collaboration-work.test.rs (native_push_policy_*).
-const candidate:Candidate={id:'delivery',event_id:'event',company_id:'company',user_id:'owner',delivered_at:1,read_at:null,archived_at:null,source_type:'post',source_id:'post',source_version:3,category:'mention',preview:'Private source'};
-function inbox(facts:Partial<InboxRepository>={}){const calls:string[]=[],ports=repository<InboxPorts<string>>({repository:repository<InboxRepository>({candidate:async()=>({...candidate}),...facts},calls),clock:{now:()=>42},identifiers:{next:()=> 'id'},candidates:async()=>({results:[candidate]}),visibleNotifications:async()=>[]},calls);return {calls,ports,app:createInboxApplication<string>(ports)};}
-describe('Inbox read and mutation share current source privacy',()=>{
- test('unavailable sources are removed from the page; summary is native-only',async()=>{const f=inbox();expect((await f.app.inboxPage(actor,{})).items).toEqual([]);expect('inboxSummary' in f.app).toBe(false);});
- test('withdrawn source cannot mark even a previously delivered event as read',async()=>{const f=inbox();await expect(f.app.changeInboxState(actor,'delivery',{read:true})).rejects.toMatchObject({code:'INBOX_ITEM_NOT_FOUND'});expect(f.calls).toEqual([]);});
- test('malformed cursor is rejected before any projection lookup',async()=>{const f=inbox();await expect(f.app.inboxPage(actor,{cursor:'not-a-cursor'})).rejects.toMatchObject({code:'INVALID_CURSOR'});expect(f.calls).toEqual([]);});
-});
+// Inbox page/state application guards migrated to Rust: unavailable-source
+// page drops (inbox_parity_page_projection), INVALID_CURSOR
+// (inbox_parity_invalid_cursor_category) in
+// tests/unit/collaboration/rust-collaboration-pg.test.rs, and withdrawn-source
+// state changes (invisible_sources_are_not_found,
+// staff_source_the_resolver_cannot_see_is_not_found in
+// application/inbox_write.rs) own the assertions formerly exercised here
+// through the TS createInboxApplication fake ports.
 function messageFile(){const calls:string[]=[],reader=new ReadableStream<Uint8Array>({start(controller){controller.enqueue(new Uint8Array([1]));controller.close();}}).getReader(),ports=repository<MessagingFilePorts<string>>({owned:undefined,clock:{now:()=>42},room:async()=>({version:3}),readOnly:()=>false,contentLength:()=>0,openInput:()=>reader,validSignature:()=>true,sha256:async()=> 'hash',commands:{async replay<Result>():Promise<Result|null>{return null;},async commit<Result>(_actor:WorkContext,_key:string,_op:string,_input:unknown,_id:string,_version:number,result:Result){return result;}},files:repository<MessagingFilePorts<string>['files']>({createSet:async()=>{calls.push('set');return {id:'set'};}},calls)},calls);return {calls,ports,app:createMessagingFileApplication<string>(ports)};}
 describe('Private message intake guards precede owner file creation',()=>{
  test('rollback intake switch rejects before reading or creating files',async()=>{const f=messageFile();f.ports.readOnly=()=>true;await expect(f.app.uploadMessagingFile(actor,'room',{id:'10000000-0000-4000-8000-000000000001',name:'image.png',type:'image/png'})).rejects.toMatchObject({code:'ATTACHMENTS_READ_ONLY'});expect(f.calls).toEqual([]);});
