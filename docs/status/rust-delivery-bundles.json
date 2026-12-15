@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44287,
+    "revision": 44293,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T04:16:56.856Z",
-      "expiresAt": "2026-12-15T04:46:56.856Z",
+      "heartbeatAt": "2026-12-15T04:17:58.757Z",
+      "expiresAt": "2026-12-15T04:47:58.757Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -452173,8 +452173,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w06",
           "claimedAt": "2026-12-15T04:16:37.137Z",
-          "heartbeatAt": "2026-12-15T04:16:56.856Z",
-          "expiresAt": "2026-12-15T04:46:56.856Z",
+          "heartbeatAt": "2026-12-15T04:17:58.757Z",
+          "expiresAt": "2026-12-15T04:47:58.757Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452207,8 +452207,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w07",
           "claimedAt": "2026-12-15T04:16:38.884Z",
-          "heartbeatAt": "2026-12-15T04:16:56.856Z",
-          "expiresAt": "2026-12-15T04:46:56.856Z",
+          "heartbeatAt": "2026-12-15T04:17:58.757Z",
+          "expiresAt": "2026-12-15T04:47:58.757Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452241,8 +452241,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w08",
           "claimedAt": "2026-12-15T04:16:40.635Z",
-          "heartbeatAt": "2026-12-15T04:16:56.856Z",
-          "expiresAt": "2026-12-15T04:46:56.856Z",
+          "heartbeatAt": "2026-12-15T04:17:58.757Z",
+          "expiresAt": "2026-12-15T04:47:58.757Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452264,6 +452264,74 @@
           "owner:identity-peoplecore"
         ],
         "nextAction": "Per r11w03: iamOverview (iam-service-reads.ts:19) as IamOverviewPort mirror, standalone Pg fn/impl in identity-access crate; tests; REPORT adapter wiring. No composition edits."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w09",
+          "claimedAt": "2026-12-15T04:17:39.473Z",
+          "heartbeatAt": "2026-12-15T04:17:58.757Z",
+          "expiresAt": "2026-12-15T04:47:58.757Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "cutover.people_payroll.work_review_details",
+        "owner": "people-payroll",
+        "kind": "migration",
+        "title": "Implement expense/leave detail Pg reads for work review",
+        "allowedPaths": [
+          "modules/people-payroll/server/src/**"
+        ],
+        "resources": [
+          "owner:people-payroll-review-details"
+        ],
+        "nextAction": "Per r10w140 section2 + WorkIntakeReviewBackend trait (work_intake_review_http.rs:75-105): implement expense_detail/leave_detail/leave_evidence standalone Pg reads in people-payroll mirroring trait fact shapes + TS getWorkReview branches (headers/cookie carried in trait request); tests; REPORT composition adapter. No composition/work-projection edits."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w10",
+          "claimedAt": "2026-12-15T04:17:41.210Z",
+          "heartbeatAt": "2026-12-15T04:17:58.757Z",
+          "expiresAt": "2026-12-15T04:47:58.757Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "cutover.workflow.work_review_flow",
+        "owner": "workflow",
+        "kind": "migration",
+        "title": "Implement flow Pg read for work review",
+        "allowedPaths": [
+          "modules/workflow/server/src/**"
+        ],
+        "resources": [
+          "owner:workflow-review-flow"
+        ],
+        "nextAction": "Per r10w140 section2: implement flow(kind,id)->FlowFact standalone Pg read in workflow crate mirroring trait (work_intake_review_http.rs:105) + TS flow branch semantics; tests; REPORT composition adapter wiring. No composition/work-projection edits."
       }
     ],
     "migrationProgress": {
@@ -452272,11 +452340,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3786,
+      "totalPackets": 3788,
       "migratedPackets": 3645,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 3,
+        "in_progress": 5,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3645,
@@ -452286,7 +452354,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T04:16:56.866Z",
+    "updatedAt": "2026-12-15T04:17:58.765Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
