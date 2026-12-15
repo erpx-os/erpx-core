@@ -6,6 +6,7 @@ pub mod front_app;
 pub mod guided_intake_ports;
 pub mod home_read_cursor;
 pub mod native_read_registry;
+pub mod destination_links;
 pub mod navigation_destinations;
 pub mod navigation_wire;
 pub mod owner_write_registry;
