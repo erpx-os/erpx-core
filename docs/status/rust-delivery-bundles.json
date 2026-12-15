@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44574,
+    "revision": 44589,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -453825,22 +453825,23 @@
         "resources": [
           "owner:fleet-f26"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "f26",
-          "claimedAt": "2026-12-15T04:57:29.003Z",
-          "heartbeatAt": "2026-12-15T05:06:59.686Z",
-          "expiresAt": "2026-12-15T05:36:59.686Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "proof report reviewed .scratch/dev/lanes/f26/REPORT.md",
+            "result": "passed",
+            "sourceSha": "147d1caf1e288cdf8d6df21eabc1ff62467f8005",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/billing/{...path}. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f26/REPORT.md with file:line citations.",
+        "nextAction": "f26 proof stamped",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -454136,22 +454137,23 @@
         "resources": [
           "owner:fleet-f35"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "f35",
-          "claimedAt": "2026-12-15T04:58:49.798Z",
-          "heartbeatAt": "2026-12-15T05:06:59.686Z",
-          "expiresAt": "2026-12-15T05:36:59.686Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "proof report reviewed .scratch/dev/lanes/f35/REPORT.md",
+            "result": "passed",
+            "sourceSha": "147d1caf1e288cdf8d6df21eabc1ff62467f8005",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read-only retire-first proof for register entries: /api/mcp/executive. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f35/REPORT.md with file:line citations.",
+        "nextAction": "f35 proof stamped",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -454204,22 +454206,23 @@
         "resources": [
           "owner:fleet-f37"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "f37",
-          "claimedAt": "2026-12-15T04:58:57.802Z",
-          "heartbeatAt": "2026-12-15T05:06:59.686Z",
-          "expiresAt": "2026-12-15T05:36:59.686Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "proof report reviewed .scratch/dev/lanes/f37/REPORT.md",
+            "result": "passed",
+            "sourceSha": "147d1caf1e288cdf8d6df21eabc1ff62467f8005",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/legal/{...path}. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f37/REPORT.md with file:line citations.",
+        "nextAction": "f37 proof stamped",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -454665,6 +454668,109 @@
           "owner:files-linkset-read"
         ],
         "nextAction": "Per .scratch/dev/lanes/f04/REPORT.md lane D: implement generic LinkSetRead adapter in files crate so links GET can dispatch generically (composition mount/pin is lead follow-up, NOT this lane); tests; cargo test files crate; write .scratch/dev/lanes/r12i02/REPORT.md. Owner-local only, no git/composition."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i03",
+          "claimedAt": "2026-12-15T05:08:52.342Z",
+          "heartbeatAt": "2026-12-15T05:08:52.342Z",
+          "expiresAt": "2026-12-15T05:38:52.342Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i03.workflow-approvals",
+        "owner": "workflow",
+        "kind": "migration",
+        "title": "f32: Workflow staff approvals router parity fixes",
+        "allowedPaths": [
+          "modules/workflow/server/src/adapters/staff_approvals_http.rs",
+          "modules/workflow/server/src/public/staff_approvals_http.rs"
+        ],
+        "resources": [
+          "owner:workflow-approvals-parity"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f32/REPORT.md: parity fixes on staff_approval_http_router (wild GET, POST fallthrough envelope, remove GET Origin gate, task-reroute precedence). Owner-local tests; composition backend/mount is lead follow-up, NOT this lane. Write .scratch/dev/lanes/r12i03/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i04",
+          "claimedAt": "2026-12-15T05:08:53.155Z",
+          "heartbeatAt": "2026-12-15T05:08:53.155Z",
+          "expiresAt": "2026-12-15T05:38:53.155Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i04.legal-post-gov",
+        "owner": "legal",
+        "kind": "migration",
+        "title": "f37: legal POST governance+feature families Rust routes",
+        "allowedPaths": [
+          "modules/legal/server/src/**"
+        ],
+        "resources": [
+          "owner:legal-post-governance"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f37/REPORT.md lane legal-post-governance-features: implement governance+feature POST families in legal crate mirroring TS; tests; cargo test legal crate. Gateway pins/deletion are lead follow-ups. Write .scratch/dev/lanes/r12i04/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i05",
+          "claimedAt": "2026-12-15T05:08:53.939Z",
+          "heartbeatAt": "2026-12-15T05:08:53.939Z",
+          "expiresAt": "2026-12-15T05:38:53.939Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i05.billing-ui",
+        "owner": "billing",
+        "kind": "migration",
+        "title": "f26 L2: billing console direct-to-native subpath cutover",
+        "allowedPaths": [
+          "modules/billing/ui/src/**"
+        ],
+        "resources": [
+          "owner:billing-ui-cutover"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f26/REPORT.md L2: billing-console.tsx POSTs {action} to /billing; cut over to direct native subpaths mirroring native-billing.ts. UI-only lane; TS api.ts Stripe actions stay until lead L1 composition port lands. Typecheck affected UI; write .scratch/dev/lanes/r12i05/REPORT.md."
       }
     ],
     "migrationProgress": {
@@ -454673,11 +454779,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3799,
+      "totalPackets": 3802,
       "migratedPackets": 3659,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 2,
+        "in_progress": 5,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3659,
@@ -454687,7 +454793,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T05:08:16.174Z",
+    "updatedAt": "2026-12-15T05:08:53.948Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
