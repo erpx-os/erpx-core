@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44202,
+    "revision": 44209,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T03:21:44.567Z",
-      "expiresAt": "2026-12-15T03:51:44.567Z",
+      "heartbeatAt": "2026-12-15T03:29:12.601Z",
+      "expiresAt": "2026-12-15T03:59:12.601Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -451468,22 +451468,64 @@
         "resources": [
           "owner:apps-generated"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w144",
-          "claimedAt": "2026-12-15T03:22:17.807Z",
-          "heartbeatAt": "2026-12-15T03:22:17.807Z",
-          "expiresAt": "2026-12-15T03:52:17.807Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "7dd0bc0526780e8b73885b3306178eb6b50d7bb9",
+        "lastPushedSha": "7dd0bc0526780e8b73885b3306178eb6b50d7bb9",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "7dd0bc0526780e8b73885b3306178eb6b50d7bb9",
+            "sourceKind": "committed",
+            "note": "r10w144 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope apps",
+            "result": "passed",
+            "before": 41,
+            "after": 0,
+            "sourceSha": "7dd0bc0526780e8b73885b3306178eb6b50d7bb9",
+            "sourceKind": "committed",
+            "note": "scope files before=41 after=0"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "7dd0bc0526780e8b73885b3306178eb6b50d7bb9",
+            "sourceKind": "committed",
+            "note": "r10w144 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope apps",
+            "result": "passed",
+            "before": 41,
+            "after": 0,
+            "sourceSha": "7dd0bc0526780e8b73885b3306178eb6b50d7bb9",
+            "sourceKind": "committed",
+            "note": "scope files before=41 after=0"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "7dd0bc0526780e8b73885b3306178eb6b50d7bb9",
+            "sourceKind": "committed",
+            "note": "r10w144 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope apps",
+            "result": "passed",
+            "before": 41,
+            "after": 0,
+            "sourceSha": "7dd0bc0526780e8b73885b3306178eb6b50d7bb9",
+            "sourceKind": "committed",
+            "note": "scope files before=41 after=0"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Wave D step 6 per .scratch/dev/lanes/r10w119/REPORT.md: legacy purchase paths remain in apps turbo.json + globals.css @source lines after adapter deletion. Find the owning generator (scripts/local/prepare-workspace-release.ts, scripts/testing/workspace-tasks.ts, workspace-graph.ts — read-only first): if a generator command exists, run it scoped and verify zero purchase-command-boundary strings via grep in apps; if hand-edit is the only route, edit ONLY stale path lines in scope to the client home and report generator absence. Targeted check: grep census before/after. Report to .scratch/dev/lanes/r10w144/REPORT.md.",
+        "nextAction": "r10w144 stamp migrated",
         "handoff": null,
         "scopeRefinementRequired": false
       }
@@ -451495,20 +451537,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3772,
-      "migratedPackets": 3634,
+      "migratedPackets": 3635,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 1,
+        "in_progress": 0,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3634,
+        "migrated": 3635,
         "blocked": 134,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T03:22:17.817Z",
+    "updatedAt": "2026-12-15T03:29:26.683Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
