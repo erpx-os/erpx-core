@@ -16,6 +16,7 @@ pub mod document_derivative;
 pub mod attachment_scan;
 pub mod files_wave1b;
 pub mod native_r3_uploads;
+pub mod attachment_reserve;
 
 pub mod field_visit_link;
 

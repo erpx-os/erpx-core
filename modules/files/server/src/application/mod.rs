@@ -9,6 +9,7 @@ pub mod files_wave1b;
 pub mod finance_attachment_command;
 pub mod support_attachment;
 pub mod attachment_upload;
+pub mod attachment_bare_upload;
 
 pub mod field_visit_link;
 
