@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44350,
+    "revision": 44359,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T04:44:48.575Z",
-      "expiresAt": "2026-12-15T05:14:48.575Z",
+      "heartbeatAt": "2026-12-15T04:46:13.250Z",
+      "expiresAt": "2026-12-15T05:16:13.250Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -452493,22 +452493,33 @@
         "resources": [
           "owner:work-projection-actor-context"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r11w13",
-          "claimedAt": "2026-12-15T04:31:13.989Z",
-          "heartbeatAt": "2026-12-15T04:44:48.575Z",
-          "expiresAt": "2026-12-15T05:14:48.575Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "15495b1ce2eb5331fc7f22cc601ef1d80a29a31d",
+        "lastPushedSha": "15495b1ce2eb5331fc7f22cc601ef1d80a29a31d",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-work-projection-server --lib work_intake_review_backend",
+            "result": "passed",
+            "sourceSha": "15495b1ce2eb5331fc7f22cc601ef1d80a29a31d",
+            "sourceKind": "committed",
+            "note": "8 passed (lead re-run); broader work_intake_review 27 passed per lane"
+          },
+          {
+            "command": "retirement:ts-writes -- ':(glob)modules/work-projection/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "15495b1ce2eb5331fc7f22cc601ef1d80a29a31d",
+            "sourceKind": "committed",
+            "owner": "work-projection",
+            "before": 0,
+            "after": 0,
+            "note": "Slice deletes 0 TS writes. flat-zero via migrated same-owner siblings after=0."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Per r10w140 section2: actor_context (requireWorkContext parity: workspace base/company/user/assignment/workforce facts) + creation_kinds capability gate (work_capability_probes Pg) as standalone resolver fns in work-projection crate for composition WorkIntakeReviewBackend; tests; REPORT adapter wiring. No composition edits.",
+        "nextAction": "Composition: wrapper backend delegating 7 in-crate methods + 6 details (w09/w04/w10 bindings) + CommercialLeavePurchaseProbe binding per r11w16 map; mount at native_lane_mounts:2833.",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -452642,22 +452653,33 @@
         "resources": [
           "owner:pos-startup-route"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r11w17",
-          "claimedAt": "2026-12-15T04:38:56.065Z",
-          "heartbeatAt": "2026-12-15T04:44:48.575Z",
-          "expiresAt": "2026-12-15T05:14:48.575Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "35a964b0f68048525513c2c2b8aef085a3303d93",
+        "lastPushedSha": "35a964b0f68048525513c2c2b8aef085a3303d93",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-pos-server --lib startup_http",
+            "result": "passed",
+            "sourceSha": "35a964b0f68048525513c2c2b8aef085a3303d93",
+            "sourceKind": "committed",
+            "note": "9 passed (lead re-run); startup 60 + integration 3 per lane"
+          },
+          {
+            "command": "retirement:ts-writes -- ':(glob)modules/pos/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "35a964b0f68048525513c2c2b8aef085a3303d93",
+            "sourceKind": "committed",
+            "owner": "pos",
+            "before": 0,
+            "after": 0,
+            "note": "Slice deletes 0 TS writes. flat-zero via migrated same-owner siblings after=0."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Register entry /api/v1/holdings/{holdingSlug}/pos/startup (blk2): read TS handler+register blockers, implement missing Rust route(s) in pos crate with TS parity, tests; REPORT PDA mount+boundary+pin steps for lead. No composition edits.",
+        "nextAction": "Lead composition: pos.rs backend (session pattern, finance/commerce Pg bindings) + PDA mount beside pos_startup_facts_targets + boundary arm + GET pos/startup pin per r11w17 REPORT.",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -452671,8 +452693,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w18",
           "claimedAt": "2026-12-15T04:43:28.337Z",
-          "heartbeatAt": "2026-12-15T04:44:48.575Z",
-          "expiresAt": "2026-12-15T05:14:48.575Z",
+          "heartbeatAt": "2026-12-15T04:46:13.250Z",
+          "expiresAt": "2026-12-15T05:16:13.250Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452705,8 +452727,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w19",
           "claimedAt": "2026-12-15T04:43:30.080Z",
-          "heartbeatAt": "2026-12-15T04:44:48.575Z",
-          "expiresAt": "2026-12-15T05:14:48.575Z",
+          "heartbeatAt": "2026-12-15T04:46:13.250Z",
+          "expiresAt": "2026-12-15T05:16:13.250Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452751,8 +452773,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w20",
           "claimedAt": "2026-12-15T04:45:44.600Z",
-          "heartbeatAt": "2026-12-15T04:45:44.600Z",
-          "expiresAt": "2026-12-15T05:15:44.600Z",
+          "heartbeatAt": "2026-12-15T04:46:13.250Z",
+          "expiresAt": "2026-12-15T05:16:13.250Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452764,6 +452786,40 @@
         "nextAction": "Execute r11w15 REPORT S1+S2 (+S4a PgTemplates if design-scoped): PeopleCoreActor struct, widen 9 traits, update in-crate callers/fakes/tests + PgIamOverview signature (identity files listed). Lifecycle GPO stays None fail-closed. Operations mirror deletion is follow-up lane.",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.operations.delete_peoplecore_mirrors",
+        "goalId": "G4",
+        "owner": "operations",
+        "kind": "migration",
+        "title": "Delete fail-closed people-core trait mirrors (S3)",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/operations/server/src/**"
+        ],
+        "resources": [
+          "owner:operations-mirror-delete"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w21",
+          "claimedAt": "2026-12-15T04:47:15.190Z",
+          "heartbeatAt": "2026-12-15T04:47:15.190Z",
+          "expiresAt": "2026-12-15T05:17:15.190Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Per r11w15 design S3: delete require_company_authority_for_user/staff_settings_for_user fail-closed mirrors (native_people_core_ports.rs:378-392) + public re-exports; assignment-bound fns unchanged; tests; REPORT (trap removal so composition cannot wire wrong shape).",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -452772,21 +452828,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3794,
-      "migratedPackets": 3653,
+      "totalPackets": 3795,
+      "migratedPackets": 3655,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 3,
+        "in_progress": 2,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3653,
+        "migrated": 3655,
         "blocked": 135,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T04:45:44.609Z",
+    "updatedAt": "2026-12-15T04:47:15.199Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
