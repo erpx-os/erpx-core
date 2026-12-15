@@ -1226,9 +1226,9 @@ impl<C: Clock + Send + Sync + 'static> erpx_manufacturing_server::public::produc
         &'a self,
         request: erpx_manufacturing_server::public::production_root::ProductionRootHttpRequest<'a>,
         command: &'a erpx_manufacturing_server::public::production_order_command::OrderCommand,
-        input: &'a serde_json::Value,
+        input: serde_json::Value,
         key: &'a str,
-    ) -> erpx_manufacturing_server::public::production_root::ProductionRootFuture<'a, Option<serde_json::Value>> {
+    ) -> erpx_manufacturing_server::public::production_root::ProductionRootFuture<'a, serde_json::Value> {
         Box::pin(async move {
             let response = erpx_manufacturing_server::public::production_order_command::ProductionOrderHttpBackend::change_order(
                 self.orders.as_ref(),
@@ -1238,11 +1238,11 @@ impl<C: Clock + Send + Sync + 'static> erpx_manufacturing_server::public::produc
                     headers: request.headers,
                 },
                 command,
-                input.clone(),
+                input,
                 key,
             )
             .await?;
-            Ok(Some(response.data))
+            Ok(response.data)
         })
     }
 }
