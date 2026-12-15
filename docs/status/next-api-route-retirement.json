@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "c53ff22091ef5094469af50cb4e7b05c0d5f87f9",
+  "sourceSha": "14f24b199e64887127c157257efa2f871212b608",
   "generatedAt": "2026-12-15T13:03:07Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 199,
-    "remaining": 49,
-    "deleteReady": 44,
+    "retired": 200,
+    "remaining": 48,
+    "deleteReady": 45,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -8645,24 +8645,31 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
-      "consumers": [
-        "apps/account/src/app/api/v1/account/quick-access/[area]/route.ts"
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/account/quick-access/{area}",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
       ],
-      "blockers": [
-        "No Rust route for /api/v1/account/quick-access/{area}",
-        "TS owner still reads/writes quick_access_preferences with SQL and owns work-role surface calculation",
-        "No gateway entry and tests import the Next handler"
+      "consumers": [],
+      "blockers": [],
+      "gatewayEntries": [
+        "account-dev-erpx.jesadakorn.com|GET|/api/v1/account/quick-access/{area}",
+        "account-dev-erpx.jesadakorn.com|POST|/api/v1/account/quick-access/{area}"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "Implement native quick-access read/save for my-access, security and work-role surfaces",
         "Mount the native router and add a gateway entry for the Account host",
         "Switch QuickAccessShelf endpoints and delete the handler plus app re-exports"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L12",

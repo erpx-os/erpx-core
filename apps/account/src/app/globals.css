@@ -1133,7 +1133,6 @@
 @source "../../../../modules/support/server/src/adapters/native-support-read.ts";
 @source "../../../../modules/support/server/src/adapters/read-runtime.ts";
 @source "../../../../modules/support/server/src/adapters/service-access.ts";
-@source "../../../../modules/support/server/src/adapters/service-http.ts";
 @source "../../../../modules/support/server/src/adapters/service-team-reads.ts";
 @source "../../../../modules/support/server/src/adapters/support-evidence.ts";
 @source "../../../../modules/support/server/src/adapters/support-incident-read.ts";
@@ -1152,7 +1151,6 @@
 @source "../../../../modules/support/server/src/domain/ticket-portal-entry.ts";
 @source "../../../../modules/support/server/src/public/attachments-portal-facts.ts";
 @source "../../../../modules/support/server/src/public/rules/ticket-portal-entry.ts";
-@source "../../../../modules/support/server/src/public/service-http.ts";
 @source "../../../../modules/support/server/src/public/service-team-reads.ts";
 @source "../../../../modules/support/server/src/public/support-evidence.ts";
 @source "../../../../modules/support/server/src/public/support-incident-read.ts";
@@ -1178,10 +1176,8 @@
 @source "../../../../modules/work-projection/server/src/application/list-page.ts";
 @source "../../../../modules/work-projection/server/src/application/page-error.ts";
 @source "../../../../modules/work-projection/server/src/domain/list-page.ts";
-@source "../../../../modules/work-projection/server/src/domain/quick-access-preferences.ts";
 @source "../../../../modules/work-projection/server/src/public/list-page.ts";
 @source "../../../../modules/work-projection/server/src/public/page-error.ts";
-@source "../../../../modules/work-projection/server/src/public/quick-access-preferences.ts";
 @source "../../../../modules/work-projection/server/src/public/work-role-options.ts";
 @source "../../../../modules/work-projection/server/src/public/workspace-preferences.ts";
 @source "../../../../modules/work-projection/ui/src/components/quick-access/shelf.tsx";
@@ -1413,7 +1409,6 @@
 @source "../../../../platform/workplace/src/proxy.ts";
 @source "../../../../platform/workplace/src/routes/activate/activation-form.tsx";
 @source "../../../../platform/workplace/src/routes/api/auth/[...all]/route.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/account/work-context/route.ts";
 @source "../../../../platform/workplace/src/routes/error.tsx";
 @source "../../../../platform/workplace/src/routes/forbidden.tsx";
 @source "../../../../platform/workplace/src/routes/global-error.tsx";
@@ -1428,7 +1423,6 @@
 @source "../../../../platform/workplace/src/routes/security/security-form.tsx";
 @source "../../../../products/account/ui/src/routes/activate/page.tsx";
 @source "../../../../products/account/ui/src/routes/api/v1/account/iam/[[...path]]/route.ts";
-@source "../../../../products/account/ui/src/routes/api/v1/account/quick-access/[area]/route.ts";
 @source "../../../../products/account/ui/src/routes/forgot-password/page.tsx";
 @source "../../../../products/account/ui/src/routes/join/page.tsx";
 @source "../../../../products/account/ui/src/routes/legal-portal/continue/route.ts";

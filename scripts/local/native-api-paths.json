@@ -2106,6 +2106,16 @@
     {
       "host": "account-dev-erpx.jesadakorn.com",
       "method": "GET",
+      "path": "/api/v1/account/quick-access/{area}"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/quick-access/{area}"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "GET",
       "path": "/api/v1/me/page-layouts/{pageKey}"
     },
     {
