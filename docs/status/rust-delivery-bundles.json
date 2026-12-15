@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44147,
+    "revision": 44153,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T03:01:50.540Z",
-      "expiresAt": "2026-12-15T03:31:50.540Z",
+      "heartbeatAt": "2026-12-15T03:02:33.421Z",
+      "expiresAt": "2026-12-15T03:32:33.421Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -449661,8 +449661,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w102",
           "claimedAt": "2026-12-15T02:55:21.495Z",
-          "heartbeatAt": "2026-12-15T03:01:50.540Z",
-          "expiresAt": "2026-12-15T03:31:50.540Z",
+          "heartbeatAt": "2026-12-15T03:02:33.421Z",
+          "expiresAt": "2026-12-15T03:32:33.421Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449865,8 +449865,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w108",
           "claimedAt": "2026-12-15T03:01:54.972Z",
-          "heartbeatAt": "2026-12-15T03:01:54.972Z",
-          "expiresAt": "2026-12-15T03:31:54.972Z",
+          "heartbeatAt": "2026-12-15T03:02:33.421Z",
+          "expiresAt": "2026-12-15T03:32:33.421Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450651,22 +450651,64 @@
         "resources": [
           "owner:talent-tests-wave-d"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w131",
-          "claimedAt": "2026-12-15T03:00:33.069Z",
-          "heartbeatAt": "2026-12-15T03:01:50.540Z",
-          "expiresAt": "2026-12-15T03:31:50.540Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "baa510986bbf225f6c3f50df8063933230cfec43",
+        "lastPushedSha": "baa510986bbf225f6c3f50df8063933230cfec43",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "baa510986bbf225f6c3f50df8063933230cfec43",
+            "sourceKind": "committed",
+            "note": "r10w131 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope talent",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "baa510986bbf225f6c3f50df8063933230cfec43",
+            "sourceKind": "committed",
+            "note": "scope files before=1 after=0"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "baa510986bbf225f6c3f50df8063933230cfec43",
+            "sourceKind": "committed",
+            "note": "r10w131 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope talent",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "baa510986bbf225f6c3f50df8063933230cfec43",
+            "sourceKind": "committed",
+            "note": "scope files before=1 after=0"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "baa510986bbf225f6c3f50df8063933230cfec43",
+            "sourceKind": "committed",
+            "note": "r10w131 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope talent",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "baa510986bbf225f6c3f50df8063933230cfec43",
+            "sourceKind": "committed",
+            "note": "scope files before=1 after=0"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Wave D step (a) per r10w119 REPORT: fix the 2 stale vi.mock legacy-specifier files (talent-evidence-metrics-cutover failing disabled-vs-shadow, native-talent-exec-read): repoint mocks to purchase-boundary-client / development-package-enforcement preserving assertion intent; both suites green targeted; zero legacy specifier strings in scope. QUEUED: claim only after w129 talent transport stamps (scope overlap until then). Report to .scratch/dev/lanes/r10w131/REPORT.md.",
+        "nextAction": "r10w131 stamp migrated",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -450691,8 +450733,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w133",
           "claimedAt": "2026-12-15T03:01:06.329Z",
-          "heartbeatAt": "2026-12-15T03:01:50.540Z",
-          "expiresAt": "2026-12-15T03:31:50.540Z",
+          "heartbeatAt": "2026-12-15T03:02:33.421Z",
+          "expiresAt": "2026-12-15T03:32:33.421Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450906,8 +450948,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w136",
           "claimedAt": "2026-12-15T03:01:54.176Z",
-          "heartbeatAt": "2026-12-15T03:01:54.176Z",
-          "expiresAt": "2026-12-15T03:31:54.176Z",
+          "heartbeatAt": "2026-12-15T03:02:33.421Z",
+          "expiresAt": "2026-12-15T03:32:33.421Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450919,6 +450961,40 @@
         "nextAction": "The TS stories route handler was deleted in commit 40a84d5f64 (r10w97 proof: native GET+POST executesSql, PDA social_router mounted, gateway entries present). Flip the 3 test assertions listed in .scratch/dev/lanes/r10w97/REPORT.md section 3 to route-gone form: apps-posts-route-gone.test.ts:88, native-handbook-transport.test.ts:253, collaboration-services.test.ts:484 (remove stale 'No native GET /stories handler exists yet' comment). Mirror existing route-gone test patterns in these files. Targeted vitest green on the 3 files. Report to .scratch/dev/lanes/r10w136/REPORT.md.",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.inventory.wave-d-fixtures",
+        "goalId": "G4",
+        "owner": "inventory",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Wave D step (r10w138)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "fixtures/inventory/legacy-count-oracle/**"
+        ],
+        "resources": [
+          "owner:inventory"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w138",
+          "claimedAt": "2026-12-15T03:03:07.762Z",
+          "heartbeatAt": "2026-12-15T03:03:07.762Z",
+          "expiresAt": "2026-12-15T03:33:07.762Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Wave D step 7 (optional fixtures slice per r10w119 REPORT table): flip the 4 old-alias .snapshot oracle texts in fixtures/inventory/legacy-count-oracle/ from purchase-command-boundary to purchase-boundary-client (sync purchaseCommandBoundary to primePurchaseBoundary where the snapshot mirrors real call code; read-only specifier-only for readPurchasedAccesses/companyPurchaseReadLocks/checkPurchasedCapability). FIRST verify the legacy-count harness expectations (find harness referencing these snapshots, read-only); if harness asserts old-alias text, update only snapshot texts per table and report harness verdict. Targeted harness test if runnable. Report to .scratch/dev/lanes/r10w138/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -450927,21 +451003,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3764,
-      "migratedPackets": 3628,
+      "totalPackets": 3765,
+      "migratedPackets": 3629,
       "statusCounts": {
         "pending": 3,
         "in_progress": 5,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3628,
+        "migrated": 3629,
         "blocked": 128,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T03:01:54.980Z",
+    "updatedAt": "2026-12-15T03:03:07.773Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
