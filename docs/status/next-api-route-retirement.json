@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "0b97c94ed4c57168dac812a7777a0f67c4e7b84d",
-  "generatedAt": "2026-12-15T16:25:30Z",
+  "sourceSha": "52222c70ca66c8f4ce6a7e7967e22138a7b0394e",
+  "generatedAt": "2026-12-15T16:35:51Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 219,
-    "remaining": 29,
-    "deleteReady": 64,
+    "retired": 220,
+    "remaining": 28,
+    "deleteReady": 65,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -11994,47 +11994,28 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
-          "path": "/api/v1/holdings/{holding_slug}/work/native-report",
+          "path": "/api/v1/holdings/{holding_slug}/work/reports",
           "methods": [
-            "POST"
+            "GET"
           ],
           "executesSql": true,
           "planOnly": false
         }
       ],
-      "consumers": [
-        "apps/recruit/src/app/api/v1/holdings/[holdingSlug]/work/reports/route.ts",
-        "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/work/reports/route.ts",
-        "apps/learn/src/app/api/v1/holdings/[holdingSlug]/work/reports/route.ts",
-        "apps/sales/src/app/api/v1/holdings/[holdingSlug]/work/reports/route.ts",
-        "apps/projects/src/app/api/v1/holdings/[holdingSlug]/work/reports/route.ts",
-        "apps/admin/src/app/api/v1/holdings/[holdingSlug]/work/reports/route.ts",
-        "apps/manufacturing/src/app/api/v1/holdings/[holdingSlug]/work/reports/route.ts",
-        "apps/supply/src/app/api/v1/holdings/[holdingSlug]/work/reports/route.ts",
-        "apps/support/src/app/api/v1/holdings/[holdingSlug]/work/reports/route.ts",
-        "apps/people/src/app/api/v1/holdings/[holdingSlug]/work/reports/route.ts",
-        "apps/finance/src/app/api/v1/holdings/[holdingSlug]/work/reports/route.ts",
-        "apps/service/src/app/api/v1/holdings/[holdingSlug]/work/reports/route.ts",
-        "apps/legal/src/app/api/v1/holdings/[holdingSlug]/work/reports/route.ts",
-        "apps/assets/src/app/api/v1/holdings/[holdingSlug]/work/reports/route.ts"
+      "consumers": [],
+      "blockers": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/work/reports"
       ],
-      "blockers": [
-        "No Rust route at /work/reports; /work/native-report is POST at a different path",
-        "R3/R2 mix: TS still binds owner SQL fact ports and formats CSV; migration task exec.work.routes is only ready_for_integration"
-      ],
-      "gatewayEntries": [],
       "deletionPlan": [
-        "keep handler until every blocker is cleared",
-        "port remaining TS SQL/calculation to a mounted Rust owner route that executes SQL",
-        "add gateway entry and parity test proving Next route 404 + native payload",
-        "delete handler, then delete app re-exports from lanes.json consumers",
-        "delete dead server adapter/helper only after no other consumer references it"
+        "done: PDA W1-W4 mount (native_work_reports backend, nodes/events bound unit-scoped per r27w07), GET pin live, TS handler + 14 app re-exports + package export deleted, workspace-app-routes entries removed",
+        "follow-up tickets: resolver-pre-check access parity, shadow-mode gate (REGISTER.md waiver table)"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L14",
