@@ -10,7 +10,7 @@ import {currentAssignmentReadScope} from '@erpx/identity-access-server/public/re
 import {iamMutationGuards} from '@erpx/identity-access-server/public/iam-store';
 import {lockQueuedCommandAuthority,requireQueuedAccountAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
-import {companyPurchaseReadLocks, readPurchasedAccess, checkPurchasedCapability, purchaseCommandBoundary, purchaseCommandFailure, runPurchaseBoundary} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks, readPurchasedAccess, checkPurchasedCapability, primePurchaseBoundary, purchaseCommandFailure, runPurchaseBoundary} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {appsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
@@ -80,7 +80,7 @@ export async function withCalendarPurchasedTransaction<Result>(owner:SqlDatabase
  const mode=await appsPackageEnforcementMode();if(mode==='disabled')return owner.transaction(run);
  try{return await owner.transaction(async database=>{
   await calendarManualSourceReadLocks(database,actor.companyId);
-  const id='id'in input&&input.id?input.id:`calendar-${key}`,operation=`calendar.${input.action}`,receipt=await nativeWorkFirst(WP_RD_CALENDAR_COMMAND_RECEIPT,[key,actor.userId,operation,id,actor.companyId],database,actor.companyId),purpose=receipt?'history' as const:calendarCommandPurpose(input),scope={companyId:actor.companyId,capability:'work.calendar',purpose},guard=`calendar-purchase:${randomUUID()}`,boundary=purchaseCommandBoundary(database,mode,guard,scope)!;
+  const id='id'in input&&input.id?input.id:`calendar-${key}`,operation=`calendar.${input.action}`,receipt=await nativeWorkFirst(WP_RD_CALENDAR_COMMAND_RECEIPT,[key,actor.userId,operation,id,actor.companyId],database,actor.companyId),purpose=receipt?'history' as const:calendarCommandPurpose(input),scope={companyId:actor.companyId,capability:'work.calendar',purpose},guard=`calendar-purchase:${randomUUID()}`,boundary=(await primePurchaseBoundary(database,mode,guard,scope))!;
   await current(database,actor,guard,true);await ready(database,actor);await checkPurchasedCapability(database,mode,scope);await recordAuthority(database,actor,input,id,!!('id'in input&&input.id)||!!receipt);await runPurchaseBoundary(database,boundary.before);
   const result=await run(database);
   if(!result||typeof result!=='object'||!('id'in result)||typeof result.id!=='string'||!('version'in result)||typeof result.version!=='number')throw new ApiError(503,'CALENDAR_RESULT_REQUIRED','The normal Calendar owner acknowledgement is unavailable.');

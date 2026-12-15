@@ -5,7 +5,7 @@ import type {Row} from '../../domain/calendar/reminders';
 import {calendarManualSourceReadLocks,requireCalendarReminderRecordAuthority} from './purchases';
 import {calendarAppointmentVersion,calendarReminderConfiguration,requireCalendarReminderBinding} from './reminder-authority';
 import {nativeWorkFirst,WP_RD_CALENDAR_OCCURRENCE_EXCEPTION,WP_RD_CALENDAR_REMINDER_SOURCE} from '../native-work-plan';
-import {checkPurchasedCapability, purchaseCommandBoundary, purchaseCommandFailure, runPurchaseBoundary} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {checkPurchasedCapability, primePurchaseBoundary, purchaseCommandFailure, runPurchaseBoundary} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {appsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
@@ -30,7 +30,7 @@ export async function withCalendarReminderDelivery(owner:SqlDatabase,row:Row,occ
   if(changed?.cancelled||response==='declined')return false;
   const startsAt=changed?.start_local?localDateTimeToInstant(changed.start_local,source.timezone):occurrence.startsAt;
   if(startsAt!==occurrence.startsAt||startsAt-source.reminder_minutes*60000!==occurrence.due||occurrence.due>occurrence.now||startsAt<occurrence.now-3600000)throw new ApiError(409,'CALENDAR_REMINDER_SOURCE_CHANGED','The original reminder occurrence changed.');
-  const scope={companyId:row.company_id,capability:'work.calendar',purpose:'settle-existing' as const},key=`calendar-reminder:${randomUUID()}`,boundary=purchaseCommandBoundary(database,mode,key,scope)!;
+  const scope={companyId:row.company_id,capability:'work.calendar',purpose:'settle-existing' as const},key=`calendar-reminder:${randomUUID()}`,boundary=(await primePurchaseBoundary(database,mode,key,scope))!;
   await checkPurchasedCapability(database,mode,scope);await runPurchaseBoundary(database,boundary.before);
   const result=await run(database);await flushFinanceDeferredEffects(database);
   if(image!==await calendarReminderConfiguration(database,row.company_id,row.id,row.user_id)||source.version!==await calendarAppointmentVersion(database,row.id,row.company_id)||JSON.stringify(changed)!==JSON.stringify(await nativeWorkFirst<{cancelled:boolean;start_local:string|null}>(WP_RD_CALENDAR_OCCURRENCE_EXCEPTION,[row.id,row.company_id,occurrence.key],database,row.company_id))||response!==((await nativeCalendarRead.read61({value1:row.id,value2:row.company_id,value3:occurrence.key,value4:row.user_id}))?.response??null))throw new ApiError(409,'CALENDAR_REMINDER_SOURCE_CHANGED','The original reminder source changed during delivery.');
