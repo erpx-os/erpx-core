@@ -10,6 +10,8 @@ use crate::domain::order::{
     OrderState, PurchaseCapabilityScope, SalesOrderDocument, SalesOrderLineRow, SalesOrderRow,
     SaveOrderCommand, SaveOrderLinePlan, SaveOrderPlan, SaveOrderPriceList, SaveOrderProduct,
     SaveOrderReceipt, SaveOrderWarehouse, TransitionCommand, TransitionGuardMode, TransitionPlan,
+    SaveHandoffPreparation, SaveRequestFact,
+
     authorize_transition_with_guard_mode, build_save_plan_deferred, idempotency_conflict,
     not_found, order_reversal_required, package_required, permission_required, readback_invalid,
     replay, replay_save, request_invalid, sales_approval_finance_guard,
@@ -18,7 +20,8 @@ use crate::domain::order::{
     validate_document, validate_hash, validate_readback, validate_save_readback,
     validate_transition_actor, validate_transition_approval_reason, version_conflict,
 };
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, RecordId, TimestampMillis};
+
 use std::future::Future;
 
 pub type CommerceOrderFuture<'a, T, E> =
@@ -609,6 +612,60 @@ pub trait CommerceOrderSaveRepository: CommerceOrderCommandRepository {
             .into())
         })
     }
+
+    /// Linked employee request for an existing order (TS readEmployeeRequests1:
+    /// purchase_order_id match OR procurement_request_orders link). Default: none.
+    fn save_linked_request_id<'a>(
+        &'a mut self,
+        _company: &'a CompanyId,
+        _order_id: &'a str,
+    ) -> CommerceOrderFuture<'a, Option<String>, Self::Error> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Plain (unlocked) request fact load (TS getEmployeeRequest). Default:
+    /// fail closed.
+    fn save_request_fact<'a>(
+        &'a mut self,
+        _company: &'a CompanyId,
+        _request_id: &'a str,
+    ) -> CommerceOrderFuture<'a, Option<SaveRequestFact>, Self::Error> {
+        Box::pin(async {
+            Err(crate::domain::order::save_handoff_not_enabled().into())
+        })
+    }
+
+    /// Phase-B preparation under row locks (TS prepareRequestOrderHandoff +
+    /// prepareRfqOrderHandoff validations). Default: fail closed.
+    fn prepare_save_handoffs<'a>(
+        &'a mut self,
+        _actor: &'a CommerceOrderActor,
+        _command: &'a SaveOrderCommand,
+        _order_id: &'a str,
+        _editing: bool,
+        _effective_request: Option<&'a SaveRequestFact>,
+        _currency: &'a str,
+        _now: TimestampMillis,
+    ) -> CommerceOrderFuture<'a, SaveHandoffPreparation, Self::Error> {
+        Box::pin(async {
+            Err(crate::domain::order::save_handoff_not_enabled().into())
+        })
+    }
+
+    /// Create-only staging writes (TS handoff steps). Editing applies
+    /// nothing. Default: fail closed when a preparation exists.
+    fn apply_save_handoffs<'a>(
+        &'a mut self,
+        _actor: &'a CommerceOrderActor,
+        _command: &'a SaveOrderCommand,
+        _order_id: &'a str,
+        _preparation: &'a SaveHandoffPreparation,
+        _now: TimestampMillis,
+    ) -> CommerceOrderFuture<'a, (), Self::Error> {
+        Box::pin(async {
+            Err(crate::domain::order::save_handoff_not_enabled().into())
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -692,6 +749,50 @@ async fn save_order_outcome_inner<R: CommerceOrderSaveRepository>(
 ) -> Result<SaveOrderOutcome, R::Error> {
     actor.require_write_kind(command.input.kind, now)?;
     repository.lock_command(command.key.as_str()).await?;
+    // Phase A (TS saveOrder pre-replay): linked resolution + purchase-kind gate.
+    let linked_request_id = match &command.order_id {
+        Some(id) => {
+            repository
+                .save_linked_request_id(&actor.company_id, id.as_str())
+                .await?
+        }
+        None => None,
+    };
+    let effective_request_id =
+        linked_request_id.or_else(|| command.input.request_id.clone());
+    let request_fact = match &effective_request_id {
+        Some(request_id) => {
+            let fact = repository
+                .save_request_fact(&actor.company_id, request_id)
+                .await?
+                .ok_or_else(crate::domain::order::request_not_found)?;
+            if command.input.kind != OrderKind::Purchase {
+                return Err(crate::domain::order::purchase_required().into());
+            }
+            Some(fact)
+        }
+        None => None,
+    };
+    let effective_actor;
+    let actor = if let Some(fact) = &request_fact {
+        let mut scoped = actor.clone();
+        scoped.branch_id = fact
+            .branch_id
+            .as_deref()
+            .map(RecordId::new)
+            .transpose()
+            .map_err(|_| crate::domain::order::source_invalid())?;
+        scoped.department_id = fact
+            .department_id
+            .as_deref()
+            .map(RecordId::new)
+            .transpose()
+            .map_err(|_| crate::domain::order::source_invalid())?;
+        effective_actor = scoped;
+        &effective_actor
+    } else {
+        actor
+    };
     let identity = save_identity(actor, command);
     let request_hash = repository.digest(&identity).await?;
     validate_hash(&request_hash)?;
@@ -747,6 +848,23 @@ async fn save_order_outcome_inner<R: CommerceOrderSaveRepository>(
                 .require_purchased_capability(&actor.company_id, scope, now)
                 .await?;
         }
+    }
+    // Phase B (C-1): prepare once, unconditionally, in BOTH paths; the PG impl
+    // short-circuits to an empty preparation when no handoff is present. The
+    // capability gate above keeps native-path precedence over source reads;
+    // semantics stay after prepare (TS prepares before dates/dup checks).
+    let preparation = repository
+        .prepare_save_handoffs(
+            actor,
+            command,
+            &command.record_id(),
+            command.order_id.is_some(),
+            request_fact.as_ref(),
+            &currency,
+            now,
+        )
+        .await?;
+    if defer_guards {
         command.validate_native_semantics()?;
     }
     let party_valid = repository
@@ -850,6 +968,9 @@ async fn save_order_outcome_inner<R: CommerceOrderSaveRepository>(
     for line in &plan.lines {
         repository.insert_order_line(line).await?;
     }
+    repository
+        .apply_save_handoffs(actor, command, &plan.id, &preparation, now)
+        .await?;
     let receipt = SaveOrderReceipt {
         id: plan.id.clone(),
         version: plan.version,

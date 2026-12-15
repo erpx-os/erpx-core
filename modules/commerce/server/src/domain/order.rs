@@ -701,6 +701,14 @@ pub(crate) fn valid_identifier(value: &str) -> bool {
     RecordId::new(value).is_ok()
 }
 
+/// TS orderSchema handoff id bound: string length 1..180 (UTF-16 units).
+/// RecordId::new allows 200 units; the stricter TS bound wins.
+pub(crate) fn valid_handoff_id(value: &str) -> bool {
+    let units = value.encode_utf16().count();
+    (1..=180).contains(&units) && !value.chars().any(char::is_control)
+}
+
+
 /// ECMAScript `String.prototype.trim` whitespace: WhiteSpace plus
 /// LineTerminator. Rust's `str::trim` additionally strips U+0085 (White_Space
 /// in Unicode but not in JavaScript `trim`) and keeps U+FEFF, so the exact
@@ -1470,6 +1478,10 @@ pub struct SaveOrderInput {
     pub discount_reason: Option<String>,
     pub lines: Vec<SaveOrderLineInput>,
     pub expected_version: Option<i64>,
+    pub request_id: Option<String>,
+    pub request_version: Option<i64>,
+    pub rfq_id: Option<String>,
+    pub rfq_version: Option<i64>,
 }
 
 #[derive(Clone, Debug)]
@@ -1673,6 +1685,33 @@ pub struct SaveOrderPlan {
     pub lines: Vec<SaveOrderLinePlan>,
 }
 
+/// Employee-request row facts the save handoff reads (TS `getEmployeeRequest`
+/// row). `branch_id`/`department_id` override the actor scope for the plan,
+/// mirroring TS saveOrder. `state` + `assignee_user_id` carry the TS
+/// link-order eligibility inputs (state in_progress + handler==assignee).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SaveRequestFact {
+    pub id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub kind: String,
+    pub state: String,
+    pub assignee_user_id: Option<String>,
+    pub version: i64,
+    pub evidence_version: i64,
+    pub purchase_order_id: Option<String>,
+    pub title: String,
+    pub requester_user_id: String,
+    pub created_by: String,
+}
+
+/// Prepared handoff facts carried from prepare to apply within one save.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SaveHandoffPreparation {
+    pub request: Option<SaveRequestFact>,
+    pub rfq_id: Option<String>,
+}
+
 pub fn save_setup_required() -> BusinessError {
     BusinessError::new(
         FailureKind::Conflict,
@@ -1708,6 +1747,105 @@ pub fn order_kind_locked() -> BusinessError {
 
 pub fn invalid_dates() -> BusinessError {
     BusinessError::invalid("INVALID_DATES", "Due date must be on or after order date.")
+}
+
+pub fn purchase_required() -> BusinessError {
+    // TS 422 PURCHASE_REQUIRED
+    BusinessError::invalid(
+        "PURCHASE_REQUIRED",
+        "Resource requests hand off to purchase orders.",
+    )
+}
+
+pub fn request_rfq_required() -> BusinessError {
+    // TS 409 REQUEST_RFQ_REQUIRED
+    BusinessError::new(
+        FailureKind::Conflict,
+        "REQUEST_RFQ_REQUIRED",
+        "Continue the active supplier quotation review before creating this request's purchase order.",
+    )
+}
+
+pub fn purchase_request_required() -> BusinessError {
+    // TS 403 PURCHASE_REQUEST_REQUIRED
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PURCHASE_REQUEST_REQUIRED",
+        "An approved purchase request assigned to you and in progress is required for this handoff.",
+    )
+}
+
+pub fn order_link_conflict() -> BusinessError {
+    // TS 409 ORDER_LINK_CONFLICT
+    BusinessError::new(
+        FailureKind::Conflict,
+        "ORDER_LINK_CONFLICT",
+        "This order is linked to another request.",
+    )
+}
+
+pub fn rfq_award_required() -> BusinessError {
+    // TS 409 RFQ_AWARD_REQUIRED (domain/rfqs.ts assertRfqOrder)
+    BusinessError::new(
+        FailureKind::Conflict,
+        "RFQ_AWARD_REQUIRED",
+        "An independently approved RFQ award is required.",
+    )
+}
+
+pub fn rfq_request_link_required() -> BusinessError {
+    // TS 409 RFQ_REQUEST_LINK_REQUIRED
+    BusinessError::new(
+        FailureKind::Conflict,
+        "RFQ_REQUEST_LINK_REQUIRED",
+        "The awarded PO must also hand off its approved requisition.",
+    )
+}
+
+pub fn rfq_award_mismatch() -> BusinessError {
+    // TS 409 RFQ_AWARD_MISMATCH
+    BusinessError::new(
+        FailureKind::Conflict,
+        "RFQ_AWARD_MISMATCH",
+        "Supplier, warehouse, required date, quantities, prices and taxes must match the approved award.",
+    )
+}
+
+pub fn rfq_quote_expired() -> BusinessError {
+    // TS 409 RFQ_QUOTE_EXPIRED
+    BusinessError::new(
+        FailureKind::Conflict,
+        "RFQ_QUOTE_EXPIRED",
+        "Obtain a new quote and independent award before ordering.",
+    )
+}
+
+pub fn rfq_currency_changed() -> BusinessError {
+    // TS 409 RFQ_CURRENCY_CHANGED (rfqs.ts handoff currency check)
+    BusinessError::new(
+        FailureKind::Conflict,
+        "RFQ_CURRENCY_CHANGED",
+        "Review the award after commerce currency changes.",
+    )
+}
+
+pub fn request_not_found() -> BusinessError {
+    // TS 404 REQUEST_NOT_FOUND (readEmployeeRequest null branch).
+    // Do NOT reuse not_found() (ORDER_NOT_FOUND, fc347 :610) here.
+    BusinessError::new(
+        FailureKind::NotFound,
+        "REQUEST_NOT_FOUND",
+        "Request not found.",
+    )
+}
+
+pub fn save_handoff_not_enabled() -> BusinessError {
+    // Fail-closed default for repositories without handoff ports.
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "COMMERCE_SAVE_HANDOFF_NOT_ENABLED",
+        "The purchase handoff source is unavailable for this Holding.",
+    )
 }
 
 pub fn duplicate_product() -> BusinessError {
@@ -1802,6 +1940,20 @@ impl SaveOrderCommand {
             || input
                 .expected_version
                 .is_some_and(|v| !(1..=MAX_SAFE_INTEGER as i64).contains(&v))
+            || input
+                .request_id
+                .as_deref()
+                .is_some_and(|v| !valid_handoff_id(v))
+            || input
+                .rfq_id
+                .as_deref()
+                .is_some_and(|v| !valid_handoff_id(v))
+            || input
+                .request_version
+                .is_some_and(|v| !(1..=MAX_SAFE_INTEGER as i64).contains(&v))
+            || input
+                .rfq_version
+                .is_some_and(|v| !(1..=MAX_SAFE_INTEGER as i64).contains(&v))
         {
             return Err(request_invalid());
         }
@@ -1856,10 +2008,25 @@ impl SaveOrderCommand {
             || input
                 .expected_version
                 .is_some_and(|value| !(1..=MAX_SAFE_INTEGER as i64).contains(&value))
+            || input
+                .request_id
+                .as_deref()
+                .is_some_and(|value| !valid_handoff_id(value))
+            || input
+                .rfq_id
+                .as_deref()
+                .is_some_and(|value| !valid_handoff_id(value))
+            || input
+                .request_version
+                .is_some_and(|value| !(1..=MAX_SAFE_INTEGER as i64).contains(&value))
+            || input
+                .rfq_version
+                .is_some_and(|value| !(1..=MAX_SAFE_INTEGER as i64).contains(&value))
         {
             return Err(request_invalid());
         }
         if input.due_date < input.order_date {
+
             return Err(invalid_dates());
         }
         let mut products = std::collections::BTreeSet::new();
@@ -2002,6 +2169,10 @@ pub fn save_identity(actor: &CommerceOrderActor, command: &SaveOrderCommand) -> 
             "priceListId": command.input.price_list_id,
             "discountReason": command.input.discount_reason.as_deref().map(js_trim),
             "expectedVersion": command.input.expected_version,
+            "requestId": command.input.request_id,
+            "requestVersion": command.input.request_version,
+            "rfqId": command.input.rfq_id,
+            "rfqVersion": command.input.rfq_version,
             "lines": command.input.lines.iter().map(|line| json!({
                 "productId": line.product_id,
                 "quantity": line.quantity,
@@ -2526,6 +2697,10 @@ mod tests {
                     tax_bps: 700,
                 }],
                 expected_version: None,
+                request_id: None,
+                request_version: None,
+                rfq_id: None,
+                rfq_version: None,
             },
         };
         let product = SaveOrderProduct {

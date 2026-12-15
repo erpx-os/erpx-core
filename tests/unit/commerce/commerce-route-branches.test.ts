@@ -183,14 +183,14 @@ describe('commerce catch-all route branch ownership', () => {
     const nativeSave = route.indexOf('data=await nativeCommerceOrderSave(actor,id');
     expect(purchaseDispatch).toBeGreaterThan(-1);
     expect(nativeSave).toBeGreaterThan(purchaseDispatch);
-    // The Rust create contract cannot express a handoff purchase: parse_save
-    // whitelists exactly 10 keys and rejects requestId/rfqId handoff fields
-    // that the TS orderSchema accepts and TS saveOrder consumes.
-    expect(orderHttp).toContain('const KEYS: [&str; 10]');
-    expect(orderHttp).not.toContain('"requestId"');
-    expect(orderHttp).not.toContain('"rfqId"');
-    expect(orderDomain).not.toContain('request_id');
-    expect(orderDomain).not.toContain('rfq_id');
+    // Commit 1: parse_save accepts the requestId/rfqId handoff fields the
+    // TS orderSchema accepts (KEYS 14); gateway pin + TS dispatch removal
+    // land in commit 3.
+    expect(orderHttp).toContain('const KEYS: [&str; 14]');
+    expect(orderHttp).toContain('"requestId"');
+    expect(orderHttp).toContain('"rfqId"');
+    expect(orderDomain).toContain('request_id');
+    expect(orderDomain).toContain('rfq_id');
   });
 
   it('keeps the GET order-detail 404 guard: Rust missing-order code diverges', () => {

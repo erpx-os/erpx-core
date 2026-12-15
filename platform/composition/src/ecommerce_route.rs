@@ -550,6 +550,10 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandService<C> {
                                     })
                                     .collect(),
                                 expected_version: None,
+                                request_id: None,
+                                request_version: None,
+                                rfq_id: None,
+                                rfq_version: None,
                             },
                         };
                         let order_id = {

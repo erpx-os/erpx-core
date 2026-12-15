@@ -11,7 +11,7 @@ use crate::domain::fulfillment::ServiceCompletionLineInput;
 use crate::domain::order::{
     LINES_LIMIT, OrderAction, OrderKind, ReservationInput, SAVE_LINES_LIMIT,
     SaveOrderInput, SaveOrderLineInput, parse_stock_reservation, request_invalid, source_invalid,
-    valid_date,
+    valid_date, valid_handoff_id,
 };
 use crate::domain::receipt::MAX_SAFE;
 use crate::domain::sales_delivery::{
@@ -1199,12 +1199,31 @@ fn valid_fulfillment_receipt(value: &Value) -> bool {
     })
 }
 
+fn handoff_id(value: Option<&Value>) -> Result<Option<String>, BusinessError> {
+    match value {
+        None => Ok(None),
+        Some(Value::String(text)) if valid_handoff_id(text) => Ok(Some(text.clone())),
+        _ => Err(request_invalid()),
+    }
+}
+
+fn handoff_version(value: Option<&Value>) -> Result<Option<i64>, BusinessError> {
+    match value {
+        None => Ok(None),
+        Some(value) => value
+            .as_i64()
+            .filter(|v| (1..=9_007_199_254_740_991).contains(v))
+            .map(Some)
+            .ok_or_else(request_invalid),
+    }
+}
+
 fn parse_save(body: &[u8]) -> Result<SaveOrderInput, BusinessError> {
     let value: Value = serde_json::from_slice(body).map_err(|_| request_invalid())?;
     let Some(object) = value.as_object() else {
         return Err(request_invalid());
     };
-    const KEYS: [&str; 10] = [
+    const KEYS: [&str; 14] = [
         "kind",
         "partyId",
         "warehouseId",
@@ -1215,6 +1234,10 @@ fn parse_save(body: &[u8]) -> Result<SaveOrderInput, BusinessError> {
         "discountReason",
         "lines",
         "expectedVersion",
+        "requestId",
+        "requestVersion",
+        "rfqId",
+        "rfqVersion",
     ];
     if object.keys().any(|key| !KEYS.contains(&key.as_str())) {
         return Err(request_invalid());
@@ -1270,7 +1293,12 @@ fn parse_save(body: &[u8]) -> Result<SaveOrderInput, BusinessError> {
                 .ok_or_else(request_invalid)?,
         ),
     };
+    let request_id = handoff_id(object.get("requestId"))?;
+    let rfq_id = handoff_id(object.get("rfqId"))?;
+    let request_version = handoff_version(object.get("requestVersion"))?;
+    let rfq_version = handoff_version(object.get("rfqVersion"))?;
     let Some(lines) = object.get("lines").and_then(Value::as_array) else {
+
         return Err(request_invalid());
     };
     if lines.is_empty() || lines.len() > SAVE_LINES_LIMIT {
@@ -1328,6 +1356,10 @@ fn parse_save(body: &[u8]) -> Result<SaveOrderInput, BusinessError> {
         discount_reason,
         lines: parsed,
         expected_version,
+        request_id,
+        request_version,
+        rfq_id,
+        rfq_version,
     })
 }
 

@@ -9,6 +9,8 @@ use erpx_commerce_server::public::order::{
     OrderCommandReceipt, OutboxEntry, PurchaseCapabilityScope, ReceiptEntry, ReservationInput,
     SalesOrderLineRow, SalesOrderRow, SaveOrderCommand, SaveOrderInput, SaveOrderLinePlan,
     SaveOrderPlan, SaveOrderPriceList, SaveOrderProduct, SaveOrderWarehouse,
+    SaveHandoffPreparation, SaveRequestFact,
+
     ServiceCompletionCommand, ServiceCompletionLineInput, TransitionCommand, TransitionPlan,
     fulfill_service_order, order_detail, save_order_outcome_native, transition_order_guarded,
 };
@@ -372,6 +374,55 @@ impl CommerceOrderSaveRepository for ComposedCommerceOrders<'_> {
         id: &'a str,
     ) -> CommerceOrderFuture<'a, Option<SaveOrderProduct>, Self::Error> {
         self.inner.save_product(company, id)
+    }
+
+    fn save_linked_request_id<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        order_id: &'a str,
+    ) -> CommerceOrderFuture<'a, Option<String>, Self::Error> {
+        self.inner.save_linked_request_id(company, order_id)
+    }
+
+    fn save_request_fact<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        request_id: &'a str,
+    ) -> CommerceOrderFuture<'a, Option<SaveRequestFact>, Self::Error> {
+        self.inner.save_request_fact(company, request_id)
+    }
+
+    fn prepare_save_handoffs<'a>(
+        &'a mut self,
+        actor: &'a CommerceOrderActor,
+        command: &'a SaveOrderCommand,
+        order_id: &'a str,
+        editing: bool,
+        effective_request: Option<&'a SaveRequestFact>,
+        currency: &'a str,
+        now: TimestampMillis,
+    ) -> CommerceOrderFuture<'a, SaveHandoffPreparation, Self::Error> {
+        self.inner.prepare_save_handoffs(
+            actor,
+            command,
+            order_id,
+            editing,
+            effective_request,
+            currency,
+            now,
+        )
+    }
+
+    fn apply_save_handoffs<'a>(
+        &'a mut self,
+        actor: &'a CommerceOrderActor,
+        command: &'a SaveOrderCommand,
+        order_id: &'a str,
+        preparation: &'a SaveHandoffPreparation,
+        now: TimestampMillis,
+    ) -> CommerceOrderFuture<'a, (), Self::Error> {
+        self.inner
+            .apply_save_handoffs(actor, command, order_id, preparation, now)
     }
 
     fn save_party_valid<'a>(
