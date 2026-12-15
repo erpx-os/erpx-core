@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44655,
+    "revision": 44695,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -454899,6 +454899,700 @@
           "lead:platform-iam-mount"
         ],
         "nextAction": "IAM cutover stamped"
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i06",
+          "claimedAt": "2026-12-15T05:30:24.974Z",
+          "heartbeatAt": "2026-12-15T05:30:24.974Z",
+          "expiresAt": "2026-12-15T06:00:24.974Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i06.overtime-preview",
+        "owner": "people-payroll",
+        "kind": "migration",
+        "title": "f42a: OvertimePreviewPort impl binding PgOvertimeFlowFacts",
+        "allowedPaths": [
+          "modules/people-payroll/server/src/adapters/native_r3_overtime_commands/**",
+          "modules/people-payroll/server/src/adapters/overtime_flow_facts.rs"
+        ],
+        "resources": [
+          "owner:peoplepayroll-overtime-preview"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f42/REPORT.md piece A + lane f42a: implement OvertimePreviewPort (trait native_r3_overtime_commands/application.rs:22) over PgOvertimeFlowFacts::overtime_preview + overtime_setup_blockers with TS parity (application/overtime.ts:87-126, exclude-id 404). Owner-local tests incl blockers/404; cargo test people-payroll overtime. Composition wiring is lead follow-up. Write .scratch/dev/lanes/r12i06/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i07",
+          "claimedAt": "2026-12-15T05:30:25.700Z",
+          "heartbeatAt": "2026-12-15T05:30:25.700Z",
+          "expiresAt": "2026-12-15T06:00:25.700Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i07.join-accept",
+        "owner": "identity-access",
+        "kind": "migration",
+        "title": "f41 lane A: Rust acceptMember transaction for account join",
+        "allowedPaths": [
+          "modules/identity-access/server/src/**"
+        ],
+        "resources": [
+          "owner:identityaccess-join-accept"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f41/REPORT.md lane A: port acceptMember transaction (TS application/team.ts:137-223) to Rust in identity-access, executing real SQL in one unit, matching TS guards/replay semantics. Tests + cargo test identity-access join/account_entry. Composition backend/mount is lead follow-up. Write .scratch/dev/lanes/r12i07/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i08",
+          "claimedAt": "2026-12-15T05:30:26.422Z",
+          "heartbeatAt": "2026-12-15T05:30:26.422Z",
+          "expiresAt": "2026-12-15T06:00:26.422Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i08.routing-ports",
+        "owner": "workflow",
+        "kind": "migration",
+        "title": "f44 lane A: RoutingAttentionPorts production binding",
+        "allowedPaths": [
+          "modules/workflow/server/src/**"
+        ],
+        "resources": [
+          "owner:workflow-routing-ports"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f44/REPORT.md lane A: implement production RoutingAttentionPorts binding (rows/company_authority/per-owner document-page SQL/power pairing per report pieces) in workflow crate so routing_attention_http router can serve with real ports (currently test-fake only). Tests + cargo test workflow routing_attention. PDA mount/pin is lead follow-up. Write .scratch/dev/lanes/r12i08/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i09",
+          "claimedAt": "2026-12-15T05:30:27.159Z",
+          "heartbeatAt": "2026-12-15T05:30:27.159Z",
+          "expiresAt": "2026-12-15T06:00:27.159Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i09.front-catalogue",
+        "owner": "work-projection",
+        "kind": "migration",
+        "title": "f45 lane: frontCompanyChoices catalogue port (work-projection)",
+        "allowedPaths": [
+          "modules/work-projection/server/src/**"
+        ],
+        "resources": [
+          "owner:workprojection-front-catalogue"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f45/REPORT.md: implement Rust frontCompanyChoices catalogue port in work-projection (TS map in report) with tests; cargo test work-projection front/quick-access filter. Composition FrontQuickAccessBackend + mount is lead follow-up. Write .scratch/dev/lanes/r12i09/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i10",
+          "claimedAt": "2026-12-15T05:31:21.135Z",
+          "heartbeatAt": "2026-12-15T05:31:21.135Z",
+          "expiresAt": "2026-12-15T06:01:21.135Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i10.executive-evidence",
+        "owner": "executive",
+        "kind": "migration",
+        "title": "f34 L1: executive evidence search/read Rust route",
+        "allowedPaths": [
+          "platform/runtime/server/src/adapters/**"
+        ],
+        "resources": [
+          "owner:executive-evidence"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f34/REPORT.md L1: implement evidence search/read HTTP route in runtime crate (only POST evidence-access audit exists; live canvas calls report-scoped evidence shape). Tests + cargo test runtime executive filter. Mount/pins lead follow-up. Write .scratch/dev/lanes/r12i10/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i11",
+          "claimedAt": "2026-12-15T05:31:21.857Z",
+          "heartbeatAt": "2026-12-15T05:31:21.857Z",
+          "expiresAt": "2026-12-15T06:01:21.857Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i11.marketing-backend",
+        "owner": "marketing",
+        "kind": "migration",
+        "title": "f36: MarketingWorkspaceHttpBackend impl",
+        "allowedPaths": [
+          "modules/marketing/server/src/**"
+        ],
+        "resources": [
+          "owner:marketing-workspace-backend"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f36/REPORT.md: implement MarketingWorkspaceHttpBackend production impl over existing GET/POST routers (bare GET workspace has no native backend; link_campaign_cost/handoff_candidate fail-closed pieces per report). Tests + cargo test marketing. Composition mount lead follow-up. Write .scratch/dev/lanes/r12i11/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i12",
+          "claimedAt": "2026-12-15T05:31:22.645Z",
+          "heartbeatAt": "2026-12-15T05:31:22.645Z",
+          "expiresAt": "2026-12-15T06:01:22.645Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i12.pos-customer",
+        "owner": "pos",
+        "kind": "migration",
+        "title": "f08: POS customer.create + settings.bootstrap ops",
+        "allowedPaths": [
+          "modules/pos/server/src/**"
+        ],
+        "resources": [
+          "owner:pos-customer-bootstrap"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f08/REPORT.md follow-up B: implement customer.create and settings.bootstrap command ops in pos crate mirroring TS (parse/domain/application/adapters + tests, images precedent r11w22). Preserve other WIP in commands files (unique-context edits). Write .scratch/dev/lanes/r12i12/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i13",
+          "claimedAt": "2026-12-15T05:31:23.396Z",
+          "heartbeatAt": "2026-12-15T05:31:23.396Z",
+          "expiresAt": "2026-12-15T06:01:23.396Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i13.commerce-pricing",
+        "owner": "commerce",
+        "kind": "migration",
+        "title": "f21: commerce overview/pricing GET Rust impl",
+        "allowedPaths": [
+          "modules/commerce/server/src/**"
+        ],
+        "resources": [
+          "owner:commerce-pricing-overview"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f21/REPORT.md NEEDS-IMPL pieces: implement overview+pricing GET subpaths in commerce crate executing real SQL (TS still executes today). Tests + cargo test commerce filter. Pins/deletion lead follow-ups. Write .scratch/dev/lanes/r12i13/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i15",
+          "claimedAt": "2026-12-15T05:31:24.228Z",
+          "heartbeatAt": "2026-12-15T05:31:24.228Z",
+          "expiresAt": "2026-12-15T06:01:24.228Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i15.hire-engine",
+        "owner": "people-payroll",
+        "kind": "migration",
+        "title": "f03-A: hire pay-group production engine",
+        "allowedPaths": [
+          "modules/people-payroll/server/src/adapters/native_r3_hire_handoff_pay_group/**"
+        ],
+        "resources": [
+          "owner:peoplepayroll-hire-engine"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f03/REPORT.md f03-A: implement production HirePayGroupEnginePort (authority/locks/replay from TS hire-handoff-pay-group.ts + people-payroll.ts per report) with tx-scoped staging. Tests + cargo test hire filter. Mount/pins lead follow-up. Write .scratch/dev/lanes/r12i15/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r01",
+          "claimedAt": "2026-12-15T05:31:24.948Z",
+          "heartbeatAt": "2026-12-15T05:31:24.948Z",
+          "expiresAt": "2026-12-15T06:01:24.948Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r01.people-core",
+        "owner": "people-payroll",
+        "kind": "inventory",
+        "title": "Re-proof people-core after trait widening + i06",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r01/**"
+        ],
+        "resources": [
+          "owner:reproof-r01"
+        ],
+        "nextAction": "READ-ONLY re-proof vs HEAD: verify f02/f10 people-core claims post-w20/ahead of i06; exact remaining pieces for hr-settings pin (S3/S5 per r11w20 report) with file:line. Write .scratch/dev/lanes/r13r01/REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r02",
+          "claimedAt": "2026-12-15T05:31:25.700Z",
+          "heartbeatAt": "2026-12-15T05:31:25.700Z",
+          "expiresAt": "2026-12-15T06:01:25.700Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r02.pos-catchall",
+        "owner": "pos",
+        "kind": "inventory",
+        "title": "Re-proof POS catch-all after images landed",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r02/**"
+        ],
+        "resources": [
+          "owner:reproof-r02"
+        ],
+        "nextAction": "READ-ONLY re-proof vs HEAD post-r11w22: recount mounted ops, remaining missing (customer/bootstrap/oauth/settlement), exact mount/pin/delete steps. Write .scratch/dev/lanes/r13r02/REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r03",
+          "claimedAt": "2026-12-15T05:31:26.442Z",
+          "heartbeatAt": "2026-12-15T05:31:26.442Z",
+          "expiresAt": "2026-12-15T06:01:26.442Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r03.attachments",
+        "owner": "files",
+        "kind": "inventory",
+        "title": "Re-proof attachments after i02 link-set",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r03/**"
+        ],
+        "resources": [
+          "owner:reproof-r03"
+        ],
+        "nextAction": "READ-ONLY re-proof vs HEAD post-r12i02: verify f04/f16/f23 verdicts, exact composition LinkSetExecutor + mount swap steps for lead. Write .scratch/dev/lanes/r13r03/REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r04",
+          "claimedAt": "2026-12-15T05:31:27.216Z",
+          "heartbeatAt": "2026-12-15T05:31:27.216Z",
+          "expiresAt": "2026-12-15T06:01:27.216Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r04.work-intake",
+        "owner": "work",
+        "kind": "inventory",
+        "title": "Re-proof work intake/review mount readiness",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r04/**"
+        ],
+        "resources": [
+          "owner:reproof-r04"
+        ],
+        "nextAction": "READ-ONLY re-proof vs HEAD: verify f10 READY-MOUNT insertion points (PDA existing-business block, boundary arm, pins) byte-exact for lead tranche; confirm PgWorkIntakeReviewBackend methods. Write .scratch/dev/lanes/r13r04/REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i14b",
+          "claimedAt": "2026-12-15T05:32:35.108Z",
+          "heartbeatAt": "2026-12-15T05:32:35.108Z",
+          "expiresAt": "2026-12-15T06:02:35.108Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i14.roster-get",
+        "owner": "people-payroll",
+        "kind": "migration",
+        "title": "f02: roster GET enrichment in native_lane_8",
+        "allowedPaths": [
+          "modules/people-payroll/server/src/adapters/native_lane_8/**"
+        ],
+        "resources": [
+          "owner:peoplepayroll-roster-get"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f02/REPORT.md roster lane: enrich roster GET (native_lane_8 application/postgres) — real departments/people/conflicts/coverage SQL + scope/purchase gate parity vs TS map in report. Tests incl gates. Write .scratch/dev/lanes/r12i14/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i16",
+          "claimedAt": "2026-12-15T05:32:35.876Z",
+          "heartbeatAt": "2026-12-15T05:32:35.876Z",
+          "expiresAt": "2026-12-15T06:02:35.876Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i16.legal-lawcorpus",
+        "owner": "legal",
+        "kind": "migration",
+        "title": "f37: legal POST law-corpus+signing families",
+        "allowedPaths": [
+          "modules/legal/server/src/adapters/legal_http_lawcorpus.rs",
+          "modules/legal/server/src/adapters/postgres_lawcorpus.rs",
+          "modules/legal/server/src/adapters/legal_http_signing.rs",
+          "modules/legal/server/src/adapters/postgres_signing.rs",
+          "modules/legal/server/src/domain/legal_lawcorpus.rs",
+          "modules/legal/server/src/application/lawcorpus.rs",
+          "modules/legal/server/src/application/signing.rs",
+          "modules/legal/server/src/adapters/mod.rs",
+          "modules/legal/server/src/domain/mod.rs",
+          "modules/legal/server/src/application/mod.rs",
+          "modules/legal/server/src/public/mod.rs",
+          "modules/legal/server/src/public/legal_lawcorpus_http.rs",
+          "modules/legal/server/src/public/legal_signing_http.rs"
+        ],
+        "resources": [
+          "owner:legal-lawcorpus-signing"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f37/REPORT.md lanes legal-post-lawcorpus-signing: implement law-corpus + signing POST families mirroring TS with real SQL (retention/governance pattern from r12i04). Tests + cargo test legal. Write .scratch/dev/lanes/r12i16/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i17",
+          "claimedAt": "2026-12-15T05:32:36.617Z",
+          "heartbeatAt": "2026-12-15T05:32:36.617Z",
+          "expiresAt": "2026-12-15T06:02:36.617Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i17.finance-workspaces",
+        "owner": "finance",
+        "kind": "migration",
+        "title": "f19-B: finance GET workspaces/exports owner routers",
+        "allowedPaths": [
+          "modules/finance/server/src/**"
+        ],
+        "resources": [
+          "owner:finance-workspaces"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f19/REPORT.md lane B: implement GET workspace/export owner routers in finance crate executing real SQL (TS map in report). Tests + cargo test finance filter. Composition mount/pins lead follow-up. Write .scratch/dev/lanes/r12i17/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i18",
+          "claimedAt": "2026-12-15T05:32:37.496Z",
+          "heartbeatAt": "2026-12-15T05:32:37.496Z",
+          "expiresAt": "2026-12-15T06:02:37.496Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i18.pms-views",
+        "owner": "pms",
+        "kind": "migration",
+        "title": "f15: PMS remaining GET views owner impl",
+        "allowedPaths": [
+          "modules/pms/server/src/**"
+        ],
+        "resources": [
+          "owner:pms-get-views"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f15/REPORT.md /pms entry: implement remaining GET views in pms crate (composition currently serves only Setup/Report GET + reservation.create) with real SQL parity per TS map. Tests + cargo test pms filter. Write .scratch/dev/lanes/r12i18/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i19",
+          "claimedAt": "2026-12-15T05:32:38.419Z",
+          "heartbeatAt": "2026-12-15T05:32:38.419Z",
+          "expiresAt": "2026-12-15T06:02:38.419Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i19.handover-facts",
+        "owner": "collaboration",
+        "kind": "migration",
+        "title": "f29-facts: handover view facts port impl",
+        "allowedPaths": [
+          "modules/collaboration/server/src/adapters/social_http.rs",
+          "modules/collaboration/server/src/adapters/social_handover_facts.rs"
+        ],
+        "resources": [
+          "owner:collaboration-handover-facts"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f29/REPORT.md lane f29-facts: implement handover facts port (snapshot/planned/people/PMS versions) in collaboration crate so read_handover_view stops 503ing by default. Tests + cargo test collaboration handover filter. Backend override/mount lead follow-up. Write .scratch/dev/lanes/r12i19/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i20",
+          "claimedAt": "2026-12-15T05:32:39.351Z",
+          "heartbeatAt": "2026-12-15T05:32:39.351Z",
+          "expiresAt": "2026-12-15T06:02:39.351Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i20.ops-posts-disposal",
+        "owner": "operations",
+        "kind": "migration",
+        "title": "f07 L4: dispose operations native_r3_posts duplicate router",
+        "allowedPaths": [
+          "modules/operations/server/src/adapters/native_r3_posts/**"
+        ],
+        "resources": [
+          "owner:operations-posts-duplicate"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f07/REPORT.md L4: dispose of the unmounted duplicated narrowed-SQL native_r3_posts router in operations (do NOT mount; path collision with collaboration beta router). Execute report-prescribed disposal (remove/quarantine) owner-locally with tests green. Write .scratch/dev/lanes/r12i20/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i21",
+          "claimedAt": "2026-12-15T05:32:40.148Z",
+          "heartbeatAt": "2026-12-15T05:32:40.148Z",
+          "expiresAt": "2026-12-15T06:02:40.148Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i21.people-access-port",
+        "owner": "people-payroll",
+        "kind": "migration",
+        "title": "f01 lane A: PeopleAccessDataPort production impl",
+        "allowedPaths": [
+          "modules/people-payroll/server/src/adapters/native_r3_people_access/**"
+        ],
+        "resources": [
+          "owner:peoplepayroll-access-port"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f01/REPORT.md lane A: implement production PeopleAccessDataPort (visibility assembly) in native_r3_people_access. Tests + cargo test people-access filter. Mount/pin lead follow-up. Write .scratch/dev/lanes/r12i21/REPORT.md."
       }
     ],
     "migrationProgress": {
@@ -454907,11 +455601,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3803,
+      "totalPackets": 3819,
       "migratedPackets": 3665,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 0,
+        "in_progress": 16,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3665,
@@ -454921,7 +455615,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T05:29:51.120Z",
+    "updatedAt": "2026-12-15T05:32:40.158Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
