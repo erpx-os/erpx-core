@@ -217,6 +217,10 @@
     },
     {
       "method": "GET",
+      "path": "pos/startup"
+    },
+    {
+      "method": "GET",
       "path": "profiles/{userId}"
     },
     {

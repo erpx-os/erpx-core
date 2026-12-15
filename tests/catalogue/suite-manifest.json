@@ -192570,6 +192570,32 @@
       "packages": [
         "@erpx/marketing-ui"
       ]
+    },
+    {
+      "id": "pos.native-pos-startup-route-gone.unit",
+      "lane": "unit",
+      "owner": "pos",
+      "modules": [
+        "pos"
+      ],
+      "files": [
+        "tests/unit/pos/native-pos-startup-route-gone.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "POS startup GET is native-owned in Rust; the TS handler must never return."
+      },
+      "apps": [
+        "pos"
+      ],
+      "packages": [
+        "@erpx/pos-ui"
+      ]
     }
   ]
 }
