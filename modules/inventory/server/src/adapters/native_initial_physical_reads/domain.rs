@@ -32,6 +32,9 @@ pub const CAPABILITIES: [&str; 3] = [
     "finance.sales-posting",
 ];
 
+/// Retained `posInitialPhysicalStockCapabilities` (enforced in TS).
+pub const POS_CAPABILITIES: [&str; 3] = ["pos.sales", "inventory.stock-core", "finance.pos-posting"];
+
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 200
@@ -332,6 +335,77 @@ impl InitialView {
             },
             "readiness": {
                 "goodsConfigured": self.goods_configured,
+                "varianceAccountAvailable": self.variance_account_available,
+                "postingPeriodAvailable": self.posting_period_available,
+            },
+            "warehouses": self.warehouses,
+            "branches": self.branches,
+            "products": self.products,
+            "record": self.record,
+        })
+    }
+}
+
+/// Retained POS `PosInitialPhysicalStockCountView` wire shape (exact
+/// keys). Same top-level keys as `InitialView`; readiness carries the
+/// POS five (`schemaAvailable`, `postingConfigured`,
+/// `accountingApproved`, `varianceAccountAvailable`,
+/// `postingPeriodAvailable`) and `canCreateWarehouse` /
+/// `canCreateProduct` stay `false` (the POS producer never creates
+/// masters).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PosInitialView {
+    pub company_id: String,
+    pub available: bool,
+    pub currency: Option<String>,
+    pub document_currency: Option<String>,
+    pub context_key: Option<String>,
+    pub unavailable_reason: Option<&'static str>,
+    pub can_prepare: bool,
+    pub can_create_warehouse: bool,
+    pub can_create_product: bool,
+    pub selection: InitialSelection,
+    pub schema_available: bool,
+    pub posting_configured: bool,
+    pub accounting_approved: bool,
+    pub variance_account_available: bool,
+    pub posting_period_available: bool,
+    pub warehouses: Vec<Value>,
+    pub branches: Vec<Value>,
+    pub products: Vec<Value>,
+    pub record: Option<Value>,
+}
+
+impl PosInitialView {
+    /// Retained POS `empty(actor, reason)` view before any unit read.
+    pub fn empty(company_id: &str, reason: &'static str) -> Self {
+        Self {
+            company_id: company_id.to_owned(),
+            unavailable_reason: Some(reason),
+            ..Self::default()
+        }
+    }
+
+    pub fn into_value(self) -> Value {
+        serde_json::json!({
+            "companyId": self.company_id,
+            "available": self.available,
+            "currency": self.currency,
+            "documentCurrency": self.document_currency,
+            "contextKey": self.context_key,
+            "unavailableReason": self.unavailable_reason,
+            "canPrepare": self.can_prepare,
+            "canCreateWarehouse": self.can_create_warehouse,
+            "canCreateProduct": self.can_create_product,
+            "selection": {
+                "warehouseId": self.selection.warehouse_id,
+                "productId": self.selection.product_id,
+                "countDate": self.selection.count_date,
+            },
+            "readiness": {
+                "schemaAvailable": self.schema_available,
+                "postingConfigured": self.posting_configured,
+                "accountingApproved": self.accounting_approved,
                 "varianceAccountAvailable": self.variance_account_available,
                 "postingPeriodAvailable": self.posting_period_available,
             },
@@ -751,6 +825,35 @@ mod tests {
         assert_eq!(value["selection"]["warehouseId"], serde_json::Value::Null);
         assert_eq!(value["record"], serde_json::Value::Null);
         assert_eq!(value.as_object().unwrap().len(), 15);
+    }
+
+    #[test]
+    fn pos_empty_view_and_capabilities_keep_retained_shape() {
+        assert_eq!(
+            POS_CAPABILITIES,
+            ["pos.sales", "inventory.stock-core", "finance.pos-posting"]
+        );
+        let value = PosInitialView::empty("company-1", "stock-authority-required").into_value();
+        assert_eq!(value["companyId"], "company-1");
+        assert_eq!(value["available"], false);
+        assert_eq!(value["unavailableReason"], "stock-authority-required");
+        assert_eq!(value["canCreateWarehouse"], false);
+        assert_eq!(value["canCreateProduct"], false);
+        assert_eq!(value["selection"]["warehouseId"], serde_json::Value::Null);
+        assert_eq!(value["record"], serde_json::Value::Null);
+        assert_eq!(value.as_object().unwrap().len(), 15);
+        let readiness = value["readiness"].as_object().unwrap();
+        assert_eq!(readiness.len(), 5);
+        for key in [
+            "schemaAvailable",
+            "postingConfigured",
+            "accountingApproved",
+            "varianceAccountAvailable",
+            "postingPeriodAvailable",
+        ] {
+            assert_eq!(readiness[key], false, "{key}");
+        }
+        assert!(readiness.get("goodsConfigured").is_none());
     }
 
     fn seed_value() -> Value {

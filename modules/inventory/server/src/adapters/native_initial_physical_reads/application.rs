@@ -275,6 +275,51 @@ pub fn shape_record(
     flow: &Value,
     access: &InventoryPurchasedAccess,
 ) -> Result<Value, BusinessError> {
+    shape_record_kind(
+        actor,
+        count,
+        lines,
+        lots,
+        decisions,
+        flow,
+        access,
+        "initial-physical-stock-count",
+    )
+}
+
+/// POS variant of `record()`: identical rows and flag conjunctions,
+/// `sourceKind` stamped `pos-initial-physical-stock-count`.
+pub fn shape_record_pos(
+    actor: &InitialPhysicalActor,
+    count: &Value,
+    lines: &[Value],
+    lots: &[Value],
+    decisions: &[Value],
+    flow: &Value,
+    access: &InventoryPurchasedAccess,
+) -> Result<Value, BusinessError> {
+    shape_record_kind(
+        actor,
+        count,
+        lines,
+        lots,
+        decisions,
+        flow,
+        access,
+        "pos-initial-physical-stock-count",
+    )
+}
+
+fn shape_record_kind(
+    actor: &InitialPhysicalActor,
+    count: &Value,
+    lines: &[Value],
+    lots: &[Value],
+    decisions: &[Value],
+    flow: &Value,
+    access: &InventoryPurchasedAccess,
+    source_kind: &str,
+) -> Result<Value, BusinessError> {
     if lines.len() != 1 {
         return Err(record_unavailable());
     }
@@ -436,6 +481,165 @@ pub fn shape_workspace(
     }
     if goods.is_none() {
         view.unavailable_reason = Some("goods-posting-required");
+        return view;
+    }
+    if selection.warehouse_id.is_none()
+        || selection.product_id.is_none()
+        || selection.count_date.is_none()
+    {
+        view.unavailable_reason = Some("selection-required");
+        return view;
+    }
+    let source = match source {
+        Some(source) => source,
+        None => {
+            view.unavailable_reason = Some("selection-required");
+            return view;
+        }
+    };
+    if let Some(config) = &source.finance.config {
+        if let Ok(Some(currency)) = opt_text(config, "currency") {
+            view.currency = Some(currency);
+        }
+    }
+    view.variance_account_available = source.finance.config.is_some();
+    view.posting_period_available = source.finance.period.is_some();
+    view.unavailable_reason = if source.masters.is_none() {
+        Some("selection-unavailable")
+    } else if source.prior {
+        Some("prior-stock-history")
+    } else if source.finance.config.is_none() {
+        Some("variance-account-required")
+    } else if source.finance.period.is_none() {
+        Some("period-required")
+    } else {
+        None
+    };
+    view.can_prepare = prepare && view.unavailable_reason.is_none();
+    if view.can_prepare {
+        view.context_key = Some(context_key(
+            actor,
+            selection.warehouse_id.as_deref().unwrap_or_default(),
+            selection.product_id.as_deref().unwrap_or_default(),
+            selection.count_date.as_deref().unwrap_or_default(),
+            &source.image(),
+        ));
+    }
+    view
+}
+
+/// Retained master-choice mapping shared by both workspace variants:
+/// warehouses/products verbatim, branches filtered to branch nodes
+/// inside the actor branch. Returns `(warehouses, branches, products)`.
+fn fill_choices(
+    actor: &InitialPhysicalActor,
+    choices: &InitialChoices,
+) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+    let warehouses = choices
+        .warehouses
+        .iter()
+        .map(|row| {
+            serde_json::json!({
+                "id": opt_text(row, "id").ok().flatten(),
+                "name": opt_text(row, "name").ok().flatten(),
+                "branchId": opt_text(row, "branch_id").ok().flatten(),
+            })
+        })
+        .collect();
+    let products = choices
+        .products
+        .iter()
+        .map(|row| {
+            serde_json::json!({
+                "id": opt_text(row, "id").ok().flatten(),
+                "sku": opt_text(row, "sku").ok().flatten(),
+                "name": opt_text(row, "name").ok().flatten(),
+                "unit": opt_text(row, "unit").ok().flatten(),
+                "trackingMode": opt_text(row, "tracking_mode").ok().flatten(),
+            })
+        })
+        .collect();
+    let branches = choices
+        .nodes
+        .iter()
+        .filter(|node| {
+            opt_text(node, "kind").ok().flatten().as_deref() == Some("branch")
+                && actor.branch_id.as_deref().is_none_or(|branch| {
+                    opt_text(node, "id").ok().flatten().as_deref() == Some(branch)
+                })
+        })
+        .map(|node| {
+            serde_json::json!({
+                "id": opt_text(node, "id").ok().flatten(),
+                "name": opt_text(node, "display_name").ok().flatten(),
+            })
+        })
+        .collect();
+    (warehouses, branches, products)
+}
+
+/// Whether a POS goods row carries independent accounting approval
+/// (`accounting_approved` boolean in the retained source row).
+fn pos_accounting_approved(goods: Option<&Value>) -> bool {
+    goods.is_some_and(|row| row.get("accounting_approved") == Some(&Value::Bool(true)))
+}
+
+/// Pure retained POS selection-workspace shaping (no-count-id
+/// branch), mirroring `posInitialPhysicalStockCountWorkspace`:
+/// `postingConfigured`/`accountingApproved` from the POS goods row,
+/// `schemaAvailable` from the caller probe, masters never offered
+/// (`canCreate*` stay `false`), and the POS reason precedence
+/// (`pos-posting-required`, `pos-accounting-required`,
+/// `schema-required`, then the shared selection reasons).
+pub fn shape_workspace_pos(
+    actor: &InitialPhysicalActor,
+    selection: &InitialSelection,
+    goods: Option<&Value>,
+    fallback: &FinanceFacts,
+    choices: Option<&InitialChoices>,
+    source: Option<&SelectionFacts>,
+    new_work: bool,
+    schema_available: bool,
+) -> PosInitialView {
+    let prepare = actor.can_prepare() && new_work;
+    let accounting_approved = pos_accounting_approved(goods);
+    let mut view = PosInitialView {
+        company_id: actor.company_id.clone(),
+        available: true,
+        document_currency: goods.and_then(|row| opt_text(row, "currency").ok().flatten()),
+        currency: goods
+            .map(|_| {
+                fallback
+                    .config
+                    .as_ref()
+                    .and_then(|config| opt_text(config, "currency").ok().flatten())
+                    .filter(|text| !text.is_empty())
+            })
+            .unwrap_or(None),
+        schema_available,
+        posting_configured: goods.is_some(),
+        accounting_approved,
+        selection: selection.clone(),
+        ..PosInitialView::default()
+    };
+    if prepare {
+        if let Some(choices) = choices {
+            let (warehouses, branches, products) = fill_choices(actor, choices);
+            view.warehouses = warehouses;
+            view.branches = branches;
+            view.products = products;
+        }
+    }
+    if goods.is_none() {
+        view.unavailable_reason = Some("pos-posting-required");
+        return view;
+    }
+    if !accounting_approved {
+        view.unavailable_reason = Some("pos-accounting-required");
+        return view;
+    }
+    if !schema_available {
+        view.unavailable_reason = Some("schema-required");
         return view;
     }
     if selection.warehouse_id.is_none()
@@ -1090,6 +1294,174 @@ mod tests {
             denied.message,
             "The original Initial Physical Stock Count source is unavailable."
         );
+    }
+
+    #[test]
+    fn pos_workspace_shaping_keeps_retained_reason_precedence() {
+        let actor = actor();
+        let fallback = finance(true, true);
+        let approved = serde_json::json!({"currency": "THB", "accounting_approved": true});
+        let unapproved = serde_json::json!({"currency": "THB", "accounting_approved": false});
+
+        let no_goods = shape_workspace_pos(
+            &actor,
+            &complete_selection(),
+            None,
+            &fallback,
+            None,
+            None,
+            true,
+            true,
+        );
+        assert_eq!(no_goods.unavailable_reason, Some("pos-posting-required"));
+        assert!(!no_goods.posting_configured && !no_goods.accounting_approved);
+        assert!(no_goods.schema_available);
+        assert!(!no_goods.can_create_warehouse && !no_goods.can_create_product);
+        let value = shape_workspace_pos(
+            &actor,
+            &complete_selection(),
+            None,
+            &fallback,
+            None,
+            None,
+            true,
+            true,
+        )
+        .into_value();
+        assert_eq!(value["readiness"]["postingConfigured"], false);
+        assert_eq!(value["readiness"]["accountingApproved"], false);
+        assert_eq!(value["readiness"]["schemaAvailable"], true);
+        assert!(value["readiness"].get("goodsConfigured").is_none());
+
+        let unapproved_view = shape_workspace_pos(
+            &actor,
+            &complete_selection(),
+            Some(&unapproved),
+            &fallback,
+            None,
+            None,
+            true,
+            true,
+        );
+        assert_eq!(
+            unapproved_view.unavailable_reason,
+            Some("pos-accounting-required")
+        );
+        assert!(unapproved_view.posting_configured && !unapproved_view.accounting_approved);
+
+        let no_schema = shape_workspace_pos(
+            &actor,
+            &complete_selection(),
+            Some(&approved),
+            &fallback,
+            None,
+            None,
+            true,
+            false,
+        );
+        assert_eq!(no_schema.unavailable_reason, Some("schema-required"));
+        assert!(!no_schema.schema_available && no_schema.accounting_approved);
+
+        let partial = InitialSelection {
+            warehouse_id: Some("warehouse-1".into()),
+            ..InitialSelection::default()
+        };
+        let incomplete = shape_workspace_pos(
+            &actor,
+            &partial,
+            Some(&approved),
+            &fallback,
+            None,
+            None,
+            true,
+            true,
+        );
+        assert_eq!(incomplete.unavailable_reason, Some("selection-required"));
+
+        for (source, reason) in [
+            (
+                facts(true, false, false, true, true),
+                "selection-unavailable",
+            ),
+            (facts(true, true, true, true, true), "prior-stock-history"),
+            (
+                facts(true, true, false, false, true),
+                "variance-account-required",
+            ),
+            (facts(true, true, false, true, false), "period-required"),
+        ] {
+            let view = shape_workspace_pos(
+                &actor,
+                &complete_selection(),
+                Some(&approved),
+                &fallback,
+                None,
+                Some(&source),
+                true,
+                true,
+            );
+            assert_eq!(view.unavailable_reason, Some(reason));
+            assert!(!view.can_prepare && view.context_key.is_none());
+            assert!(!view.can_create_warehouse && !view.can_create_product);
+        }
+
+        let ready_facts = facts(true, true, false, true, true);
+        let ready = shape_workspace_pos(
+            &actor,
+            &complete_selection(),
+            Some(&approved),
+            &fallback,
+            None,
+            Some(&ready_facts),
+            true,
+            true,
+        );
+        assert_eq!(ready.unavailable_reason, None);
+        assert!(ready.can_prepare);
+        assert!(!ready.can_create_warehouse && !ready.can_create_product);
+        assert_eq!(
+            ready.context_key.as_deref(),
+            Some(
+                domain_context_key(
+                    &actor,
+                    "warehouse-1",
+                    "product-1",
+                    "2026-09-06",
+                    &ready_facts.image()
+                )
+                .as_str()
+            )
+        );
+    }
+
+    #[test]
+    fn pos_record_shaping_stamps_pos_source_kind() {
+        let actor = actor();
+        let count = serde_json::json!({
+            "id": "count-1", "number": "CNT-1", "status": "draft", "version": 1,
+            "count_date": "2026-09-06", "reason": "Opening count", "warehouse_id": "warehouse-1",
+            "warehouse_name": "Main", "journal_id": null, "created_by": "user-1", "prepared_by": "user-1",
+        });
+        let line = serde_json::json!({
+            "product_id": "product-1", "sku": "SKU-1", "description": "Widget", "unit": "ea",
+            "tracking_mode": "none", "counted_quantity_milli": 12500, "counted_value_minor": 125000,
+            "unit_cost_minor": 1000,
+        });
+        let access = InventoryPurchasedAccess {
+            new_work: true,
+            settle_existing: true,
+            history: true,
+        };
+        let flow = serde_json::json!({"canAct": true});
+        let sales = shape_record(&actor, &count, &[line.clone()], &[], &[], &flow, &access).unwrap();
+        let pos = shape_record_pos(&actor, &count, &[line], &[], &[], &flow, &access).unwrap();
+        assert_eq!(sales["sourceKind"], "initial-physical-stock-count");
+        assert_eq!(pos["sourceKind"], "pos-initial-physical-stock-count");
+        let mut sales_only = sales.clone();
+        let mut pos_only = pos.clone();
+        sales_only.as_object_mut().unwrap().remove("sourceKind");
+        pos_only.as_object_mut().unwrap().remove("sourceKind");
+        assert_eq!(sales_only, pos_only);
     }
 
     #[test]
