@@ -15,7 +15,6 @@ import { requestPublicOrigin } from "@erpx/manage-erpx-server/public/public-orig
 import { holdingResources } from "../../../../../../../../../runtime/server/src/public/runtime";
 import {organizationOverview} from '@erpx/organization-server/public/organization';
 import { nativeOrganizationFailure, nativeOrganizationOverview, nativeOrganizationWorkspace } from "@erpx/organization-ui/lib/native-organization";
-import { nativePeoplePayrollCommand, nativePeoplePayrollFailure, peoplePayrollPageContext } from "@erpx/people-payroll-ui/public/native-payroll-summary-page";
 import { companyAcceptanceSubmitSchema, companyAcceptanceDecisionSchema, companyAcceptanceRevokeSchema, submitCompanyBusinessAcceptance, decideCompanyBusinessAcceptance, revokeCompanyBusinessAcceptance } from "@erpx/finance-server/public/company-business-acceptance";
 import { grantSchema,grantPersonAccess,revokePersonAccess,invitePerson,retryInvitationDelivery,revokeInvitation } from "@erpx/identity-access-server/public/account-access";
 import { z } from "zod";
@@ -24,7 +23,7 @@ import { createPayrollAdjustment, editPayrollAdjustment, payrollAdjustmentCreate
 import {requestPayrollRecovery,consentPayrollRecovery,reviewPayrollRecovery,recognizePayrollRecovery,payrollRecoveryRequestSchema,payrollRecoveryConsentSchema,payrollRecoveryReviewSchema,payrollRecoveryRecognizeSchema} from "@erpx/people-payroll-server/public/payroll-recoveries";
 import { createThaiPayrollProfile,decideThaiPayrollProfile,thaiPayrollProfileSchema,thaiPayrollProfileDecisionSchema } from "@erpx/people-payroll-server/public/payroll-statutory";
 import { consumeHireHandoff,hireConsumptionSchema } from "@erpx/people-payroll-server/public/people-handoffs";
-import { payrollScheduleSchema, submitPayrollReview, payrollSubmitReviewSchema } from "@erpx/people-payroll-server/public/payroll-readiness";
+import { submitPayrollReview, payrollSubmitReviewSchema } from "@erpx/people-payroll-server/public/payroll-readiness";
 import { remitPayrollLiability, payrollRemittanceSchema } from "@erpx/people-payroll-server/public/payroll-remittance";
 import { levelLeaveInput, saveLevelLeaveDefault } from "@erpx/organization-server/public/staff-defaults";
 import { requireWorkContext } from "@erpx/identity-access-server/public/authorization";
@@ -88,11 +87,6 @@ function parsed<T>(result: z.ZodSafeParseResult<T>): T {
   return result.data;
 }
 const legacySupersedeInput = z.object({id:z.string().min(1),expectedVersion:z.number().int().positive()}).strict();
-/** Native People Payroll commands remain authoritative; transport/config failure is 503, never a TS writer. */
-async function payrollCommand(...args: Parameters<typeof nativePeoplePayrollCommand>) {
-  try { return await nativePeoplePayrollCommand(...args); }
-  catch (error) { const failure = nativePeoplePayrollFailure(error); if (failure) throw new ApiError(failure.status, failure.code, failure.message); throw error; }
-}
 
 export const dynamic = "force-dynamic";
 
@@ -163,7 +157,6 @@ export async function POST(request: Request, context: Context) {
     if (p[0] === "compensation" && p.length === 1) { const data=parsed(compensationSchema.safeParse(input)); return Response.json(canonicalDestinationLinks({data:await createCompensation(actor,data,id)}),{status:201}); }
     if (p[0] === "compensation" && p[2] === "transition") { const data=parsed(compensationTransitionSchema.safeParse(input)); return Response.json(canonicalDestinationLinks({data:await transitionCompensation(actor,p[1],data,id)})); }
     if (p[0] === "pay-groups" && p.length === 1) { const data=parsed(payGroupSchema.safeParse(input)); return Response.json(canonicalDestinationLinks({data:await createPayGroup(actor,data,id)}),{status:201}); }
-    if (p[0] === "pay-groups" && p[1] && p[2] === "schedule") { const data=parsed(payrollScheduleSchema.safeParse(input)); const native=await payrollCommand(request.headers,peoplePayrollPageContext(actor),holdingSlug,`groups/${p[1]}/schedule`,data,id,origin??undefined); if(native===undefined)throw new ApiError(503,"NATIVE_PEOPLE_PAYROLL_UNAVAILABLE","The native People Payroll command service is unavailable."); return Response.json(canonicalDestinationLinks({data:native})); }
     if (p[0] === "payroll" && p[1] === "thai-profiles" && p.length === 2) return Response.json(canonicalDestinationLinks({data:await createThaiPayrollProfile(actor,parsed(thaiPayrollProfileSchema.safeParse(input)),id)}),{status:201});
     if (p[0] === "payroll" && p[1] === "thai-profiles" && p[3] === "decision") return Response.json(canonicalDestinationLinks({data:await decideThaiPayrollProfile(actor,p[2],parsed(thaiPayrollProfileDecisionSchema.safeParse(input)),id)}));
     if (p[0] === "country-packs" && p.length === 1) { const data=parsed(countryPackSchema.safeParse(input)); return Response.json(canonicalDestinationLinks({data:await createCountryPack(actor,data,id)}),{status:201}); }

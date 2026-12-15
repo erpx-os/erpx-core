@@ -69,6 +69,10 @@ const deletedBranches = [
   'nativeOrganizationChange',
   'nativeOrganizationPositionSave',
   'nativeOrganizationPositionMoveCommand',
+  // Packet B1: schedule proxy arm deleted; caller repointed to payroll/groups.
+  'payrollScheduleSchema',
+  'nativePeoplePayrollCommand',
+  'payrollCommand(',
 ];
 
 // Browser paths whose TS branches were deleted; each must be served by the
@@ -124,6 +128,7 @@ const nativePaths = [
   ['POST', '/api/v1/holdings/{slug}/people/organization/position-moves/preview'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/position-moves/submit'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/position-moves/{id}/cancel'],
+  ['POST', '/api/v1/holdings/{slug}/people/payroll/groups/{id}/schedule'],
 ] as const;
 
 describe('people catch-all retired payroll branches are native transport', () => {
@@ -178,15 +183,12 @@ describe('people catch-all retired payroll branches are native transport', () =>
     const source = read(route);
     // Retained TS-only or ungated branches must stay reachable in the catch-all:
     // posting prerequisites, directory operations, lifecycle, hybrid
-    // organization workspace merge, workforce directory proxy (no private arm
-    // for people/directory), and the pay-groups schedule proxy (no private arm
-    // for people/pay-groups; native route lives under people/payroll/groups).
+    // organization workspace merge.
     for (const marker of [
       'posting-prerequisites',
       'directory-operations',
       'final-pay-cancellation',
       'nativeOrganizationWorkspace',
-      'groups/${p[1]}/schedule',
     ]) {
       expect(source, marker).toContain(marker);
     }
@@ -316,5 +318,13 @@ describe('people catch-all retired payroll branches are native transport', () =>
     expect(pda).toContain('organization_setup_http::organization_setup_router(');
     expect(pda).toContain('organization_position_router(');
     expect(pda).toContain('position_moves_router(');
+  });
+  it('serves the Packet B schedule POST from the exact native axum route (caller repointed)', () => {
+    const run = read(runHttp);
+    expect(run).toContain('"/api/v1/holdings/{holding_slug}/people/payroll/groups/{group_id}/schedule"');
+    expect(run).toContain('post(save_schedule)');
+    const caller = read('modules/people-payroll/ui/src/components/payroll-schedule-settings.tsx');
+    expect(caller).toContain('payroll/groups/${encodeURIComponent(schedule.id)}/schedule');
+    expect(caller).not.toContain('pay-groups/${encodeURIComponent(schedule.id)}/schedule');
   });
 });
