@@ -16891,6 +16891,15 @@ async fn assemble_checked(
             )
             .map_err(|_| "PRIVATE_API_SUPPORT_INCIDENT_CONFIGURATION_INVALID")?,
         );
+        #[cfg(feature = "existing-business")]
+        if !project_catchall_targets.is_empty() {
+            let catchall =
+                erpx_projects_server::public::project_catchall_http::projects_catchall_router(
+                    project_catchall_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?;
+            router = router.fallback_service(catchall);
+        }
     }
     #[cfg(feature = "files-scan-worker")]
     let (files_router, files_workers, field_files_targets, field_file_writers, finance_withdrawal) =
@@ -17521,15 +17530,7 @@ async fn assemble_checked(
             FinanceExpansionReads(expansion_pools),
         )),
     );
-    let mut router = crate::native_lane_mounts::mount(router, config, pools)?;
-    #[cfg(feature = "existing-business")]
-    if !project_catchall_targets.is_empty() {
-        let catchall = erpx_projects_server::public::project_catchall_http::projects_catchall_router(
-            project_catchall_targets,
-        )
-        .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?;
-        router = router.fallback_service(catchall);
-    }
+    let router = crate::native_lane_mounts::mount(router, config, pools)?;
     Ok(CheckedAssembly {
         router: router.layer(middleware::from_fn_with_state(state, boundary)),
         #[cfg(feature = "files-scan-worker")]
