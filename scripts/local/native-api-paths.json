@@ -401,6 +401,10 @@
     },
     {
       "method": "GET",
+      "path": "work/intake"
+    },
+    {
+      "method": "GET",
       "path": "page-layouts/{pageKey}"
     },
     {

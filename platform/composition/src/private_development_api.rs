@@ -15657,6 +15657,7 @@ async fn assemble_checked(
         let mut work_card_targets = Vec::new();
         let mut work_snapshot_targets = Vec::new();
         let mut work_home_unread_targets = Vec::new();
+        let mut work_intake_targets = Vec::new();
         let mut work_report_targets = Vec::new();
         let mut work_navigation_targets = Vec::new();
         let mut page_layout_targets = Vec::new();
@@ -15681,6 +15682,7 @@ async fn assemble_checked(
             let unread_authorizer = authorizer.clone();
             let report_authorizer = authorizer.clone();
             let navigation_authorizer = authorizer.clone();
+            let intake_authorizer = authorizer.clone();
             layout_holdings.push(
                 erpx_work_projection_server::public::page_layouts_authority::PgLayoutHolding {
                     slug: holding.registration.slug.clone(),
@@ -15782,6 +15784,30 @@ async fn assemble_checked(
                     ),
                 },
             );
+            work_intake_targets.push(
+                erpx_work_projection_server::public::work_intake_review_http::WorkIntakeReviewHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: config
+                        .policy
+                        .holdings
+                        .iter()
+                        .find(|registered| registered.host == holding.host)
+                        .map(|registered| registered.origin.clone())
+                        .unwrap_or_else(|| format!("https://{}", holding.host)),
+                    backend: Arc::new(
+                        erpx_work_projection_server::public::work_intake_review_backend::PgWorkIntakeReviewBackend::new(
+                            config.policy.clone(),
+                            intake_authorizer,
+                            holding.registration.holding_id.clone(),
+                            holding.registration.slug.clone(),
+                        )
+                        .with_expense_probe(Arc::new(CommercialExpenseProbe::new(
+                            expense_catalogue.clone(),
+                        ))),
+                    ),
+                },
+            );
             work_report_targets.push(
                 erpx_work_projection_server::public::work_report_read_http::WorkReportHttpTarget {
                     host: holding.host.clone(),
@@ -15854,6 +15880,14 @@ async fn assemble_checked(
             router = router.merge(
                 erpx_work_projection_server::public::work_home_unread_http::work_home_unread_router(
                     work_home_unread_targets,
+                )
+                .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !work_intake_targets.is_empty() {
+            router = router.merge(
+                erpx_work_projection_server::public::work_intake_review_http::work_intake_review_router(
+                    work_intake_targets,
                 )
                 .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
             );
@@ -20984,6 +21018,19 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             }
             _ => false,
         };
+    let work_intake = request.method() == axum::http::Method::GET
+        && match request
+            .uri()
+            .path()
+            .split('/')
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["", "api", "v1", "holdings", slug, "work", "intake"] if !slug.is_empty() => {
+                state.policy.audience(host).is_some()
+            }
+            _ => false,
+        };
     let executive_generate = match (
         request.method(),
         request
@@ -21152,6 +21199,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || work_navigation
         || work_snapshot
         || work_home_unread
+        || work_intake
         || field_operations
         || field_support
         || field_collaboration
