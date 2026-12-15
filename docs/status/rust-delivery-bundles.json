@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44088,
+    "revision": 44097,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:54:38.395Z",
-      "expiresAt": "2026-12-15T03:24:38.395Z",
+      "heartbeatAt": "2026-12-15T02:55:16.106Z",
+      "expiresAt": "2026-12-15T03:25:16.106Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -445790,8 +445790,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w129",
           "claimedAt": "2026-12-15T02:52:51.080Z",
-          "heartbeatAt": "2026-12-15T02:54:38.395Z",
-          "expiresAt": "2026-12-15T03:24:38.395Z",
+          "heartbeatAt": "2026-12-15T02:55:16.106Z",
+          "expiresAt": "2026-12-15T03:25:16.106Z",
           "generation": 358
         },
         "baseSha": null,
@@ -445905,8 +445905,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w130",
           "claimedAt": "2026-12-15T02:52:51.838Z",
-          "heartbeatAt": "2026-12-15T02:54:38.395Z",
-          "expiresAt": "2026-12-15T03:24:38.395Z",
+          "heartbeatAt": "2026-12-15T02:55:16.106Z",
+          "expiresAt": "2026-12-15T03:25:16.106Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449252,8 +449252,15 @@
         "resources": [
           "owner:platform-workplace-src-routes-api-v1-holding"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w96",
+          "claimedAt": "2026-12-15T02:55:20.010Z",
+          "heartbeatAt": "2026-12-15T02:55:20.010Z",
+          "expiresAt": "2026-12-15T03:25:20.010Z",
+          "generation": 358
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -449284,8 +449291,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w97",
           "claimedAt": "2026-12-15T02:45:59.192Z",
-          "heartbeatAt": "2026-12-15T02:54:38.395Z",
-          "expiresAt": "2026-12-15T03:24:38.395Z",
+          "heartbeatAt": "2026-12-15T02:55:16.106Z",
+          "expiresAt": "2026-12-15T03:25:16.106Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449347,8 +449354,15 @@
         "resources": [
           "owner:products-admin-ui-src-routes-api-v1-holdings"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w99",
+          "claimedAt": "2026-12-15T02:55:20.731Z",
+          "heartbeatAt": "2026-12-15T02:55:20.731Z",
+          "expiresAt": "2026-12-15T03:25:20.731Z",
+          "generation": 358
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -449442,8 +449456,15 @@
         "resources": [
           "owner:products-admin-ui-src-routes-api-v1-platform"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w102",
+          "claimedAt": "2026-12-15T02:55:21.495Z",
+          "heartbeatAt": "2026-12-15T02:55:21.495Z",
+          "expiresAt": "2026-12-15T03:25:21.495Z",
+          "generation": 358
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -449734,8 +449755,15 @@
         "resources": [
           "owner:modules-pos-ui"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w111",
+          "claimedAt": "2026-12-15T02:55:22.352Z",
+          "heartbeatAt": "2026-12-15T02:55:22.352Z",
+          "expiresAt": "2026-12-15T03:25:22.352Z",
+          "generation": 358
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -449829,23 +449857,23 @@
         "resources": [
           "owner:products-account-ui-src-routes-api-v1-join"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w114",
-          "claimedAt": "2026-12-15T02:46:23.409Z",
-          "heartbeatAt": "2026-12-15T02:54:38.395Z",
-          "expiresAt": "2026-12-15T03:24:38.395Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/account/ui/src/routes/api/v1/join: /api/v1/join. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w114/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w114 fail-closed no deletions; proof/gaps in .scratch/dev/lanes/r10w114/REPORT.md; implement missing Rust coverage then re-claim deletion.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w114",
+          "at": "2026-12-15T02:55:19.277Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w114 fail-closed no deletions; proof/gaps in .scratch/dev/lanes/r10w114/REPORT.md; implement missing Rust coverage then re-claim deletion."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449936,8 +449964,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w117",
           "claimedAt": "2026-12-15T02:46:28.090Z",
-          "heartbeatAt": "2026-12-15T02:54:38.395Z",
-          "expiresAt": "2026-12-15T03:24:38.395Z",
+          "heartbeatAt": "2026-12-15T02:55:16.106Z",
+          "expiresAt": "2026-12-15T03:25:16.106Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450060,22 +450088,64 @@
         "resources": [
           "owner:collaboration-crate"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w121",
-          "claimedAt": "2026-12-15T02:47:02.222Z",
-          "heartbeatAt": "2026-12-15T02:54:38.395Z",
-          "expiresAt": "2026-12-15T03:24:38.395Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "4fe0289eaf1e775c357f4fd21510c4506381c2d4",
+        "lastPushedSha": "4fe0289eaf1e775c357f4fd21510c4506381c2d4",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "4fe0289eaf1e775c357f4fd21510c4506381c2d4",
+            "sourceKind": "committed",
+            "note": "r10w121 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope collaboration",
+            "result": "passed",
+            "before": 2,
+            "after": 0,
+            "sourceSha": "4fe0289eaf1e775c357f4fd21510c4506381c2d4",
+            "sourceKind": "committed",
+            "note": "scope files before=2 after=0"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "4fe0289eaf1e775c357f4fd21510c4506381c2d4",
+            "sourceKind": "committed",
+            "note": "r10w121 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope collaboration",
+            "result": "passed",
+            "before": 2,
+            "after": 0,
+            "sourceSha": "4fe0289eaf1e775c357f4fd21510c4506381c2d4",
+            "sourceKind": "committed",
+            "note": "scope files before=2 after=0"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "4fe0289eaf1e775c357f4fd21510c4506381c2d4",
+            "sourceKind": "committed",
+            "note": "r10w121 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope collaboration",
+            "result": "passed",
+            "before": 2,
+            "after": 0,
+            "sourceSha": "4fe0289eaf1e775c357f4fd21510c4506381c2d4",
+            "sourceKind": "committed",
+            "note": "scope files before=2 after=0"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Patch B pin sweep: the 3 TS inbox reader files were deleted (commit 7bcea19787, lane r10w91). Update or remove source-pins/config literals referencing the deleted files in scope, repointing to native Rust equivalents where the assertion still has meaning (see r10w91 REPORT lead-sweep section); preserve assertion intent, never weaken to pass. Zero deleted-file path literals in scope after. Targeted vitest + tsc (cargo check -p <crate> if Rust files touched). Report to .scratch/dev/lanes/r10w121/REPORT.md with before/after literal census.",
+        "nextAction": "r10w121 stamp migrated",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -450178,8 +450248,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w123",
           "claimedAt": "2026-12-15T02:52:50.337Z",
-          "heartbeatAt": "2026-12-15T02:54:38.395Z",
-          "expiresAt": "2026-12-15T03:24:38.395Z",
+          "heartbeatAt": "2026-12-15T02:55:16.106Z",
+          "expiresAt": "2026-12-15T03:25:16.106Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450212,8 +450282,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w132",
           "claimedAt": "2026-12-15T02:54:01.140Z",
-          "heartbeatAt": "2026-12-15T02:54:38.395Z",
-          "expiresAt": "2026-12-15T03:24:38.395Z",
+          "heartbeatAt": "2026-12-15T02:55:16.106Z",
+          "expiresAt": "2026-12-15T03:25:16.106Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450301,8 +450371,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w134",
           "claimedAt": "2026-12-15T02:54:43.981Z",
-          "heartbeatAt": "2026-12-15T02:54:43.981Z",
-          "expiresAt": "2026-12-15T03:24:43.981Z",
+          "heartbeatAt": "2026-12-15T02:55:16.106Z",
+          "expiresAt": "2026-12-15T03:25:16.106Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450323,20 +450393,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3761,
-      "migratedPackets": 3619,
+      "migratedPackets": 3620,
       "statusCounts": {
-        "pending": 9,
-        "in_progress": 9,
+        "pending": 5,
+        "in_progress": 11,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3619,
-        "blocked": 124,
+        "migrated": 3620,
+        "blocked": 125,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:54:43.991Z",
+    "updatedAt": "2026-12-15T02:55:22.361Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
