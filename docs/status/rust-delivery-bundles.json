@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 45122,
+    "revision": 45144,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -457662,8 +457662,15 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r54",
+          "claimedAt": "2026-12-15T06:33:50.276Z",
+          "heartbeatAt": "2026-12-15T06:33:50.276Z",
+          "expiresAt": "2026-12-15T07:03:50.276Z",
+          "generation": 359
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -458068,19 +458075,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r11",
-          "agentId": "r14r67",
-          "claimedAt": "2026-12-15T06:30:18.245Z",
-          "heartbeatAt": "2026-12-15T06:33:37.688Z",
-          "expiresAt": "2026-12-15T07:03:37.688Z",
-          "generation": 359
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r14r67/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "d4f81ee00daf8d3c98aaef01952e23253ee8f9cd",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -458095,7 +458103,7 @@
         "resources": [
           "owner:reproof-r14r67"
         ],
-        "nextAction": "READ-ONLY spec from r14r38: pin-test suite registration + gateway template test steps byte-exact. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
@@ -458204,19 +458212,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r11",
-          "agentId": "r14r71",
-          "claimedAt": "2026-12-15T06:30:21.369Z",
-          "heartbeatAt": "2026-12-15T06:33:37.688Z",
-          "expiresAt": "2026-12-15T07:03:37.688Z",
-          "generation": 359
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r14r71/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "d4f81ee00daf8d3c98aaef01952e23253ee8f9cd",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -458231,26 +458240,27 @@
         "resources": [
           "owner:reproof-r14r71"
         ],
-        "nextAction": "READ-ONLY compile checklist for account_join.rs from r14r42 incl D-HOLDING=404 decision. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r11",
-          "agentId": "r14r72",
-          "claimedAt": "2026-12-15T06:30:22.156Z",
-          "heartbeatAt": "2026-12-15T06:33:37.688Z",
-          "expiresAt": "2026-12-15T07:03:37.688Z",
-          "generation": 359
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r14r72/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "d4f81ee00daf8d3c98aaef01952e23253ee8f9cd",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -458265,7 +458275,7 @@
         "resources": [
           "owner:reproof-r14r72"
         ],
-        "nextAction": "READ-ONLY freeze-run procedure from r14r51 D6-7 PIN-OBSERVED: observed-bytes capture steps. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
@@ -458374,8 +458384,15 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r76",
+          "claimedAt": "2026-12-15T06:33:51.075Z",
+          "heartbeatAt": "2026-12-15T06:33:51.075Z",
+          "expiresAt": "2026-12-15T07:03:51.075Z",
+          "generation": 359
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -458401,19 +458418,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r11",
-          "agentId": "r14r77",
-          "claimedAt": "2026-12-15T06:30:25.369Z",
-          "heartbeatAt": "2026-12-15T06:33:37.688Z",
-          "expiresAt": "2026-12-15T07:03:37.688Z",
-          "generation": 359
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r14r77/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "d4f81ee00daf8d3c98aaef01952e23253ee8f9cd",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -458428,7 +458446,7 @@
         "resources": [
           "owner:reproof-r14r77"
         ],
-        "nextAction": "READ-ONLY verification of r14r58 PDA anchors (binding/classifier/merge) re-derived by symbol. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
@@ -459307,6 +459325,142 @@
           "owner:reproof-r14r107"
         ],
         "nextAction": "READ-ONLY map next pms slice after views (i18 delivered): byte-exact spec incl snapshot fields parity. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r108",
+          "claimedAt": "2026-12-15T06:34:02.792Z",
+          "heartbeatAt": "2026-12-15T06:34:02.792Z",
+          "expiresAt": "2026-12-15T07:04:02.792Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r108.join-pda-arm",
+        "owner": "identity-access",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r108.join-pda-arm",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r108/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r108"
+        ],
+        "nextAction": "READ-ONLY byte-exact PDA arm checklist for account_join (validate_request insertions mirroring account_mfa) from r14r42+r14r71. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r109",
+          "claimedAt": "2026-12-15T06:34:04.428Z",
+          "heartbeatAt": "2026-12-15T06:34:04.428Z",
+          "expiresAt": "2026-12-15T07:04:04.428Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r109.taxdocs-backend-code",
+        "owner": "finance",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r109.taxdocs-backend-code",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r109/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r109"
+        ],
+        "nextAction": "READ-ONLY exact code for finance_hospitality_tax_documents.rs from r14r38 skeleton. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r110",
+          "claimedAt": "2026-12-15T06:34:06.094Z",
+          "heartbeatAt": "2026-12-15T06:34:06.094Z",
+          "expiresAt": "2026-12-15T07:04:06.094Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r110.agent-draft-adapter",
+        "owner": "agent",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r110.agent-draft-adapter",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r110/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r110"
+        ],
+        "nextAction": "READ-ONLY exact BetaAiDraftPort adapter code skeleton from r14r58+r14r77 (company,user provider stash). Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r111",
+          "claimedAt": "2026-12-15T06:34:07.877Z",
+          "heartbeatAt": "2026-12-15T06:34:07.877Z",
+          "expiresAt": "2026-12-15T07:04:07.877Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r111.pms-session-source",
+        "owner": "hospitality",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r111.pms-session-source",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r111/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r111"
+        ],
+        "nextAction": "READ-ONLY exact HospitalitySetupSessionSource code from r13r10/r14r43 (D1=403 BETA_CAPABILITY_UNAVAILABLE). Write REPORT.md only."
       }
     ],
     "migrationProgress": {
@@ -459318,8 +459472,8 @@
       "totalPackets": 3834,
       "migratedPackets": 3665,
       "statusCounts": {
-        "pending": 7,
-        "in_progress": 6,
+        "pending": 5,
+        "in_progress": 8,
         "ready_for_integration": 9,
         "integrating": 0,
         "migrated": 3665,
@@ -459329,7 +459483,7 @@
       }
     },
     "lastCoordinatorGeneration": 359,
-    "updatedAt": "2026-12-15T06:33:45.314Z",
+    "updatedAt": "2026-12-15T06:34:07.887Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
