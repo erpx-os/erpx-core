@@ -54,6 +54,7 @@ pub mod native_lane_32;
 pub(crate) mod quality_return_receipts;
 pub(crate) mod rfq_command_receipt;
 pub mod routing_attention_http;
+pub mod routing_attention_ports;
 pub mod routing_attention_postgres;
 pub mod staff_approval;
 pub mod staff_override;

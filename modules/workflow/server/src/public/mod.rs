@@ -61,6 +61,7 @@ pub mod flow_work;
 pub mod native_lane_32;
 pub mod rfq_command_receipt;
 pub mod routing_attention_http;
+pub mod routing_attention_ports;
 pub mod routing_attention_postgres;
 pub mod source_ordered_json;
 pub mod staff_override;
