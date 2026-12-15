@@ -1,8 +1,8 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "f38444aa02030da36143f39e525563b40510b3e7",
-  "generatedAt": "2026-12-15T20:08:13Z",
+  "sourceSha": "09d16542bd4904638b09e576da3d7972b6acd5b1",
+  "generatedAt": "2026-12-15T20:13:51Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
@@ -2149,6 +2149,9 @@
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/sales-service-products",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/command-plan",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/fulfillments/{}/invoice",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/invoices/{}/settle",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/fulfillments/{}/returns",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/returns/{}/reject",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/lock-plan",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/orders/{}/reservations",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/orders/{}/transition",
