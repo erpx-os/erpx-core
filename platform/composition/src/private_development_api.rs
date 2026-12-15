@@ -3494,7 +3494,7 @@ async fn authority_catch_all_inner(
                         &raw,
                     )
                     .await
-                    };
+                    }.await;
                     result.map_err(PgTransactionError::Business)
                 })
             },
