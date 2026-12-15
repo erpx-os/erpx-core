@@ -705,6 +705,7 @@ mod tests {
     impl PayrollBenefitSourcePort for FakeBenefits {
         fn benefit_inputs<'a>(
             &'a self,
+            _co: &'a str,
             _e: &'a str,
             _c: &'a str,
             _pe: &'a str,

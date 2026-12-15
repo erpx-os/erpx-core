@@ -7538,6 +7538,12 @@ async fn assemble_checked(
         let mut people_payroll_command_targets = Vec::new();
         let mut people_payroll_native_companies = std::collections::BTreeMap::new();
         let mut people_evaluation_targets = Vec::new();
+        let mut people_country_pack_targets = Vec::new();
+        let mut people_payroll_money_read_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut people_payroll_tail_read_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut people_payroll_deferred_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut workforce_targets = Vec::new();
         let mut asset_targets = Vec::new();
@@ -11751,6 +11757,58 @@ async fn assemble_checked(
                     holding.registration.slug.clone(),
                     pools[i + 1].clone(),
                 ));
+                people_country_pack_targets.push((
+                    erpx_people_payroll_server::public::native_r3_people_country_packs::CountryPacksTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                    },
+                    pools[i + 1].clone(),
+                ));
+                people_payroll_money_read_targets.push((
+                    erpx_people_payroll_server::public::native_r3_payroll_money_reads::MoneyReadsTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                    },
+                    pools[i + 1].clone(),
+                ));
+                #[cfg(feature = "existing-business")]
+                {
+                    #[cfg(feature = "files-scan-worker")]
+                    let payroll_local = project_files_stores
+                        .get(&holding.registration.holding_id)
+                        .cloned();
+                    #[cfg(not(feature = "files-scan-worker"))]
+                    let payroll_local = None;
+                    let payroll_store = crate::files_object_store::HoldingOriginalStore::from_runtime(
+                        &holding.registration.holding_id,
+                        &attachment_storage_environment,
+                        payroll_local,
+                        config.profile != Profile::Test,
+                    )
+                    .ok()
+                    .flatten();
+                    people_payroll_tail_read_targets.push((
+                        erpx_people_payroll_server::public::native_r3_payroll_tail_reads::TailReadsTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                        Arc::new(crate::payroll_file_read::HoldingPayrollFileRead::new(payroll_store))
+                            as Arc<dyn erpx_people_payroll_server::public::native_r3_payroll_tail_reads::PayrollFileRead>,
+                    ));
+                }
+                #[cfg(feature = "existing-business")]
+                if let Ok(ports) = crate::people_payroll_deferred_ports::production_ports(pools[i + 1].clone())
+                {
+                    people_payroll_deferred_targets.push((
+                        erpx_people_payroll_server::public::native_r3_payroll_deferred::DeferredTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                        ports,
+                    ));
+                }
                 people_payroll_native_companies
                     .insert(company.as_str().to_owned(), pools[i + 1].clone());
                 #[cfg(feature = "existing-business")]
@@ -16078,6 +16136,40 @@ async fn assemble_checked(
             router = router.merge(
                 erpx_people_payroll_server::public::payroll_run_http::people_payroll_command_router(
                     people_payroll_command_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !people_country_pack_targets.is_empty() {
+            router = router.merge(
+                erpx_people_payroll_server::public::native_r3_people_country_packs::router(
+                    people_country_pack_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !people_payroll_money_read_targets.is_empty() {
+            router = router.merge(
+                erpx_people_payroll_server::public::native_r3_payroll_money_reads::router(
+                    people_payroll_money_read_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !people_payroll_tail_read_targets.is_empty() {
+            router = router.merge(
+                erpx_people_payroll_server::public::native_r3_payroll_tail_reads::router(
+                    people_payroll_tail_read_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !people_payroll_deferred_targets.is_empty() {
+            router = router.merge(
+                erpx_people_payroll_server::public::native_r3_payroll_deferred::router(
+                    people_payroll_deferred_targets,
                 )
                 .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,
             );

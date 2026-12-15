@@ -459,3 +459,76 @@ impl OriginalByteStore for HoldingOriginalStore {
         }
     }
 }
+
+impl MinioOriginalStore {
+    /// HEAD-only facts for one key: `(size, checksum)` from the same
+    /// metadata `read_verified` validates, or the local fallback's
+    /// manifest facts after a MinIO 404, or `Ok(None)` when neither
+    /// store holds the object.
+    async fn head_facts(&self, key: &str) -> Result<Option<(usize, String)>, BusinessError> {
+        if key.is_empty()
+            || key.len() > 4096
+            || key.contains('\0')
+            || key
+                .split(['/', '\\'])
+                .any(|part| part == "." || part == "..")
+        {
+            return Err(storage_failure());
+        }
+        let mut url = self.endpoint.clone();
+        url.set_path(&format!(
+            "/{}/{}/{}",
+            self.bucket,
+            self.prefix,
+            hex::encode(Sha256::digest(key.as_bytes())),
+        ));
+        let head = self.request(Method::HEAD, url, None).await?;
+        if head.status() == StatusCode::NOT_FOUND {
+            return match &self.fallback {
+                Some(fallback) => fallback.head(key).await,
+                None => Ok(None),
+            };
+        }
+        if head.status() != StatusCode::OK {
+            return Err(storage_failure());
+        }
+        let headers = head.headers();
+        let etag = unique_header(headers, ETAG.as_str())?;
+        if !etag.starts_with('"') || !etag.ends_with('"') || etag.len() < 3 {
+            return Err(storage_failure());
+        }
+        if unique_header(headers, "x-amz-meta-erpx-key")? != URL_SAFE_NO_PAD.encode(key) {
+            return Err(storage_failure());
+        }
+        let checksum = unique_header(headers, "x-amz-meta-erpx-sha256")?;
+        if checksum.len() != 64
+            || !checksum
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(storage_failure());
+        }
+        let size: usize = unique_header(headers, CONTENT_LENGTH.as_str())?
+            .parse()
+            .map_err(|_| storage_failure())?;
+        if size > ORIGINAL_LIMIT {
+            return Err(storage_failure());
+        }
+        Ok(Some((size, checksum.to_owned())))
+    }
+}
+
+// ── Block B2: Holding store head (composition files_object_store.rs) ──
+
+impl HoldingOriginalStore {
+    /// Manifest/head facts for one key on the selected provider:
+    /// `Ok(None)` when the object is absent from both the remote store
+    /// and its local fallback. Pair with `read_verified` for the
+    /// verified byte read (parity with TS `files.get` + hash check).
+    pub(crate) async fn head(&self, key: &str) -> Result<Option<(usize, String)>, BusinessError> {
+        match self {
+            Self::Local(store) => store.head(key).await,
+            Self::Minio(store) => store.head_facts(key).await,
+        }
+    }
+}

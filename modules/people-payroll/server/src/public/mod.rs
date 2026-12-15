@@ -133,6 +133,9 @@ pub mod native_r3_overtime_requests;
 pub mod native_r3_overtime_commands;
 pub mod overtime_evidence;
 pub mod native_r3_people_country_packs;
+pub mod native_r3_payroll_deferred;
+pub mod native_r3_payroll_money_reads;
+pub mod native_r3_payroll_tail_reads;
 pub mod native_leave_calendar { pub use crate::adapters::native_leave_calendar::*; }
 pub mod native_r3_staff;
 pub mod native_r3_people_access;

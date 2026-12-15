@@ -44,6 +44,7 @@ pub trait PayrollAdjustmentPort: Send + Sync {
 pub trait PayrollBenefitSourcePort: Send + Sync {
     fn benefit_inputs<'a>(
         &'a self,
+        company: &'a str,
         engagement: &'a str,
         currency: &'a str,
         period_end: &'a str,
@@ -633,6 +634,7 @@ async fn source_blockers(
             .await?;
         let benefits = benefits_port
             .benefit_inputs(
+                &run.company_id,
                 &engagement_id,
                 &run.currency,
                 &run.period_end,

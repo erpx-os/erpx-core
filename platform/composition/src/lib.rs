@@ -68,6 +68,10 @@ mod records_search;
 
 #[cfg(feature = "existing-business")]
 mod files_object_store;
+#[cfg(feature = "existing-business")]
+pub mod payroll_file_read;
+#[cfg(feature = "existing-business")]
+pub mod people_payroll_deferred_ports;
 
 #[cfg(feature = "existing-business")]
 pub mod approval_oversight;

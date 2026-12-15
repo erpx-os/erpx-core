@@ -2394,6 +2394,70 @@
     {
       "method": "POST",
       "path": "handover"
+    },
+    {
+      "method": "GET",
+      "path": "people/country-packs"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/payslips"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/payslips/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/payslips/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/runs/{id}/payslips"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/advances"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/recoveries"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/recoveries/{id}/agreement"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/thai-configuration"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/posting-options"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/cost-assignments/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "people/pay-groups/{id}/schedule"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/runs/{id}/liabilities"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/runs/{id}/review-file"
+    },
+    {
+      "method": "GET",
+      "path": "people/payments/batches/{id}/file"
+    },
+    {
+      "method": "GET",
+      "path": "people/summary"
     }
   ],
   "platform": [
@@ -2452,26 +2516,26 @@
       "method": "GET",
       "path": "/api/v1/account/quick-access/{area}"
     },
-      {
-        "host": "pms-dev-erpx.jesadakorn.com",
-        "method": "GET",
-        "path": "/api/v1/front-access/quick-access"
-      },
-      {
-        "host": "pms-dev-erpx.jesadakorn.com",
-        "method": "POST",
-        "path": "/api/v1/front-access/quick-access"
-      },
-      {
-        "host": "pos-dev-erpx.jesadakorn.com",
-        "method": "GET",
-        "path": "/api/v1/front-access/quick-access"
-      },
-      {
-        "host": "pos-dev-erpx.jesadakorn.com",
-        "method": "POST",
-        "path": "/api/v1/front-access/quick-access"
-      },
+    {
+      "host": "pms-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front-access/quick-access"
+    },
+    {
+      "host": "pms-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front-access/quick-access"
+    },
+    {
+      "host": "pos-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/front-access/quick-access"
+    },
+    {
+      "host": "pos-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/front-access/quick-access"
+    },
     {
       "host": "account-dev-erpx.jesadakorn.com",
       "method": "POST",
@@ -3381,8 +3445,7 @@
       "host": "ezze-dev.jesadakorn.com",
       "method": "POST",
       "path": "/api/pos/stripe/webhook"
-    }
-  ,
+    },
     {
       "host": "account-dev-erpx.jesadakorn.com",
       "method": "GET",
@@ -3412,8 +3475,7 @@
       "host": "admin-dev-erpx.jesadakorn.com",
       "method": "GET",
       "path": "/api/v1/account/work-context"
-    }
-  ,
+    },
     {
       "host": "acme.jesadakorn.com",
       "method": "GET",
