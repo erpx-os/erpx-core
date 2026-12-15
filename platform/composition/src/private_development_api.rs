@@ -7400,6 +7400,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut marketing_public_presentation_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut marketing_public_route_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut talent_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut talent_lifecycle_targets = Vec::new();
@@ -10188,6 +10190,65 @@ async fn assemble_checked(
                                 crate::marketing::WitnessedPublicSubmissionBackend::new(
                                     pools[i + 1].clone(),
                                     holding_id,
+                                    company.clone(),
+                                ),
+                            ),
+                        },
+                    );
+                    if let Some(forms_origin) = config
+                        .policy
+                        .products
+                        .iter()
+                        .find(|product| product.audience == "forms")
+                        .map(|product| product.origin.clone())
+                        .filter(|origin| origin.starts_with("https://"))
+                    {
+                        let forms_host = forms_origin
+                            .strip_prefix("https://")
+                            .unwrap_or_default()
+                            .to_owned();
+                        if !forms_host.is_empty() {
+                            marketing_public_route_targets.push(
+                                erpx_marketing_server::public::native_public_marketing::Target {
+                                    host: forms_host,
+                                    holding_slug: holding.registration.slug.clone(),
+                                    origin: forms_origin,
+                                    versioned: true,
+                                    presentation: Arc::new(
+                                        crate::marketing::WitnessedPublicPresentationBackend::new(
+                                            pools[i + 1].clone(),
+                                            holding.registration.holding_id.clone(),
+                                            company.clone(),
+                                        ),
+                                    ),
+                                    submission: Arc::new(
+                                        crate::marketing::WitnessedPublicSubmissionBackend::new(
+                                            pools[i + 1].clone(),
+                                            holding.registration.holding_id.clone(),
+                                            company.clone(),
+                                        ),
+                                    ),
+                                },
+                            );
+                        }
+                    }
+                    marketing_public_route_targets.push(
+                        erpx_marketing_server::public::native_public_marketing::Target {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            versioned: false,
+                            presentation: Arc::new(
+                                crate::marketing::WitnessedPublicPresentationBackend::new(
+                                    pools[i + 1].clone(),
+                                    holding.registration.holding_id.clone(),
+                                    company.clone(),
+                                ),
+                            ),
+                            submission: Arc::new(
+                                crate::marketing::WitnessedPublicSubmissionBackend::new(
+                                    pools[i + 1].clone(),
+                                    holding.registration.holding_id.clone(),
                                     company.clone(),
                                 ),
                             ),
@@ -15342,6 +15403,15 @@ async fn assemble_checked(
             );
         }
         #[cfg(feature = "existing-business")]
+        if !marketing_public_route_targets.is_empty() {
+            router = router.merge(
+                erpx_marketing_server::public::native_public_marketing::router(
+                    marketing_public_route_targets,
+                )
+                .map_err(|_| "PRIVATE_API_MARKETING_PUBLIC_ROUTE_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
         #[cfg(feature = "existing-business")]
         if !talent_lifecycle_targets.is_empty() {
             router = router.merge(
@@ -18693,6 +18763,11 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         && path.starts_with("/api/public/holdings/")
         && path.contains("/media-publications/")
         && path.ends_with("/content");
+    let public_marketing_alias_host = matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::POST
+    ) && matches!(host, "forms-dev-erpx.jesadakorn.com")
+        && path.starts_with("/api/public/marketing/");
     let health_probe_host = *request.method() == axum::http::Method::GET
         && request.uri().path() == "/api/health"
         && matches!(
@@ -18704,6 +18779,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         );
     if state.policy.audience(host).is_none()
         && !public_content_alias_host
+        && !public_marketing_alias_host
         && !health_probe_host
         && !(host == state.loopback
             && (matches!(request.uri().path(), "/api/health" | "/api/ready")

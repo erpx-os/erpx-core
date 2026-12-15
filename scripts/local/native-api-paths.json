@@ -3355,6 +3355,86 @@
       "host": "ezze-dev.jesadakorn.com",
       "method": "DELETE",
       "path": "/api/mcp/executive"
+    },
+    {
+      "host": "forms-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "forms-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "GET",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "127.0.0.1:3100",
+      "method": "POST",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "GET",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "localhost:3100",
+      "method": "POST",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "[::1]:3100",
+      "method": "GET",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "[::1]:3100",
+      "method": "POST",
+      "path": "/api/public/marketing/{holdingSlug}/{formId}"
     }
   ],
   "platformPages": [

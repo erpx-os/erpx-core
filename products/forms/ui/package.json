@@ -4,8 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./routes/forms/[holdingSlug]/[formId]/page": "./src/routes/forms/[holdingSlug]/[formId]/page.tsx",
-    "./routes/api/public/marketing/[holdingSlug]/[formId]/route": "./src/routes/api/public/marketing/[holdingSlug]/[formId]/route.ts"
+    "./routes/forms/[holdingSlug]/[formId]/page": "./src/routes/forms/[holdingSlug]/[formId]/page.tsx"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",
