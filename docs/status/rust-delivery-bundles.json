@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43714,
+    "revision": 43719,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:03:13.896Z",
-      "expiresAt": "2026-12-15T02:33:13.896Z",
+      "heartbeatAt": "2026-12-15T02:07:43.096Z",
+      "expiresAt": "2026-12-15T02:37:43.096Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -47153,8 +47153,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-15T01:31:17.203Z",
-          "heartbeatAt": "2026-12-15T02:03:13.896Z",
-          "expiresAt": "2026-12-15T02:33:13.896Z",
+          "heartbeatAt": "2026-12-15T02:07:43.096Z",
+          "expiresAt": "2026-12-15T02:37:43.096Z",
           "generation": 358
         },
         "baseSha": null,
@@ -62056,29 +62056,22 @@
         "resources": [
           "lane:retire-commercial-purchase-boundary"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w37",
-          "claimedAt": "2026-12-15T02:02:41.535Z",
-          "heartbeatAt": "2026-12-15T02:03:13.896Z",
-          "expiresAt": "2026-12-15T02:33:13.896Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": "7356a8ecf6743fce13b9efaf40db29166c2fd4e3",
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "r10w04 owner step done: stale pin retired in native-purchase-command-read.test.ts (+6/-2; oracle 26/26, cargo owner_read 12/12). Deletion blocked: 234 importers of purchase-command-boundary remain — lead consumer cutover needed (package-grants ~90 importers + projection runtime-jobs consumer separate slices). Patch .scratch/dev/lanes/r10w04/deletion.patch apply-check OK. Report .scratch/dev/lanes/r10w04/REPORT.md.",
+        "blocker": "handoff",
+        "nextAction": "r10w37 W2 complete (.scratch/dev/lanes/r10w37/REPORT.md + census-files.txt): Rust assertion path verified complete (commerce plan_commerce_dynamic + owner_write on caller DB); primed boundary helper + public client delivered WT (primePurchaseBoundary, zero TS statement text; vitest 31/31, cargo 12+4+1 pass, tsc clean). Census 226 external importers (drifted from 234). Waves: C1 files hospitality + talent purchases/attachment-purchases adoption (unblocks talent rows 7guard+8), C2 big owners, C3 remainder, A/B specifier-only swaps, D lead deletion (r10w04 patch). Lead commits helper in train r10-3.",
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w04",
-          "at": "2026-12-15T01:45:10.375Z",
+          "agentId": "r10w37",
+          "at": "2026-12-15T02:07:43.816Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "r10w04 owner step done: stale pin retired in native-purchase-command-read.test.ts (+6/-2; oracle 26/26, cargo owner_read 12/12). Deletion blocked: 234 importers of purchase-command-boundary remain — lead consumer cutover needed (package-grants ~90 importers + projection runtime-jobs consumer separate slices). Patch .scratch/dev/lanes/r10w04/deletion.patch apply-check OK. Report .scratch/dev/lanes/r10w04/REPORT.md."
+          "nextAction": "r10w37 W2 complete (.scratch/dev/lanes/r10w37/REPORT.md + census-files.txt): Rust assertion path verified complete (commerce plan_commerce_dynamic + owner_write on caller DB); primed boundary helper + public client delivered WT (primePurchaseBoundary, zero TS statement text; vitest 31/31, cargo 12+4+1 pass, tsc clean). Census 226 external importers (drifted from 234). Waves: C1 files hospitality + talent purchases/attachment-purchases adoption (unblocks talent rows 7guard+8), C2 big owners, C3 remainder, A/B specifier-only swaps, D lead deletion (r10w04 patch). Lead commits helper in train r10-3."
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
@@ -126407,8 +126400,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w39",
           "claimedAt": "2026-12-15T02:03:15.275Z",
-          "heartbeatAt": "2026-12-15T02:03:15.275Z",
-          "expiresAt": "2026-12-15T02:33:15.275Z",
+          "heartbeatAt": "2026-12-15T02:07:43.096Z",
+          "expiresAt": "2026-12-15T02:37:43.096Z",
           "generation": 358
         },
         "baseSha": null,
@@ -445760,14 +445753,21 @@
         "resources": [
           "owner:talent"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w40",
+          "claimedAt": "2026-12-15T02:07:47.261Z",
+          "heartbeatAt": "2026-12-15T02:07:47.261Z",
+          "expiresAt": "2026-12-15T02:37:47.261Z",
+          "generation": 358
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "r10w30 partial (.scratch/dev/lanes/r10w30/REPORT.md): row6 native-metric-gate.ts CONVERTED to native probe (zero transport imports; vitest 24+28 pass, tsc clean, cargo exec 4 pass; WT edits preserved). Rows 5,7,8,9,10,11 BLOCKED on transactional Rust ports outside lane paths: W1 talent owner-read route (rows 7reads+9), W2 files purchase-boundary->Rust (rows7guard+8), W3 package settlement composition (row5), W4 attachment-read transaction port (rows10+11), W5 optional metric verdict endpoint. Lead adds W1 task next; W2-W4 queue as widening slices. Talent deletion still blocked.",
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
@@ -445961,8 +445961,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w38",
           "claimedAt": "2026-12-15T02:02:42.226Z",
-          "heartbeatAt": "2026-12-15T02:03:13.896Z",
-          "expiresAt": "2026-12-15T02:33:13.896Z",
+          "heartbeatAt": "2026-12-15T02:07:43.096Z",
+          "expiresAt": "2026-12-15T02:37:43.096Z",
           "generation": 358
         },
         "baseSha": null,
@@ -445974,6 +445974,41 @@
         "nextAction": "Read .scratch/dev/lanes/r10w26/REPORT.md (parity PASS, Patch A/B). Migrate the 3 live writer importers of public/inbox (publishInboxEvent in calendar commands + reminders; markStaffNotificationRead in staff-api) to native inbox write ports (inbox_post_http / PgInboxUnit write side already native). Final state: zero production imports of collaboration public/inbox writer surface; then TS reader files deletable whole (Patch B) or Patch A read-surface retirement. Targeted cargo + vitest. Report to .scratch/dev/lanes/r10w38/REPORT.md.",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.files.purchase-boundary-adopt",
+        "goalId": "G4",
+        "owner": "files",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Adopt primed purchase boundary in files hospitality purchases (W2 wave C1)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/files/server/src/**",
+          "tests/unit/files/**"
+        ],
+        "resources": [
+          "owner:files"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w41",
+          "claimedAt": "2026-12-15T02:07:47.947Z",
+          "heartbeatAt": "2026-12-15T02:07:47.947Z",
+          "expiresAt": "2026-12-15T02:37:47.947Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md wave C1 + census-files.txt. Files hospitality-purchases.ts adopts primePurchaseBoundary from @erpx/commercial-server/public/purchase-boundary-client (landed train r10-3); files service.ts switches purchaseCommandFailure import to the client. Preserve lock/deferred-guard semantics and idempotency keys exactly (see w37 report). Final state: zero imports of legacy purchase-command-boundary adapter from files crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w41/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -445982,11 +446017,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3675,
+      "totalPackets": 3676,
       "migratedPackets": 3577,
       "statusCounts": {
         "pending": 1,
-        "in_progress": 4,
+        "in_progress": 5,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3577,
@@ -445996,7 +446031,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:03:15.283Z",
+    "updatedAt": "2026-12-15T02:07:47.955Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
