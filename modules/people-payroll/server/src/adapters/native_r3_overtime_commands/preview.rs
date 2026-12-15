@@ -39,10 +39,12 @@ use sqlx::Row;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Retained `activeStaff` (`pc_staff_active_person`) narrowed to the
-/// preview columns (binds: company, now, now, user).
-const SQL_ACTIVE_STAFF: &str = "SELECT e.id engagement_id,e.worker_type,e.start_date::text start_date,e.end_date::text end_date FROM hr_people p JOIN hr_engagements e ON e.person_id=p.id AND e.company_id=p.company_id WHERE p.company_id=$1 AND p.status='active' AND p.merged_into_id IS NULL AND p.user_id IS NOT NULL AND e.status='active' AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')) AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=p.user_id AND a.company_id=p.company_id AND a.revoked_at IS NULL AND iam_assignment_active(a.id,$2) AND iam_principal_active(a.user_id,a.company_id,$2) AND a.valid_from<=$2 AND a.valid_until>$3) AND iam_same_person(p.user_id,$4,p.company_id)";
+/// preview columns (binds: company, now, now, user). The create port
+/// reuses the same predicate and additionally reads the person and
+/// engagement scope columns the draft insert binds.
+pub(crate) const SQL_ACTIVE_STAFF: &str = "SELECT p.id person_id,e.id engagement_id,e.branch_id,e.department_id,e.worker_type,e.start_date::text start_date,e.end_date::text end_date FROM hr_people p JOIN hr_engagements e ON e.person_id=p.id AND e.company_id=p.company_id WHERE p.company_id=$1 AND p.status='active' AND p.merged_into_id IS NULL AND p.user_id IS NOT NULL AND e.status='active' AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')) AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=p.user_id AND a.company_id=p.company_id AND a.revoked_at IS NULL AND iam_assignment_active(a.id,$2) AND iam_principal_active(a.user_id,a.company_id,$2) AND a.valid_from<=$2 AND a.valid_until>$3) AND iam_same_person(p.user_id,$4,p.company_id)";
 
-fn now() -> Result<TimestampMillis, BusinessError> {
+pub(crate) fn now() -> Result<TimestampMillis, BusinessError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| TimestampMillis::new(d.as_millis() as i64))
@@ -56,7 +58,7 @@ fn map_err(error: PgTransactionError<BusinessError>) -> BusinessError {
     }
 }
 
-fn staff_link(message: &'static str) -> BusinessError {
+pub(crate) fn staff_link(message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Conflict, "STAFF_LINK_REQUIRED", message)
 }
 
@@ -65,7 +67,7 @@ fn staff_link(message: &'static str) -> BusinessError {
 /// `breakMinutes` 0, `lateExplanation` "" trimmed, `reason` trimmed,
 /// `rosterShiftId` null default — an empty string reads absent, as
 /// the retained falsy roster check).
-fn preview_input(body: &Value) -> Result<OvertimePreviewInput, BusinessError> {
+pub(crate) fn preview_input(body: &Value) -> Result<OvertimePreviewInput, BusinessError> {
     let bad = || invalid("VALIDATION_FAILED", "Invalid overtime details.");
     let text = |key: &str| body.get(key).and_then(Value::as_str).map(str::to_owned);
     let break_minutes = match body.get("breakMinutes") {
