@@ -41,6 +41,8 @@ pub(crate) mod legal_enrollment_continuation;
 pub(crate) mod legal_enrollment_continuation_http;
 pub(crate) mod legal_http;
 pub(crate) mod legal_http_auxiliary;
+pub(crate) mod legal_http_features;
+pub(crate) mod legal_http_governance;
 pub(crate) mod legal_http_retention;
 pub(crate) mod legal_integrations_sources;
 pub(crate) mod legal_item_attachment_read;
@@ -82,6 +84,8 @@ pub(crate) mod postgres_processing_queue;
 
 pub mod legal_records_use_cases;
 pub(crate) mod postgres_processing_status;
+pub(crate) mod postgres_features;
+pub(crate) mod postgres_governance;
 pub(crate) mod postgres_retention;
 
 pub(crate) mod destruction_queued_authority;

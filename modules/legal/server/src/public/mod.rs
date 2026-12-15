@@ -137,6 +137,8 @@ pub mod native_command_pg;
 pub mod package_obligation_read;
 pub mod package_obligations;
 pub mod queued_purchases;
+pub mod legal_features_http;
+pub mod legal_governance_http;
 pub mod trust_http;
 pub mod work_purchases;
 

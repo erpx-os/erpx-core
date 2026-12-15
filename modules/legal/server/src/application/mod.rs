@@ -11,6 +11,8 @@ pub(crate) mod pdf_validation;
 pub(crate) mod pdf_verification;
 pub(crate) mod processing;
 pub(crate) mod record_policy;
+pub(crate) mod features;
+pub(crate) mod governance;
 pub(crate) mod retention;
 pub(crate) mod runtime_preservation_authority;
 pub(crate) mod trust_management;
