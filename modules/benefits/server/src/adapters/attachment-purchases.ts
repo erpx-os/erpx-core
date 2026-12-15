@@ -10,7 +10,7 @@ import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import type {AttachmentOperation,AttachmentPolicy} from "@erpx/files-server/public/attachments/types";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {financeDeferredEffectStatements} from "@erpx/finance-server/public/finance-transactions";
-import {checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandBoundary, observePurchaseResults} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, companyPurchaseReadLocks, primePurchaseBoundary, observePurchaseResults} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {requirePeopleCurrentAuthority} from "@erpx/people-payroll-server/public/people-purchases";
 import {benefitSourceReadLocks} from "@erpx/benefits-server/adapters/purchases";
@@ -85,7 +85,7 @@ function manageFileSourceGuardKind(targetType:Target,purposeKey:string,manager:b
 }
 export async function benefitAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly BenefitAttachmentPurchase[]){
  const mode=await peoplePackageEnforcementMode();if(!scopes.length||mode==="disabled")return;
- const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.targetType}:${scope.targetId}:${scope.purposeKey}`,scope])).values()],boundaries=unique.map(scope=>{const key=`benefit-file-purchase:${randomUUID()}`;return {key,companyId:scope.companyId,boundary:purchaseCommandBoundary(database,mode,key,scope)!};});
+ const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.targetType}:${scope.targetId}:${scope.purposeKey}`,scope])).values()],boundaries=await Promise.all(unique.map(async scope=>{const key=`benefit-file-purchase:${randomUUID()}`;return {key,companyId:scope.companyId,boundary:(await primePurchaseBoundary(database,mode,key,scope))!};}));
  const guards=async (phase:string)=>(await Promise.all(unique.map(async scope=>{const actor=scope.actor,key=`benefit-file-${phase}:${randomUUID()}`,allowed=access(actor,scope.targetType,scope.purposeKey),current=await currentAssignmentReadScope(actor,"workforce_actor_scope"),placementArgs=scope.targetType==="benefit_plan"?[]:[actor.branchId,actor.branchId,actor.departmentId,actor.departmentId],guardKind=planFileSourceGuardKind(scope.targetType,allowed.manager,allowed.args.length,current.args.length)||manageFileSourceGuardKind(scope.targetType,scope.purposeKey,allowed.manager,allowed.args.length,current.args.length),guardBinds=[scope.targetId,scope.companyId,scope.witness,...allowed.args,...placementArgs,actor.companyId,actor.branchId,actor.departmentId,...current.args];
  return [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),nativeBenefitGuard(database,guardKind,key,"benefit-file-source",guardBinds),await nativeClearCommandAssertions(database, actor.companyId, key)];}))).flat();
  return {before:[...boundaries.flatMap(item=>item.boundary.before),...await guards("before")],after:[...financeDeferredEffectStatements(database),...await guards("after"),...boundaries.flatMap(item=>item.boundary.after),...await Promise.all(boundaries.map(item=>nativeClearCommandAssertions(database, item.companyId, item.key)))],observe:mode==="shadow"?observePurchaseResults:undefined};

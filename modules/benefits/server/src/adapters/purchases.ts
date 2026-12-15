@@ -5,7 +5,7 @@ import {hasModuleAccess} from "@erpx/platform-catalogue/module-access";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
-import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {requirePeopleCurrentAuthority} from "@erpx/people-payroll-server/public/people-purchases";
 import {benefitPeopleSourceLocks} from "@erpx/people-payroll-server/public/benefits-owner-facts";
