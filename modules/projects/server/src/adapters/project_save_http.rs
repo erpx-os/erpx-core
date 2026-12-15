@@ -213,7 +213,7 @@ fn command_facts<'a>(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SaveProjectBody {
+pub(crate) struct SaveProjectBody {
     title: String,
     #[serde(default)]
     description: String,

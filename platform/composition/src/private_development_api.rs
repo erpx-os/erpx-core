@@ -17521,14 +17521,14 @@ async fn assemble_checked(
             FinanceExpansionReads(expansion_pools),
         )),
     );
-    let router = crate::native_lane_mounts::mount(router, config, pools)?;
+    let mut router = crate::native_lane_mounts::mount(router, config, pools)?;
     #[cfg(feature = "existing-business")]
     if !project_catchall_targets.is_empty() {
         let catchall = erpx_projects_server::public::project_catchall_http::projects_catchall_router(
             project_catchall_targets,
         )
         .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?;
-        let router = router.fallback_service(catchall);
+        router = router.fallback_service(catchall);
     }
     Ok(CheckedAssembly {
         router: router.layer(middleware::from_fn_with_state(state, boundary)),

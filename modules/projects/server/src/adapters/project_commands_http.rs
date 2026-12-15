@@ -237,7 +237,7 @@ fn command_facts<'a>(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SaveMilestoneBody {
+pub(crate) struct SaveMilestoneBody {
     title: String,
     #[serde(default)]
     description: String,
@@ -257,14 +257,14 @@ struct SaveMilestoneBody {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct TransitionMilestoneBody {
+pub(crate) struct TransitionMilestoneBody {
     action: String,
     expected_version: i64,
     reason: String,
 }
 
 impl SaveMilestoneBody {
-    fn command(self) -> Result<SaveMilestoneCommand, BusinessError> {
+    pub(crate) fn command(self) -> Result<SaveMilestoneCommand, BusinessError> {
         Ok(SaveMilestoneCommand {
             // Zod `.trim()` uses ECMAScript whitespace only (U+FEFF yes,
             // U+0085 no); Rust `str::trim` differs on both.
@@ -293,7 +293,7 @@ impl SaveMilestoneBody {
 }
 
 impl TransitionMilestoneBody {
-    fn command(self) -> Result<TransitionMilestoneCommand, BusinessError> {
+    pub(crate) fn command(self) -> Result<TransitionMilestoneCommand, BusinessError> {
         Ok(TransitionMilestoneCommand {
             action: MilestoneAction::parse(&self.action)?,
             expected_version: self.expected_version,
