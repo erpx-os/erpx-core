@@ -48,9 +48,9 @@ fn now_ms() -> i64 {
 }
 
 fn bind_values<'query>(
-    mut query: sqlx::Query<'query, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    mut query: sqlx::query::Query<'query, sqlx::Postgres, sqlx::postgres::PgArguments>,
     binds: &[Value],
-) -> Result<sqlx::Query<'query, sqlx::Postgres, sqlx::postgres::PgArguments>, BusinessError> {
+) -> Result<sqlx::query::Query<'query, sqlx::Postgres, sqlx::postgres::PgArguments>, BusinessError> {
     for value in binds {
         query = match value {
             Value::String(text) => query.bind(text.clone()),
