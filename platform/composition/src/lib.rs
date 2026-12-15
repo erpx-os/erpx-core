@@ -104,6 +104,8 @@ pub mod beta_webhook;
 #[cfg(feature = "private-field-api")]
 pub mod billing_r3;
 #[cfg(feature = "private-field-api")]
+pub mod hospitality_tax_r3;
+#[cfg(feature = "private-field-api")]
 pub mod attestation_r3;
 #[cfg(feature = "private-field-api")]
 pub mod finance_root_r3;

@@ -444,6 +444,10 @@
       "path": "hospitality/setup"
     },
     {
+      "method": "GET",
+      "path": "hospitality-tax-documents"
+    },
+    {
       "method": "POST",
       "path": "production"
     },

@@ -3203,6 +3203,7 @@ pub fn mount(
         }
     }
 
+    router = crate::hospitality_tax_r3::mount(router, config, pools)?;
     Ok(router)
 }
 
