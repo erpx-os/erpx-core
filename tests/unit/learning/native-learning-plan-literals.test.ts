@@ -112,13 +112,15 @@ const fam4Files = [
 const fam4Text = (name: string) => readFileSync(resolve(srcRoot, name), 'utf8');
 const repoText = (name: string) => readFileSync(resolve(__dirname, '../../..', name), 'utf8');
 // External production callers per public barrel (specifier-verified census).
+// Patch B: the deleted TS inbox reader was a third record-purchases caller;
+// the surviving TS callers below keep the barrel-liveness pin.
 const fam4Callers: Readonly<Record<string, readonly string[]>> = {
   'public/native-learning.ts': ['platform/workplace/src/lib/native-learning.ts', 'products/learn/ui/src/lib/native-learning-command.ts'],
   'public/learning.ts': ['platform/runtime/server/src/adapters/executive/learning-evidence.ts', 'modules/work-projection/server/src/adapters/work-items.ts'],
   'public/executive-evidence-sources.ts': ['platform/runtime/server/src/adapters/executive/learning-evidence.ts'],
   'public/executive-metric-projections.ts': ['platform/runtime/server/src/adapters/executive/metrics.ts'],
   'public/benefit-continuation.ts': ['platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/learning/[id]/screen.tsx'],
-  'public/record-purchases.ts': ['modules/collaboration/server/src/adapters/inbox.ts', 'modules/collaboration/server/src/adapters/staff-notifications.ts', 'modules/workflow/server/src/adapters/flow-work.ts'],
+  'public/record-purchases.ts': ['modules/collaboration/server/src/adapters/staff-notifications.ts', 'modules/workflow/server/src/adapters/flow-work.ts'],
 };
 const fam4Specifier: Readonly<Record<string, string>> = {
   'public/native-learning.ts': '@erpx/learning-server/public/native-learning',

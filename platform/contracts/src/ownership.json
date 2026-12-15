@@ -3570,7 +3570,6 @@
       "source": [
         "modules/collaboration/server/src/**",
         "modules/collaboration/server/src/public/collaboration-work.ts",
-        "modules/collaboration/server/src/public/inbox.ts",
         "modules/collaboration/server/src/public/messaging-files.ts",
         "modules/collaboration/server/src/public/messaging.ts",
         "modules/collaboration/server/src/public/social-activity.ts",
@@ -3610,7 +3609,6 @@
             "modules/collaboration/server/src/adapters/beta-resource-cleanup.ts",
             "modules/collaboration/server/src/adapters/collaboration-work.ts",
             "modules/collaboration/server/src/adapters/native-customer-portal-notification.ts",
-            "modules/collaboration/server/src/adapters/inbox.ts",
             "modules/collaboration/server/src/adapters/legal_hold_notifications.rs",
             "modules/collaboration/server/src/adapters/native-legal-law-source-notification.ts",
             "modules/collaboration/server/src/adapters/native-legal-reminder-notifications.ts",
@@ -3642,7 +3640,6 @@
             "modules/collaboration/server/src/adapters/supplier_bill_match_notification.rs",
             "modules/collaboration/server/src/adapters/native-workflow-notification.ts",
             "modules/collaboration/server/src/application/collaboration-work.ts",
-            "modules/collaboration/server/src/application/inbox.ts",
             "modules/collaboration/server/src/application/messaging-files.ts",
             "modules/collaboration/server/src/application/messaging.ts",
             "modules/collaboration/server/src/application/social-agent.ts",

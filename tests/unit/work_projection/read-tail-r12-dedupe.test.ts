@@ -21,13 +21,17 @@ describe('work_projection read-tail r12 dedupe', () => {
       expect(source).not.toContain(appointmentPrefix);
       expect(source).toMatch(/WP_RD_(?:CALENDAR_INVITED_ATTENDEE|CALENDAR_APPOINTMENT|COLLABORATION_CALENDAR_)/);
     }
+    // Patch B: the TS inbox reader is deleted; its calendar visibility now
+    // lives in the native Rust inbox write owner, which retains both
+    // collaboration-calendar kinds with `$n` binds (no `?` inline probes).
     const inbox = await readFile(
-      new URL('../../../modules/collaboration/server/src/adapters/inbox.ts', import.meta.url),
+      new URL('../../../modules/collaboration/server/src/adapters/inbox_write.rs', import.meta.url),
       'utf8',
     );
     expect(inbox).not.toContain(attendeeSql);
     expect(inbox).not.toContain(appointmentPrefix);
-    expect(inbox).toMatch(/WP_RD_COLLABORATION_CALENDAR_/);
+    expect(inbox).toContain('SELECT 1 FROM calendar_attendees WHERE appointment_id=$1 AND company_id=$2 AND user_id=$3');
+    expect(inbox).toMatch(/wp_rd_collaboration_calendar_(?:appointment|recipient)/);
   });
 
   it('keeps the original probe SQL in the native read registry', async () => {

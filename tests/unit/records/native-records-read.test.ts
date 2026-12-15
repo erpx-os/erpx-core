@@ -388,7 +388,10 @@ describe('Records native owner read expansion', () => {
       'RECORDS_FRAG_MANUFACTURING_SOURCE_INBOX',
     ]) expect(bridge, retired).not.toContain(`export const ${retired}`);
     for (const [path, literals] of [
-      ['modules/collaboration/server/src/adapters/inbox.ts', ["'records_frag_talent_source_inbox'", "'records_frag_talent_source_inbox_unpermitted'", "'records_frag_manufacturing_source_inbox'"]],
+      // Patch B: TS inbox reader deleted; inbox-surface frag kinds now live
+      // in the Rust records scope owners (double-quoted Rust literals).
+      ['modules/records/server/src/adapters/talent_record_scope.rs', ['"records_frag_talent_source_inbox"', '"records_frag_talent_source_inbox_unpermitted"']],
+      ['modules/records/server/src/adapters/manufacturing_record_scope.rs', ['"records_frag_manufacturing_source_inbox"']],
       ['modules/collaboration/server/src/adapters/staff-notifications.ts', ["'records_frag_talent_source_staff'", "'records_frag_talent_source_staff_unpermitted'", "'records_frag_manufacturing_source_staff'"]],
       ['modules/files/server/src/adapters/employee-evidence-read.ts', ["'records_rd_legal_request_source_image'"]],
       ['modules/legal/server/src/adapters/evidence-attachment-read.ts', ["'records_rd_legal_request_source_image'"]],
