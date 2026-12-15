@@ -12,17 +12,21 @@
 //! `pub mod` lines reported in the worker handoff. It introduces no change to
 //! composition, the gateway, Cargo or the migration ledger.
 
-use std::{future::Future, pin::Pin, collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::get,
 };
 use erpx_platform_runtime_server::public::postgres::{
-    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+    DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Serialize;
+use sqlx::PgConnection;
+
+use crate::adapters::attachment_read_use_cases::AttachmentTargetAuthority;
+use crate::domain::attachment_read::AttachmentReader;
 
 /// Exact retained Project/Files link row shape, made public so the owner's
 /// public module can re-export the DTO without a private alias.
@@ -84,8 +88,7 @@ fn unavailable() -> BusinessError {
 // application: query port, no SQL
 // ---------------------------------------------------------------------------
 
-pub type LinkSetFuture<'a, T> =
-    Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+pub type LinkSetFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 /// Bounded transport input. The owner reader verifies the work context from
 /// `headers` (Host, Company, assignment, revision, cookie) exactly as it does
@@ -177,7 +180,11 @@ impl PgLinkSetRead {
         Self { pool }
     }
 
-    pub fn links<'a>(&'a self, company: &'a str, set_id: &'a str) -> LinkSetFuture<'a, Vec<LinkRow>> {
+    pub fn links<'a>(
+        &'a self,
+        company: &'a str,
+        set_id: &'a str,
+    ) -> LinkSetFuture<'a, Vec<LinkRow>> {
         let unit = PgUnitOfWork::new(self.pool.clone());
         let company = company.to_owned();
         let set_id = set_id.to_owned();
@@ -204,7 +211,8 @@ impl PgLinkSetRead {
                         .await
                         .map_err(|_| unavailable())?;
                     let value = value.ok_or_else(unavailable)?;
-                    let rows = serde_json::from_value::<Vec<LinkRow>>(value).map_err(|_| unavailable())?;
+                    let rows =
+                        serde_json::from_value::<Vec<LinkRow>>(value).map_err(|_| unavailable())?;
                     if rows.len() > MAX_LINKS {
                         return Err(unavailable().into());
                     }
@@ -216,6 +224,109 @@ impl PgLinkSetRead {
                 PgTransactionError::Business(error) => error,
                 PgTransactionError::Persistence(_) => unavailable(),
             })
+        })
+    }
+}
+
+/// Files-owned work on one composition-verified connection. Composition
+/// builds the reader and authority from the verified session and invokes
+/// this once; the use case inside owns facts, visibility and rows.
+pub type LinkSetWork<'a> = Box<
+    dyn FnOnce(
+            &'a mut PgConnection,
+            &'a AttachmentReader,
+            &'a dyn AttachmentTargetAuthority,
+            i64,
+        ) -> PgWorkFuture<'a, Vec<LinkRow>, BusinessError>
+        + Send
+        + 'a,
+>;
+
+/// Composition session-execution port for one exact Holding target. The
+/// implementation verifies the inbound proof and work selection from
+/// `request.headers`, requires the records read grant, opens its deferred
+/// authorized unit, builds the reader and authority from the verified
+/// context, invokes `work` once, and maps `PgTransactionError` back to
+/// `BusinessError` (business inner error unchanged, persistence errors to
+/// `ATTACHMENT_READ_INVALID`). This module never mints that authority.
+pub trait LinkSetExecutor: Send + Sync {
+    fn execute<'a>(
+        &'a self,
+        request: LinkSetRequest<'a>,
+        work: LinkSetWork<'a>,
+    ) -> LinkSetFuture<'a, Vec<LinkRow>>;
+}
+
+/// One exact registered Holding target with its session executor.
+pub struct GenericLinkSetTarget {
+    pub host: String,
+    pub holding_slug: String,
+    pub executor: Arc<dyn LinkSetExecutor>,
+}
+
+/// Generic `LinkSetRead` adapter: exact-target resolution here, verified
+/// Company resolution and target-read authorization in the executor, and
+/// the authorized Files use case over `PgLinkSetRead`'s exact SQL. Missing
+/// targets hide as `NOT_FOUND`; no fallback reader exists.
+pub struct GenericLinkSetRead {
+    targets: BTreeMap<(String, String), Arc<dyn LinkSetExecutor>>,
+}
+
+impl GenericLinkSetRead {
+    pub fn new(targets: Vec<GenericLinkSetTarget>) -> Result<Self, BusinessError> {
+        let mut configured = BTreeMap::new();
+        for target in targets {
+            if target.host.is_empty()
+                || !valid_slug(&target.holding_slug)
+                || configured
+                    .insert((target.host, target.holding_slug), target.executor)
+                    .is_some()
+            {
+                return Err(BusinessError::invalid(
+                    "FILES_LINK_SET_ROUTE_CONFIG_INVALID",
+                    "Use exact distinct registered Holding targets.",
+                ));
+            }
+        }
+        if configured.is_empty() {
+            return Err(BusinessError::invalid(
+                "FILES_LINK_SET_ROUTE_CONFIG_INVALID",
+                "Use exact distinct registered Holding targets.",
+            ));
+        }
+        Ok(Self { targets: configured })
+    }
+}
+
+impl LinkSetRead for GenericLinkSetRead {
+    fn links<'a>(&'a self, request: LinkSetRequest<'a>) -> LinkSetFuture<'a, Vec<LinkRow>> {
+        let executor = self
+            .targets
+            .get(&(request.host.to_owned(), request.holding_slug.to_owned()))
+            .cloned();
+        Box::pin(async move {
+            let executor = executor.ok_or_else(|| {
+                BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+            })?;
+            let set_id = request.set_id.to_owned();
+            executor
+                .execute(
+                    request,
+                    Box::new(move |connection, reader, authority, now| {
+                        let ports = crate::adapters::attachment_link_set_postgres::LinkSetPostgres::new(authority);
+                        Box::pin(async move {
+                            crate::adapters::attachment_link_set_use_cases::list_link_set(
+                                connection,
+                                &ports,
+                                reader,
+                                &set_id,
+                                now,
+                            )
+                            .await
+                        })
+                    }),
+                )
+                .await
         })
     }
 }
@@ -386,7 +497,10 @@ mod tests {
     impl LinkSetRead for Probe {
         fn links<'a>(&'a self, request: LinkSetRequest<'a>) -> LinkSetFuture<'a, Vec<LinkRow>> {
             Box::pin(async move {
-                self.calls.lock().expect("mutex").push(request.set_id.to_owned());
+                self.calls
+                    .lock()
+                    .expect("mutex")
+                    .push(request.set_id.to_owned());
                 Ok(self.rows.clone())
             })
         }
@@ -503,14 +617,16 @@ mod tests {
         assert!(router(reader.clone(), vec![target()]).is_ok());
         assert!(router(reader.clone(), vec![target(), target()]).is_err());
         assert!(router(reader.clone(), vec![]).is_err());
-        assert!(router(
-            reader,
-            vec![LinkSetTarget {
-                host: "a".to_owned(),
-                holding_slug: "BAD".to_owned(),
-            }]
-        )
-        .is_err());
+        assert!(
+            router(
+                reader,
+                vec![LinkSetTarget {
+                    host: "a".to_owned(),
+                    holding_slug: "BAD".to_owned(),
+                }]
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -521,5 +637,109 @@ mod tests {
         assert!(!valid_set_id("bad/set"));
         assert!(handle(Vec::new()).is_ok());
         assert!(handle((0..MAX_LINKS + 1).map(|i| row(&i.to_string())).collect()).is_err());
+    }
+
+    struct FakeExecutor {
+        calls: Mutex<Vec<String>>,
+        rows: Vec<LinkRow>,
+    }
+    impl LinkSetExecutor for FakeExecutor {
+        fn execute<'a>(
+            &'a self,
+            request: LinkSetRequest<'a>,
+            _work: LinkSetWork<'a>,
+        ) -> LinkSetFuture<'a, Vec<LinkRow>> {
+            Box::pin(async move {
+                self.calls
+                    .lock()
+                    .expect("mutex")
+                    .push(format!(
+                        "{}|{}|{}",
+                        request.host, request.holding_slug, request.set_id
+                    ));
+                Ok(self.rows.clone())
+            })
+        }
+    }
+
+    fn generic_target(executor: Arc<FakeExecutor>) -> GenericLinkSetTarget {
+        GenericLinkSetTarget {
+            host: "acme.example.test".to_owned(),
+            holding_slug: "acme".to_owned(),
+            executor,
+        }
+    }
+
+    #[tokio::test]
+    async fn generic_reader_delegates_to_exact_target_executor() {
+        let executor = Arc::new(FakeExecutor {
+            calls: Mutex::new(Vec::new()),
+            rows: vec![row("l1")],
+        });
+        let reader = GenericLinkSetRead::new(vec![generic_target(executor.clone())])
+            .expect("generic reader");
+        let headers = HeaderMap::new();
+        let rows = reader
+            .links(LinkSetRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                set_id: "set-1",
+            })
+            .await
+            .expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "l1");
+        assert_eq!(
+            *executor.calls.lock().expect("mutex"),
+            vec!["acme.example.test|acme|set-1".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn generic_reader_hides_unknown_targets_without_calling_executor() {
+        let executor = Arc::new(FakeExecutor {
+            calls: Mutex::new(Vec::new()),
+            rows: vec![row("l1")],
+        });
+        let reader = GenericLinkSetRead::new(vec![generic_target(executor.clone())])
+            .expect("generic reader");
+        let headers = HeaderMap::new();
+        for (host, slug) in [
+            ("attacker.example.test", "acme"),
+            ("acme.example.test", "other"),
+        ] {
+            let error = reader
+                .links(LinkSetRequest {
+                    host,
+                    holding_slug: slug,
+                    headers: &headers,
+                    set_id: "set-1",
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "NOT_FOUND");
+        }
+        assert!(executor.calls.lock().expect("mutex").is_empty());
+    }
+
+    #[test]
+    fn generic_configuration_requires_exact_distinct_holdings() {
+        let executor = || {
+            Arc::new(FakeExecutor {
+                calls: Mutex::new(Vec::new()),
+                rows: Vec::new(),
+            }) as Arc<dyn LinkSetExecutor>
+        };
+        let one = |host: &str, slug: &str| GenericLinkSetTarget {
+            host: host.to_owned(),
+            holding_slug: slug.to_owned(),
+            executor: executor(),
+        };
+        assert!(GenericLinkSetRead::new(vec![one("a.test", "acme")]).is_ok());
+        assert!(GenericLinkSetRead::new(vec![one("a.test", "acme"), one("a.test", "acme")]).is_err());
+        assert!(GenericLinkSetRead::new(vec![]).is_err());
+        assert!(GenericLinkSetRead::new(vec![one("", "acme")]).is_err());
+        assert!(GenericLinkSetRead::new(vec![one("a.test", "BAD")]).is_err());
     }
 }
