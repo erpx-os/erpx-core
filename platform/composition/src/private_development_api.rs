@@ -5584,7 +5584,7 @@ async fn assemble_checked(
     }
     if let Some(keys) = &config.account_security_keys {
         use erpx_identity_access_server::public::{
-            account_security::*, account_security_http::account_security_router,
+            account_security::*, account_security_http::account_security_only_router,
         };
         let mfa = PostgresAccountMfa::new(
             pools[0].clone(),
@@ -5603,20 +5603,19 @@ async fn assemble_checked(
             config.holdings_registry.clone(),
         )
         .map_err(|_| "PRIVATE_API_ACCOUNT_SECURITY_CONFIGURATION_INVALID")?;
-        let security = AccountSecurity::new(
-            (*config.policy).clone(),
-            Arc::new(mfa),
-            Arc::new(repository),
-            secrets.clone(),
-        )
-        .map_err(|_| "PRIVATE_API_ACCOUNT_SECURITY_CONFIGURATION_INVALID")?;
-        router = router.merge(account_security_router(Arc::new(security)));
+        let security = Arc::new(
+            AccountSecurity::new(
+                (*config.policy).clone(),
+                Arc::new(mfa),
+                Arc::new(repository),
+                secrets.clone(),
+            )
+            .map_err(|_| "PRIVATE_API_ACCOUNT_SECURITY_CONFIGURATION_INVALID")?,
+        );
+        router = router.merge(account_security_only_router(security.clone()));
 
-        use erpx_identity_access_server::public::{
-            recovery::{
-                EmergencyAccess, PgRecoveryCommands, PgRecoveryRegistry, RecoveryCommands, target,
-            },
-            recovery_http::recovery_router,
+        use erpx_identity_access_server::public::recovery::{
+            target, EmergencyAccess, PgRecoveryCommands, PgRecoveryRegistry, RecoveryCommands,
         };
         let commands = |pool: DatabasePool| -> Arc<dyn RecoveryCommands> {
             Arc::new(PgRecoveryCommands::new(
@@ -5648,12 +5647,64 @@ async fn assemble_checked(
             ),
             holdings,
         ));
-        router = router.merge(recovery_router(Arc::new(EmergencyAccess::new(
+        let emergency = Arc::new(EmergencyAccess::new(
             (*config.policy).clone(),
             secrets.clone(),
             registry,
             clock.clone(),
-        ))));
+        ));
+        // Account IAM catch-all (seed, sessions/revoke, emergency/*,
+        // mfa/* passthrough): replaces the retired TS bridge route.
+        // No separate recovery_router/account_security_router merge:
+        // account_iam_router owns emergency/* and mfa/* above.
+        let iam_backend = Arc::new(
+            erpx_identity_access_server::public::account_entry_http::PgAccountIamBackend::new(
+                pools[0].clone(),
+                config.policy.clone(),
+                config.holdings_registry.clone(),
+                Arc::new(SharedClock(clock.clone())),
+                security.clone(),
+                emergency.clone(),
+            ),
+        );
+        let mut iam_hosts: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        iam_hosts.insert(
+            config.account_host().to_owned(),
+            format!("https://{}", config.account_host()),
+        );
+        for holding in &config.holdings {
+            iam_hosts
+                .entry(holding.host.clone())
+                .or_insert_with(|| format!("https://{}", holding.host));
+        }
+        for product in &config.policy.products {
+            iam_hosts
+                .entry(product.host.clone())
+                .or_insert_with(|| product.origin.clone());
+        }
+        let iam_targets: Vec<
+            erpx_identity_access_server::public::account_entry_http::AccountIamTarget,
+        > = iam_hosts
+            .into_iter()
+            .map(|(host, origin)| {
+                let account_audience = host == config.account_host();
+                erpx_identity_access_server::public::account_entry_http::AccountIamTarget {
+                    host,
+                    origin,
+                    account_audience,
+                    backend: iam_backend.clone(),
+                }
+            })
+            .collect();
+        if !iam_targets.is_empty() {
+            router = router.merge(
+                erpx_identity_access_server::public::account_entry_http::account_iam_router(
+                    iam_targets,
+                )
+                .map_err(|_| "PRIVATE_API_ACCOUNT_IAM_CONFIGURATION_INVALID")?,
+            );
+        }
     }
 
     let invitation_authority = Arc::new(PostgresInvitationCredentialAuthority::new(
@@ -18801,6 +18852,21 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             request.uri().path(),
             "/api/v1/account/iam/mfa/enroll" | "/api/v1/account/iam/mfa/verify"
         );
+    let account_iam = state.account_mfa
+        && matches!(
+            (request.method(), request.uri().path()),
+            (
+                &axum::http::Method::GET,
+                "/api/v1/account/iam" | "/api/v1/account/iam/emergency/active"
+            ) | (
+                &axum::http::Method::POST,
+                "/api/v1/account/iam/mfa/enroll"
+                    | "/api/v1/account/iam/mfa/verify"
+                    | "/api/v1/account/iam/sessions/revoke"
+                    | "/api/v1/account/iam/emergency/activate"
+                    | "/api/v1/account/iam/emergency/revoke"
+            )
+        );
     let account_join = request.method() == axum::http::Method::POST && path == "/api/v1/join" && host == state.policy.account_host;
     let account_work_context = request.method() == axum::http::Method::GET
         && path == "/api/v1/account/work-context"
@@ -22862,7 +22928,7 @@ _ => false,
     let allowed = (matches!(
         request.uri().path(),
         "/api/auth/get-session" | "/api/health" | "/api/ready"
-    ) || account_mfa || account_join || account_work_context
+    ) || account_mfa || account_iam || account_join || account_work_context
         || account_quick_access
         || time_preference
         || pos_command
@@ -23002,7 +23068,7 @@ _ => false,
             || directory_sign_in
             || directory_source
             || directory_connection
-            || account_mfa
+            || account_mfa || account_iam
             || account_join || account_work_context
             || time_preference
             || service_packages

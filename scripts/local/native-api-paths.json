@@ -3435,6 +3435,81 @@
       "host": "[::1]:3100",
       "method": "POST",
       "path": "/api/public/marketing/{holdingSlug}/{formId}"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/iam"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/iam/emergency/active"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/emergency/activate"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/emergency/revoke"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/mfa/enroll"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/mfa/verify"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/sessions/revoke"
+    },
+    {
+      "host": "admin-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/mfa/enroll"
+    },
+    {
+      "host": "admin-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/mfa/verify"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/iam/emergency/active"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/emergency/activate"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/emergency/revoke"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/iam/emergency/active"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/emergency/activate"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/iam/emergency/revoke"
     }
   ],
   "platformPages": [
