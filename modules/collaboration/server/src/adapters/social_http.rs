@@ -37,7 +37,7 @@ pub(crate) mod social_handover_facts;
 pub use social_handover_facts::{
     HandoverActor, HandoverFactsFuture, PgSocialHandoverVersions, SocialHandoverBackend,
     SocialHandoverFactsSource, SocialHandoverVersionsSource, handover_actor, handover_view_facts,
-    read_planned_ids,
+    planned_ids_from_plan, read_planned_ids,
 };
 
 const DEFAULT_PAGE: usize = 50;
