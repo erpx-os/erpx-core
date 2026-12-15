@@ -11970,9 +11970,9 @@ async fn assemble_checked(
                         }),
                         backend: std::sync::Arc::new(crate::pos_stripe::PosStripeHostWebhookService {
                             pools: pools_by_holding,
-                            clock: pos_service_clock.clone(),
+                            clock: clock.clone(),
                         }),
-                        clock: pos_service_clock.clone(),
+                        clock: clock.clone(),
                         routing_enabled: true,
                     },
                 ),
