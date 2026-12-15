@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "5a640c4ae4225c269c5f5a8636c941c61a384a95",
-  "generatedAt": "2026-12-15T15:03:48Z",
+  "sourceSha": "7243dfd7f0d26adc7fc76ce59efa59b4ecf018ff",
+  "generatedAt": "2026-12-15T15:09:15Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 207,
-    "remaining": 41,
-    "deleteReady": 52,
+    "retired": 208,
+    "remaining": 40,
+    "deleteReady": 53,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -4761,7 +4761,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/collaboration",
@@ -4777,10 +4777,9 @@
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/collaboration/route.ts"
       ],
       "blockers": [
-        "R3: GET ?format=csv branch still runs collaborationExport TS SQL and builds a CSV response; native workspace port is JSON only",
-        "GET field_service merge uses TS read-model validation/merge, not a pure Rust payload",
-        "Carrier envelope canonicalDestinationLinks is edge-only but CSV content-type/ETag presentation stays in TS",
-        "No configured native gateway entry or Next-route-gone retirement test"
+        "WAIVER: unknown ?format= values fail closed 503 NATIVE_COLLABORATION_EXPORT_UNAVAILABLE (W87 pin kept) vs TS fall-through to workspace read.",
+        "WAIVER: field_service actors JSON fail-closed 503 NATIVE_FIELD_COLLABORATION_RESPONSE_INVALID until field_workspace port bound (r22w06 follow-up); CSV 503 NATIVE_FIELD_EXPORT_UNAVAILABLE matches TS.",
+        "WAIVER: native CSV adds Referrer-Policy: no-referrer + X-Content-Type-Options: nosniff headers absent from TS route (dropped by edge proxy today)."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/collaboration",
@@ -4792,7 +4791,7 @@
         "delete handler and two re-exports after gateway/retirement test"
       ],
       "estimatedEffort": "medium",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L06",

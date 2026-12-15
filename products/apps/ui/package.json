@@ -80,7 +80,6 @@
     "./routes/holdings/[holdingSlug]/leave/new/page": "./src/routes/holdings/[holdingSlug]/leave/new/page.tsx",
     "./routes/holdings/[holdingSlug]/leave/page": "./src/routes/holdings/[holdingSlug]/leave/page.tsx",
     "./routes/api/v1/holdings/[holdingSlug]/beta/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/beta/[[...path]]/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/collaboration/route": "./src/routes/api/v1/holdings/[holdingSlug]/collaboration/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/posts/[id]/reaction/route": "./src/routes/api/v1/holdings/[holdingSlug]/posts/[id]/reaction/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/posts/[id]/follow/route": "./src/routes/api/v1/holdings/[holdingSlug]/posts/[id]/follow/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/posts/[id]/ai-drafts/route": "./src/routes/api/v1/holdings/[holdingSlug]/posts/[id]/ai-drafts/route.ts",

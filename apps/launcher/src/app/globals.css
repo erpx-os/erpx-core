@@ -232,7 +232,6 @@
 @source "../../../../modules/collaboration/server/src/public/messaging-attachment-purchases.ts";
 @source "../../../../modules/collaboration/server/src/public/messaging-read.ts";
 @source "../../../../modules/collaboration/server/src/public/messaging.ts";
-@source "../../../../modules/collaboration/server/src/public/native-collaboration-page.ts";
 @source "../../../../modules/collaboration/server/src/public/native-inbox-page.ts";
 @source "../../../../modules/collaboration/server/src/public/native-messaging-page.ts";
 @source "../../../../modules/collaboration/server/src/public/native-social-page.ts";
@@ -3593,7 +3592,6 @@
 @source "../../../../platform/workplace/src/routes/not-found.tsx";
 @source "../../../../products/apps/ui/src/components/inbox-preview.tsx";
 @source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/beta/[[...path]]/route.ts";
-@source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/collaboration/route.ts";
 @source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/handover/route.ts";
 @source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/operations/route.ts";
 @source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/posts/[id]/ai-drafts/route.ts";
