@@ -1,1 +1,0 @@
-export {publishInboxEvent,inboxPage,changeInboxState,markStaffNotificationRead,sendNotice} from '@erpx/collaboration-server/adapters/inbox';export type {InboxEventInput} from '@erpx/collaboration-server/domain/inbox';
