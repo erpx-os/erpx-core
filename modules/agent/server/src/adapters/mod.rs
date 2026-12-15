@@ -17,6 +17,7 @@ pub mod native_assistant_sources;
 pub mod native_r3_agents_read;
 pub mod native_r3_assistant_get;
 pub mod guided_intake_ports;
+pub mod social_ai_draft;
 pub mod native_read_sql;
 pub mod native_lock_sql;
 pub mod assistant_ask_http;
