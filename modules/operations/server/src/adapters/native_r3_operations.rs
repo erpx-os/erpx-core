@@ -210,7 +210,7 @@ impl FieldOperationsPort for UnboundFieldOperationsPort {
 }
 
 /// One exact registered Holding target.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct NativeR3OperationsTarget {
     pub host: String,
     pub holding_slug: String,
@@ -320,7 +320,7 @@ fn unique_header<'a>(
     if values.next().is_some() {
         return Err(malformed());
     }
-    first.map(|value| value.to_str().map_err(|_| malformed()))
+    first.map(|value| value.to_str().map_err(|_| malformed())).transpose()
 }
 
 fn valid_origin(origin: &str) -> bool {
