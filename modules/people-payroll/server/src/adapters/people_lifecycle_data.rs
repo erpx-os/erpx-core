@@ -35,9 +35,9 @@ pub struct PeopleLifecycleDataActor {
     /// r64e03 delta: verified role (`x-erpx-context-role`). Only the
     /// purchases leg consumes it (`PeopleControlsActor.role`, bound as
     /// $3 in SQL_PEOPLE_CURRENT_ALLOWED_PG; NULL fails closed to a
-    /// miss — people_purchase_controls.rs:67-82). The explorer
-    /// projection sets None until slice-A actor widening lands (see
-    /// REPORT.md W1); the people-core projection passes it through.
+    /// miss — people_purchase_controls.rs:67-82). Both projections
+    /// pass the verified value through (people-core http and the
+    /// widened slice-A explorer actor, W1); absent header stays None.
     pub role: Option<String>,
     pub holding_id: Option<String>,
     pub branch_id: Option<String>,

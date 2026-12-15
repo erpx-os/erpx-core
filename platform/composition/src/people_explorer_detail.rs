@@ -49,13 +49,15 @@ impl PeopleExplorerDetail {
     /// PURCHASES: None on this path, deliberately. The purchases merge
     /// needs PurchaseControlsPort over a PeopleCoreActor carrying the
     /// verified `role` (binds $3; NULL = fail-closed miss,
-    /// people_purchase_controls.rs:67-82). ExplorerActor has no role
-    /// until W1 widens slice A, so PgPurchases here could only ever
-    /// miss or — worse — be fed a synthesized role. None omits the
+    /// people_purchase_controls.rs:67-82). Slice-A W1 now carries the
+    /// verified role on ExplorerActor and `lifecycle_actor` passes it
+    /// through, but this constructor still binds no controls port:
+    /// PgPurchases needs the catalogue, which `bind_pg` does not take
+    /// (r63d04 draft 05 hoists it at the PDA mount). None omits the
     /// optional `purchases` key (file 01 bind doc); detail() still
-    /// fails closed overall, so no client-visible gap opens. The
-    /// people-core editor path binds Some(...) (file 04B), paired
-    /// with the W1 widening in the same land sequence.
+    /// fails closed overall, so no client-visible gap opens. Never
+    /// synthesize a role here.
+
     pub fn bind_pg(holding: DatabasePool, control: DatabasePool) -> Self {
         Self::bind(
             holding.clone(),
@@ -66,15 +68,16 @@ impl PeopleExplorerDetail {
     }
 
     fn lifecycle_actor(actor: &ExplorerActor) -> PeopleLifecycleDataActor {
-        // ExplorerActor fields: domain.rs:15-22. holding_id and role
-        // stay None: the file-01 GPO leg is company-keyed direct SQL
-        // (no holding needed); role is purchases-only and has no
-        // verified source on this path yet (W1, REPORT.md).
+        // ExplorerActor fields: domain.rs (widened). holding_id stays
+        // None: the file-01 GPO leg is company-keyed direct SQL (no
+        // holding needed). role passes through the verified W1 value;
+        // absent header -> None -> NULL bind -> purchases miss
+        // (fail-closed, people_purchase_controls.rs:67-82).
         PeopleLifecycleDataActor {
             company_id: actor.company_id.clone(),
             user_id: actor.user_id.clone(),
             assignment_id: Some(actor.assignment_id.clone()),
-            role: None,
+            role: actor.role.clone(),
             holding_id: None,
             branch_id: actor.branch_id.clone(),
             department_id: actor.department_id.clone(),
@@ -82,20 +85,22 @@ impl PeopleExplorerDetail {
         }
     }
 
+
     fn core_actor(actor: &ExplorerActor) -> PeopleCoreActor {
         // Projection precedent: people_access_data.rs:48-64 +
-        // r62c01/02B. DirectoryOptionsPort reads only
-        // company/branch/department, so role:None is inert here.
+        // r62c01/02B. W1 role and W4 session pass through verified;
+        // DirectoryOptionsPort itself reads only
+        // company/branch/department.
         PeopleCoreActor {
             company_id: actor.company_id.clone(),
             user_id: actor.user_id.clone(),
             assignment_id: Some(actor.assignment_id.clone()),
-            role: None,
+            role: actor.role.clone(),
             branch_id: actor.branch_id.clone(),
             department_id: actor.department_id.clone(),
             holding_id: None,
             permissions: actor.permissions.clone(),
-            session_id: None,
+            session_id: actor.session_id.clone(),
         }
     }
 

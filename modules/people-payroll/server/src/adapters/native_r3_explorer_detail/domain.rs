@@ -16,10 +16,39 @@ pub struct ExplorerActor {
     pub company_id: String,
     pub user_id: String,
     pub assignment_id: String,
+    /// W1: verified work role (`x-erpx-context-role`); binds $3 in
+    /// the people-purchases current-allowed read (NULL = fail-closed
+    /// miss, people_purchase_controls.rs:67-82).
+    pub role: Option<String>,
+    /// W2: assignment scope kind (`x-erpx-context-assignment-scope`),
+    /// one of holding|branch|department (slice-B
+    /// `valid_assignment_scope`, domain/native_r3_people_explorer_detail.rs:141-143).
+    pub assignment_scope: Option<String>,
+    /// W2: resolved workspace scope kind (`x-erpx-context-scope-kind`),
+    /// TS `actor.scope.kind`. Distinct from assignment_scope: the
+    /// organization change-scope predicate needs both
+    /// (organization-work.ts:3, canManage && both == holding).
+    pub scope_kind: Option<String>,
+    /// W3: company beta workspace flag. Renders only from an exact
+    /// `x-erpx-context-beta: true|false`; None = unknown and the
+    /// administration leg must fail closed rather than guess
+    /// (r63d04 draft 03B). Session-context source still owed (REPORT B3).
+    pub beta: Option<bool>,
+    /// W4: assigned modules (`x-erpx-context-modules`, comma-joined).
+    pub modules: Vec<String>,
+    /// W4: authority session id (`x-erpx-context-session`); None until
+    /// the gateway renders one (PeopleCoreActor.session_id posture,
+    /// native_r3_people_core/application.rs:110-114).
+    pub session_id: Option<String>,
     pub permissions: Vec<String>,
     pub branch_id: Option<String>,
     pub department_id: Option<String>,
+    /// W5: registered Holding slug for this target, from the validated
+    /// route path (never a caller header); brands the branding `base`
+    /// (r63d04 draft 04; slice-B slug param precedent).
+    pub holding_slug: String,
 }
+
 
 impl ExplorerActor {
     pub fn has(&self, permission: &str) -> bool {
@@ -30,6 +59,18 @@ impl ExplorerActor {
     }
     pub fn can_read_pay(&self) -> bool {
         self.has("people.compensation.read") || self.has("people.compensation.payroll")
+    }
+    /// Retained `hasModuleAccess(modules, id)`
+    /// (platform/catalogue/src/module-access.ts:1-6: plain membership).
+    pub fn has_module(&self, module: &str) -> bool {
+        self.modules.iter().any(|m| m == module)
+    }
+    /// Retained authority `power()` owner short-circuit
+    /// (organization authority_overview.rs:39-42): role
+    /// `holding_owner` under a holding assignment scope.
+    pub fn is_holding_owner(&self) -> bool {
+        self.role.as_deref() == Some("holding_owner")
+            && self.assignment_scope.as_deref() == Some("holding")
     }
 }
 

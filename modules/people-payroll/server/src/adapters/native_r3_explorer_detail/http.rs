@@ -25,6 +25,14 @@ const CONTEXT_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-a
 const CONTEXT_PERMISSIONS: HeaderName = HeaderName::from_static("x-erpx-context-permissions");
 const WORKSPACE_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
 const WORKSPACE_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-workspace-department");
+const CONTEXT_ROLE: HeaderName = HeaderName::from_static("x-erpx-context-role");
+const CONTEXT_ASSIGNMENT_SCOPE: HeaderName =
+    HeaderName::from_static("x-erpx-context-assignment-scope");
+const CONTEXT_SCOPE_KIND: HeaderName = HeaderName::from_static("x-erpx-context-scope-kind");
+const CONTEXT_BETA: HeaderName = HeaderName::from_static("x-erpx-context-beta");
+const CONTEXT_MODULES: HeaderName = HeaderName::from_static("x-erpx-context-modules");
+const CONTEXT_SESSION: HeaderName = HeaderName::from_static("x-erpx-context-session");
+
 
 /// Everything the owner needs to serve explorer-detail. Composition injects
 /// the selection reader (Pg) and the detail aggregate port.
@@ -83,7 +91,7 @@ fn required(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessErr
     Ok(value.to_owned())
 }
 
-fn actor(headers: &HeaderMap) -> Result<ExplorerActor, BusinessError> {
+fn actor(headers: &HeaderMap, holding_slug: &str) -> Result<ExplorerActor, BusinessError> {
     let permissions = unique(headers, CONTEXT_PERMISSIONS)?
         .map(|raw| {
             raw.split(',')
@@ -92,10 +100,44 @@ fn actor(headers: &HeaderMap) -> Result<ExplorerActor, BusinessError> {
                 .collect()
         })
         .unwrap_or_default();
+    let modules = unique(headers, CONTEXT_MODULES)?
+        .map(|raw| {
+            raw.split(',')
+                .map(|p| p.trim().to_owned())
+                .filter(|p| !p.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    // W2: scope kinds are bounded enums (slice-B
+    // `valid_assignment_scope`); an unlisted value reads as absent
+    // (fail-closed), never a guessed holding scope.
+    let assignment_scope = unique(headers, CONTEXT_ASSIGNMENT_SCOPE)?
+        .filter(|value| matches!(*value, "holding" | "branch" | "department"))
+        .map(str::to_owned);
+    let scope_kind = unique(headers, CONTEXT_SCOPE_KIND)?
+        .filter(|value| matches!(*value, "holding" | "branch" | "department"))
+        .map(str::to_owned);
+    // W3: only an exact true|false renders a verdict; anything else
+    // (or an absent header) stays unknown for the administration leg.
+    let beta = match unique(headers, CONTEXT_BETA)? {
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        _ => None,
+    };
     Ok(ExplorerActor {
         company_id: required(headers, CONTEXT_COMPANY)?,
         user_id: required(headers, CONTEXT_USER)?,
         assignment_id: required(headers, CONTEXT_ASSIGNMENT)?,
+        role: unique(headers, CONTEXT_ROLE)?
+            .filter(|value| valid_id(value))
+            .map(str::to_owned),
+        assignment_scope,
+        scope_kind,
+        beta,
+        modules,
+        session_id: unique(headers, CONTEXT_SESSION)?
+            .filter(|value| valid_id(value))
+            .map(str::to_owned),
         permissions,
         branch_id: unique(headers, WORKSPACE_BRANCH)?
             .filter(|value| valid_id(value))
@@ -103,8 +145,10 @@ fn actor(headers: &HeaderMap) -> Result<ExplorerActor, BusinessError> {
         department_id: unique(headers, WORKSPACE_DEPARTMENT)?
             .filter(|value| valid_id(value))
             .map(str::to_owned),
+        holding_slug: holding_slug.to_owned(),
     })
 }
+
 
 fn configure(
     entries: impl IntoIterator<Item = (ExplorerTarget, Arc<ExplorerPorts>)>,
@@ -241,8 +285,9 @@ async fn detail(
     let query = request.uri().query().map(str::to_owned);
     let result = async {
         let ports = ports_for(&state, &headers, &slug)?;
-        let who = actor(&headers)?;
+        let who = actor(&headers, &slug)?;
         let query = params(query.as_deref());
+
         let get = |name: &str| query.get(name).map(String::as_str);
         let kind = get("kind")
             .and_then(SelectionKind::parse)
@@ -748,5 +793,63 @@ mod tests {
         .await;
         assert_eq!(code, 200);
         assert_eq!(body["data"]["tab"], json!("Profile"));
+    }
+
+    struct EchoActor;
+
+    impl ExplorerDetailPort for EchoActor {
+        fn detail<'a>(
+            &'a self,
+            actor: &'a ExplorerActor,
+            _: SelectionKind,
+            _: &'a str,
+            _: &'a SelectionFacts,
+            _: &'a str,
+            _: bool,
+            _: &'a [(String, String)],
+        ) -> ExplorerFuture<'a, Value> {
+            Box::pin(async move {
+                Ok(json!({
+                    "organization": null,
+                    "privatePerson": null,
+                    "role": actor.role,
+                    "assignmentScope": actor.assignment_scope,
+                    "scopeKind": actor.scope_kind,
+                    "beta": actor.beta,
+                    "modules": actor.modules,
+                    "sessionId": actor.session_id,
+                    "holdingSlug": actor.holding_slug
+                }))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn widened_actor_headers_reach_the_detail_port() {
+        let ports: Arc<ExplorerPorts> = Arc::new(ExplorerPorts {
+            selection: Arc::new(FakeSelection {
+                facts: Some(facts()),
+            }),
+            detail: Arc::new(EchoActor),
+        });
+        let raw = "GET /api/v1/holdings/acme/people/explorer-detail?kind=company&id=c-1&tab=overview HTTP/1.1\r\nHost: acme.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\nx-erpx-context-permissions: people.manage\r\nx-erpx-context-role: holding_owner\r\nx-erpx-context-assignment-scope: holding\r\nx-erpx-context-scope-kind: branch\r\nx-erpx-context-beta: true\r\nx-erpx-context-modules: brand,operations\r\nx-erpx-context-session: session-1\r\nConnection: close\r\n\r\n";
+        let (code, body) = serve(ports.clone(), raw.to_owned()).await;
+        assert_eq!(code, 200);
+        let data = &body["data"];
+        assert_eq!(data["role"], json!("holding_owner"));
+        assert_eq!(data["assignmentScope"], json!("holding"));
+        assert_eq!(data["scopeKind"], json!("branch"));
+        assert_eq!(data["beta"], json!(true));
+        assert_eq!(data["modules"], json!(["brand", "operations"]));
+        assert_eq!(data["sessionId"], json!("session-1"));
+        assert_eq!(data["holdingSlug"], json!("acme"));
+        // A duplicated widened header is the retained 422, via `unique`.
+        let dup = raw.replace(
+            "x-erpx-context-role: holding_owner\r\n",
+            "x-erpx-context-role: holding_owner\r\nx-erpx-context-role: hr_admin\r\n",
+        );
+        let (code, body) = serve(ports, dup).await;
+        assert_eq!(code, 422);
+        assert_eq!(body["error"]["code"], json!("INVALID_EXPLORER_SELECTION"));
     }
 }
