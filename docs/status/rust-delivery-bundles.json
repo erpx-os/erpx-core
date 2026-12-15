@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43826,
+    "revision": 43871,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:33:03.986Z",
-      "expiresAt": "2026-12-15T03:03:03.986Z",
+      "heartbeatAt": "2026-12-15T02:35:49.580Z",
+      "expiresAt": "2026-12-15T03:05:49.580Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -446312,8 +446312,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w49",
           "claimedAt": "2026-12-15T02:25:45.771Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446348,8 +446348,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w50",
           "claimedAt": "2026-12-15T02:23:11.340Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446419,8 +446419,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w52",
           "claimedAt": "2026-12-15T02:27:48.445Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446449,23 +446449,23 @@
         "resources": [
           "owner:pms"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w53",
-          "claimedAt": "2026-12-15T02:27:49.974Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (pms ~8 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch pms adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in pms crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w53/REPORT.md with census delta.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w53 Done in WT; 7 files committed b4ce697720. Residue: adapters/social-source-purchases.ts carries predicate-lane foreign hunks + lane import line (WT only, uncommitted). Commit that file under predicate-lane coordination, then stamp migrated.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w53",
+          "at": "2026-12-15T02:36:26.028Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w53 Done in WT; 7 files committed b4ce697720. Residue: adapters/social-source-purchases.ts carries predicate-lane foreign hunks + lane import line (WT only, uncommitted). Commit that file under predicate-lane coordination, then stamp migrated."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -446484,22 +446484,37 @@
         "resources": [
           "owner:pos"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w54",
           "claimedAt": "2026-12-15T02:27:51.433Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "821974569fced1420dd9c067483ff7ab1ca2a544",
+        "lastPushedSha": "821974569fced1420dd9c067483ff7ab1ca2a544",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "821974569fced1420dd9c067483ff7ab1ca2a544",
+            "sourceKind": "committed",
+            "note": "r10w54 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w54/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "821974569fced1420dd9c067483ff7ab1ca2a544",
+            "sourceKind": "committed",
+            "note": "r10w54 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w54/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (pos ~8 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch pos adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in pos crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w54/REPORT.md with census delta.",
+        "nextAction": "r10w54 train 821974569fced1420dd9c067483ff7ab1ca2a544 stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -446519,22 +446534,37 @@
         "resources": [
           "owner:projects"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w55",
           "claimedAt": "2026-12-15T02:27:52.838Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "442989cfe71c5d50dc67cd19d78ea35583cb467c",
+        "lastPushedSha": "442989cfe71c5d50dc67cd19d78ea35583cb467c",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "442989cfe71c5d50dc67cd19d78ea35583cb467c",
+            "sourceKind": "committed",
+            "note": "r10w55 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w55/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "442989cfe71c5d50dc67cd19d78ea35583cb467c",
+            "sourceKind": "committed",
+            "note": "r10w55 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w55/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (projects ~7 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch projects adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in projects crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w55/REPORT.md with census delta.",
+        "nextAction": "r10w55 train 442989cfe71c5d50dc67cd19d78ea35583cb467c stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -446554,22 +446584,37 @@
         "resources": [
           "owner:quality"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w56",
           "claimedAt": "2026-12-15T02:29:34.654Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "01980c4044745a147a9bee3e64c57ebc6c8dc5c2",
+        "lastPushedSha": "01980c4044745a147a9bee3e64c57ebc6c8dc5c2",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "01980c4044745a147a9bee3e64c57ebc6c8dc5c2",
+            "sourceKind": "committed",
+            "note": "r10w56 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w56/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "01980c4044745a147a9bee3e64c57ebc6c8dc5c2",
+            "sourceKind": "committed",
+            "note": "r10w56 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w56/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (quality ~6 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch quality adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in quality crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w56/REPORT.md with census delta.",
+        "nextAction": "r10w56 train 01980c4044745a147a9bee3e64c57ebc6c8dc5c2 stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -446589,22 +446634,37 @@
         "resources": [
           "owner:marketing"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w57",
           "claimedAt": "2026-12-15T02:29:36.145Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "9330964c67e2cab4e156f87c86bb789e2d644ca1",
+        "lastPushedSha": "9330964c67e2cab4e156f87c86bb789e2d644ca1",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "9330964c67e2cab4e156f87c86bb789e2d644ca1",
+            "sourceKind": "committed",
+            "note": "r10w57 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w57/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "9330964c67e2cab4e156f87c86bb789e2d644ca1",
+            "sourceKind": "committed",
+            "note": "r10w57 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w57/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (marketing ~6 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch marketing adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in marketing crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w57/REPORT.md with census delta.",
+        "nextAction": "r10w57 train 9330964c67e2cab4e156f87c86bb789e2d644ca1 stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -446624,22 +446684,37 @@
         "resources": [
           "owner:learning"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w58",
           "claimedAt": "2026-12-15T02:29:37.767Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "b32602a2dcc90b8b877dd782e14e00099f5323e1",
+        "lastPushedSha": "b32602a2dcc90b8b877dd782e14e00099f5323e1",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "b32602a2dcc90b8b877dd782e14e00099f5323e1",
+            "sourceKind": "committed",
+            "note": "r10w58 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w58/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "b32602a2dcc90b8b877dd782e14e00099f5323e1",
+            "sourceKind": "committed",
+            "note": "r10w58 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w58/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (learning ~6 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch learning adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in learning crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w58/REPORT.md with census delta.",
+        "nextAction": "r10w58 train b32602a2dcc90b8b877dd782e14e00099f5323e1 stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -446659,22 +446734,37 @@
         "resources": [
           "owner:crm"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w59",
           "claimedAt": "2026-12-15T02:29:39.381Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "279ea3cc39006d7db0d91bde51d9ec5cd3c05004",
+        "lastPushedSha": "279ea3cc39006d7db0d91bde51d9ec5cd3c05004",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "279ea3cc39006d7db0d91bde51d9ec5cd3c05004",
+            "sourceKind": "committed",
+            "note": "r10w59 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w59/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "279ea3cc39006d7db0d91bde51d9ec5cd3c05004",
+            "sourceKind": "committed",
+            "note": "r10w59 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w59/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (crm ~6 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch crm adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in crm crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w59/REPORT.md with census delta.",
+        "nextAction": "r10w59 train 279ea3cc39006d7db0d91bde51d9ec5cd3c05004 stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -446694,22 +446784,37 @@
         "resources": [
           "owner:procurement"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w60",
           "claimedAt": "2026-12-15T02:29:40.857Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "4c83d50940f2f46fd6f7fc6a49948224d1a45110",
+        "lastPushedSha": "4c83d50940f2f46fd6f7fc6a49948224d1a45110",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "4c83d50940f2f46fd6f7fc6a49948224d1a45110",
+            "sourceKind": "committed",
+            "note": "r10w60 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w60/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "4c83d50940f2f46fd6f7fc6a49948224d1a45110",
+            "sourceKind": "committed",
+            "note": "r10w60 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w60/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (procurement ~5 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch procurement adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in procurement crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w60/REPORT.md with census delta.",
+        "nextAction": "r10w60 train 4c83d50940f2f46fd6f7fc6a49948224d1a45110 stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -446729,22 +446834,37 @@
         "resources": [
           "owner:operations"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w61",
           "claimedAt": "2026-12-15T02:29:42.359Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "294c4d850565a07fdf084396837527107b05102d",
+        "lastPushedSha": "294c4d850565a07fdf084396837527107b05102d",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "294c4d850565a07fdf084396837527107b05102d",
+            "sourceKind": "committed",
+            "note": "r10w61 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w61/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "294c4d850565a07fdf084396837527107b05102d",
+            "sourceKind": "committed",
+            "note": "r10w61 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w61/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (operations ~5 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch operations adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in operations crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w61/REPORT.md with census delta.",
+        "nextAction": "r10w61 train 294c4d850565a07fdf084396837527107b05102d stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -446764,22 +446884,37 @@
         "resources": [
           "owner:manufacturing"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w62",
           "claimedAt": "2026-12-15T02:29:43.914Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "b0f7027d65ebc437384834611e3917acb8c6e89e",
+        "lastPushedSha": "b0f7027d65ebc437384834611e3917acb8c6e89e",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "b0f7027d65ebc437384834611e3917acb8c6e89e",
+            "sourceKind": "committed",
+            "note": "r10w62 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w62/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "b0f7027d65ebc437384834611e3917acb8c6e89e",
+            "sourceKind": "committed",
+            "note": "r10w62 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w62/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (manufacturing ~5 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch manufacturing adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in manufacturing crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w62/REPORT.md with census delta.",
+        "nextAction": "r10w62 train b0f7027d65ebc437384834611e3917acb8c6e89e stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -446804,8 +446939,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w77",
           "claimedAt": "2026-12-15T02:33:14.105Z",
-          "heartbeatAt": "2026-12-15T02:33:14.105Z",
-          "expiresAt": "2026-12-15T03:03:14.105Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446834,22 +446969,37 @@
         "resources": [
           "owner:assets"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w64",
           "claimedAt": "2026-12-15T02:31:21.767Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "ae1025351c7405f9afac8c4c2533828ff1581242",
+        "lastPushedSha": "ae1025351c7405f9afac8c4c2533828ff1581242",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "ae1025351c7405f9afac8c4c2533828ff1581242",
+            "sourceKind": "committed",
+            "note": "r10w64 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w64/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "ae1025351c7405f9afac8c4c2533828ff1581242",
+            "sourceKind": "committed",
+            "note": "r10w64 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w64/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (assets ~5 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch assets adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in assets crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w64/REPORT.md with census delta.",
+        "nextAction": "r10w64 train ae1025351c7405f9afac8c4c2533828ff1581242 stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -446869,22 +447019,37 @@
         "resources": [
           "owner:sales"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w65",
           "claimedAt": "2026-12-15T02:31:23.470Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "1e05e2d5975ea975a2bd8c97a0397e6470e30441",
+        "lastPushedSha": "1e05e2d5975ea975a2bd8c97a0397e6470e30441",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "1e05e2d5975ea975a2bd8c97a0397e6470e30441",
+            "sourceKind": "committed",
+            "note": "r10w65 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w65/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "1e05e2d5975ea975a2bd8c97a0397e6470e30441",
+            "sourceKind": "committed",
+            "note": "r10w65 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w65/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (sales ~4 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch sales adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in sales crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w65/REPORT.md with census delta.",
+        "nextAction": "r10w65 train 1e05e2d5975ea975a2bd8c97a0397e6470e30441 stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -446904,22 +447069,37 @@
         "resources": [
           "owner:benefits"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w66",
           "claimedAt": "2026-12-15T02:31:25.052Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "f5a7b0b5d091fcc1a5e81285a8e977bfea1f977f",
+        "lastPushedSha": "f5a7b0b5d091fcc1a5e81285a8e977bfea1f977f",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "f5a7b0b5d091fcc1a5e81285a8e977bfea1f977f",
+            "sourceKind": "committed",
+            "note": "r10w66 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w66/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "f5a7b0b5d091fcc1a5e81285a8e977bfea1f977f",
+            "sourceKind": "committed",
+            "note": "r10w66 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w66/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (benefits ~4 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch benefits adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in benefits crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w66/REPORT.md with census delta.",
+        "nextAction": "r10w66 train f5a7b0b5d091fcc1a5e81285a8e977bfea1f977f stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -446939,22 +447119,37 @@
         "resources": [
           "owner:ecommerce"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w67",
           "claimedAt": "2026-12-15T02:31:26.702Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "784cbadf4ef4e3a80bbaf35d6013f17378898642",
+        "lastPushedSha": "784cbadf4ef4e3a80bbaf35d6013f17378898642",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "784cbadf4ef4e3a80bbaf35d6013f17378898642",
+            "sourceKind": "committed",
+            "note": "r10w67 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w67/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "784cbadf4ef4e3a80bbaf35d6013f17378898642",
+            "sourceKind": "committed",
+            "note": "r10w67 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w67/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (ecommerce ~3 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch ecommerce adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in ecommerce crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w67/REPORT.md with census delta.",
+        "nextAction": "r10w67 train 784cbadf4ef4e3a80bbaf35d6013f17378898642 stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -446974,22 +447169,37 @@
         "resources": [
           "owner:customer-authority"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w68",
           "claimedAt": "2026-12-15T02:31:28.307Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "576a4365fbb936f906c9405c8e243067815a9419",
+        "lastPushedSha": "576a4365fbb936f906c9405c8e243067815a9419",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "576a4365fbb936f906c9405c8e243067815a9419",
+            "sourceKind": "committed",
+            "note": "r10w68 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w68/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "576a4365fbb936f906c9405c8e243067815a9419",
+            "sourceKind": "committed",
+            "note": "r10w68 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w68/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (customer-authority ~3 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch customer-authority adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in customer-authority crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w68/REPORT.md with census delta.",
+        "nextAction": "r10w68 train 576a4365fbb936f906c9405c8e243067815a9419 stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -447009,22 +447219,37 @@
         "resources": [
           "owner:work-projection"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w69",
           "claimedAt": "2026-12-15T02:31:29.872Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "fd96fbd8883d453ddb0c683a1de1c9082b1130e2",
+        "lastPushedSha": "fd96fbd8883d453ddb0c683a1de1c9082b1130e2",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "fd96fbd8883d453ddb0c683a1de1c9082b1130e2",
+            "sourceKind": "committed",
+            "note": "r10w69 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w69/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "fd96fbd8883d453ddb0c683a1de1c9082b1130e2",
+            "sourceKind": "committed",
+            "note": "r10w69 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w69/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (work-projection ~2 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch work-projection adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in work-projection crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w69/REPORT.md with census delta.",
+        "nextAction": "r10w69 train fd96fbd8883d453ddb0c683a1de1c9082b1130e2 stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -447044,22 +447269,37 @@
         "resources": [
           "owner:talent"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w70",
           "claimedAt": "2026-12-15T02:31:31.472Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "026eb7de55e8a3471a4510631cbf1b0ce692e4a2",
+        "lastPushedSha": "026eb7de55e8a3471a4510631cbf1b0ce692e4a2",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "026eb7de55e8a3471a4510631cbf1b0ce692e4a2",
+            "sourceKind": "committed",
+            "note": "r10w70 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w70/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "026eb7de55e8a3471a4510631cbf1b0ce692e4a2",
+            "sourceKind": "committed",
+            "note": "r10w70 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w70/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (talent ~2 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch talent adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in talent crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w70/REPORT.md with census delta.",
+        "nextAction": "r10w70 train 026eb7de55e8a3471a4510631cbf1b0ce692e4a2 stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -447079,22 +447319,37 @@
         "resources": [
           "owner:support"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w71",
           "claimedAt": "2026-12-15T02:31:33.041Z",
-          "heartbeatAt": "2026-12-15T02:33:03.986Z",
-          "expiresAt": "2026-12-15T03:03:03.986Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "4aa7a066e606b976e0c558b03d021ff6d88b67a0",
+        "lastPushedSha": "4aa7a066e606b976e0c558b03d021ff6d88b67a0",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "4aa7a066e606b976e0c558b03d021ff6d88b67a0",
+            "sourceKind": "committed",
+            "note": "r10w71 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w71/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "4aa7a066e606b976e0c558b03d021ff6d88b67a0",
+            "sourceKind": "committed",
+            "note": "r10w71 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w71/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (support ~2 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch support adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in support crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w71/REPORT.md with census delta.",
+        "nextAction": "r10w71 train 4aa7a066e606b976e0c558b03d021ff6d88b67a0 stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -447114,22 +447369,37 @@
         "resources": [
           "owner:records"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w72",
           "claimedAt": "2026-12-15T02:33:06.719Z",
-          "heartbeatAt": "2026-12-15T02:33:06.719Z",
-          "expiresAt": "2026-12-15T03:03:06.719Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "79484270b1e44af689815e34eb3b434b23a82cf7",
+        "lastPushedSha": "79484270b1e44af689815e34eb3b434b23a82cf7",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "79484270b1e44af689815e34eb3b434b23a82cf7",
+            "sourceKind": "committed",
+            "note": "r10w72 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w72/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "79484270b1e44af689815e34eb3b434b23a82cf7",
+            "sourceKind": "committed",
+            "note": "r10w72 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w72/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (records ~1 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch records adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in records crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w72/REPORT.md with census delta.",
+        "nextAction": "r10w72 train 79484270b1e44af689815e34eb3b434b23a82cf7 stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -447149,22 +447419,37 @@
         "resources": [
           "owner:platform-administration"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w73",
           "claimedAt": "2026-12-15T02:33:08.362Z",
-          "heartbeatAt": "2026-12-15T02:33:08.362Z",
-          "expiresAt": "2026-12-15T03:03:08.362Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "49b08cb09e0240cd313a01111d3085d2eef46de2",
+        "lastPushedSha": "49b08cb09e0240cd313a01111d3085d2eef46de2",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "49b08cb09e0240cd313a01111d3085d2eef46de2",
+            "sourceKind": "committed",
+            "note": "r10w73 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w73/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "49b08cb09e0240cd313a01111d3085d2eef46de2",
+            "sourceKind": "committed",
+            "note": "r10w73 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w73/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (platform-administration ~1 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch platform-administration adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in platform-administration crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w73/REPORT.md with census delta.",
+        "nextAction": "r10w73 train 49b08cb09e0240cd313a01111d3085d2eef46de2 stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -447184,22 +447469,37 @@
         "resources": [
           "owner:organization"
         ],
-        "status": "in_progress",
+        "status": "integrating",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w74",
           "claimedAt": "2026-12-15T02:33:09.909Z",
-          "heartbeatAt": "2026-12-15T02:33:09.909Z",
-          "expiresAt": "2026-12-15T03:03:09.909Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "084c6350fb0fe3db9311653c247a05670d8f896e",
+        "lastPushedSha": "084c6350fb0fe3db9311653c247a05670d8f896e",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "084c6350fb0fe3db9311653c247a05670d8f896e",
+            "sourceKind": "committed",
+            "note": "r10w74 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w74/REPORT.md"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "084c6350fb0fe3db9311653c247a05670d8f896e",
+            "sourceKind": "committed",
+            "note": "r10w74 zero legacy specifier imports in crate; see .scratch/dev/lanes/r10w74/REPORT.md"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (organization ~1 importer files) and .scratch/dev/lanes/r10w44/REPORT.md + r10w51 REPORT (recipes). Switch organization adopters to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in organization crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w74/REPORT.md with census delta.",
+        "nextAction": "r10w74 train 084c6350fb0fe3db9311653c247a05670d8f896e stamp integrating",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -447224,8 +447524,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w75",
           "claimedAt": "2026-12-15T02:33:11.492Z",
-          "heartbeatAt": "2026-12-15T02:33:11.492Z",
-          "expiresAt": "2026-12-15T03:03:11.492Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
@@ -447259,8 +447559,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w76",
           "claimedAt": "2026-12-15T02:33:13.182Z",
-          "heartbeatAt": "2026-12-15T02:33:13.182Z",
-          "expiresAt": "2026-12-15T03:03:13.182Z",
+          "heartbeatAt": "2026-12-15T02:35:49.580Z",
+          "expiresAt": "2026-12-15T03:05:49.580Z",
           "generation": 358
         },
         "baseSha": null,
@@ -447284,17 +447584,17 @@
       "migratedPackets": 3578,
       "statusCounts": {
         "pending": 1,
-        "in_progress": 27,
+        "in_progress": 6,
         "ready_for_integration": 0,
-        "integrating": 0,
+        "integrating": 20,
         "migrated": 3578,
-        "blocked": 105,
+        "blocked": 106,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:33:14.114Z",
+    "updatedAt": "2026-12-15T02:36:26.038Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
