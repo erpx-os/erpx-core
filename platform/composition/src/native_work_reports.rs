@@ -212,32 +212,32 @@ fn cell(row: &sqlx::postgres::PgRow, name: &str) -> Result<Value, BusinessError>
     let value = match type_name.as_str() {
         "TEXT" | "VARCHAR" | "BPCHAR" | "NAME" => row
             .try_get::<Option<String>, _>(name)
-            .map(|value| value.map(Value::String).unwrap_or(Value::Null))?,
+            .map(|value| value.map(Value::String).unwrap_or(Value::Null)).map_err(|_| unavailable())?,
         "INT8" => row
             .try_get::<Option<i64>, _>(name)
-            .map(|value| value.map(Value::from).unwrap_or(Value::Null))?,
+            .map(|value| value.map(Value::from).unwrap_or(Value::Null)).map_err(|_| unavailable())?,
         "INT4" => row.try_get::<Option<i32>, _>(name).map(|value| {
             value
                 .map(|number| Value::from(i64::from(number)))
                 .unwrap_or(Value::Null)
-        })?,
+        }).map_err(|_| unavailable())?,
         "INT2" => row.try_get::<Option<i16>, _>(name).map(|value| {
             value
                 .map(|number| Value::from(i64::from(number)))
                 .unwrap_or(Value::Null)
-        })?,
+        }).map_err(|_| unavailable())?,
         "FLOAT8" => row.try_get::<Option<f64>, _>(name).map(|value| {
             value
                 .and_then(serde_json::Number::from_f64)
                 .map(Value::Number)
                 .unwrap_or(Value::Null)
-        })?,
+        }).map_err(|_| unavailable())?,
         "FLOAT4" => row.try_get::<Option<f32>, _>(name).map(|value| {
             value
                 .and_then(|number| serde_json::Number::from_f64(f64::from(number)))
                 .map(Value::Number)
                 .unwrap_or(Value::Null)
-        })?,
+        }).map_err(|_| unavailable())?,
         "NUMERIC" => row
             .try_get::<Option<String>, _>(name)
             .map(|value| match value {
@@ -248,14 +248,14 @@ fn cell(row: &sqlx::postgres::PgRow, name: &str) -> Result<Value, BusinessError>
                     .and_then(serde_json::Number::from_f64)
                     .map(Value::Number)
                     .unwrap_or(Value::Null),
-            })?,
+            }).map_err(|_| unavailable())?,
         "BOOL" => row
             .try_get::<Option<bool>, _>(name)
-            .map(|value| value.map(Value::Bool).unwrap_or(Value::Null))?,
+            .map(|value| value.map(Value::Bool).unwrap_or(Value::Null)).map_err(|_| unavailable())?,
         "JSON" | "JSONB" => row
             .try_get::<Option<Value>, _>(name)
-            .map(|value| value.unwrap_or(Value::Null))?,
-        _ => row.try_get::<Value, _>(name)?,
+            .map(|value| value.unwrap_or(Value::Null)).map_err(|_| unavailable())?,
+        _ => row.try_get::<Value, _>(name).map_err(|_| unavailable())?,
     };
     Ok(value)
 }
