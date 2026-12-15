@@ -361,6 +361,38 @@
     },
     {
       "method": "GET",
+      "path": "people/learning-worker-startup"
+    },
+    {
+      "method": "POST",
+      "path": "people/learning-worker-startup"
+    },
+    {
+      "method": "GET",
+      "path": "people/learning-worker-startup/accounts"
+    },
+    {
+      "method": "POST",
+      "path": "people/learning-worker-startup/prepare"
+    },
+    {
+      "method": "GET",
+      "path": "people/learning-worker-startup/people"
+    },
+    {
+      "method": "POST",
+      "path": "people/learning-worker-startup/{personId}/placement/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/learning-worker-startup/{personId}/placement/submit"
+    },
+    {
+      "method": "POST",
+      "path": "people/learning-worker-startup/{personId}/placements/{caseId}/cancel"
+    },
+    {
+      "method": "GET",
       "path": "people/organization/drafts"
     },
     {

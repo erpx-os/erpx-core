@@ -2682,6 +2682,55 @@ pub fn mount(
         }
     }
 
+    // People & Payroll: Learning worker-startup (workspace / accounts /
+    // prepare / placement preview+submit / placement cancel). One
+    // pool backend per Holding: Holding pool + control pool (pools[0],
+    // Identity account rows) + commercial catalogue + the Holding id
+    // minted into every synthetic unit identity (G1 seam).
+    {
+        let mut targets = Vec::with_capacity(config.holdings.len());
+        for (i, holding) in config.holdings.iter().enumerate() {
+            let catalogue = erpx_commercial_server::public::purchases::current_package_catalogue()
+                .map_err(|_| "PRIVATE_API_LEARNING_WORKER_STARTUP_INVALID")?;
+            let backend = std::sync::Arc::new(
+                erpx_people_payroll_server::public::native_r3_learning_worker_startup::PgWsPoolBackend::new(
+                    pools[i + 1].clone(),
+                    pools[0].clone(),
+                    catalogue,
+                    holding.registration.holding_id.clone(),
+                ),
+            );
+            let writes: std::sync::Arc<
+                dyn erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupStorePort,
+            > = std::sync::Arc::new(
+                erpx_people_payroll_server::public::native_r3_learning_worker_startup::PgLearningWorkerStartupStore::new(
+                    pools[i + 1].clone(),
+                ),
+            );
+            let engine = std::sync::Arc::new(
+                erpx_people_payroll_server::public::native_r3_learning_worker_startup::WorkerStartupEngine::learn(
+                    backend, writes,
+                ),
+            );
+            let ports = erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupPorts::with_pg(
+                pools[i + 1].clone(),
+                engine,
+            );
+            targets.push((
+                erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                },
+                ports,
+            ));
+        }
+        router = router.merge(
+            erpx_people_payroll_server::public::native_r3_learning_worker_startup::router(targets)
+                .map_err(|_| "PRIVATE_API_LEARNING_WORKER_STARTUP_INVALID")?,
+        );
+    }
+
     // Inventory: POS initial physical stock detail read.
     router = router.merge(
         erpx_inventory_server::public::native_r3_initial_stock_detail::router_for_holdings(
