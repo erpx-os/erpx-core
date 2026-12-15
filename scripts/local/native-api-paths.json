@@ -1285,6 +1285,22 @@
     },
     {
       "method": "GET",
+      "path": "authority"
+    },
+    {
+      "method": "POST",
+      "path": "authority/appointments"
+    },
+    {
+      "method": "POST",
+      "path": "authority/flows"
+    },
+    {
+      "method": "POST",
+      "path": "authority/decisions"
+    },
+    {
+      "method": "GET",
       "path": "learning"
     },
     {
@@ -2771,10 +2787,6 @@
       "path": "/api/v1/platform/operations/recover"
     },
     {
-      "method": "POST",
-      "path": "/api/pos/stripe/webhook"
-    },
-    {
       "host": "acme.jesadakorn.com",
       "method": "GET",
       "path": "/api/legal-portal/{holdingSlug}/continue"
@@ -2793,6 +2805,26 @@
       "host": "ezze-dev.jesadakorn.com",
       "method": "GET",
       "path": "/api/legal-portal/{holdingSlug}/continue"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/pos/stripe/webhook"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/pos/stripe/webhook"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/pos/stripe/webhook"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/pos/stripe/webhook"
     }
   ],
   "platformPages": [

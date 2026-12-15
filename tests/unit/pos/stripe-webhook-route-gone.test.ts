@@ -33,6 +33,8 @@ describe('pos stripe webhook route is retired native', () => {
     const config = JSON.parse(read('scripts/local/native-api-paths.json')) as {
       platform: Array<{ method: string; path: string }>;
     };
-    expect(config.platform).toContainEqual({ method: 'POST', path: '/api/pos/stripe/webhook' });
+    const pins = config.platform.filter((entry) => entry.path === '/api/pos/stripe/webhook');
+    expect(pins).toHaveLength(4);
+    for (const entry of pins) expect(entry.method).toBe('POST');
   });
 });

@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "bd4f7dad289c68a023566ce395a6c483d2fc963c",
+  "sourceSha": "c16a43693bf7f2c7267af08a778fda588bf2f50c",
   "generatedAt": "2026-12-15T02:59:57Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 188,
-    "remaining": 60,
-    "deleteReady": 33,
+    "retired": 189,
+    "remaining": 59,
+    "deleteReady": 34,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -4319,21 +4319,66 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/authority",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/authority/appointments",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/authority/flows",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/authority/decisions",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/admin/src/app/api/v1/holdings/[holdingSlug]/authority/[[...path]]/route.ts"
       ],
       "blockers": [
-        "Catch-all retains TS SQL authority reads/writes",
-        "No exact Rust authority catch-all route"
+        "waiver: OverrideBranchExecutor bound fail-closed in composition (OVERRIDE_UNAVAILABLE 404 detail gate; OVERRIDE_BRANCH_UNAVAILABLE 503 branches) until Records request-act + PeoplePayroll expense/leave/overtime native writers are wired (r16w02 REPORT step 2; r16w30 owner prep). Overview/appointments/flows fully bound."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/authority",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/authority/appointments",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/authority/flows",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/authority/decisions",
+        "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/authority",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/authority/appointments",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/authority/flows",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/authority/decisions",
+        "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/authority",
+        "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/authority/appointments",
+        "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/authority/flows",
+        "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/authority/decisions"
+      ],
       "deletionPlan": [
         "Port authority overview, appointments, flows and decisions to native before deleting catch-all"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L05",
@@ -7603,7 +7648,10 @@
         "waiver: legacy `event` pos_jobs drain owner post-cutover undecided (r16w03 REPORT); TS createPosStripe provider/drain ports retained for OAuth/settings, webhook fn retired."
       ],
       "gatewayEntries": [
-        "*|POST|/api/pos/stripe/webhook"
+        "acme.jesadakorn.com|POST|/api/pos/stripe/webhook",
+        "northstar.jesadakorn.com|POST|/api/pos/stripe/webhook",
+        "admin.jesadakorn.com|POST|/api/pos/stripe/webhook",
+        "ezze-dev.jesadakorn.com|POST|/api/pos/stripe/webhook"
       ],
       "deletionPlan": [
         "Implement native Stripe webhook ingress with signature verification and owner SQL effects",

@@ -163,11 +163,18 @@ use erpx_identity_access_server::public::{
     account_inbound_http::{
         CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
     },
-    work_context::HoldingWorkContextInspector,
+    work_context::{HoldingWorkContextInspector, WorkScopeKind},
 };
 #[cfg(feature = "existing-business")]
 use erpx_organization_server::public::authority_flow_preview::{
     FlowPreviewActor, PgAuthorityFlowPreviewRead, handle_flow_preview,
+};
+#[cfg(feature = "existing-business")]
+use erpx_organization_server::public::native_r3_authority::{
+    CatchAllResponse, DepartmentOverrideInput, DepartmentOverridePorts, OverrideBranchExecutor,
+    OverrideFuture,
+    PgAuthorityCatchAll, PgDepartmentOverridePorts, handle_catch_all, idempotency_key_required,
+    origin_forbidden,
 };
 #[cfg(feature = "existing-business")]
 use serde_json::Value;
@@ -3290,6 +3297,311 @@ fn authority_flow_preview_business(error: PgTransactionError<BusinessError>) -> 
     }
 }
 
+/// Branch executor bound in composition until the Records/PeoplePayroll
+/// native override writers are wired: every branch fails closed.
+/// Waiver recorded in the register (r16w02 package).
+#[cfg(feature = "existing-business")]
+struct UnboundOverrideBranchExecutor;
+
+#[cfg(feature = "existing-business")]
+fn unbound_override_branch() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "OVERRIDE_BRANCH_UNAVAILABLE",
+        "Override branch unavailable.",
+    )
+}
+
+#[cfg(feature = "existing-business")]
+impl OverrideBranchExecutor for UnboundOverrideBranchExecutor {
+    fn detail_gate<'a>(
+        &'a self,
+        _kind: &'a str,
+        _id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), BusinessError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            Err(BusinessError::new(
+                FailureKind::NotFound,
+                "OVERRIDE_UNAVAILABLE",
+                "Override branch unavailable.",
+            ))
+        })
+    }
+    fn request_act<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: &'a str,
+        _expected_version: i64,
+        _note: &'a str,
+        _key: &'a str,
+        _cookie: Option<&'a str>,
+    ) -> OverrideFuture<'a> {
+        Box::pin(async move { Err(unbound_override_branch()) })
+    }
+    fn decide_expense<'a>(
+        &'a self,
+        _input: &'a DepartmentOverrideInput,
+        _key: &'a str,
+    ) -> OverrideFuture<'a> {
+        Box::pin(async move { Err(unbound_override_branch()) })
+    }
+    fn decide_leave<'a>(
+        &'a self,
+        _input: &'a DepartmentOverrideInput,
+        _key: &'a str,
+        _cookie: Option<&'a str>,
+    ) -> OverrideFuture<'a> {
+        Box::pin(async move { Err(unbound_override_branch()) })
+    }
+    fn decide_overtime<'a>(
+        &'a self,
+        _input: &'a DepartmentOverrideInput,
+        _action: &'a str,
+        _key: &'a str,
+    ) -> OverrideFuture<'a> {
+        Box::pin(async move { Err(unbound_override_branch()) })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+struct AuthorityCatchAllTarget {
+    host: String,
+    holding_slug: String,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    pool: DatabasePool,
+}
+
+#[cfg(feature = "existing-business")]
+struct AuthorityCatchAllState {
+    policy: Arc<AccountPolicy>,
+    scopes: FinanceJournalReadScopeHeaders,
+    targets: BTreeMap<(String, String), AuthorityCatchAllTarget>,
+}
+
+#[cfg(feature = "existing-business")]
+async fn authority_catch_all_inner(
+    state: &AuthorityCatchAllState,
+    holding_slug: &str,
+    method: &axum::http::Method,
+    headers: &axum::http::HeaderMap,
+    body: &axum::body::Bytes,
+    segments_owned: Vec<String>,
+) -> Result<CatchAllResponse, BusinessError> {
+    let host = headers
+        .get("host")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(authority_flow_preview_not_found)?;
+    let target = state
+        .targets
+        .get(&(host.to_owned(), holding_slug.to_owned()))
+        .ok_or_else(authority_flow_preview_not_found)?;
+    let inbound = parse_inbound_account_request(&state.policy, headers)?;
+    if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+        return Err(authority_flow_preview_not_found());
+    }
+    let expected_origin = inbound.expected_origin().to_owned();
+    let origin = unique_request_header(headers, "origin")?;
+    let is_post = *method == axum::http::Method::POST;
+    if is_post && origin.is_some_and(|value| value != expected_origin) {
+        return Err(origin_forbidden());
+    }
+    let key = unique_request_header(headers, "idempotency-key")?;
+    if is_post && key.is_none() {
+        return Err(idempotency_key_required());
+    }
+    let (branch, department) = state.scopes.slugs(headers)?;
+    let mut workspace =
+        CapturedHoldingMutation::capture(headers, branch, department).resolve()?;
+    workspace.mutation = is_post;
+    let raw: Value = if body.is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_slice(body).map_err(|_| {
+            BusinessError::invalid(
+                "VALIDATION_FAILED",
+                "Provide a complete authority request.",
+            )
+        })?
+    };
+    let access = WorkAuthorizationRequest {
+        permission: WorkPermissionRequirement::SelectedAssignment,
+        module: None,
+        destination: "authority".to_owned(),
+        api: true,
+    };
+    let pool = target.pool.clone();
+    let host = host.to_owned();
+    let origin_owned = origin.map(str::to_owned);
+    let key_owned = key.map(str::to_owned);
+    let cookie_owned = headers
+        .get("cookie")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let method_owned = method.as_str().to_owned();
+    target
+        .authorizer
+        .execute(
+            &host,
+            inbound.into_proof(),
+            workspace,
+            access,
+            move |_connection, current| {
+                let pool = pool.clone();
+                let segments_owned = segments_owned.clone();
+                let method_owned = method_owned.clone();
+                let expected_origin = expected_origin.clone();
+                let origin_owned = origin_owned.clone();
+                let key_owned = key_owned.clone();
+                let cookie_owned = cookie_owned.clone();
+                let raw = raw.clone();
+                Box::pin(async move {
+                    let selection = current.selection();
+                    let assignment = selection.assignment();
+                    let company_id = selection.workspace().company_id.as_str().to_owned();
+                    let overview_input =
+                        erpx_organization_server::public::native_r3_authority::AuthorityOverviewActorInput {
+                            company_id: company_id.clone(),
+                            user_id: assignment.user_id.as_str().to_owned(),
+                            is_owner: assignment.role == "holding_owner"
+                                && assignment.scope_kind == WorkScopeKind::Holding,
+                        };
+                    let write_actor = crate::organization_nodes::organization_actor(current)?;
+                    let decisions: Arc<dyn DepartmentOverridePorts> = Arc::new(
+                        PgDepartmentOverridePorts::new(
+                            pool.clone(),
+                            &company_id,
+                            Arc::new(UnboundOverrideBranchExecutor),
+                        ),
+                    );
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|duration| duration.as_millis() as i64)
+                        .unwrap_or_default();
+                    let ports =
+                        PgAuthorityCatchAll::new(pool, overview_input, write_actor, now, decisions);
+                    let segments: Vec<&str> =
+                        segments_owned.iter().map(String::as_str).collect();
+                    handle_catch_all(
+                        &ports,
+                        &method_owned,
+                        &segments,
+                        origin_owned.as_deref(),
+                        Some(&expected_origin),
+                        key_owned.as_deref(),
+                        cookie_owned.as_deref(),
+                        &raw,
+                    )
+                    .await
+                })
+            },
+        )
+        .await
+        .map_err(authority_flow_preview_business)
+}
+
+#[cfg(feature = "existing-business")]
+async fn authority_catch_all(
+    State(state): State<Arc<AuthorityCatchAllState>>,
+    axum::extract::Path(holding_slug): axum::extract::Path<String>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let parts: Vec<&str> = uri.path().split('/').collect();
+    let segments_owned: Vec<String> = parts
+        .get(6..)
+        .unwrap_or(&[])
+        .iter()
+        .map(|segment| (*segment).to_owned())
+        .collect();
+    match authority_catch_all_inner(
+        &state,
+        &holding_slug,
+        &method,
+        &headers,
+        &body,
+        segments_owned,
+    )
+    .await
+    {
+        Ok(result) => {
+            let mut response = Json(result.body).into_response();
+            if let Some(cache_control) = result.cache_control {
+                response.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    axum::http::HeaderValue::from_static(cache_control),
+                );
+            }
+            response
+        }
+        Err(error) => (
+            StatusCode::from_u16(match error.kind {
+                FailureKind::InvalidInput => 422,
+                FailureKind::Unauthenticated => 401,
+                FailureKind::Forbidden => 403,
+                FailureKind::NotFound => 404,
+                FailureKind::Conflict => 409,
+                FailureKind::Unavailable => 503,
+            })
+            .unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+            Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn authority_catch_all_router(
+    policy: Arc<AccountPolicy>,
+    registry: Arc<ConfiguredHoldingRegistry>,
+    scopes: FinanceJournalReadScopeHeaders,
+    targets: Vec<AuthorityCatchAllTarget>,
+) -> Result<Router, BusinessError> {
+    policy.validate()?;
+    let invalid = || {
+        BusinessError::invalid(
+            "ORGANIZATION_AUTHORITY_CATCH_ALL_CONFIGURATION_INVALID",
+            "Use exact distinct registered Holding targets.",
+        )
+    };
+    let mut configured = BTreeMap::new();
+    for target in targets {
+        let valid = policy
+            .audience(&target.host)
+            .and_then(|audience| registry.expected_for_audience(&audience).ok())
+            .is_some_and(|holding| holding.slug == target.holding_slug);
+        if !valid
+            || configured
+                .insert(
+                    (target.host.clone(), target.holding_slug.clone()),
+                    target,
+                )
+                .is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    if configured.is_empty() {
+        return Err(invalid());
+    }
+    Ok(Router::new()
+        .route(
+            "/api/v1/holdings/{holding_slug}/authority",
+            get(authority_catch_all).post(authority_catch_all),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/authority/{*path}",
+            get(authority_catch_all).post(authority_catch_all),
+        )
+        .with_state(Arc::new(AuthorityCatchAllState {
+            policy,
+            scopes,
+            targets: configured,
+        })))
+}
+
 #[cfg(feature = "existing-business")]
 async fn authority_flow_preview_inner(
     state: &AuthorityFlowPreviewState,
@@ -5776,6 +6088,39 @@ async fn assemble_checked(
                 targets,
             )
             .map_err(|_| "PRIVATE_API_AUTHORITY_FLOW_PREVIEW_INVALID")?,
+        );
+    }
+
+    #[cfg(feature = "existing-business")]
+    if !config.holdings.is_empty() {
+        let mut targets = Vec::new();
+        for (holding, pool) in config.holdings.iter().zip(pools.iter().skip(1)) {
+            let authorizer = Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pool.clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.policy).clone(),
+                    clock.clone(),
+                    config.holdings_registry.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_AUTHORITY_CATCH_ALL_INVALID")?,
+            );
+            targets.push(AuthorityCatchAllTarget {
+                host: holding.host.clone(),
+                holding_slug: holding.registration.slug.clone(),
+                authorizer,
+                pool: pool.clone(),
+            });
+        }
+        router = router.merge(
+            authority_catch_all_router(
+                config.policy.clone(),
+                config.holdings_registry.clone(),
+                FinanceJournalReadScopeHeaders,
+                targets,
+            )
+            .map_err(|_| "PRIVATE_API_AUTHORITY_CATCH_ALL_INVALID")?,
         );
     }
     #[cfg(feature = "existing-business")]
@@ -17072,6 +17417,11 @@ async fn assemble_checked(
             .iter()
             .map(|h| (h.host.clone(), h.registration.slug.clone()))
             .collect(),
+        authority_catch_all_targets: config
+            .holdings
+            .iter()
+            .map(|h| (h.host.clone(), h.registration.slug.clone()))
+            .collect(),
         account_bootstrap: config.account_bootstrap,
         directory_sign_in: directory_sign_in_mounted,
         directory_source: directory_source_mounted,
@@ -17245,6 +17595,7 @@ struct Boundary {
     stock_count_targets: BTreeSet<(String, String)>,
     organization_targets: BTreeSet<(String, String)>,
     authority_flow_preview_targets: BTreeSet<(String, String)>,
+    authority_catch_all_targets: BTreeSet<(String, String)>,
     account_bootstrap: bool,
     directory_sign_in: bool,
     directory_source: bool,
@@ -20285,6 +20636,21 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 .contains(&(host.to_owned(), (*slug).to_owned())),
             _ => false,
         };
+    let authority_catch_all = matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::POST
+    ) && match request
+        .uri()
+        .path()
+        .split('/')
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["", "api", "v1", "holdings", slug, "authority", ..] => state
+            .authority_catch_all_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        _ => false,
+    };
     let authority_flow_preview = request.method() == axum::http::Method::POST
         && match request
             .uri()
@@ -21348,6 +21714,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || quality
         || quality_work_context
         || authority_flow_preview
+        || authority_catch_all
         || pms
         || legal
         || messaging
@@ -21470,6 +21837,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             || support_sla
             || support_evidence
             || authority_flow_preview
+            || authority_catch_all
             || support_ticket_portal
             || support_attachment
             || organization_setup

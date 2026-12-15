@@ -37,9 +37,13 @@ use std::{future::Future, pin::Pin};
 // -- domain: bounded subpaths and exact transport contract --------------------
 
 /// The five bounded operations behind the two L05 authority handlers.
+/// Production catch-all dispatch uses the domain classifier
+/// (`crate::domain::native_r3_authority::classify_catch_all` via
+/// `handle_catch_all`); this combined table additionally names the
+/// dedicated preview handler.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AuthoritySubpath {
-    /// GET on the catch-all root (overview).
+    /// GET on any catch-all path (the retained handler ignores segments).
     Overview,
     /// POST `/authority/appointments`.
     Appointments,
@@ -80,10 +84,12 @@ impl AuthoritySubpath {
 }
 
 /// Map one method and the catch-all path segments onto a bounded operation.
-/// Anything outside this table is the retained `404 NOT_FOUND` branch.
+/// Mirrors the retained handlers: GET ignores the segments entirely, POST
+/// serves the three single-segment operations plus the dedicated preview.
+/// Anything else is the retained `404 NOT_FOUND` branch.
 pub fn classify(method: &str, segments: &[&str]) -> Option<AuthoritySubpath> {
     match (method, segments) {
-        ("GET", []) => Some(AuthoritySubpath::Overview),
+        ("GET", _) => Some(AuthoritySubpath::Overview),
         ("POST", ["appointments"]) => Some(AuthoritySubpath::Appointments),
         ("POST", ["flows"]) => Some(AuthoritySubpath::Flows),
         ("POST", ["decisions"]) => Some(AuthoritySubpath::Decisions),
@@ -407,7 +413,15 @@ mod tests {
             Some(AuthoritySubpath::FlowsPreview)
         );
         assert_eq!(classify("POST", &[]), None);
-        assert_eq!(classify("GET", &["appointments"]), None);
+        // The retained GET handler never reads the catch-all segments.
+        assert_eq!(
+            classify("GET", &["appointments"]),
+            Some(AuthoritySubpath::Overview)
+        );
+        assert_eq!(
+            classify("GET", &["anything", "else"]),
+            Some(AuthoritySubpath::Overview)
+        );
         assert_eq!(classify("POST", &["unknown"]), None);
         assert_eq!(classify("POST", &["flows", "publish"]), None);
     }
