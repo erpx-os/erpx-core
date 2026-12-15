@@ -1953,6 +1953,10 @@
     },
     {
       "method": "GET",
+      "path": "routing-attention"
+    },
+    {
+      "method": "GET",
       "path": "approvals"
     },
     {

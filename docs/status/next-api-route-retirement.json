@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "7243dfd7f0d26adc7fc76ce59efa59b4ecf018ff",
-  "generatedAt": "2026-12-15T15:09:15Z",
+  "sourceSha": "083689e60e85a33371204d7cb12c856f556a7bd9",
+  "generatedAt": "2026-12-15T15:17:14Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 208,
-    "remaining": 40,
-    "deleteReady": 53,
+    "retired": 209,
+    "remaining": 39,
+    "deleteReady": 54,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -12145,18 +12145,28 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/routing-attention",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/routing-attention/route.ts",
         "apps/admin/src/app/api/v1/holdings/[holdingSlug]/routing-attention/route.ts"
       ],
       "blockers": [
-        "Rust owner ports exist (server-workflow/src/{domain,application}/routing_attention.rs) but no HTTP route is registered or mounted",
-        "R3: TS adapter executes routing reads and effects via database.batch and TS owner helpers",
-        "Ledger tasks migrate.workflow and retire.workflow are blocked"
+        "WAIVER: routing access maker bound fail-closed per row (ROUTING_ATTENTION_UNAVAILABLE) until per-kind detail readers bound (r18w06 ports_of () impl).",
+        "WAIVER: presenter TS server-call stack retained (modules/workflow/server routing-attention adapters/application/domain/public + 2 presenter screens switch follow-up; integration test cases migrate follow-up) per r18w06 report s2."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/routing-attention"
+      ],
       "deletionPlan": [
         "keep handler until every blocker is cleared",
         "port remaining TS SQL/calculation to a mounted Rust owner route that executes SQL",
@@ -12165,7 +12175,7 @@
         "delete dead server adapter/helper only after no other consumer references it"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L14",

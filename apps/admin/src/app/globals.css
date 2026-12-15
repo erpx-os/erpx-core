@@ -3270,7 +3270,6 @@
 @source "../../../../modules/workflow/server/src/adapters/project-worker-startup-evidence.ts";
 @source "../../../../modules/workflow/server/src/adapters/records-record-details-owned-facts.ts";
 @source "../../../../modules/workflow/server/src/adapters/records-route-checks.ts";
-@source "../../../../modules/workflow/server/src/adapters/routing-attention.ts";
 @source "../../../../modules/workflow/server/src/adapters/technology-provisioning-effects.ts";
 @source "../../../../modules/workflow/server/src/adapters/work-package-obligation-sources.ts";
 @source "../../../../modules/workflow/server/src/adapters/work-report-facts.ts";
@@ -3281,11 +3280,9 @@
 @source "../../../../modules/workflow/server/src/application/flow-access.ts";
 @source "../../../../modules/workflow/server/src/application/flow-routing.ts";
 @source "../../../../modules/workflow/server/src/application/flow-work.ts";
-@source "../../../../modules/workflow/server/src/application/routing-attention.ts";
 @source "../../../../modules/workflow/server/src/domain/commands.ts";
 @source "../../../../modules/workflow/server/src/domain/flow-routing.ts";
 @source "../../../../modules/workflow/server/src/domain/flow-work.ts";
-@source "../../../../modules/workflow/server/src/domain/routing-attention.ts";
 @source "../../../../modules/workflow/server/src/public/approval-administration.ts";
 @source "../../../../modules/workflow/server/src/public/approval-participant-projection.ts";
 @source "../../../../modules/workflow/server/src/public/approval-planning.ts";
@@ -3326,7 +3323,6 @@
 @source "../../../../modules/workflow/server/src/public/project-worker-startup-evidence.ts";
 @source "../../../../modules/workflow/server/src/public/records-record-details-owned-facts.ts";
 @source "../../../../modules/workflow/server/src/public/records-route-checks.ts";
-@source "../../../../modules/workflow/server/src/public/routing-attention.ts";
 @source "../../../../modules/workflow/server/src/public/technology-provisioning-effects.ts";
 @source "../../../../modules/workflow/server/src/public/work-package-obligation-sources.ts";
 @source "../../../../modules/workflow/server/src/public/work-report-facts.ts";
@@ -3570,7 +3566,6 @@
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/files/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/links/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/media-publications/route.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/routing-attention/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/work/reports/route.ts";
 @source "../../../../platform/workplace/src/routes/error.tsx";
 @source "../../../../platform/workplace/src/routes/forbidden.tsx";
