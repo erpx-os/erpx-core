@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "1deb831ef6c697ed5264bb1016add9398eefdd9e",
-  "generatedAt": "2026-12-15T21:25:24Z",
+  "sourceSha": "81caefcbdd07d2cebac5aa3c8e181569d86a51cc",
+  "generatedAt": "2026-12-15T21:30:17Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 238,
-    "remaining": 10,
-    "deleteReady": 84,
+    "retired": 239,
+    "remaining": 9,
+    "deleteReady": 85,
     "catchAlls": 10,
     "R3-ts-read": 13,
     "R2-native-exec": 0,
@@ -5399,23 +5399,35 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/posts/{post_id}/ai-drafts",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/posts/[id]/ai-drafts/route.ts"
       ],
       "blockers": [
-        "R3: betaHandler('ai-drafts') runs TS createAiDraft with SQL and AI provider calculation; no Rust route",
-        "AI draft result hashing/receipt validation is TS business logic",
-        "No native owner route or retirement test"
+        "WAIVER W-CONTAINER-PROOF: container-mode Option-A proof owed (no docker daemon on this host at land time); host-mode proof OVERALL PASS (spawner landed, live PDA env names PASS).",
+        "WAIVER W-A1 (endpoint cache): configured-provider handling converges \u2014 live TS passes provider=undefined so adapters/social-ai.ts:78 sets useConfiguredProvider=(provider===callAi)=true, resolving the configured provider first (application/social-ai.ts:89-90) with the env callAi floor (503 AI_UNAVAILABLE when any of AI_BASE_URL/AI_MODEL/AI_API_KEY is missing, :84-85) as fallback; the native agent port resolves identically (configured snapshot capture + finish-time recheck, env_endpoint None -> 503 provider_failure). Residual delta: BetaAiDraftContext carries no endpoint, so AgentBetaAiDraftPort caches the endpoint resolved by context() per company (bounded, clear-on-full) and a cache miss/mismatch falls back to the env endpoint where TS would re-resolve the configured provider. Prior-draft replay compares provider_json on both paths (AI_DRAFT_CHANGED 409 on config flip).",
+        "WAIVER W-A2 (department bind): SocialAiDraftActor carries no department at HEAD; composition binds the department scope node from the assignment row for department-scoped assignments, but a department-workspace actor on a holding/branch assignment gets a Null department bind (assignment-version guard then fails closed toward AI_LIMIT where TS would pass). Fix properly by carrying department through SocialAiDraftActor.",
+        "WAIVER W-A3 (phase prelude subset): composition owner prelude is source-lock + reserve backfill as boolean guard asserts; TS withWorkSocialAiPhase also runs purchase/provider locks, pending-state and identity before/after checks and deferred state guards. Duplicate reserve still fails closed to AI_LIMIT via draft primary-key conflict; audit command_assertions rows are not staged (guards execute as SELECT booleans, clear is a no-op delete). Wire codes match; audit rows differ.",
+        "WAIVER W-PARITY (env gate, r55w15+r56w12+r58y06): PDA builds AiProviderEnv only from its own process env (AI_BASE_URL/AI_MODEL/AI_API_KEY, private_development_api.rs:7289-7291 at 0df324a0ae (beta_backend call :9949); no dotenv loading in composition). The canonical container dev launcher spawned private-api with a scrubbed env excluding all three vars (scripts/local/dev-container-native-start.ts:95); the r58y06 Option A container patch feeds the five-name allowlist from the operator file /run/erpx-secrets/ai-deployment.env into the api role only and folds its digest into the lease configuration hash. Host dev PDA is pinned by the r58y06 Option A host spawner (scripts/local/dev-native-api.ts run via Bun from the repo root, which auto-loads .env.local; names-only missing-names warning, never refuses). Until both Option A patches land, or a waiver is recorded here instead, container/host ai-drafts may answer 503 AI_UNAVAILABLE. Route-gone witnesses green (apps-posts + beta-route-gone)."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/posts/{id}/ai-drafts"
+      ],
       "deletionPlan": [
-        "port createAiDraft and its receipt contract to a native route before deleting",
-        "delete handler and re-exports"
+        "done: PgBetaBackend ai_port bound via posts_beta_bindings::beta_backend (AgentBetaAiDraftPort over PgSocialAiDraftPort) in Phase A commit b07b76e31ce3; Phase B adds POST posts/{id}/ai-drafts holdingPaths pin + scoped postsDetail proxy bypass (task-source|task|ai-drafts), deletes TS ai-drafts product route + launcher re-export + api.ts ai-drafts branch + createAiDraft/aiRequest wiring in beta-api.ts and api.ts ports, extends apps-posts route-gone witness (8 files, ai-drafts pin + bypass asserts) and removes ai-drafts files from beta-route-gone KEPT (r55w15, re-anchored r56w12). Env plumbing: r58y06 Option A patches (container feed + host spawner) must land or be waived before this flip. TS social-ai engine kept for tests/eval (separate lane)."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L06",
