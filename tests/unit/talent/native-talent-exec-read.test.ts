@@ -8,9 +8,6 @@ const { nativeRequest, enforcementMode, moduleAccess } = vi.hoisted(() => ({
   moduleAccess: vi.fn(() => true),
 }));
 vi.mock('@erpx/platform-runtime-server/public/native-http', () => ({ nativeRequest }));
-vi.mock('@erpx/commercial-server/public/purchase-command-boundary', () => ({
-  talentPackageEnforcementMode: enforcementMode,
-}));
 vi.mock('@erpx/commercial-server/adapters/development-package-enforcement', () => ({
   talentPackageEnforcementMode: enforcementMode,
 }));
