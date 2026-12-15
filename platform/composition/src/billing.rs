@@ -22,6 +22,13 @@ use erpx_billing_server::public::invoice_http::{
     BillingInvoiceHttpResponse, BillingInvoiceHttpTarget,
 };
 use erpx_billing_server::public::retry_job::{RetryJob, execute_retry_job};
+use erpx_billing_server::public::payment_command::{
+    PaymentCommand, execute_payment_command_with_stripe_ports,
+};
+use erpx_billing_server::public::payment_command_http::{
+    BillingPaymentCommandHttpBackend, BillingPaymentCommandHttpFuture,
+    BillingPaymentCommandHttpRequest, BillingPaymentCommandHttpResponse,
+};
 use erpx_billing_server::public::retry_job_http::{
     BillingRetryJobHttpBackend, BillingRetryJobHttpFuture, BillingRetryJobHttpRequest,
     BillingRetryJobHttpResponse,
@@ -304,6 +311,22 @@ async fn billing_actor(
 /// projection adds no new DB read.
 fn actor_context(actor: &BillingActor, target: &HoldingId) -> Result<Value, BusinessError> {
     serde_json::to_value(actor.context(target)).map_err(|_| unavailable())
+}
+
+/// Retained Stripe return URL for one payment link command:
+/// `{origin}/holdings/{slug}/settings?section=usage`, where the origin
+/// is the deployment public origin when configured (the retained
+/// `BETTER_AUTH_URL` base) and otherwise the validated request host.
+fn payment_return_url(host: &str, slug: &str) -> String {
+    let base = std::env::var("ERPX_PUBLIC_ORIGIN")
+        .ok()
+        .map(|value| value.trim_end_matches('/').to_owned())
+        .filter(|value| {
+            (value.starts_with("https://") && !value[8..].contains('/'))
+                || (value.starts_with("http://") && !value[7..].contains('/'))
+        })
+        .unwrap_or_else(|| format!("https://{host}"));
+    format!("{base}/holdings/{slug}/settings?section=usage")
 }
 
 pub struct BillingService<C> {
@@ -1105,6 +1128,204 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
             .await
     }
 
+    /// Native Billing payment commands (`portal` / `setup` /
+    /// `resolve-legacy` / `payment-mode`) on the Holding surface:
+    /// Holding-owner gate inside the owner use case
+    /// (`require_payment_command`); the Stripe customer mint (when the
+    /// account has none) and the payment operations go through the
+    /// real composition ports. The receipt `result_json` is the exact
+    /// `{ok:true}` / `{ok:true,url}` payload the owner HTTP router
+    /// re-validates before responding.
+    pub async fn payment_command<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        command: PaymentCommand,
+        return_url: String,
+    ) -> Result<BillingPaymentCommandHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let command = Arc::new(command);
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::access(),
+                BillingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let command = command.clone();
+                    let return_url = return_url.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.read")?;
+                        let now = clock.now();
+                        let actor = billing_actor(current, connection, now).await?;
+                        let mut customer_port =
+                            crate::billing_stripe::CompositionStripeCustomer::from_env()?;
+                        let mut payment_port =
+                            crate::billing_stripe::CompositionStripePayment::from_env()?;
+                        let receipt = execute_payment_command_with_stripe_ports(
+                            connection,
+                            &actor,
+                            &holding,
+                            &command,
+                            &return_url,
+                            &mut customer_port,
+                            &mut payment_port,
+                            now,
+                        )
+                        .await?;
+                        let data: serde_json::Value = serde_json::from_str(&receipt.result_json)
+                            .map_err(|_| unavailable())?;
+                        Ok(BillingPaymentCommandHttpResponse {
+                            data,
+                            context: actor_context(&actor, &holding)?,
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
+    /// Platform dispatch of the same four commands: the browser session
+    /// is bound to ERPX's Holding (`h003`) and the customer Holding is
+    /// selected by `?holdingId=` exactly as in `platform_workspace`.
+    /// The platform-assignment validation SQL and actor construction
+    /// are that method's, verbatim; the owner `require_payment_command`
+    /// gate (platform administrator only) runs inside the use case.
+    async fn platform_payment_command(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        assignment_id: AssignmentId,
+        customer: HoldingId,
+        command: PaymentCommand,
+    ) -> Result<BillingPaymentCommandHttpResponse, Error> {
+        if self.configuration.holding.as_str() != "h003"
+            || selection.branch_slug.is_some()
+            || selection.department_slug.is_some()
+        {
+            return Err(scope().into());
+        }
+        let clock = self.clock.clone();
+        let control = self.control.clone();
+        let return_host = host.to_owned();
+        let command = Arc::new(command);
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(move || Ok(selection)),
+                WorkAuthorizationRequest {
+                    permission: "manage_erpx.access".into(),
+                    module: None,
+                    destination: "erpx-management/billing".into(),
+                    api: true,
+                },
+                BillingSources,
+                move |_connection, current| {
+                    let clock = clock.clone();
+                    let control = control.clone();
+                    let assignment_id = assignment_id.clone();
+                    let customer = customer.clone();
+                    let command = command.clone();
+                    let return_host = return_host.clone();
+                    Box::pin(async move {
+                        if current.selection().assignment().scope_kind != WorkScopeKind::Holding {
+                            return Err(scope().into());
+                        }
+                        let user_id = current.user_id().clone();
+                        let session_id = current.session_id().clone();
+                        let expires_at = current.expires_at();
+                        PgUnitOfWork::new(control)
+                            .run_once(TransactionOptions::default(), move |connection| {
+                                let command = command.clone();
+                                let return_host = return_host.clone();
+                                Box::pin(async move {
+                                    let now = clock.now();
+                                    let (role, assignment_expiry) =
+                                        sqlx::query_as::<_, (String, i64)>(
+                                            "SELECT role, valid_until FROM platform_assignments
+                                         WHERE id = $1 AND user_id = $2
+                                           AND iam_assignment_active(id, $3)
+                                           AND iam_principal_active(user_id, 'platform', $3)
+                                           AND NOT EXISTS (
+                                             SELECT 1 FROM iam_revoked_sessions
+                                             WHERE session_id = $4 AND company_id = 'platform'
+                                               AND user_id = $2
+                                           )",
+                                        )
+                                        .bind(assignment_id.as_str())
+                                        .bind(user_id.as_str())
+                                        .bind(now.get())
+                                        .bind(session_id.as_str())
+                                        .fetch_optional(&mut *connection)
+                                        .await?
+                                        .ok_or_else(scope)?;
+                                    let actor = BillingActor {
+                                        user_id,
+                                        assignment_id,
+                                        holding_id: None,
+                                        platform: true,
+                                        role,
+                                        expires_at: Some(expires_at.min(assignment_expiry)),
+                                    };
+                                    let slug: String = sqlx::query_scalar(
+                                        "SELECT slug FROM holding_bindings
+                                         WHERE holding_id = $1 AND status = 'active'",
+                                    )
+                                    .bind(customer.as_str())
+                                    .fetch_optional(&mut *connection)
+                                    .await?
+                                    .ok_or_else(not_found)?;
+                                    let return_url = payment_return_url(&return_host, &slug);
+                                    let mut customer_port =
+                                        crate::billing_stripe::CompositionStripeCustomer::from_env(
+                                        )?;
+                                    let mut payment_port =
+                                        crate::billing_stripe::CompositionStripePayment::from_env(
+                                        )?;
+                                    let receipt = execute_payment_command_with_stripe_ports(
+                                        connection,
+                                        &actor,
+                                        &customer,
+                                        &command,
+                                        &return_url,
+                                        &mut customer_port,
+                                        &mut payment_port,
+                                        now,
+                                    )
+                                    .await?;
+                                    let data: serde_json::Value =
+                                        serde_json::from_str(&receipt.result_json)
+                                            .map_err(|_| unavailable())?;
+                                    Ok(BillingPaymentCommandHttpResponse {
+                                        data,
+                                        context: actor_context(&actor, &customer)?,
+                                    })
+                                })
+                            })
+                            .await
+                    })
+                },
+            )
+            .await
+    }
+
     /// Native Billing seat-forecast baseline read on the Control database.
     pub async fn forecast(
         &self,
@@ -1898,6 +2119,93 @@ impl<C: Clock + Send + Sync + 'static> BillingApproveTargetHttpBackend
                     proof,
                     move || Ok(selection),
                     request.command,
+                )
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+pub struct BillingPaymentBackend<C> {
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    service: Arc<BillingService<C>>,
+}
+
+impl<C: Clock + Send + Sync + 'static> BillingPaymentBackend<C> {
+    pub fn new(
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        service: Arc<BillingService<C>>,
+    ) -> Self {
+        Self {
+            policy,
+            scopes,
+            service,
+        }
+    }
+
+    fn context(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+        let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(not_found());
+        }
+        let (branch, department) = self.scopes.slugs(headers)?;
+        Ok((
+            inbound.into_proof(),
+            HoldingWorkspaceRequest {
+                company_id: self.service.company().clone(),
+                branch_slug: branch,
+                department_slug: department,
+                expected: None,
+                mutation: false,
+            },
+        ))
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> BillingPaymentCommandHttpBackend
+    for BillingPaymentBackend<C>
+{
+    fn command<'a>(
+        &'a self,
+        request: BillingPaymentCommandHttpRequest<'a>,
+    ) -> BillingPaymentCommandHttpFuture<'a, BillingPaymentCommandHttpResponse> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            let command: PaymentCommand = request.command.into();
+            if let Some(customer) = request.platform_customer {
+                let mut values = request.headers.get_all("x-erpx-platform-assignment").iter();
+                let assignment = values
+                    .next()
+                    .and_then(|value| value.to_str().ok())
+                    .filter(|_| values.next().is_none())
+                    .ok_or_else(scope)?;
+                let assignment = AssignmentId::new(assignment).map_err(|_| scope())?;
+                return self
+                    .service
+                    .platform_payment_command(
+                        request.host,
+                        proof,
+                        selection,
+                        assignment,
+                        customer,
+                        command,
+                    )
+                    .await
+                    .map_err(business);
+            }
+            let return_url = payment_return_url(request.host, request.holding_slug);
+            self.service
+                .payment_command(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    command,
+                    return_url,
                 )
                 .await
                 .map_err(business)

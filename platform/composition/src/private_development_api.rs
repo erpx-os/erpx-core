@@ -7041,6 +7041,7 @@ async fn assemble_checked(
         let mut billing_enrollment_targets = Vec::new();
         let mut billing_enroll_targets = Vec::new();
         let mut billing_approve_target_targets = Vec::new();
+        let mut billing_payment_targets = Vec::new();
         let mut billing_invoice_targets = Vec::new();
         let mut billing_rollout_targets = Vec::new();
         let mut billing_provider_targets = Vec::new();
@@ -11100,6 +11101,18 @@ async fn assemble_checked(
                         )),
                     },
                 );
+                billing_payment_targets.push(
+                    erpx_billing_server::public::payment_command_http::BillingPaymentCommandHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(crate::billing::BillingPaymentBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            billing_service.clone(),
+                        )),
+                    },
+                );
                 billing_forecast_targets.push(
                     erpx_billing_server::public::forecast_http::BillingForecastHttpTarget {
                         host: holding.host.clone(),
@@ -12736,6 +12749,14 @@ async fn assemble_checked(
                     billing_approve_target_targets,
                 )
                 .map_err(|_| "PRIVATE_API_BILLING_APPROVE_TARGET_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !billing_payment_targets.is_empty() {
+            router = router.merge(
+                erpx_billing_server::public::payment_command_http::billing_payment_command_router(
+                    billing_payment_targets,
+                )
+                .map_err(|_| "PRIVATE_API_BILLING_PAYMENT_CONFIGURATION_INVALID")?,
             );
         }
         if !billing_invoice_targets.is_empty() {
