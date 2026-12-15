@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44822,
+    "revision": 44840,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -455748,19 +455748,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r05",
-          "claimedAt": "2026-12-15T05:34:34.267Z",
-          "heartbeatAt": "2026-12-15T05:34:34.267Z",
-          "expiresAt": "2026-12-15T06:04:34.267Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r05/REPORT.md",
+            "result": "passed",
+            "sourceSha": "709803b3b02b9a921c2af829f949d7d13b504359",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -455775,7 +455776,7 @@
         "resources": [
           "owner:reproof-r05"
         ],
-        "nextAction": "READ-ONLY: byte-exact composition wrapper spec for WorkIntakeReviewBackend 6 detail methods (f10/f11 + r11w16 maps): per-method owner fns, PDA insertion, tests. Write REPORT.md only."
+        "nextAction": "r05 stamped"
       },
       {
         "goalId": "G4",
@@ -456580,19 +456581,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r28",
-          "claimedAt": "2026-12-15T05:50:37.571Z",
-          "heartbeatAt": "2026-12-15T05:50:37.571Z",
-          "expiresAt": "2026-12-15T06:20:37.571Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r28/REPORT.md",
+            "result": "passed",
+            "sourceSha": "709803b3b02b9a921c2af829f949d7d13b504359",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -456607,26 +456609,27 @@
         "resources": [
           "owner:reproof-r28"
         ],
-        "nextAction": "READ-ONLY: resolve the 2 known posts payload divergences from r13r13 (purchase omission, handoverReceipt null-vs-object) — TS vs Rust byte compare, exact fix locations. Write REPORT.md only."
+        "nextAction": "r28 stamped"
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r29",
-          "claimedAt": "2026-12-15T05:50:38.322Z",
-          "heartbeatAt": "2026-12-15T05:50:38.322Z",
-          "expiresAt": "2026-12-15T06:20:38.322Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r29/REPORT.md",
+            "result": "passed",
+            "sourceSha": "709803b3b02b9a921c2af829f949d7d13b504359",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -456641,26 +456644,27 @@
         "resources": [
           "owner:reproof-r29"
         ],
-        "nextAction": "READ-ONLY: verify r13r14 §7 options A1 vs A2 existence in tree (people.workforce/history dedicated fact?) + byte-exact leave wrapper-gate spec for option A. Write REPORT.md only."
+        "nextAction": "r29 stamped"
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r30",
-          "claimedAt": "2026-12-15T05:51:16.523Z",
-          "heartbeatAt": "2026-12-15T05:51:16.523Z",
-          "expiresAt": "2026-12-15T06:21:16.523Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r30/REPORT.md",
+            "result": "passed",
+            "sourceSha": "709803b3b02b9a921c2af829f949d7d13b504359",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -456675,26 +456679,27 @@
         "resources": [
           "owner:reproof-r30"
         ],
-        "nextAction": "READ-ONLY: byte-exact PgOvertimeCommand constructor + tx-unit spec for f42 B-D (r13r19 maps): new(pool, open, prepare, close, evidence) shape, statement binds, replay/commit ledger calls. Write REPORT.md only."
+        "nextAction": "r30 stamped"
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r31",
-          "claimedAt": "2026-12-15T05:51:17.354Z",
-          "heartbeatAt": "2026-12-15T05:51:17.354Z",
-          "expiresAt": "2026-12-15T06:21:17.354Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r31/REPORT.md",
+            "result": "passed",
+            "sourceSha": "709803b3b02b9a921c2af829f949d7d13b504359",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -456709,26 +456714,27 @@
         "resources": [
           "owner:reproof-r31"
         ],
-        "nextAction": "READ-ONLY: byte-exact PDA mount code blocks for routing-attention (r13r26 spec follow-through): decl/push/merge snippets verbatim + pin JSON + boundary note. Write REPORT.md only."
+        "nextAction": "r31 stamped"
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r32",
-          "claimedAt": "2026-12-15T05:51:18.190Z",
-          "heartbeatAt": "2026-12-15T05:51:18.190Z",
-          "expiresAt": "2026-12-15T06:21:18.190Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r32/REPORT.md",
+            "result": "passed",
+            "sourceSha": "709803b3b02b9a921c2af829f949d7d13b504359",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -456743,7 +456749,7 @@
         "resources": [
           "owner:reproof-r32"
         ],
-        "nextAction": "READ-ONLY: byte-exact staff_approvals.rs lane-A skeleton from r13r21 spec: imports, struct, Queue impl, retained reroute ledger wiring, test list. Write REPORT.md only."
+        "nextAction": "r32 stamped"
       },
       {
         "goalId": "G4",
@@ -456795,7 +456801,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T05:53:17.428Z",
+    "updatedAt": "2026-12-15T05:58:38.232Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
