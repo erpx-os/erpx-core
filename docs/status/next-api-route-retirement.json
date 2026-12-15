@@ -12382,7 +12382,9 @@
         "apps/pms/src/app/api/v1/holdings/[holdingSlug]/hospitality/setup/route.ts",
         "apps/finance/src/app/api/v1/holdings/[holdingSlug]/hospitality/setup/route.ts"
       ],
-      "blockers": [],
+      "blockers": [
+        "WAIVER: owner TS hospitality-setup service (public/adapters/application) + 3 presenter screens retained until presenter native-read rewires land; handler route itself retired"
+      ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/hospitality/setup",
         "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/hospitality/setup",
