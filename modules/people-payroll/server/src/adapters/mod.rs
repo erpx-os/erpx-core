@@ -103,6 +103,7 @@ pub mod native_r3_people_country_packs;
 pub mod native_r3_payroll_deferred;
 pub mod native_r3_payroll_money_reads;
 pub mod native_r3_payroll_tail_reads;
+pub mod native_r3_people_catchall_reads;
 pub mod native_r3_roster;
 pub mod native_r3_explorer_detail;
 pub mod native_r3_people_access;

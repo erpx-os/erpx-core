@@ -2578,8 +2578,7 @@
     {
       "method": "GET",
       "path": "legal/processing/{id}"
-    }
-,
+    },
     {
       "method": "POST",
       "path": "legal/release-acceptance"
@@ -2595,8 +2594,15 @@
     {
       "method": "GET",
       "path": "legal/documents/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "people/hire-handoffs"
+    },
+    {
+      "method": "GET",
+      "path": "people/templates"
     }
-
   ],
   "platform": [
     {

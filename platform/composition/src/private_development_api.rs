@@ -7809,6 +7809,7 @@ async fn assemble_checked(
         let mut people_payroll_command_targets = Vec::new();
         let mut people_payroll_native_companies = std::collections::BTreeMap::new();
         let mut people_evaluation_targets = Vec::new();
+        let mut people_catchall_read_targets = Vec::new();
         let mut people_country_pack_targets = Vec::new();
         let mut people_payroll_money_read_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -12060,6 +12061,13 @@ Arc::new(crate::legal::LegalService::new(
                 people_evaluation_targets.push(crate::people_evaluation::bind_evaluation(
                     holding.host.clone(),
                     holding.registration.slug.clone(),
+                    pools[i + 1].clone(),
+                ));
+                people_catchall_read_targets.push((
+                    erpx_people_payroll_server::public::native_r3_people_catchall_reads::CatchallReadsTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                    },
                     pools[i + 1].clone(),
                 ));
                 people_country_pack_targets.push((
@@ -16518,6 +16526,14 @@ Arc::new(crate::legal::LegalService::new(
             router = router.merge(
                 erpx_people_payroll_server::public::native_r3_payroll_deferred::router(
                     people_payroll_deferred_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !people_catchall_read_targets.is_empty() {
+            router = router.merge(
+                erpx_people_payroll_server::public::native_r3_people_catchall_reads::router(
+                    people_catchall_read_targets,
                 )
                 .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,
             );
