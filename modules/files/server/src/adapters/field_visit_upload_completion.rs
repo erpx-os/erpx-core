@@ -45,7 +45,7 @@ async fn verify_closed_pin(
 }
 /// The caller owns an existing SERIALIZABLE unit and prior owner-source lock
 /// ordering. The store receipt carries actual immutable bytes, not a client claim.
-pub async fn complete_field_upload<A: FieldIntakeAuthority>(
+pub async fn complete_field_upload<A: FieldIntakeAuthority + ?Sized>(
     c: &mut PgConnection,
     authority: &A,
     actor: &AuthorizedWorkContext,
@@ -231,7 +231,7 @@ pub struct FieldPublicationPin {
 }
 /// Resolve original Field lineage and current authority before publishing bytes.
 /// Callers must not hold this transaction open during filesystem I/O.
-pub async fn prepare_field_upload<A: FieldIntakeAuthority>(
+pub async fn prepare_field_upload<A: FieldIntakeAuthority + ?Sized>(
     c: &mut PgConnection,
     authority: &A,
     actor: &AuthorizedWorkContext,
