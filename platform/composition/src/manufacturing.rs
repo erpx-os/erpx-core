@@ -1242,7 +1242,7 @@ impl<C: Clock + Send + Sync + 'static> erpx_manufacturing_server::public::produc
                 key,
             )
             .await?;
-            Ok(response.data)
+            Ok(response)
         })
     }
 }
