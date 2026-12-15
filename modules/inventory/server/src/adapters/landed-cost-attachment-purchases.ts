@@ -3,7 +3,7 @@ import {randomUUID} from "node:crypto";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
-import {checkPurchasedCapability, purchaseCommandBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {financeDeferredEffectStatements} from "@erpx/finance-server/public/finance-transactions";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
@@ -27,7 +27,7 @@ export async function landedCostAttachmentSourceReadLocks(database:SqlDatabase,s
  const locks=[...new Set(scopes.map(scope=>scope.companyId))].sort().map(id=>companyPurchaseReadLocks(database,id));return [...locks.map(items=>items[0]),...landedCostSourceReadLocks(database),...locks.flatMap(items=>items.slice(1))];
 }
 export async function landedCostAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly LandedCostAttachmentPurchase[]){
- const mode=await commercePackageEnforcementMode();if(mode==="disabled"||!scopes.length)return;const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.targetId}:${scope.purpose}`,scope])).values()],boundaries=unique.flatMap(scope=>["supply.advanced-inventory","supply.receiving","supply.stock"].map(capability=>{const key=`landed-cost-file-purchase:${randomUUID()}`;return {key,boundary:purchaseCommandBoundary(database,mode,key,{...scope,capability})!};}));
+ const mode=await commercePackageEnforcementMode();if(mode==="disabled"||!scopes.length)return;const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.targetId}:${scope.purpose}`,scope])).values()];const boundaries=await Promise.all(unique.flatMap(scope=>["supply.advanced-inventory","supply.receiving","supply.stock"].map(async capability=>{const key=`landed-cost-file-purchase:${randomUUID()}`;return {key,boundary:(await primePurchaseBoundary(database,mode,key,{...scope,capability}))!};})));
  const guards=(phase:string)=>unique.flatMap(scope=>{const actor=scope.actor,key=`landed-cost-file-${phase}:${randomUUID()}`;return [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),nativeInventoryGuard('inventory_guard_landed_attachment_source',key,"landed-cost-file-source",[scope.targetId,scope.companyId,scope.witness,actor.branchId,actor.branchId,actor.departmentId,actor.assignmentId,actor.userId,actor.role,actor.assignmentId,actor.userId,actor.role]).withContext({db:database}),clearWorkflowCommandAssertions(database, key)];});
  return {before:[...boundaries.flatMap(item=>item.boundary.before),...guards("before")],after:[...financeDeferredEffectStatements(database),...guards("after"),...boundaries.flatMap(item=>item.boundary.after),...boundaries.map(item=>clearWorkflowCommandAssertions(database, item.key))],observe:mode==="shadow"?observePurchaseResults:undefined};
 }

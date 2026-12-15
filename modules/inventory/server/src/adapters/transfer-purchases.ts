@@ -9,7 +9,7 @@ import type {FlowView} from "@erpx/platform-shared-ui/lib/flow";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {workContextGuards,financialConstraintError} from '@erpx/workflow-server/public/command-guards';
-import {checkPurchasedCapability, readPurchasedAccesses, companyPurchaseReadLocks, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, readPurchasedAccesses, companyPurchaseReadLocks, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
@@ -71,7 +71,7 @@ export async function withTransferPurchasedCommand<Result>(owner:SqlDatabase,act
   const flowNew=command.flowStep&&(command.saveDefault||["draft","rejected"].includes(flow?.status??"")||command.flowStep==="draft");
   const purpose=replay?"history" as const:flowNew?"new-work" as const:command.purpose;
   const scopes=[{companyId:actor.companyId,capability:"supply.transfers",purpose},...(command.financial?[{companyId:actor.companyId,capability:"finance.inventory-valuation",purpose}]:[])];
-  const key=`transfer-purchase:${randomUUID()}`,boundaries=scopes.map((scope,index)=>({key:`${key}:${index}`,boundary:purchaseCommandBoundary(database,mode,`${key}:${index}`,scope)!}));
+  const key=`transfer-purchase:${randomUUID()}`,boundaries=await Promise.all(scopes.map(async (scope,index)=>({key:`${key}:${index}`,boundary:(await primePurchaseBoundary(database,mode,`${key}:${index}`,scope))!})));
   for(const scope of scopes)await checkPurchasedCapability(database,mode,scope);
   await current(database,actor,key,command.permissions);
   await runPurchaseBoundary(database,boundaries.flatMap(item=>item.boundary.before));

@@ -1,5 +1,5 @@
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
-import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import "server-only";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";

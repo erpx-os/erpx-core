@@ -6,7 +6,7 @@ import {minorToDecimal} from '@erpx/platform-contracts/money';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import {loadIamAuthority} from '@erpx/identity-access-server/public/iam-store';
 import {stockHistoryExists,schemaReady} from './native-scoped-field';
-import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {manufacturingInitialPhysicalStockCommerceSource,initialPhysicalStockMasterChoices,initialPhysicalStockMasterSource} from '@erpx/commerce-server/public/manufacturing-initial-physical-stock-sources';
 import {manufacturingInitialPhysicalStockHistory} from '@erpx/manufacturing-server/public/initial-physical-stock-sources';
 import {initialPhysicalStockCountFinanceSource} from '@erpx/finance-server/public/initial-physical-stock-count-sources';

@@ -4,7 +4,7 @@ import {serviceInitialCountExists,nativeServiceCountPersistedMarker} from './nat
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import {requireQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {requirePermission} from '@erpx/identity-access-server/public/iam-permissions';
-import {checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {serviceInitialPhysicalStockCommerceLocks} from '@erpx/commerce-server/public/service-initial-physical-stock-sources';
 import {initialPhysicalStockCountFinanceLeases} from '@erpx/finance-server/public/initial-physical-stock-count-sources';
 import { assertProductionModuleEnabled } from "@erpx/pms-server/public/feature-availability";

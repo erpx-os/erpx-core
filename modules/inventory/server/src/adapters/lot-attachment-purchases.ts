@@ -2,7 +2,7 @@ import 'server-only';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import type {AttachmentOperation} from '@erpx/files-server/public/attachments/types';
-import {readPurchasedAccesses, checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccesses, checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 /** Neutral lot/serial evidence is shared stock property. Existing Supply stock
  * or an actual included stock foundation permits retained read history only;

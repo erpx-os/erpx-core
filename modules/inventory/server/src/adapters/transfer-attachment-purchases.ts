@@ -3,7 +3,7 @@ import {randomUUID} from "node:crypto";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
-import {purchaseCommandBoundary, observePurchaseResults, checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {primePurchaseBoundary, observePurchaseResults, checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import type {SqlDatabase,SqlStatement} from "@erpx/platform-runtime-server/public/runtime/types";
@@ -34,7 +34,7 @@ export async function authorizeTransferAttachmentPurchase(database:SqlDatabase,a
 export async function transferAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly TransferAttachmentPurchase[]){
  const mode=await commercePackageEnforcementMode();if(mode==="disabled"||!scopes.length)return undefined;
  const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.target.kind}:${scope.target.id}:${scope.purpose}`,scope])).values()];
- const boundaries=unique.map(scope=>{const key=`transfer-file:${randomUUID()}`;return {key,boundary:purchaseCommandBoundary(database,mode,key,scope)!};});
+ const boundaries=await Promise.all(unique.map(async scope=>{const key=`transfer-file:${randomUUID()}`;return {key,boundary:(await primePurchaseBoundary(database,mode,key,scope))!};}));
  const guards=async(phase:string)=>{
   const statements:SqlStatement[]=[];
   for(const scope of unique){

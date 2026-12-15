@@ -6,7 +6,7 @@ import type {WorkContext} from '@erpx/identity-access-server/public/authorizatio
 import {lockQueuedCommandAuthority,requireQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {requirePermission} from '@erpx/identity-access-server/public/iam-permissions';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
-import {companyPurchaseReadLocks,checkPurchasedCapability,purchaseCommandBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks,checkPurchasedCapability,primePurchaseBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {initialPhysicalStockCommerceSourceLocks} from '@erpx/commerce-server/public/initial-physical-stock-count-sources';
 import {initialPhysicalStockCountFinanceLeases} from '@erpx/finance-server/public/initial-physical-stock-count-sources';
@@ -54,7 +54,7 @@ export async function withInitialPhysicalStockCountUnit<Result>(owner:SqlDatabas
   const flowNewWork=!!command.flowStep&&(command.saveDefault||command.flowStep==='draft'||['draft','rejected'].includes(flow?.status??''));
   const purpose=replay?'history':flowNewWork?'new-work':command.purpose,key=`initial-stock:${randomUUID()}`;
   for(const capability of initialPhysicalStockCapabilities)await checkPurchasedCapability(database,'enforced',{companyId:actor.companyId,capability,purpose});
-  const boundaries=initialPhysicalStockCapabilities.map((capability,index)=>({key:`${key}:${index}`,boundary:purchaseCommandBoundary(database,'enforced',`${key}:${index}`,{companyId:actor.companyId,capability,purpose})!}));
+  const boundaries=await Promise.all(initialPhysicalStockCapabilities.map(async (capability,index)=>({key:`${key}:${index}`,boundary:(await primePurchaseBoundary(database,'enforced',`${key}:${index}`,{companyId:actor.companyId,capability,purpose}))!})));
   if(!command.readOnly)await runPurchaseBoundary(database,boundaries.flatMap(item=>item.boundary.before));
   const finalGuards:Array<()=>Promise<void>>=[],register=(guard:()=>Promise<void>)=>{finalGuards.push(guard);};
   initialPhysicalUnits.set(database,{binding:binding(actor,command),source:before,replay,current,register});
