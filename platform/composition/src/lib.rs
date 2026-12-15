@@ -78,6 +78,8 @@ pub mod native_work_snapshot;
 pub mod self_service_summary_bind;
 pub mod native_work_summary;
 pub mod native_work_report;
+#[cfg(feature = "existing-business")]
+pub mod native_work_reports;
 mod work_card_preferences;
 mod work_expense_probe;
 mod employee_request_probe;
