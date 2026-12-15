@@ -8,7 +8,7 @@ import { requestPublicOrigin } from "@erpx/manage-erpx-server/public/public-orig
 import { z } from "zod";
 import { requireWorkContext } from "@erpx/identity-access-server/public/authorization";
 import { ApiError,errorResponse } from "@erpx/platform-runtime-server/public/http";
-import {commerceOverview,saveOrder,settleInvoice,requestCommerceReturn,decideCommerceReturn,completeCommerceReturn,orderSchema,fulfillmentSchema,settlementSchema,returnRequestSchema,returnDecisionSchema,returnCompleteSchema} from '@erpx/commerce-server/public/commerce';
+import {commerceOverview,saveOrder,decideCommerceReturn,completeCommerceReturn,orderSchema,fulfillmentSchema,returnDecisionSchema,returnCompleteSchema} from '@erpx/commerce-server/public/commerce';
 import {nativeCommerceOrderSave,nativeCommerceOrderFulfill,nativeCommerceGoodsReceipt,nativeCommerceSalesDelivery} from '@erpx/sales-ui/public/native-commerce-orders-page';
 import {nativeSalesPricingCommand} from '@erpx/sales-ui/public/native-sales-pricing';
 import {pricingWorkspace} from "@erpx/sales-server/public/sales-pricing";
@@ -71,10 +71,7 @@ export async function POST(request:Request,context:Context) {
     else if(p[0]==='customer-notifications'&&p[1]==='settings')data=await nativeUpdateCustomerNotificationSettings(actor,input,key,request.headers);
     else if(p[0]==='customer-notifications'&&p[2]==='reconcile')data=await nativeSalesNotificationReconcile(actor,p[1],salesNotificationReconciliationInput(input),key,request.headers);
     else if(p[0]==='customer-notifications'&&p[2]==='retry')data=await nativeRetryCustomerNotification(actor,p[1],input,key,request.headers);
-    else if(p[0]==="invoices"&&p[2]==="settle")data=await settleInvoice(actor,p[1],settlementSchema.parse(input),key);
-    else if(p[0]==="fulfillments"&&p[2]==="returns")data=await requestCommerceReturn(actor,p[1],returnRequestSchema.parse(input),key);
     else if(p[0]==="returns"&&p[2]==="approve")data=await decideCommerceReturn(actor,p[1],"approve",returnDecisionSchema.parse(input),key);
-    else if(p[0]==="returns"&&p[2]==="reject")data=await decideCommerceReturn(actor,p[1],"reject",returnDecisionSchema.parse(input),key);
     else if(p[0]==="returns"&&p[2]==="complete")data=await completeCommerceReturn(actor,p[1],returnCompleteSchema.parse(input),key);
     else throw new ApiError(404,"NOT_FOUND","Workflow action not found.");
     return Response.json(canonicalDestinationLinks({data}));

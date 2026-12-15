@@ -1221,6 +1221,18 @@
     },
     {
       "method": "POST",
+      "path": "commerce/invoices/{id}/settle"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/fulfillments/{id}/returns"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/returns/{id}/reject"
+    },
+    {
+      "method": "POST",
       "path": "sales/pricing"
     },
     {

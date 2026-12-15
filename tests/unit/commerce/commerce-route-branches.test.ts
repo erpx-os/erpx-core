@@ -31,8 +31,10 @@ const stillOwned = [
   'nativeCommerceOrderFulfill', 'nativeCommerceGoodsReceipt',
   'nativeCommerceSalesDelivery',
   // POST fulfilment, invoice, settlement and return writes (TS functions).
-  'settleInvoice', 'requestCommerceReturn',
-  'decideCommerceReturn', 'completeCommerceReturn', 
+  // Settlement, return-request and return-reject moved to the native
+  // invoicing/returns routers (gateway + gate + cutover). Approve/complete
+  // stay in TS until the Finance journal/invoice ports land.
+  'decideCommerceReturn', 'completeCommerceReturn',
   // POST native delegates owned by other modules. The Next branch is their
   // only browser transport, so it stays until a gateway arm replaces it.
   "nativePricing(actor,'create'",
@@ -233,6 +235,9 @@ describe('commerce catch-all route branch ownership', () => {
         planned('POST', s => `/api/v1/holdings/${s}/commerce/posting-setup`),
         planned('GET', s => `/api/v1/holdings/${s}/commerce/sales-goods-posting-setup`),
         planned('POST', s => `/api/v1/holdings/${s}/commerce/sales-goods-posting-setup`),
+        planned('POST', s => `/api/v1/holdings/${s}/commerce/invoices/{invoiceId}/settle`),
+        planned('POST', s => `/api/v1/holdings/${s}/commerce/fulfillments/{fulfillmentId}/returns`),
+        planned('POST', s => `/api/v1/holdings/${s}/commerce/returns/{returnId}/reject`),
       ].join(','),
       ERPX_DEV_NATIVE_REWRITES: '',
     };
@@ -257,6 +262,14 @@ describe('commerce catch-all route branch ownership', () => {
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/posting-setup`, hostname, 'DELETE'), hostname).toBe(false);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/posting-setup`, 'unregistered.example.test', 'GET'), hostname).toBe(false);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/sales-goods-posting-setup`, 'unregistered.example.test', 'POST'), hostname).toBe(false);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/invoices/invoice-1/settle`, hostname, 'POST'), hostname).toBe(true);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/invoices/invoice-1/settle`, hostname, 'GET'), hostname).toBe(false);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/invoices/invoice-1/settle`, 'unregistered.example.test', 'POST'), hostname).toBe(false);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/fulfillments/fulfillment-1/returns`, hostname, 'POST'), hostname).toBe(true);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/fulfillments/fulfillment-1/returns`, hostname, 'DELETE'), hostname).toBe(false);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/returns/return-1/reject`, hostname, 'POST'), hostname).toBe(true);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/returns/return-1/approve`, hostname, 'POST'), hostname).toBe(false);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/returns/return-1/complete`, hostname, 'POST'), hostname).toBe(false);
     }
   });
 });

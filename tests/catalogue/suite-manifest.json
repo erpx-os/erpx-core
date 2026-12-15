@@ -15298,7 +15298,8 @@
         "tests/unit/commerce/native-commerce-employee-request-order.test.ts",
         "tests/unit/commerce/native-commerce-orders-transport.test.ts",
         "tests/unit/commerce/native-commerce-return-lines.test.ts",
-        "tests/unit/commerce/commerce-route-branches.test.ts"
+        "tests/unit/commerce/commerce-route-branches.test.ts",
+        "tests/unit/commerce/native-commerce-l1-route-gone.test.ts"
       ],
       "fixture": "none",
       "requires": {
