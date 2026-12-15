@@ -537,6 +537,10 @@
     },
     {
       "method": "GET",
+      "path": "people/organization/acceptance"
+    },
+    {
+      "method": "GET",
       "path": "people/organization/position-moves"
     },
     {
@@ -2729,11 +2733,23 @@
     },
     {
       "method": "GET",
+      "path": "people/payroll/runs/{id}/readiness"
+    },
+    {
+      "method": "GET",
+      "path": "people/payroll/runs/{id}/other-liabilities"
+    },
+    {
+      "method": "GET",
       "path": "people/payments/batches/{id}/file"
     },
     {
       "method": "GET",
       "path": "people/summary"
+    },
+    {
+      "method": "GET",
+      "path": "people/{id}"
     },
     {
       "method": "GET",

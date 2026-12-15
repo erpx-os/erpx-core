@@ -1,6 +1,6 @@
 import {payrollPostingPrerequisiteConfirmation,payrollPostingPrerequisiteConfirmationSchema,payrollPostingPrerequisites,createPayrollPostingChart,createPayrollPostingAccount,createPayrollPostingPeriod,confirmPayrollPostingRate,payrollPostingPrerequisitesSelectionSchema,payrollPostingChartSchema,payrollPostingAccountSchema,payrollPostingPeriodSchema,payrollPostingRateSchema} from '@erpx/finance-server/public/payroll-posting-prerequisites';
 import {getFinalPayCancellation,cancelFinalPayPreparation,finalPayCancellationSchema} from '@erpx/people-payroll-server/public/final-pay-cancellation';
-import {getPayrollOtherLiabilities,remitPayrollOtherLiability,importPayrollOtherLiabilityBankEvidence,payrollOtherRemittanceSchema,payrollOtherBankEvidenceSchema,ignorePayrollOtherLiabilityBankEvidence,payrollOtherBankEvidenceIgnoreSchema} from '@erpx/people-payroll-server/public/payroll-other-remittance';
+import {remitPayrollOtherLiability,importPayrollOtherLiabilityBankEvidence,payrollOtherRemittanceSchema,payrollOtherBankEvidenceSchema,ignorePayrollOtherLiabilityBankEvidence,payrollOtherBankEvidenceIgnoreSchema} from '@erpx/people-payroll-server/public/payroll-other-remittance';
 import {canonicalDestinationLinks} from "@erpx/work-projection-ui/lib/destination-links";
 import { organizationDraftApi } from "@erpx/organization-server/public/organization-drafts";
 import { rehireInput, createRehireEngagement, peopleLifecycleData, previewPackage, savePackage, bindPositionPackage, previewLifecycle, saveLifecycle, cancelLifecycle, requestLifecycleAccess, lifecycleSettingsInput, saveLifecycleSettings, completePreparationTask } from "@erpx/people-payroll-server/public/people-lifecycle";
@@ -14,7 +14,7 @@ import { expenseRoute } from "@erpx/people-payroll-server/public/expense-routing
 import { requestPublicOrigin } from "@erpx/manage-erpx-server/public/public-origin";
 import { holdingResources } from "../../../../../../../../../runtime/server/src/public/runtime";
 import {organizationOverview} from '@erpx/organization-server/public/organization';
-import { nativeOrganizationAcceptance, nativeOrganizationChange, nativeOrganizationFailure, nativeOrganizationOverview, nativeOrganizationPositionMoveCommand, nativeOrganizationPositionMoveList, nativeOrganizationPositionSave, nativeOrganizationWorkspace } from "@erpx/organization-ui/lib/native-organization";
+import { nativeOrganizationChange, nativeOrganizationFailure, nativeOrganizationOverview, nativeOrganizationPositionMoveCommand, nativeOrganizationPositionMoveList, nativeOrganizationPositionSave, nativeOrganizationWorkspace } from "@erpx/organization-ui/lib/native-organization";
 import { nativePeoplePayrollCommand, nativePeoplePayrollFailure, peoplePayrollPageContext } from "@erpx/people-payroll-ui/public/native-payroll-summary-page";
 import { createNativeWorkforceClient, nativeWorkforceConfigured, nativeWorkforceConfiguration, nativeWorkforceFailure } from "@erpx/people-payroll-ui/public/native/native-workforce";
 import { companyAcceptanceSubmitSchema, companyAcceptanceDecisionSchema, companyAcceptanceRevokeSchema, submitCompanyBusinessAcceptance, decideCompanyBusinessAcceptance, revokeCompanyBusinessAcceptance } from "@erpx/finance-server/public/company-business-acceptance";
@@ -26,8 +26,7 @@ import { createPayrollAdjustment, editPayrollAdjustment, payrollAdjustmentCreate
 import {requestPayrollRecovery,consentPayrollRecovery,reviewPayrollRecovery,recognizePayrollRecovery,payrollRecoveryPage,payrollRecoveryAgreement,payrollRecoveryRequestSchema,payrollRecoveryConsentSchema,payrollRecoveryReviewSchema,payrollRecoveryRecognizeSchema} from "@erpx/people-payroll-server/public/payroll-recoveries";
 import { thaiPayrollConfiguration,createThaiPayrollProfile,decideThaiPayrollProfile,thaiPayrollProfileSchema,thaiPayrollProfileDecisionSchema } from "@erpx/people-payroll-server/public/payroll-statutory";
 import { consumeHireHandoff,hireConsumptionSchema,hireHandoffQueue } from "@erpx/people-payroll-server/public/people-handoffs";
-import { hasPermission } from "@erpx/identity-access-ui/lib/permissions";
-import { getPayrollSchedule, payrollScheduleSchema, payrollReadiness, submitPayrollReview, payrollSubmitReviewSchema } from "@erpx/people-payroll-server/public/payroll-readiness";
+import { getPayrollSchedule, payrollScheduleSchema, submitPayrollReview, payrollSubmitReviewSchema } from "@erpx/people-payroll-server/public/payroll-readiness";
 import { getPayrollLiabilities, remitPayrollLiability, payrollRemittanceSchema } from "@erpx/people-payroll-server/public/payroll-remittance";
 import { levelLeaveInput, saveLevelLeaveDefault } from "@erpx/organization-server/public/staff-defaults";
 import { requireWorkContext } from "@erpx/identity-access-server/public/authorization";
@@ -51,8 +50,7 @@ import {
   createPersonSchema,
   createEngagementSchema,
   exportPaymentBatch,
-  getPerson,
-  peopleSummary,
+    peopleSummary,
   payGroupSchema,
   paymentBatchSchema,
   paymentConfirmationSchema,
@@ -117,23 +115,7 @@ export async function GET(request: Request, context: Context) {
     if(p[0]==="lifecycle" && p.length===1){const {write}=await holdingResources(actor.holdingId);return Response.json(canonicalDestinationLinks({data:await peopleLifecycleData(write,actor)}),{headers:{"Cache-Control":"private, no-store"}});}
     if(p[0]==="organization" && p.length===1){requirePermission(actor,"people.manage");const {write}=await holdingResources(actor.holdingId);const query=Object.fromEntries(new URL(request.url).searchParams);let native:Awaited<ReturnType<typeof nativeOrganizationWorkspace>>;try{native=await nativeOrganizationWorkspace(actor,holdingSlug,query,request.headers);}catch(error){const failure=nativeOrganizationFailure(error);if(failure)throw new ApiError(failure.status,failure.code,failure.message);throw error;}if(native)return Response.json(canonicalDestinationLinks({data:nativeOrganizationOverview(native,await organizationOverview(write,actor,query))}),{headers:{"Cache-Control":"private, no-store"}});throw new ApiError(503,"NATIVE_ORGANIZATION_UNAVAILABLE","The native organization workspace service is unavailable.");}
     if(p[0]==="organization" && p[1]==="position-moves" && p.length<=3){let native:Awaited<ReturnType<typeof nativeOrganizationPositionMoveList>>;try{native=await nativeOrganizationPositionMoveList(actor,holdingSlug,p[2],request.headers);}catch(error){const failure=nativeOrganizationFailure(error);if(failure)throw new ApiError(failure.status,failure.code,failure.message);throw error;}if(native===undefined)throw new ApiError(503,"NATIVE_ORGANIZATION_UNAVAILABLE","The native organization position-move service is unavailable.");return Response.json(canonicalDestinationLinks({data:native}),{headers:{"Cache-Control":"private, no-store"}});}
-    if(p[0]==="organization" && p[1]==="acceptance" && p.length===2){let native:Awaited<ReturnType<typeof nativeOrganizationAcceptance>>;try{native=await nativeOrganizationAcceptance(actor,holdingSlug,request.headers);}catch(error){const failure=nativeOrganizationFailure(error);if(failure)throw new ApiError(failure.status,failure.code,failure.message);throw error;}if(native===undefined)throw new ApiError(503,"NATIVE_ORGANIZATION_UNAVAILABLE","The native organization acceptance service is unavailable.");return Response.json(canonicalDestinationLinks({data:native}),{headers:{"Cache-Control":"private, no-store"}});}
     if(p[0]==="organization" && p[1]==="readiness") {const {write}=await holdingResources(actor.holdingId);const kind=new URL(request.url).searchParams.get("kind");const route=await expenseRoute(write,actor.companyId,actor.userId,[],false,kind==="purchase"||kind==="payment"?kind:"expense");return Response.json(canonicalDestinationLinks({data:{ready:!route.blockedReason,blockedReason:route.blockedReason,steps:route.steps}}));}
-    if (p[0] === "people" && p[1]) {
-      const detail = await getPerson(actor, p[1]);
-      const fullProfile = hasPermission(actor, "people.manage") || detail.person.user_id === actor.userId;
-      return Response.json(canonicalDestinationLinks({ data: fullProfile ? detail : {
-        ...detail,
-        person: {
-          id: detail.person.id,
-          engagement_id: detail.person.engagement_id,
-          engagement_version: detail.person.engagement_version,
-          pay_group_id: detail.person.pay_group_id,
-          currency: detail.person.currency,
-        },
-        leave: [], time: [], recommendedPay: null, recommendedLeave: null, leaveAssignment: null,
-      } }), { headers: { "Cache-Control": "private, no-store" } });
-    }
     if (p[0] === "pay-groups" && p[1] && p[2] === "schedule") return Response.json(canonicalDestinationLinks({data:await getPayrollSchedule(actor,p[1])}),{headers:{"Cache-Control":"private, no-store"}});
     if (p[0] === "summary") return Response.json(canonicalDestinationLinks({ data: await peopleSummary(actor) }));
     if(p[0]==="payroll"&&p[1]==="payslips"){
@@ -155,11 +137,7 @@ export async function GET(request: Request, context: Context) {
       const result=await getPayrollReviewFile(actor,p[2],revision);
       return new Response(result.object.body,{status:200,headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":`attachment; filename="payroll-${p[2]}-review-${revision}.csv"`,"Cache-Control":"private, no-store","ETag":result.checksum}});
     }
-    if (p[0] === "payroll" && p[1] === "runs" && p[2] && p[3] === "readiness") return Response.json(canonicalDestinationLinks({data:await payrollReadiness(actor,p[2])}),{headers:{"Cache-Control":"private, no-store"}});
-    if(p[0]==='payroll'&&p[1]==='runs'&&['other-liabilities','other-remittances'].includes(p[3]??'')){
-      if(p[2]&&p[3]==='other-liabilities'&&p.length===4){if(new URL(request.url).search)throw new ApiError(422,'INVALID_QUERY','This exact Payroll source reader accepts no query selectors.');return Response.json(canonicalDestinationLinks({data:await getPayrollOtherLiabilities(actor,p[2])}),{headers:{'Cache-Control':'private, no-store'}});}
-      throw new ApiError(404,'NOT_FOUND','Payroll remittance resource not found.');
-    }
+    if(p[0]==='payroll'&&p[1]==='runs'&&['other-liabilities','other-remittances'].includes(p[3]??'')){throw new ApiError(404,'NOT_FOUND','Payroll remittance resource not found.');}
     if (p[0] === "payroll" && p[1] === "runs" && p[2] && p[3] === "liabilities") return Response.json(canonicalDestinationLinks({data:await getPayrollLiabilities(actor,p[2])}),{headers:{"Cache-Control":"private, no-store"}});
     if (p[0] === "payments" && p[1] === "batches" && p[3] === "file") { const result=await getPaymentFile(actor,p[2]); const headers=new Headers({"Content-Type":"text/csv","Content-Disposition":`attachment; filename="${p[2]}.csv"`,"Cache-Control":"private, no-store"}); if(result.checksum)headers.set("ETag",result.checksum); return new Response(result.object.body,{status:200,headers}); }
     throw new ApiError(404,"NOT_FOUND","People resource not found.");

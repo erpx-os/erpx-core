@@ -37,6 +37,10 @@ const deletedBranches = [
   'saveSpendingTemplate(',
   'positionPayInput',
   'spendingTemplateSchema',
+  'getPerson',
+  'payrollReadiness',
+  'getPayrollOtherLiabilities',
+  'nativeOrganizationAcceptance',
 ];
 
 // Browser paths whose TS branches were deleted; each must be served by the
@@ -52,6 +56,10 @@ const nativePaths = [
   ['POST', '/api/v1/holdings/{slug}/people/payroll/runs/{runId}/approve'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/spending-template'],
   ['POST', '/api/v1/holdings/{slug}/people/organization/positions/{positionId}/default-pay'],
+  ['GET', '/api/v1/holdings/{slug}/people/{personId}'],
+  ['GET', '/api/v1/holdings/{slug}/people/payroll/runs/{runId}/readiness'],
+  ['GET', '/api/v1/holdings/{slug}/people/payroll/runs/{runId}/other-liabilities'],
+  ['GET', '/api/v1/holdings/{slug}/people/organization/acceptance'],
 ] as const;
 
 describe('people catch-all retired payroll branches are native transport', () => {
@@ -139,7 +147,7 @@ describe('people catch-all retired payroll branches are native transport', () =>
         const path = template
           .replace('{slug}', holdingSlug)
           .replace('{runId}', 'run-1')
-          .replace('{positionId}', 'pos-1');
+          .replace('{positionId}', 'pos-1').replace('{personId}', 'person-1');
         expect(nativeApiPath(gatewayEnv, path, hostname, method), `${method} ${path}`).toBe(true);
         // The runs collection serves both GET (list) and POST (create); every
         // other retired path is single-method.
@@ -151,5 +159,20 @@ describe('people catch-all retired payroll branches are native transport', () =>
       const summaryPath = `/api/v1/holdings/${holdingSlug}/people/payroll/summary`;
       expect(nativeApiPath(gatewayEnv, summaryPath, 'unregistered.example.test', 'GET')).toBe(false);
     }
+  });
+
+  it('serves the Packet A pin-only GETs from exact native axum routes', () => {
+    const deferred = read('modules/people-payroll/server/src/adapters/native_r3_payroll_deferred/http.rs');
+    expect(deferred).toContain('"/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/readiness"');
+    expect(deferred).toContain('get(readiness)');
+    expect(deferred).toContain('"/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/other-liabilities"');
+    expect(deferred).toContain('get(other_liabilities_route)');
+    expect(deferred).toContain('"/api/v1/holdings/{holding_slug}/people/{id}"');
+    expect(deferred).toContain('get(person)');
+    const acceptance = read('modules/organization/server/src/adapters/native_acceptance_read/http.rs');
+    expect(acceptance).toContain('"/api/v1/holdings/{holding_slug}/people/organization/acceptance"');
+    const pda = read(gateway);
+    expect(pda).toContain('native_r3_payroll_deferred::router(');
+    expect(pda).toContain('crate::native_lane_mounts::mount(router, config, pools)?');
   });
 });
