@@ -127,6 +127,58 @@ pub fn context_changed() -> BusinessError {
     )
 }
 
+/// Retained POS `assertSelection` failures, in TS order
+/// (`pos-initial-physical-stock-count.ts`).
+pub fn pos_setup_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "POS_INITIAL_PHYSICAL_STOCK_SETUP_REQUIRED",
+        "Configure the real POS posting mapping first.",
+    )
+}
+
+pub fn pos_accounting_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "POS_INITIAL_PHYSICAL_STOCK_ACCOUNTING_REQUIRED",
+        "Complete independent POS accounting review and choose its active register warehouse.",
+    )
+}
+
+pub fn pos_selection_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "POS_INITIAL_PHYSICAL_STOCK_SELECTION_UNAVAILABLE",
+        "Choose an active stock item and warehouse in the selected Stock scope.",
+    )
+}
+
+pub fn pos_prior_history() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "POS_INITIAL_PHYSICAL_STOCK_HISTORY",
+        "Existing stock or prior stock history cannot be initialized again.",
+    )
+}
+
+pub fn pos_context_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "POS_INITIAL_PHYSICAL_STOCK_CONTEXT_CHANGED",
+        "The original selected item, warehouse, posting references or Stock assignment changed.",
+    )
+}
+
+/// Retained POS schema-probe failure (`schema(database)` in the TS
+/// prepare chain, 503).
+pub fn pos_schema_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "POS_INITIAL_PHYSICAL_STOCK_SCHEMA_REQUIRED",
+        "Install the reviewed Initial Physical Stock Count schema before using this command.",
+    )
+}
+
 /// Retained unit source-probe miss (404).
 pub fn source_unavailable() -> BusinessError {
     BusinessError::new(
@@ -654,6 +706,58 @@ impl SeedProof {
     }
 }
 
+/// Retained POS `PosInitialPhysicalStockProof` wire shape (exact
+/// keys, TS field order).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PosSeedProof {
+    pub count_id: String,
+    pub company_id: String,
+    pub warehouse_id: String,
+    pub branch_id: String,
+    pub product_id: String,
+    pub count_command_id: String,
+    pub pos_setup_command_id: String,
+    pub pos_setup_request_hash: String,
+    pub pos_bootstrap_receipt_id: String,
+    pub pos_bootstrap_request_hash: String,
+    pub pos_bootstrap_audit_id: String,
+    pub pos_approval_receipt_id: String,
+    pub pos_approval_request_hash: String,
+    pub pos_approval_audit_id: String,
+    pub pos_accounting_image_hash: String,
+    pub chart_id: String,
+    pub inventory_account_id: String,
+    pub variance_account_id: String,
+    pub currency: String,
+}
+
+impl PosSeedProof {
+    pub fn into_value(&self) -> Value {
+        serde_json::json!({
+            "kind": "pos-initial-physical-stock-count",
+            "countId": self.count_id,
+            "companyId": self.company_id,
+            "warehouseId": self.warehouse_id,
+            "branchId": self.branch_id,
+            "productId": self.product_id,
+            "countCommandId": self.count_command_id,
+            "posSetupCommandId": self.pos_setup_command_id,
+            "posSetupRequestHash": self.pos_setup_request_hash,
+            "posBootstrapReceiptId": self.pos_bootstrap_receipt_id,
+            "posBootstrapRequestHash": self.pos_bootstrap_request_hash,
+            "posBootstrapAuditId": self.pos_bootstrap_audit_id,
+            "posApprovalReceiptId": self.pos_approval_receipt_id,
+            "posApprovalRequestHash": self.pos_approval_request_hash,
+            "posApprovalAuditId": self.pos_approval_audit_id,
+            "posAccountingImageHash": self.pos_accounting_image_hash,
+            "chartId": self.chart_id,
+            "inventoryAccountId": self.inventory_account_id,
+            "varianceAccountId": self.variance_account_id,
+            "currency": self.currency,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -966,5 +1070,88 @@ mod tests {
             assert_eq!(error.code, code);
             assert_eq!(error.message, message);
         }
+    }
+
+    #[test]
+    fn pos_error_codes_and_messages_are_exact() {
+        let cases = [
+            (
+                pos_setup_required(),
+                "POS_INITIAL_PHYSICAL_STOCK_SETUP_REQUIRED",
+                "Configure the real POS posting mapping first.",
+            ),
+            (
+                pos_accounting_required(),
+                "POS_INITIAL_PHYSICAL_STOCK_ACCOUNTING_REQUIRED",
+                "Complete independent POS accounting review and choose its active register warehouse.",
+            ),
+            (
+                pos_selection_unavailable(),
+                "POS_INITIAL_PHYSICAL_STOCK_SELECTION_UNAVAILABLE",
+                "Choose an active stock item and warehouse in the selected Stock scope.",
+            ),
+            (
+                pos_prior_history(),
+                "POS_INITIAL_PHYSICAL_STOCK_HISTORY",
+                "Existing stock or prior stock history cannot be initialized again.",
+            ),
+            (
+                pos_context_changed(),
+                "POS_INITIAL_PHYSICAL_STOCK_CONTEXT_CHANGED",
+                "The original selected item, warehouse, posting references or Stock assignment changed.",
+            ),
+            (
+                pos_schema_required(),
+                "POS_INITIAL_PHYSICAL_STOCK_SCHEMA_REQUIRED",
+                "Install the reviewed Initial Physical Stock Count schema before using this command.",
+            ),
+        ];
+        for (error, code, message) in cases {
+            assert_eq!(error.code, code);
+            assert_eq!(error.message, message);
+        }
+        // Variance/period failures keep the shared retained codes.
+        assert_eq!(variance_required().code, "VARIANCE_ACCOUNT_REQUIRED");
+        assert_eq!(period_unavailable().code, "PERIOD_UNAVAILABLE");
+    }
+
+    #[test]
+    fn pos_seed_proof_value_keeps_retained_keys() {
+        let proof = PosSeedProof {
+            count_id: "count-command-1".into(),
+            company_id: "company-1".into(),
+            warehouse_id: "warehouse-1".into(),
+            branch_id: "branch-1".into(),
+            product_id: "product-1".into(),
+            count_command_id: "command-1".into(),
+            pos_setup_command_id: "pos-setup-1".into(),
+            pos_setup_request_hash: "pos-hash-1".into(),
+            pos_bootstrap_receipt_id: "bootstrap-receipt-1".into(),
+            pos_bootstrap_request_hash: "bootstrap-hash-1".into(),
+            pos_bootstrap_audit_id: "bootstrap-audit-1".into(),
+            pos_approval_receipt_id: "approval-receipt-1".into(),
+            pos_approval_request_hash: "approval-hash-1".into(),
+            pos_approval_audit_id: "approval-audit-1".into(),
+            pos_accounting_image_hash: "image-hash-1".into(),
+            chart_id: "chart-1".into(),
+            inventory_account_id: "inv-1".into(),
+            variance_account_id: "var-1".into(),
+            currency: "THB".into(),
+        };
+        let value = proof.into_value();
+        let object = value.as_object().unwrap();
+        assert_eq!(object.len(), 20);
+        assert_eq!(value["kind"], "pos-initial-physical-stock-count");
+        assert_eq!(value["countId"], "count-command-1");
+        assert_eq!(value["posSetupCommandId"], "pos-setup-1");
+        assert_eq!(value["posBootstrapReceiptId"], "bootstrap-receipt-1");
+        assert_eq!(value["posBootstrapAuditId"], "bootstrap-audit-1");
+        assert_eq!(value["posApprovalReceiptId"], "approval-receipt-1");
+        assert_eq!(value["posApprovalAuditId"], "approval-audit-1");
+        assert_eq!(value["posAccountingImageHash"], "image-hash-1");
+        assert_eq!(value["chartId"], "chart-1");
+        assert_eq!(value["currency"], "THB");
+        assert!(object.get("goodsSetupCommandId").is_none());
+        assert!(object.get("goodsSetupRequestHash").is_none());
     }
 }
