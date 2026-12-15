@@ -16,37 +16,38 @@ pub mod expense_records_search {
     pub use crate::adapters::expense_records_search::*;
 }
 pub mod expense_accounting;
+pub mod expense_approval;
 pub mod expense_route;
 pub mod expense_work;
-pub mod expense_approval;
-pub mod leave_work;
-pub mod lifecycle_review;
-pub mod leave_approval;
-pub mod legacy_approval_init;
-pub mod legacy_approval_route;
 pub mod identity_facts;
 pub mod invitation_person_link;
 pub mod leave;
+pub mod leave_approval;
 pub mod leave_attachment_read;
 pub mod leave_flow_facts;
 pub mod leave_flow_guard;
+pub mod leave_work;
+pub mod legacy_approval_init;
+pub mod legacy_approval_route;
+pub mod lifecycle_review;
 pub mod roster_position_exit;
 pub mod workforce;
 pub mod workforce_reference;
+pub mod work_review_detail;
 
 pub mod native_command;
 pub mod native_command_http;
 
 pub mod finance_journal_names;
 pub mod finance_record_sources;
+pub mod identity_snapshot_sources;
 pub mod pp_read_tail_r15_sources;
 pub mod pp_read_tail_r16_sources;
+pub mod pp_read_tail_r18_sources;
 pub mod pp_read_tail_r19_sources;
 pub mod pp_read_tail_r20_sources;
-pub mod pp_read_tail_r22_sources;
-pub mod pp_read_tail_r18_sources;
 pub mod pp_read_tail_r21_sources;
-pub mod identity_snapshot_sources;
+pub mod pp_read_tail_r22_sources;
 pub mod pp_read_tail_r28_sources;
 pub mod pp_read_tail_r32_sources;
 

@@ -195,14 +195,27 @@ impl StepRow {
     }
 }
 
+/// One step of the retained `ApprovalView.steps` projection
+/// (owner-local detail reads consume these field-for-field).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FullStep {
+    pub stage: Option<String>,
+    pub authority: String,
+    pub approver_name: Option<String>,
+    pub state: String,
+    pub ordinal: i64,
+}
+
 /// The approval-view facts the retained `getLeave` decorate
 /// consumes from one `approvalView` call.
 #[derive(Clone, Debug, Default)]
-struct FullView {
-    can_decide: bool,
-    can_override: bool,
-    blocked_reason: Option<String>,
-    current_approver_name: Option<String>,
+pub(crate) struct FullView {
+    pub can_decide: bool,
+    pub can_override: bool,
+    pub blocked_reason: Option<String>,
+    pub current_approver_name: Option<String>,
+    pub steps: Vec<FullStep>,
+    pub current_ordinal: Option<i64>,
 }
 
 /// Workflow `read_latest_instance` CURRENT form (provenance:
@@ -578,7 +591,7 @@ async fn people_request_route_blocked(
     })
 }
 
-async fn approval_view(
+pub(crate) async fn approval_view(
     connection: &mut PgConnection,
     actor: &LeaveWorkActor,
     kind: &str,
@@ -677,11 +690,23 @@ async fn approval_view(
         }
         _ => false,
     };
+    let steps = steps
+        .iter()
+        .map(|step| FullStep {
+            stage: step.stage.clone(),
+            authority: step.authority.clone(),
+            approver_name: step.approver_name.clone(),
+            state: step.state.clone(),
+            ordinal: step.ordinal,
+        })
+        .collect();
     Ok(FullView {
         can_decide,
         can_override,
         blocked_reason,
         current_approver_name: current.and_then(|step| step.approver_name.clone()),
+        steps,
+        current_ordinal: current.map(|step| step.ordinal),
     })
 }
 
@@ -999,6 +1024,8 @@ mod tests {
             can_override,
             blocked_reason: blocked.map(str::to_owned),
             current_approver_name: Some("Manager".into()),
+            steps: Vec::new(),
+            current_ordinal: None,
         }
     }
 
