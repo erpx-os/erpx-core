@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44945,
+    "revision": 44986,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r11",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T06:09:51.257Z",
-      "heartbeatAt": "2026-12-15T06:11:43.722Z",
-      "expiresAt": "2026-12-15T06:41:43.722Z",
+      "heartbeatAt": "2026-12-15T06:22:11.505Z",
+      "expiresAt": "2026-12-15T06:52:11.505Z",
       "generation": 359,
       "tokenHash": "860b0f768eff4782e12335413699f3fb8f1335b2521aff6b2709a279d231f1b6"
     },
@@ -454910,8 +454910,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r12i06",
           "claimedAt": "2026-12-15T06:10:08.583Z",
-          "heartbeatAt": "2026-12-15T06:11:43.722Z",
-          "expiresAt": "2026-12-15T06:41:43.722Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
           "generation": 359
         },
         "baseSha": null,
@@ -454960,8 +454960,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r12i07",
           "claimedAt": "2026-12-15T06:11:07.000Z",
-          "heartbeatAt": "2026-12-15T06:11:43.722Z",
-          "expiresAt": "2026-12-15T06:41:43.722Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
           "generation": 359
         },
         "baseSha": null,
@@ -455140,14 +455140,29 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
-        "claim": null,
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r12i12",
+          "claimedAt": "2026-12-15T06:22:14.159Z",
+          "heartbeatAt": "2026-12-15T06:22:14.159Z",
+          "expiresAt": "2026-12-15T06:52:14.159Z",
+          "generation": 359
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "cargo test -p erpx-pos-server --lib 265 passed (17 new); composition check passed",
+            "result": "passed",
+            "sourceSha": "cee215d71f3da9a7240b833bc679dc281d388948",
+            "sourceKind": "committed",
+            "note": "worker verified, lead review"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r12i12",
@@ -455167,7 +455182,7 @@
         "resources": [
           "owner:pos-customer-bootstrap"
         ],
-        "nextAction": "Per .scratch/dev/lanes/f08/REPORT.md follow-up B: implement customer.create and settings.bootstrap command ops in pos crate mirroring TS (parse/domain/application/adapters + tests, images precedent r11w22). Preserve other WIP in commands files (unique-context edits). Write .scratch/dev/lanes/r12i12/REPORT.md."
+        "nextAction": "impl delivered, worker tests passed"
       },
       {
         "goalId": "G4",
@@ -455179,8 +455194,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r12i13",
           "claimedAt": "2026-12-15T06:10:10.335Z",
-          "heartbeatAt": "2026-12-15T06:11:43.722Z",
-          "expiresAt": "2026-12-15T06:41:43.722Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
           "generation": 359
         },
         "baseSha": null,
@@ -455223,14 +455238,29 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
-        "claim": null,
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r12i15",
+          "claimedAt": "2026-12-15T06:18:53.502Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
+          "generation": 359
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "cargo test -p erpx-people-payroll-server hire 15 passed",
+            "result": "passed",
+            "sourceSha": "3c960ee94749cf314109167ce4d3af35170ee25d",
+            "sourceKind": "committed",
+            "note": "worker verified, lead review"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r12i15",
@@ -455250,7 +455280,7 @@
         "resources": [
           "owner:peoplepayroll-hire-engine"
         ],
-        "nextAction": "Per .scratch/dev/lanes/f03/REPORT.md f03-A: implement production HirePayGroupEnginePort (authority/locks/replay from TS hire-handoff-pay-group.ts + people-payroll.ts per report) with tx-scoped staging. Tests + cargo test hire filter. Mount/pins lead follow-up. Write .scratch/dev/lanes/r12i15/REPORT.md."
+        "nextAction": "impl delivered, worker tests passed"
       },
       {
         "goalId": "G4",
@@ -455397,14 +455427,29 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
-        "claim": null,
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r12i14",
+          "claimedAt": "2026-12-15T06:22:17.204Z",
+          "heartbeatAt": "2026-12-15T06:22:17.204Z",
+          "expiresAt": "2026-12-15T06:52:17.204Z",
+          "generation": 359
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "roster lib tests pass incl get_purchase_gate_attaches_and_clears_actions (worker confirmed)",
+            "result": "passed",
+            "sourceSha": "3c960ee94749cf314109167ce4d3af35170ee25d",
+            "sourceKind": "committed",
+            "note": "worker verified, lead review"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r12i14b",
@@ -455425,7 +455470,7 @@
         "resources": [
           "owner:peoplepayroll-roster-get"
         ],
-        "nextAction": "Per .scratch/dev/lanes/f02/REPORT.md roster lane + corrected paths from r12i14 blocked report: enrich roster GET in native_r3_roster (http/application/postgres/domain) with real SQL + scope/purchase gate parity. Tests incl gates. Write .scratch/dev/lanes/r12i14/REPORT.md."
+        "nextAction": "impl delivered, worker tests passed"
       },
       {
         "goalId": "G4",
@@ -455551,8 +455596,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r12i19",
           "claimedAt": "2026-12-15T06:17:35.963Z",
-          "heartbeatAt": "2026-12-15T06:17:35.963Z",
-          "expiresAt": "2026-12-15T06:47:35.963Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
           "generation": 359
         },
         "baseSha": null,
@@ -455596,14 +455641,29 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
-        "claim": null,
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r12i20",
+          "claimedAt": "2026-12-15T06:18:55.209Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
+          "generation": 359
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "cargo check -p erpx-operations-server; cargo test native_r3_posts 13 passed",
+            "result": "passed",
+            "sourceSha": "3c960ee94749cf314109167ce4d3af35170ee25d",
+            "sourceKind": "committed",
+            "note": "worker verified, lead review"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r12i20",
@@ -455623,7 +455683,7 @@
         "resources": [
           "owner:operations-posts-duplicate"
         ],
-        "nextAction": "Per .scratch/dev/lanes/f07/REPORT.md L4: dispose of the unmounted duplicated narrowed-SQL native_r3_posts router in operations (do NOT mount; path collision with collaboration beta router). Execute report-prescribed disposal (remove/quarantine) owner-locally with tests green. Write .scratch/dev/lanes/r12i20/REPORT.md."
+        "nextAction": "impl delivered, worker tests passed"
       },
       {
         "goalId": "G4",
@@ -455669,8 +455729,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r12i22",
           "claimedAt": "2026-12-15T06:17:37.620Z",
-          "heartbeatAt": "2026-12-15T06:17:37.620Z",
-          "expiresAt": "2026-12-15T06:47:37.620Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
           "generation": 359
         },
         "baseSha": null,
@@ -455714,14 +455774,29 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
-        "claim": null,
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r12i23",
+          "claimedAt": "2026-12-15T06:18:56.812Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
+          "generation": 359
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "cargo test -p erpx-inventory-server --lib initial_physical 47 passed; cargo check composition passed",
+            "result": "passed",
+            "sourceSha": "3c960ee94749cf314109167ce4d3af35170ee25d",
+            "sourceKind": "committed",
+            "note": "worker verified, lead review"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r12i23",
@@ -455741,21 +455816,36 @@
         "resources": [
           "owner:inventory-initial-get"
         ],
-        "nextAction": "Per .scratch/dev/lanes/f08/REPORT.md piece E: fix initial-physical-stock GET shape mismatches vs mounted inventory routes (4 mismatches in report) in inventory crate. Tests + cargo test inventory initial filter. Write .scratch/dev/lanes/r12i23/REPORT.md."
+        "nextAction": "impl delivered, worker tests passed"
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
-        "claim": null,
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r12i24",
+          "claimedAt": "2026-12-15T06:22:15.688Z",
+          "heartbeatAt": "2026-12-15T06:22:15.688Z",
+          "expiresAt": "2026-12-15T06:52:15.688Z",
+          "generation": 359
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "cargo test -p erpx-manufacturing-server --lib posting_setup_family 26 passed; full lib 288 passed",
+            "result": "passed",
+            "sourceSha": "cee215d71f3da9a7240b833bc679dc281d388948",
+            "sourceKind": "committed",
+            "note": "worker verified, lead review"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r12i24",
@@ -455775,21 +455865,36 @@
         "resources": [
           "owner:manufacturing-posting-setup"
         ],
-        "nextAction": "Per .scratch/dev/lanes/f12/REPORT.md posting-setup entry: implement missing profiles view/confirm + chart/account/period/rate family in manufacturing crate (writer cores exist for supply/sales per report). Tests + cargo test manufacturing posting filter. Write .scratch/dev/lanes/r12i24/REPORT.md."
+        "nextAction": "impl delivered, worker tests passed"
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
-        "claim": null,
+        "status": "ready_for_integration",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r12i25",
+          "claimedAt": "2026-12-15T06:18:58.487Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
+          "generation": 359
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "cargo test -p erpx-agent-server --lib social_ai_draft 9 passed; full lib 87 passed",
+            "result": "passed",
+            "sourceSha": "3c960ee94749cf314109167ce4d3af35170ee25d",
+            "sourceKind": "committed",
+            "note": "worker verified, lead review"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r12i25",
@@ -455809,7 +455914,7 @@
         "resources": [
           "owner:agent-ai-drafts"
         ],
-        "nextAction": "Per .scratch/dev/lanes/f06/REPORT.md f06-C: implement BetaAiDraftPort production binding in agent crate over existing Rust provider transport (collaboration orchestration already done). Tests + cargo test agent ai-draft filter. Composition mount lead follow-up. Write .scratch/dev/lanes/r12i25/REPORT.md."
+        "nextAction": "impl delivered, worker tests passed"
       },
       {
         "goalId": "G4",
@@ -457146,19 +457251,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r11",
-          "agentId": "r14r40",
-          "claimedAt": "2026-12-15T06:10:24.107Z",
-          "heartbeatAt": "2026-12-15T06:11:43.722Z",
-          "expiresAt": "2026-12-15T06:41:43.722Z",
-          "generation": 359
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r14r40/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "3c960ee94749cf314109167ce4d3af35170ee25d",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -457173,22 +457279,15 @@
         "resources": [
           "owner:reproof-r14r40"
         ],
-        "nextAction": "READ-ONLY map next overtime slice after i06 preview: byte-exact file-by-file spec from existing domain/application + r-reports. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r11",
-          "agentId": "r14r41",
-          "claimedAt": "2026-12-15T06:10:24.840Z",
-          "heartbeatAt": "2026-12-15T06:11:43.722Z",
-          "expiresAt": "2026-12-15T06:41:43.722Z",
-          "generation": 359
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -457207,7 +457306,7 @@
         "resources": [
           "owner:reproof-r14r41"
         ],
-        "nextAction": "READ-ONLY byte-exact skeleton from r12i13 report: composition mount + session/purchase port binding + pins. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
@@ -457284,15 +457383,8 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r11",
-          "agentId": "r14r44",
-          "claimedAt": "2026-12-15T06:17:46.847Z",
-          "heartbeatAt": "2026-12-15T06:17:46.847Z",
-          "expiresAt": "2026-12-15T06:47:46.847Z",
-          "generation": 359
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -457311,7 +457403,7 @@
         "resources": [
           "owner:reproof-r14r44"
         ],
-        "nextAction": "READ-ONLY parity test matrix from r13r34 report test plan: enumerate cases (secret gate, sk_test, error mapping, idempotency, no-key 503) with expected bytes. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
@@ -457323,8 +457415,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r45",
           "claimedAt": "2026-12-15T06:17:47.634Z",
-          "heartbeatAt": "2026-12-15T06:17:47.634Z",
-          "expiresAt": "2026-12-15T06:47:47.634Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
           "generation": 359
         },
         "baseSha": null,
@@ -457357,8 +457449,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r46",
           "claimedAt": "2026-12-15T06:17:48.407Z",
-          "heartbeatAt": "2026-12-15T06:17:48.407Z",
-          "expiresAt": "2026-12-15T06:47:48.407Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
           "generation": 359
         },
         "baseSha": null,
@@ -457391,8 +457483,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r47",
           "claimedAt": "2026-12-15T06:17:49.167Z",
-          "heartbeatAt": "2026-12-15T06:17:49.167Z",
-          "expiresAt": "2026-12-15T06:47:49.167Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
           "generation": 359
         },
         "baseSha": null,
@@ -457425,8 +457517,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r48",
           "claimedAt": "2026-12-15T06:17:49.922Z",
-          "heartbeatAt": "2026-12-15T06:17:49.922Z",
-          "expiresAt": "2026-12-15T06:47:49.922Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
           "generation": 359
         },
         "baseSha": null,
@@ -457459,8 +457551,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r49",
           "claimedAt": "2026-12-15T06:17:50.700Z",
-          "heartbeatAt": "2026-12-15T06:17:50.700Z",
-          "expiresAt": "2026-12-15T06:47:50.700Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
           "generation": 359
         },
         "baseSha": null,
@@ -457493,8 +457585,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r50",
           "claimedAt": "2026-12-15T06:17:51.476Z",
-          "heartbeatAt": "2026-12-15T06:17:51.476Z",
-          "expiresAt": "2026-12-15T06:47:51.476Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
           "generation": 359
         },
         "baseSha": null,
@@ -457527,8 +457619,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r51",
           "claimedAt": "2026-12-15T06:17:52.269Z",
-          "heartbeatAt": "2026-12-15T06:17:52.269Z",
-          "expiresAt": "2026-12-15T06:47:52.269Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
           "generation": 359
         },
         "baseSha": null,
@@ -457561,8 +457653,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r52",
           "claimedAt": "2026-12-15T06:17:53.076Z",
-          "heartbeatAt": "2026-12-15T06:17:53.076Z",
-          "expiresAt": "2026-12-15T06:47:53.076Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
           "generation": 359
         },
         "baseSha": null,
@@ -457595,8 +457687,8 @@
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r14r53",
           "claimedAt": "2026-12-15T06:17:53.850Z",
-          "heartbeatAt": "2026-12-15T06:17:53.850Z",
-          "expiresAt": "2026-12-15T06:47:53.850Z",
+          "heartbeatAt": "2026-12-15T06:22:11.505Z",
+          "expiresAt": "2026-12-15T06:52:11.505Z",
           "generation": 359
         },
         "baseSha": null,
@@ -457618,6 +457710,339 @@
           "owner:reproof-r14r53"
         ],
         "nextAction": "READ-ONLY byte-exact skeleton from r12i19 report: composition source port impl + PDA wrap/override + public gateway entry. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r14r54.overtime-create",
+        "owner": "people-payroll",
+        "kind": "migration",
+        "title": "Spec: impl.r14r54.overtime-create",
+        "allowedPaths": [
+          "modules/people-payroll/server/src/adapters/native_r3_overtime_commands/**"
+        ],
+        "resources": [
+          "impl:r14r54"
+        ],
+        "nextAction": "Implement slice B create only per r14r40 spec: new create.rs in native_r3_overtime_commands + mod wiring; command/eligibility stay fail-closed. Run cargo test overtime."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r55",
+          "claimedAt": "2026-12-15T06:22:26.449Z",
+          "heartbeatAt": "2026-12-15T06:22:26.449Z",
+          "expiresAt": "2026-12-15T06:52:26.449Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r55.hire-next",
+        "owner": "people-payroll",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r55.hire-next",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r55/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r55"
+        ],
+        "nextAction": "READ-ONLY map next hire slice after i15 engine (f03-B): byte-exact file/spec from domain+reports. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r56",
+          "claimedAt": "2026-12-15T06:22:27.200Z",
+          "heartbeatAt": "2026-12-15T06:22:27.200Z",
+          "expiresAt": "2026-12-15T06:52:27.201Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r56.posts-full-deletion",
+        "owner": "operations",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r56.posts-full-deletion",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r56/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r56"
+        ],
+        "nextAction": "READ-ONLY spec from r12i20 residual: full disposal needs public/application/domain slices — exact deletion steps. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r57",
+          "claimedAt": "2026-12-15T06:22:27.954Z",
+          "heartbeatAt": "2026-12-15T06:22:27.954Z",
+          "expiresAt": "2026-12-15T06:52:27.954Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r57.inventory-pos-composition",
+        "owner": "inventory",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r57.inventory-pos-composition",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r57/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r57"
+        ],
+        "nextAction": "READ-ONLY byte-exact composition wiring skeleton for POS-shaped initial-physical variant from r12i23 report. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r58",
+          "claimedAt": "2026-12-15T06:22:28.723Z",
+          "heartbeatAt": "2026-12-15T06:22:28.723Z",
+          "expiresAt": "2026-12-15T06:52:28.723Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r58.agent-ai-draft-glue",
+        "owner": "agent",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r58.agent-ai-draft-glue",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r58/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r58"
+        ],
+        "nextAction": "READ-ONLY byte-exact composition glue spec from r12i25: BetaAiDraftPort trait impl + AiTransport wiring steps. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r59",
+          "claimedAt": "2026-12-15T06:22:29.476Z",
+          "heartbeatAt": "2026-12-15T06:22:29.476Z",
+          "expiresAt": "2026-12-15T06:52:29.476Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r59.roster-next",
+        "owner": "people-payroll",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r59.roster-next",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r59/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r59"
+        ],
+        "nextAction": "READ-ONLY map next roster slice after i14 roster-get: byte-exact spec from domain/application + reports. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r60",
+          "claimedAt": "2026-12-15T06:22:30.235Z",
+          "heartbeatAt": "2026-12-15T06:22:30.235Z",
+          "expiresAt": "2026-12-15T06:52:30.235Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r60.routing-binding",
+        "owner": "workflow",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r60.routing-binding",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r60/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r60"
+        ],
+        "nextAction": "READ-ONLY byte-exact composition binding skeleton for routing_attention ports (i08) + mount/pin steps. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r61",
+          "claimedAt": "2026-12-15T06:22:31.032Z",
+          "heartbeatAt": "2026-12-15T06:22:31.032Z",
+          "expiresAt": "2026-12-15T06:52:31.032Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r61.commerce-locktest-fix",
+        "owner": "commerce",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r61.commerce-locktest-fix",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r61/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r61"
+        ],
+        "nextAction": "READ-ONLY spec from r14r41 traps: lock-test fam() classifier fix (counts 35->37, 121->123) + order_kinds Some(empty) pin. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r62",
+          "claimedAt": "2026-12-15T06:22:31.818Z",
+          "heartbeatAt": "2026-12-15T06:22:31.818Z",
+          "expiresAt": "2026-12-15T06:52:31.818Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r62.pos-commands-composition",
+        "owner": "pos",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r62.pos-commands-composition",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r62/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r62"
+        ],
+        "nextAction": "READ-ONLY byte-exact spec from r12i12: settings.bootstrap permission case (accounting.prepare) + NATIVE_POS_COMMANDS additions + PG test plan. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r63",
+          "claimedAt": "2026-12-15T06:22:32.589Z",
+          "heartbeatAt": "2026-12-15T06:22:32.589Z",
+          "expiresAt": "2026-12-15T06:52:32.589Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r63.posting-setup-composition",
+        "owner": "manufacturing",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r63.posting-setup-composition",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r63/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r63"
+        ],
+        "nextAction": "READ-ONLY byte-exact composition backend/mount/pins spec from r12i24 per f12 §3.5. Write REPORT.md only."
       }
     ],
     "migrationProgress": {
@@ -457626,21 +458051,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3825,
+      "totalPackets": 3826,
       "migratedPackets": 3665,
       "statusCounts": {
-        "pending": 4,
+        "pending": 5,
         "in_progress": 0,
-        "ready_for_integration": 5,
+        "ready_for_integration": 12,
         "integrating": 0,
         "migrated": 3665,
-        "blocked": 151,
+        "blocked": 144,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 359,
-    "updatedAt": "2026-12-15T06:17:53.859Z",
+    "updatedAt": "2026-12-15T06:22:32.597Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
