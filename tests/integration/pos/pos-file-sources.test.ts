@@ -133,7 +133,7 @@ it.each(['disabled','enforced'] as const)('keeps specialized POS image bytes and
 });
 
 it('observes committed native POS image sources before its read snapshot and reads two Companies without hidden transaction retries',async()=>{
- const {measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),{committedSourceVisibility}=await import('../../support/helpers/source-writer-visibility'),{companyPurchaseReadLocks}=await import('@erpx/commercial-server/public/purchase-command-boundary');
+ const {measureReads}=await import('@erpx/platform-runtime-server/public/runtime/read-metrics'),{committedSourceVisibility}=await import('../../support/helpers/source-writer-visibility'),{companyPurchaseReadLocks}=await import('@erpx/commercial-server/public/purchase-boundary-client');
  const other=await seedExpenseCompany(db,files),sources:{fixture:typeof f;product:string;bytes:Uint8Array;imageId:string}[]=[];
  for(const fixture of [f,other]){const {product,bytes}=await catalog(fixture),saved=await savePosProductImage(fixture.owner,product,bytes,'image/png','upload',crypto.randomUUID(),1);sources.push({fixture,product,bytes,imageId:String(saved.imageId)});}
  vi.stubEnv('ERPX_POS_PACKAGE_ENFORCEMENT','disabled');const first=sources[0],fault=`pos_image_visible_${crypto.randomUUID().replaceAll('-','')}`;
