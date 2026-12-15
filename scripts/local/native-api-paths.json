@@ -1962,6 +1962,70 @@
     {
       "method": "POST",
       "path": "attachment-sets/{setId}/links"
+    },
+    {
+      "method": "GET",
+      "path": "people/evaluation"
+    },
+    {
+      "method": "GET",
+      "path": "people/evaluation/compare"
+    },
+    {
+      "method": "GET",
+      "path": "people/evaluation/assessments/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "people/evaluation/evidence/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "people/evaluation/ai/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/criteria"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/market-import"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/assessments"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/assessments/{id}/save"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/assessments/{id}/transition"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/assessments/{id}/evidence"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/assessments/{id}/compensation"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/basis/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/compensation/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/compensation/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "people/evaluation/ai"
     }
   ],
   "platform": [

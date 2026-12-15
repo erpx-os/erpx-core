@@ -7174,6 +7174,7 @@ async fn assemble_checked(
         let mut people_payroll_targets = Vec::new();
         let mut people_payroll_command_targets = Vec::new();
         let mut people_payroll_native_companies = std::collections::BTreeMap::new();
+        let mut people_evaluation_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut workforce_targets = Vec::new();
         let mut asset_targets = Vec::new();
@@ -11223,6 +11224,11 @@ async fn assemble_checked(
                         backend: people_payroll_backend.clone(),
                     },
                 );
+                people_evaluation_targets.push(crate::people_evaluation::bind_evaluation(
+                    holding.host.clone(),
+                    holding.registration.slug.clone(),
+                    pools[i + 1].clone(),
+                ));
                 people_payroll_native_companies
                     .insert(company.as_str().to_owned(), pools[i + 1].clone());
                 #[cfg(feature = "existing-business")]
@@ -15387,6 +15393,12 @@ async fn assemble_checked(
                     people_payroll_command_targets,
                 )
                 .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !people_evaluation_targets.is_empty() {
+            router = router.merge(
+                crate::people_evaluation::evaluation_router(people_evaluation_targets)
+                    .map_err(|_| "PRIVATE_API_PEOPLE_EVALUATION_CONFIGURATION_INVALID")?,
             );
         }
         if !people_payroll_native_companies.is_empty() {
@@ -20675,6 +20687,21 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             .contains(&(host.to_owned(), (*slug).to_owned())),
         _ => false,
     };
+    let people_evaluation = matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::POST
+    ) && match request
+        .uri()
+        .path()
+        .split('/')
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["", "api", "v1", "holdings", slug, "people", "evaluation", ..] => state
+            .holding_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        _ => false,
+    };
     let hire_pay_groups_post = *request.method() == axum::http::Method::POST
         && match request
             .uri()
@@ -22081,6 +22108,7 @@ _ => false,
         || maintenance
         || assets
         || payroll
+        || people_evaluation
         || landed_cost_detail
         || holding_people_read
         || agents_root
