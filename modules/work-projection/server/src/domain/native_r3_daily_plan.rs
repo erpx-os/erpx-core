@@ -156,7 +156,7 @@ pub fn valid_iso_date(value: &str) -> bool {
         return false;
     }
     let digits = |range: std::ops::Range<usize>| value[range].bytes().all(|b| b.is_ascii_digit());
-    if !digits(..4) || !digits(5..7) || !digits(8..10) {
+    if !digits(0..4) || !digits(5..7) || !digits(8..10) {
         return false;
     }
     let year: i64 = value[..4].parse().unwrap_or_default();

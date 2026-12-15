@@ -1914,6 +1914,14 @@
     {
       "method": "GET",
       "path": "work/summary"
+    },
+    {
+      "method": "GET",
+      "path": "daily-plan"
+    },
+    {
+      "method": "POST",
+      "path": "daily-plan"
     }
   ],
   "platform": [

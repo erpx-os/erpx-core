@@ -16196,6 +16196,10 @@ async fn assemble_checked(
         let mut work_navigation_targets = Vec::new();
         let mut page_layout_targets = Vec::new();
         let mut layout_holdings = Vec::new();
+let mut daily_plan_holdings = Vec::new();
+let mut daily_plan_parts: Vec<(
+    String, String, String, Arc<HoldingWorkAuthorizer>, DatabasePool,
+)> = Vec::new();
         let expense_catalogue = Arc::new(
             current_package_catalogue()
                 .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
@@ -16224,6 +16228,25 @@ async fn assemble_checked(
                     authorizer: authorizer.clone(),
                 },
             );
+daily_plan_holdings.push(
+    erpx_work_projection_server::public::native_r3_daily_plan::PgDailyPlanHolding {
+        slug: holding.registration.slug.clone(),
+        authorizer: authorizer.clone(),
+    },
+);
+daily_plan_parts.push((
+    holding.host.clone(),
+    holding.registration.slug.clone(),
+    config
+        .policy
+        .holdings
+        .iter()
+        .find(|registered| registered.host == holding.host)
+        .map(|registered| registered.origin.clone())
+        .unwrap_or_else(|| format!("https://{}", holding.host)),
+    authorizer.clone(),
+    pools[i + 1].clone(),
+));
             page_layout_targets.push((
                 erpx_work_projection_server::public::native_r3_page_layouts_read::LaneTarget {
                     host: holding.host.clone(),
@@ -16506,6 +16529,62 @@ async fn assemble_checked(
                 .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
             );
         }
+//     (:16400 `if !page_layout_targets.is_empty()`):
+if !daily_plan_parts.is_empty() {
+    let daily_plan_authority: Arc<
+        dyn erpx_work_projection_server::public::native_r3_daily_plan::DailyPlanAuthority,
+    > = Arc::new(
+        erpx_work_projection_server::public::native_r3_daily_plan::PgDailyPlanAuthority::new(
+            config.policy.clone(),
+            daily_plan_holdings,
+        )
+        .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
+    );
+    let daily_plan_targets = daily_plan_parts
+        .into_iter()
+        .map(
+            |(host, holding_slug, origin, authorizer, pool)| {
+                erpx_work_projection_server::public::native_r3_daily_plan::DailyPlanTarget {
+                    host,
+                    holding_slug,
+                    origin,
+                    authority: daily_plan_authority.clone(),
+                    snapshot: Arc::new(
+                        erpx_work_projection_server::public::native_r3_daily_plan::PgDailyPlanSnapshotPort::new(
+                            config.policy.clone(),
+                            Arc::new(SharedClock(clock.clone())),
+                            authorizer,
+                            Some(Arc::new(crate::work_probe::WorkSnapshotProbe::new(
+                                pool.clone(),
+                                finance_composition_environment(config),
+                            ))),
+                        ),
+                    ),
+                    store: Arc::new(
+                        erpx_work_projection_server::public::native_r3_daily_plan::PgDailyPlanStore::new(
+                            pool.clone(),
+                        ),
+                    ),
+                    replay: Arc::new(
+                        erpx_work_projection_server::public::native_r3_daily_plan::PgDailyPlanReplayPort::new(
+                            pool,
+                        ),
+                    ),
+                    now_ms: {
+                        let clock = clock.clone();
+                        Arc::new(move || clock.now().get())
+                    },
+                }
+            },
+        )
+        .collect::<Vec<_>>();
+    router = router.merge(
+        erpx_work_projection_server::public::native_r3_daily_plan::daily_plan_r3_router(
+            daily_plan_targets,
+        )
+        .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
+    );
+}
         if let Some(erpx_index) = config
             .holdings
             .iter()
@@ -21663,6 +21742,21 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             }
             _ => false,
         };
+    let daily_plan = matches!(
+        request.method(),
+        &axum::http::Method::GET | &axum::http::Method::POST
+    ) && match request
+        .uri()
+        .path()
+        .split('/')
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["", "api", "v1", "holdings", slug, "daily-plan"] if !slug.is_empty() => {
+            state.policy.audience(host).is_some()
+        }
+        _ => false,
+    };
     let work_home_unread = request.method() == axum::http::Method::GET
         && match request
             .uri()
@@ -21860,6 +21954,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || work_navigation
         || work_snapshot
         || work_summary
+        || daily_plan
         || work_home_unread
         || work_intake
         || field_operations

@@ -22,11 +22,7 @@ use crate::domain::native_r3_daily_plan::{
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode,
-    body::to_bytes,
-    header,
-    routing::{get, post},
-    serde_json,
+    StatusCode, body::to_bytes, header, routing::get, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,

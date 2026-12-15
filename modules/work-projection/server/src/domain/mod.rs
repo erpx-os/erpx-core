@@ -20,6 +20,7 @@ pub mod work_card_selection;
 pub mod work_navigation;
 pub mod work_navigation_wire;
 pub mod work_reports;
+pub mod native_r3_daily_plan;
 pub mod native_r3_work_summary;
 pub mod work_summary;
 pub mod workspace_preference;
