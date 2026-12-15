@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "09c758aba95b6f9dfc56e63c6f6378e3434ee074",
-  "generatedAt": "2026-12-15T18:12:43Z",
+  "sourceSha": "47378b2717f76ebee3341b4ca5fa4228d61e9961",
+  "generatedAt": "2026-12-15T18:23:37Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
     "retired": 228,
     "remaining": 20,
-    "deleteReady": 73,
+    "deleteReady": 75,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -12468,39 +12468,28 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
-      "consumers": [
-        "apps/recruit/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/route.ts",
-        "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/route.ts",
-        "apps/learn/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/route.ts",
-        "apps/sales/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/route.ts",
-        "apps/projects/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/route.ts",
-        "apps/admin/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/route.ts",
-        "apps/pms/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/route.ts",
-        "apps/manufacturing/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/route.ts",
-        "apps/supply/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/route.ts",
-        "apps/pos/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/route.ts",
-        "apps/support/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/route.ts",
-        "apps/people/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/route.ts",
-        "apps/finance/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/route.ts",
-        "apps/service/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/route.ts",
-        "apps/legal/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/route.ts",
-        "apps/assets/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/route.ts"
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/profiles/{user_id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
       ],
+      "consumers": [],
       "blockers": [
-        "No Rust route for /profiles/{userId}; only /people/profiles/me is native and it is POST-only",
-        "R3: memberProfileView reads via TS SQL; before/beforeId pagination is TS business logic"
+        "WAIVER W-220a: TS memberProfileView chain retained solely for SSR page presenter screen.tsx + integration test; no TS path serves the API route",
+        "WAIVER W-220b: fail-closed seams intended \u2014 conditional PDA merge when no targets (member_profile_view_targets), exact host/slug target else NOT_FOUND, SQL/plan failures map to 503 ORGANIZATION_MEMBER_PROFILE_UNAVAILABLE; no fallback"
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/profiles/{}"
       ],
       "deletionPlan": [
-        "keep handler until every blocker is cleared",
-        "port remaining TS SQL/calculation to a mounted Rust owner route that executes SQL",
-        "add gateway entry and parity test proving Next route 404 + native payload",
-        "delete handler, then delete app re-exports from lanes.json consumers",
-        "delete dead server adapter/helper only after no other consumer references it"
+        "done: native GET member_profile_view_router (organization member_profile_view_http.rs, route \"/api/v1/holdings/{holding_slug}/profiles/{user_id}\") executes SQL_MEMBER_PROFILE via PgMemberProfileView + composition MemberProfileViewPorts, PDA-mounted via member_profile_view_targets, GET pin live (native-api-paths.json profiles/{userId}); TS handler + 16 app re-exports deleted (d860fcbb95), workspace-app-routes entries removed, route-gone test added",
+        "follow-up tickets: port screen.tsx presenter off TS memberProfileView, then delete adapters/member-profiles.ts chain"
       ],
       "estimatedEffort": "medium",
       "status": "retired"
@@ -12514,34 +12503,27 @@
       ],
       "class": "R5-provider",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
-      "consumers": [
-        "apps/recruit/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
-        "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
-        "apps/learn/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
-        "apps/sales/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
-        "apps/projects/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
-        "apps/admin/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
-        "apps/pms/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
-        "apps/manufacturing/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
-        "apps/supply/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
-        "apps/pos/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
-        "apps/support/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
-        "apps/people/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
-        "apps/finance/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
-        "apps/service/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
-        "apps/legal/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
-        "apps/assets/src/app/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts"
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/profiles/{user_id}/media/{kind}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
       ],
-      "blockers": [],
-      "gatewayEntries": [],
+      "consumers": [],
+      "blockers": [
+        "WAIVER W-221: fail-closed seam intended \u2014 if any Holding MinIO store fails to construct (profile_media_ready gate in media_r3.rs) or router build errors (unwrap_or_default), profile-media slice stays unmounted and native answers 404; boot never fails on this slice, no TS fallback remains"
+      ],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/profiles/{}/media/{}"
+      ],
       "deletionPlan": [
-        "keep handler until every blocker is cleared",
-        "prove native upload/content-stream semantics (body limits, CSP/nosniff, object store)",
-        "add gateway entry and parity test proving Next route 404 + native payload",
-        "delete handler, then delete app re-exports from lanes.json consumers",
-        "delete dead server adapter/helper only after no other consumer references it"
+        "done: native GET router_per_target (files native_r3_profile_media.rs) executes member_profiles SQL + FileStore bytes, mounted via media_r3::mount (native_lane_mounts.rs), GET pin live (native-api-paths.json profiles/{userId}/media/{kind}); TS handler + 16 app re-exports deleted (49e311c53d), dangling workplace package export + workspace-app-routes entries removed (ff2fc7d89f85, r40w01 commit A), route-gone/native-payload tests present",
+        "follow-up tickets: optional dead profileMediaRow export removal (r40w01 section 2 A2)"
       ],
       "estimatedEffort": "medium",
       "status": "retired"
