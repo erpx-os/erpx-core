@@ -1581,6 +1581,66 @@
     },
     {
       "method": "GET",
+      "path": "technology/position-gpo"
+    },
+    {
+      "method": "POST",
+      "path": "technology/position-gpo/preview"
+    },
+    {
+      "method": "POST",
+      "path": "technology/position-gpo/publish"
+    },
+    {
+      "method": "POST",
+      "path": "technology/position-gpo/unmap-preview"
+    },
+    {
+      "method": "POST",
+      "path": "technology/position-gpo/unmap"
+    },
+    {
+      "method": "POST",
+      "path": "technology/position-gpo/not-required"
+    },
+    {
+      "method": "POST",
+      "path": "technology/position-gpo/retry"
+    },
+    {
+      "method": "POST",
+      "path": "technology/position-gpo/retry-config"
+    },
+    {
+      "method": "GET",
+      "path": "technology/gpo-rules"
+    },
+    {
+      "method": "POST",
+      "path": "technology/gpo-rules/preview"
+    },
+    {
+      "method": "POST",
+      "path": "technology/gpo-rules/publish"
+    },
+    {
+      "method": "POST",
+      "path": "technology/gpo-rules/remove-preview"
+    },
+    {
+      "method": "POST",
+      "path": "technology/gpo-rules/remove"
+    },
+    {
+      "method": "POST",
+      "path": "technology/gpo-rules/not-required"
+    },
+    {
+      "method": "POST",
+      "path": "technology/gpo-rules/retry-config"
+    },
+    {
+      "method": "GET",
       "path": "attachment-sets"
     },
     {
@@ -2166,6 +2226,66 @@
     {
       "method": "POST",
       "path": "people/evaluation/ai"
+    },
+    {
+      "method": "GET",
+      "path": "people/organization"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/changes"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/changes/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/changes/{id}/review"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/changes/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/levels"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/templates"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/templates/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/templates/{id}/apply"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/positions"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/positions/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "people/directory/{id}/status"
+    },
+    {
+      "method": "POST",
+      "path": "people/payroll/groups/{id}/schedule"
     }
   ],
   "platform": [
