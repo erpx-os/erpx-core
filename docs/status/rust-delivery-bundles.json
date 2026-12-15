@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44163,
+    "revision": 44168,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T03:04:05.938Z",
-      "expiresAt": "2026-12-15T03:34:05.938Z",
+      "heartbeatAt": "2026-12-15T03:04:45.450Z",
+      "expiresAt": "2026-12-15T03:34:45.450Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -449860,23 +449860,23 @@
         "resources": [
           "owner:products-apps-ui"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w108",
-          "claimedAt": "2026-12-15T03:01:54.972Z",
-          "heartbeatAt": "2026-12-15T03:04:05.938Z",
-          "expiresAt": "2026-12-15T03:34:05.938Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/apps/ui: /api/mcp/executive. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w108/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w108 fail-closed no deletions; proof/gaps in .scratch/dev/lanes/r10w108/REPORT.md; implement missing Rust coverage then re-claim deletion.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w108",
+          "at": "2026-12-15T03:04:53.655Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w108 fail-closed no deletions; proof/gaps in .scratch/dev/lanes/r10w108/REPORT.md; implement missing Rust coverage then re-claim deletion."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -450985,22 +450985,64 @@
         "resources": [
           "owner:collaboration"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w136",
-          "claimedAt": "2026-12-15T03:01:54.176Z",
-          "heartbeatAt": "2026-12-15T03:04:05.938Z",
-          "expiresAt": "2026-12-15T03:34:05.938Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "8c34f61eb1a5211de2241d7725529be72037d8cf",
+        "lastPushedSha": "8c34f61eb1a5211de2241d7725529be72037d8cf",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "8c34f61eb1a5211de2241d7725529be72037d8cf",
+            "sourceKind": "committed",
+            "note": "r10w136 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope collaboration",
+            "result": "passed",
+            "before": 3,
+            "after": 0,
+            "sourceSha": "8c34f61eb1a5211de2241d7725529be72037d8cf",
+            "sourceKind": "committed",
+            "note": "scope files before=3 after=0"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "8c34f61eb1a5211de2241d7725529be72037d8cf",
+            "sourceKind": "committed",
+            "note": "r10w136 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope collaboration",
+            "result": "passed",
+            "before": 3,
+            "after": 0,
+            "sourceSha": "8c34f61eb1a5211de2241d7725529be72037d8cf",
+            "sourceKind": "committed",
+            "note": "scope files before=3 after=0"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "8c34f61eb1a5211de2241d7725529be72037d8cf",
+            "sourceKind": "committed",
+            "note": "r10w136 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope collaboration",
+            "result": "passed",
+            "before": 3,
+            "after": 0,
+            "sourceSha": "8c34f61eb1a5211de2241d7725529be72037d8cf",
+            "sourceKind": "committed",
+            "note": "scope files before=3 after=0"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "The TS stories route handler was deleted in commit 40a84d5f64 (r10w97 proof: native GET+POST executesSql, PDA social_router mounted, gateway entries present). Flip the 3 test assertions listed in .scratch/dev/lanes/r10w97/REPORT.md section 3 to route-gone form: apps-posts-route-gone.test.ts:88, native-handbook-transport.test.ts:253, collaboration-services.test.ts:484 (remove stale 'No native GET /stories handler exists yet' comment). Mirror existing route-gone test patterns in these files. Targeted vitest green on the 3 files. Report to .scratch/dev/lanes/r10w136/REPORT.md.",
+        "nextAction": "r10w136 stamp migrated",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -451024,8 +451066,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w138",
           "claimedAt": "2026-12-15T03:03:07.762Z",
-          "heartbeatAt": "2026-12-15T03:04:05.938Z",
-          "expiresAt": "2026-12-15T03:34:05.938Z",
+          "heartbeatAt": "2026-12-15T03:04:45.450Z",
+          "expiresAt": "2026-12-15T03:34:45.450Z",
           "generation": 358
         },
         "baseSha": null,
@@ -451058,8 +451100,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w137",
           "claimedAt": "2026-12-15T03:03:38.258Z",
-          "heartbeatAt": "2026-12-15T03:04:05.938Z",
-          "expiresAt": "2026-12-15T03:34:05.938Z",
+          "heartbeatAt": "2026-12-15T03:04:45.450Z",
+          "expiresAt": "2026-12-15T03:34:45.450Z",
           "generation": 358
         },
         "baseSha": null,
@@ -451094,8 +451136,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w139",
           "claimedAt": "2026-12-15T03:04:14.749Z",
-          "heartbeatAt": "2026-12-15T03:04:14.749Z",
-          "expiresAt": "2026-12-15T03:34:14.749Z",
+          "heartbeatAt": "2026-12-15T03:04:45.450Z",
+          "expiresAt": "2026-12-15T03:34:45.450Z",
           "generation": 358
         },
         "baseSha": null,
@@ -451116,20 +451158,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3767,
-      "migratedPackets": 3630,
+      "migratedPackets": 3631,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 5,
+        "in_progress": 3,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3630,
-        "blocked": 129,
+        "migrated": 3631,
+        "blocked": 130,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T03:04:14.758Z",
+    "updatedAt": "2026-12-15T03:04:53.663Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
