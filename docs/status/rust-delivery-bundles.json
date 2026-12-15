@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44370,
+    "revision": 44441,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T04:48:21.157Z",
-      "expiresAt": "2026-12-15T05:18:21.157Z",
+      "heartbeatAt": "2026-12-15T04:53:55.589Z",
+      "expiresAt": "2026-12-15T05:23:55.589Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -452775,8 +452775,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w20",
           "claimedAt": "2026-12-15T04:45:44.600Z",
-          "heartbeatAt": "2026-12-15T04:48:21.157Z",
-          "expiresAt": "2026-12-15T05:18:21.157Z",
+          "heartbeatAt": "2026-12-15T04:53:55.589Z",
+          "expiresAt": "2026-12-15T05:23:55.589Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452804,22 +452804,33 @@
         "resources": [
           "owner:operations-mirror-delete"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r11w21",
-          "claimedAt": "2026-12-15T04:47:15.190Z",
-          "heartbeatAt": "2026-12-15T04:48:21.157Z",
-          "expiresAt": "2026-12-15T05:18:21.157Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "74c41e502e2dde908dbd19999daeefd7bac5c415",
+        "lastPushedSha": "74c41e502e2dde908dbd19999daeefd7bac5c415",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-operations-server --lib native_people_core_ports",
+            "result": "passed",
+            "sourceSha": "74c41e502e2dde908dbd19999daeefd7bac5c415",
+            "sourceKind": "committed",
+            "note": "6 passed (lead re-run)"
+          },
+          {
+            "command": "retirement:ts-writes -- ':(glob)modules/operations/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "74c41e502e2dde908dbd19999daeefd7bac5c415",
+            "sourceKind": "committed",
+            "owner": "operations",
+            "before": 0,
+            "after": 0,
+            "note": "Deletion of Rust mirrors; 0 TS writes. flat-zero sibling."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Per r11w15 design S3: delete require_company_authority_for_user/staff_settings_for_user fail-closed mirrors (native_people_core_ports.rs:378-392) + public re-exports; assignment-bound fns unchanged; tests; REPORT (trap removal so composition cannot wire wrong shape).",
+        "nextAction": "Composition adapters must call assignment-bound fns directly (no mirrors remain).",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -452843,8 +452854,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w22",
           "claimedAt": "2026-12-15T04:48:38.936Z",
-          "heartbeatAt": "2026-12-15T04:48:38.936Z",
-          "expiresAt": "2026-12-15T05:18:38.936Z",
+          "heartbeatAt": "2026-12-15T04:53:55.589Z",
+          "expiresAt": "2026-12-15T05:23:55.589Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452872,13 +452883,58 @@
         "resources": [
           "owner:inventory-initial-stock-client"
         ],
+        "status": "migrated",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": "908ce1a65e47330ed3f9f0936a01484eecce0763",
+        "lastPushedSha": "908ce1a65e47330ed3f9f0936a01484eecce0763",
+        "checks": [
+          {
+            "command": "inventory-ui typecheck",
+            "result": "passed",
+            "sourceSha": "908ce1a65e47330ed3f9f0936a01484eecce0763",
+            "sourceKind": "committed",
+            "note": "exit 0 per lane; POST parity verified vs Rust seed chain; GET branch stopped documented (3 vs 5 readiness keys)"
+          },
+          {
+            "command": "retirement:ts-writes -- ':(glob)modules/inventory/ui/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "908ce1a65e47330ed3f9f0936a01484eecce0763",
+            "sourceKind": "committed",
+            "owner": "inventory",
+            "before": 0,
+            "after": 0,
+            "note": "Client URL cutover; 0 TS server writes deleted (GET branch + TS handler deletion pending). flat-zero sibling."
+          }
+        ],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "GET branch: align Rust readiness payload to POS validator 5 keys (inventory lane) then cut GET; delete TS initial-physical-stock handler after gateway entries verified (r11w19 lane5 steps).",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f01.people",
+        "goalId": "G4",
+        "owner": "products-people",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: people (3 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f01/**"
+        ],
+        "resources": [
+          "owner:fleet-f01"
+        ],
         "status": "in_progress",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r11w23",
-          "claimedAt": "2026-12-15T04:49:01.479Z",
-          "heartbeatAt": "2026-12-15T04:49:01.479Z",
-          "expiresAt": "2026-12-15T05:19:01.479Z",
+          "agentId": "f01",
+          "claimedAt": "2026-12-15T04:55:10.326Z",
+          "heartbeatAt": "2026-12-15T04:55:10.326Z",
+          "expiresAt": "2026-12-15T05:25:10.326Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452887,7 +452943,1061 @@
         "checks": [],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Per r11w19 lane5: rewrite client URLs (lines 39,78) from pos/initial-physical-stock to mounted inventory exact paths per REPORT section 3 mapping; verify POST create response shape parity vs TS; REPORT exact gateway entries + TS handler deletion steps for lead. No pos server edits.",
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/people/access/{...path} ; /api/v1/holdings/{holdingSlug}/people/roster ; /api/v1/holdings/{holdingSlug}/people/explorer-detail. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f01/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f02.people",
+        "goalId": "G4",
+        "owner": "products-people",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: people (3 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f02/**"
+        ],
+        "resources": [
+          "owner:fleet-f02"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f02",
+          "claimedAt": "2026-12-15T04:55:14.034Z",
+          "heartbeatAt": "2026-12-15T04:55:14.034Z",
+          "expiresAt": "2026-12-15T05:25:14.034Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/people/hr-settings ; /api/v1/holdings/{holdingSlug}/people/evaluation/{...path} ; /api/v1/holdings/{holdingSlug}/people/{...path}. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f02/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f03.people",
+        "goalId": "G4",
+        "owner": "platform-workplace",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: people (3 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f03/**"
+        ],
+        "resources": [
+          "owner:fleet-f03"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f03",
+          "claimedAt": "2026-12-15T04:55:17.726Z",
+          "heartbeatAt": "2026-12-15T04:55:17.726Z",
+          "expiresAt": "2026-12-15T05:25:17.726Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/people/hire-handoffs/{id}/pay-groups ; /api/v1/holdings/{holdingSlug}/people/learning-worker-startup/{...path} ; /api/v1/holdings/{holdingSlug}/people/project-worker-startup/{...path}. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f03/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f04.attachment-sets",
+        "goalId": "G4",
+        "owner": "platform-workplace",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: attachment-sets (3 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f04/**"
+        ],
+        "resources": [
+          "owner:fleet-f04"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f04",
+          "claimedAt": "2026-12-15T04:55:21.501Z",
+          "heartbeatAt": "2026-12-15T04:55:21.501Z",
+          "expiresAt": "2026-12-15T05:25:21.501Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/attachment-sets/{setId}/links ; /api/v1/holdings/{holdingSlug}/attachment-sets/{setId}/files ; /api/v1/holdings/{holdingSlug}/attachment-sets/{setId}/bind. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f04/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f05.attachment-sets",
+        "goalId": "G4",
+        "owner": "platform-workplace",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: attachment-sets (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f05/**"
+        ],
+        "resources": [
+          "owner:fleet-f05"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f05",
+          "claimedAt": "2026-12-15T04:55:25.233Z",
+          "heartbeatAt": "2026-12-15T04:55:25.233Z",
+          "expiresAt": "2026-12-15T05:25:25.233Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/attachment-sets. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f05/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f06.posts",
+        "goalId": "G4",
+        "owner": "products-apps",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: posts (3 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f06/**"
+        ],
+        "resources": [
+          "owner:fleet-f06"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f06",
+          "claimedAt": "2026-12-15T04:55:28.956Z",
+          "heartbeatAt": "2026-12-15T04:55:28.956Z",
+          "expiresAt": "2026-12-15T05:25:28.956Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/posts/{id}/ai-drafts ; /api/v1/holdings/{holdingSlug}/posts/{id} ; /api/v1/holdings/{holdingSlug}/posts/{id}/task. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f06/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f07.posts",
+        "goalId": "G4",
+        "owner": "products-apps",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: posts (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f07/**"
+        ],
+        "resources": [
+          "owner:fleet-f07"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f07",
+          "claimedAt": "2026-12-15T04:55:32.674Z",
+          "heartbeatAt": "2026-12-15T04:55:32.674Z",
+          "expiresAt": "2026-12-15T05:25:32.674Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/posts/{id}/task-source. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f07/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f08.pos",
+        "goalId": "G4",
+        "owner": "modules-pos",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: pos (3 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f08/**"
+        ],
+        "resources": [
+          "owner:fleet-f08"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f08",
+          "claimedAt": "2026-12-15T04:55:36.396Z",
+          "heartbeatAt": "2026-12-15T04:55:36.396Z",
+          "expiresAt": "2026-12-15T05:25:36.396Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/pos/initial-physical-stock/{...path} ; /api/v1/holdings/{holdingSlug}/pos/{...path} ; /api/v1/holdings/{holdingSlug}/pos/startup/{...path}. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f08/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f09.pos",
+        "goalId": "G4",
+        "owner": "modules-pos",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: pos (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f09/**"
+        ],
+        "resources": [
+          "owner:fleet-f09"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f09",
+          "claimedAt": "2026-12-15T04:55:40.134Z",
+          "heartbeatAt": "2026-12-15T04:55:40.134Z",
+          "expiresAt": "2026-12-15T05:25:40.134Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/pos/startup. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f09/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f10.work",
+        "goalId": "G4",
+        "owner": "platform-workplace",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: work (3 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f10/**"
+        ],
+        "resources": [
+          "owner:fleet-f10"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f10",
+          "claimedAt": "2026-12-15T04:55:43.858Z",
+          "heartbeatAt": "2026-12-15T04:55:43.858Z",
+          "expiresAt": "2026-12-15T05:25:43.858Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/work/intake ; /api/v1/holdings/{holdingSlug}/work/review ; /api/v1/holdings/{holdingSlug}/work/summary. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f10/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f11.work",
+        "goalId": "G4",
+        "owner": "platform-workplace",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: work (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f11/**"
+        ],
+        "resources": [
+          "owner:fleet-f11"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f11",
+          "claimedAt": "2026-12-15T04:55:47.591Z",
+          "heartbeatAt": "2026-12-15T04:55:47.591Z",
+          "expiresAt": "2026-12-15T05:25:47.591Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/work/reports. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f11/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f12.production",
+        "goalId": "G4",
+        "owner": "modules-manufacturing",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: production (3 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f12/**"
+        ],
+        "resources": [
+          "owner:fleet-f12"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f12",
+          "claimedAt": "2026-12-15T04:55:51.330Z",
+          "heartbeatAt": "2026-12-15T04:55:51.330Z",
+          "expiresAt": "2026-12-15T05:25:51.330Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/production/initial-physical-stock/{...path} ; /api/v1/holdings/{holdingSlug}/production/posting-setup/{...path} ; /api/v1/holdings/{holdingSlug}/production. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f12/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f13.platform",
+        "goalId": "G4",
+        "owner": "products-admin",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: platform (3 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f13/**"
+        ],
+        "resources": [
+          "owner:fleet-f13"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f13",
+          "claimedAt": "2026-12-15T04:55:55.022Z",
+          "heartbeatAt": "2026-12-15T04:55:55.022Z",
+          "expiresAt": "2026-12-15T05:25:55.022Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/platform/commercial/{...path} ; /api/v1/platform/iam/{...path} ; /api/v1/platform/billing/{...path}. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f13/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f14.account",
+        "goalId": "G4",
+        "owner": "products-account",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: account (3 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f14/**"
+        ],
+        "resources": [
+          "owner:fleet-f14"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f14",
+          "claimedAt": "2026-12-15T04:55:58.747Z",
+          "heartbeatAt": "2026-12-15T04:55:58.747Z",
+          "expiresAt": "2026-12-15T05:25:58.747Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/account/quick-access/{area} ; /api/v1/account/iam/{...path} ; /api/v1/account/work-context. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f14/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f15.pms",
+        "goalId": "G4",
+        "owner": "platform-workplace",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: pms (2 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f15/**"
+        ],
+        "resources": [
+          "owner:fleet-f15"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f15",
+          "claimedAt": "2026-12-15T04:56:02.427Z",
+          "heartbeatAt": "2026-12-15T04:56:02.427Z",
+          "expiresAt": "2026-12-15T05:26:02.427Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/pms ; /api/v1/holdings/{holdingSlug}/pms/stripe-payments. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f15/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f16.uploads",
+        "goalId": "G4",
+        "owner": "platform-workplace",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: uploads (2 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f16/**"
+        ],
+        "resources": [
+          "owner:fleet-f16"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f16",
+          "claimedAt": "2026-12-15T04:56:06.140Z",
+          "heartbeatAt": "2026-12-15T04:56:06.140Z",
+          "expiresAt": "2026-12-15T05:26:06.140Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/uploads ; /api/v1/holdings/{holdingSlug}/uploads/{id}/content. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f16/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f17.beta",
+        "goalId": "G4",
+        "owner": "products-apps",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: beta (2 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f17/**"
+        ],
+        "resources": [
+          "owner:fleet-f17"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f17",
+          "claimedAt": "2026-12-15T04:56:54.512Z",
+          "heartbeatAt": "2026-12-15T04:56:54.512Z",
+          "expiresAt": "2026-12-15T05:26:54.512Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/beta/{...path} ; /api/v1/holdings/{holdingSlug}/beta/{...path}. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f17/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f18.api-legal-portal",
+        "goalId": "G4",
+        "owner": "products-legal-portal",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: api/legal-portal (2 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f18/**"
+        ],
+        "resources": [
+          "owner:fleet-f18"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f18",
+          "claimedAt": "2026-12-15T04:56:58.319Z",
+          "heartbeatAt": "2026-12-15T04:56:58.319Z",
+          "expiresAt": "2026-12-15T05:26:58.319Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/legal-portal/{holdingSlug}/{...path} ; /api/legal-portal/{holdingSlug}/quick-access. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f18/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f19.finance",
+        "goalId": "G4",
+        "owner": "platform-workplace",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: finance (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f19/**"
+        ],
+        "resources": [
+          "owner:fleet-f19"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f19",
+          "claimedAt": "2026-12-15T04:57:02.120Z",
+          "heartbeatAt": "2026-12-15T04:57:02.120Z",
+          "expiresAt": "2026-12-15T05:27:02.120Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/finance/{...path}. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f19/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f20.self-service",
+        "goalId": "G4",
+        "owner": "platform-workplace",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: self-service (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f20/**"
+        ],
+        "resources": [
+          "owner:fleet-f20"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f20",
+          "claimedAt": "2026-12-15T04:57:05.932Z",
+          "heartbeatAt": "2026-12-15T04:57:05.932Z",
+          "expiresAt": "2026-12-15T05:27:05.932Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/self-service/summary. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f20/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f21.commerce",
+        "goalId": "G4",
+        "owner": "platform-workplace",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: commerce (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f21/**"
+        ],
+        "resources": [
+          "owner:fleet-f21"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f21",
+          "claimedAt": "2026-12-15T04:57:09.764Z",
+          "heartbeatAt": "2026-12-15T04:57:09.764Z",
+          "expiresAt": "2026-12-15T05:27:09.764Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/commerce/{...path}. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f21/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f22.front",
+        "goalId": "G4",
+        "owner": "platform-workplace",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: front (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f22/**"
+        ],
+        "resources": [
+          "owner:fleet-f22"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f22",
+          "claimedAt": "2026-12-15T04:57:13.608Z",
+          "heartbeatAt": "2026-12-15T04:57:13.608Z",
+          "expiresAt": "2026-12-15T05:27:13.608Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/front/{holdingSlug}/{companySlug}/{app}/{...path}. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f22/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f23.attachment-links",
+        "goalId": "G4",
+        "owner": "platform-workplace",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: attachment-links (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f23/**"
+        ],
+        "resources": [
+          "owner:fleet-f23"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f23",
+          "claimedAt": "2026-12-15T04:57:17.423Z",
+          "heartbeatAt": "2026-12-15T04:57:17.423Z",
+          "expiresAt": "2026-12-15T05:27:17.423Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/attachment-links/{linkId}/content. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f23/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f24.technology",
+        "goalId": "G4",
+        "owner": "products-admin",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: technology (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f24/**"
+        ],
+        "resources": [
+          "owner:fleet-f24"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f24",
+          "claimedAt": "2026-12-15T04:57:21.320Z",
+          "heartbeatAt": "2026-12-15T04:57:21.320Z",
+          "expiresAt": "2026-12-15T05:27:21.320Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/technology/{...path}. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f24/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f25.authority",
+        "goalId": "G4",
+        "owner": "products-admin",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: authority (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f25/**"
+        ],
+        "resources": [
+          "owner:fleet-f25"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f25",
+          "claimedAt": "2026-12-15T04:57:25.192Z",
+          "heartbeatAt": "2026-12-15T04:57:25.192Z",
+          "expiresAt": "2026-12-15T05:27:25.192Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/authority/{...path}. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f25/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f26.billing",
+        "goalId": "G4",
+        "owner": "products-admin",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: billing (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f26/**"
+        ],
+        "resources": [
+          "owner:fleet-f26"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f26",
+          "claimedAt": "2026-12-15T04:57:29.003Z",
+          "heartbeatAt": "2026-12-15T04:57:29.003Z",
+          "expiresAt": "2026-12-15T05:27:29.003Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/billing/{...path}. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f26/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f27.business-readiness",
+        "goalId": "G4",
+        "owner": "products-admin",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: business-readiness (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f27/**"
+        ],
+        "resources": [
+          "owner:fleet-f27"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f27",
+          "claimedAt": "2026-12-15T04:57:32.884Z",
+          "heartbeatAt": "2026-12-15T04:57:32.884Z",
+          "expiresAt": "2026-12-15T05:27:32.884Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/business-readiness. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f27/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f28.collaboration",
+        "goalId": "G4",
+        "owner": "products-apps",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: collaboration (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f28/**"
+        ],
+        "resources": [
+          "owner:fleet-f28"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f28",
+          "claimedAt": "2026-12-15T04:57:36.762Z",
+          "heartbeatAt": "2026-12-15T04:57:36.762Z",
+          "expiresAt": "2026-12-15T05:27:36.762Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/collaboration. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f28/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f29.handover",
+        "goalId": "G4",
+        "owner": "products-apps",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: handover (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f29/**"
+        ],
+        "resources": [
+          "owner:fleet-f29"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f29",
+          "claimedAt": "2026-12-15T04:57:40.583Z",
+          "heartbeatAt": "2026-12-15T04:57:40.583Z",
+          "expiresAt": "2026-12-15T05:27:40.583Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/handover. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f29/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f30.operations",
+        "goalId": "G4",
+        "owner": "products-apps",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: operations (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f30/**"
+        ],
+        "resources": [
+          "owner:fleet-f30"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f30",
+          "claimedAt": "2026-12-15T04:57:44.360Z",
+          "heartbeatAt": "2026-12-15T04:57:44.360Z",
+          "expiresAt": "2026-12-15T05:27:44.360Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/operations. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f30/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f31.staff",
+        "goalId": "G4",
+        "owner": "products-apps",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: staff (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f31/**"
+        ],
+        "resources": [
+          "owner:fleet-f31"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f31",
+          "claimedAt": "2026-12-15T04:57:48.192Z",
+          "heartbeatAt": "2026-12-15T04:57:48.192Z",
+          "expiresAt": "2026-12-15T05:27:48.192Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/staff/{...path}. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f31/REPORT.md with file:line citations.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "proof.r12f32.approvals",
+        "goalId": "G4",
+        "owner": "products-apps",
+        "workflowIds": [],
+        "kind": "inventory",
+        "title": "Retire-first proof: approvals (1 entries)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          ".scratch/dev/lanes/f32/**"
+        ],
+        "resources": [
+          "owner:fleet-f32"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "f32",
+          "claimedAt": "2026-12-15T04:57:52.058Z",
+          "heartbeatAt": "2026-12-15T04:57:52.058Z",
+          "expiresAt": "2026-12-15T05:27:52.058Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/approvals/{...path}. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f32/REPORT.md with file:line citations.",
         "handoff": null,
         "scopeRefinementRequired": false
       }
@@ -452899,20 +454009,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3797,
-      "migratedPackets": 3655,
+      "migratedPackets": 3657,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 4,
+        "in_progress": 2,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3655,
+        "migrated": 3657,
         "blocked": 135,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T04:49:01.488Z",
+    "updatedAt": "2026-12-15T04:57:52.067Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
