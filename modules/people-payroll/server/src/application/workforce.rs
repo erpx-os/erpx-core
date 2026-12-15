@@ -1332,6 +1332,14 @@ fn email_taken() -> BusinessError {
     )
 }
 
+fn member_link_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "MEMBER_LINK_INVALID",
+        "Choose the existing company member and their verified account email.",
+    )
+}
+
 async fn link_account<R: WorkforceCommandRepository, A: PersonAccountLinkPort>(
     repository: &mut R,
     actor: &WorkforceCommandActor,
@@ -1344,6 +1352,9 @@ async fn link_account<R: WorkforceCommandRepository, A: PersonAccountLinkPort>(
     let Some(user_id) = profile.linked_member_user_id.as_deref() else {
         return Ok(None);
     };
+    if current_user_id.is_some_and(|current| current != user_id) {
+        return Err(member_link_invalid().into());
+    }
     repository
         .verify_account_link(
             account_link,

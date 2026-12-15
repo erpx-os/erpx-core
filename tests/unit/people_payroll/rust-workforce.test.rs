@@ -552,6 +552,46 @@ async fn update_requires_the_current_person_and_engagement_versions() {
 }
 
 #[tokio::test]
+async fn relinking_to_a_different_member_is_invalid_even_when_the_port_admits() {
+    let mut repo = FakeRepo::with_person();
+    let mut placement = NoPlacement;
+    let mut link = NoLink;
+    let mut raw = profile();
+    raw["expectedVersion"] = json!(1);
+    raw["expectedEngagementVersion"] = json!(1);
+    raw["linkedMemberUserId"] = json!("member-b");
+    let error = save_person(
+        &actor(),
+        Some("person"),
+        &raw,
+        &key("person-relink-1"),
+        &mut repo,
+        &mut placement,
+        &mut link,
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "MEMBER_LINK_INVALID");
+    assert_eq!(repo.update_person_calls, 0);
+    raw["linkedMemberUserId"] = json!("someone-else");
+    let result = save_person(
+        &actor(),
+        Some("person"),
+        &raw,
+        &key("person-relink-2"),
+        &mut repo,
+        &mut placement,
+        &mut link,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.version, 2);
+    assert_eq!(repo.update_person_calls, 1);
+}
+
+#[tokio::test]
 async fn detail_redacts_private_contact_without_compensation_access() {
     let mut repo = FakeRepo::with_person();
     let mut manager = actor();

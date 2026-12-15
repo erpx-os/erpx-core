@@ -13,12 +13,25 @@ const featureRoute =
   'products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/feature-catalogue/route.ts';
 
 describe('PMS stripe-payments POST and feature-catalogue native owner routes', () => {
-  it('keeps both retained Next routes in place (deletion is the lead step)', () => {
+  it('retains only the stripe-payments Next route; feature-catalogue is already native', () => {
     expect(exists(stripeRoute), stripeRoute).toBe(true);
-    expect(exists(featureRoute), featureRoute).toBe(true);
     expect(read(stripeRoute)).toContain('createPmsStripePayment');
-    expect(read(featureRoute)).toContain('companyFeatureCatalogue');
-    expect(read(featureRoute)).toContain('changeCompanyFeatureRollout');
+    expect(exists(featureRoute), featureRoute).toBe(false);
+  });
+
+  it('keeps stripe-payments POST fail-closed until the composition create leg is wired', () => {
+    expect(read('modules/pms/server/src/adapters/pms_http.rs')).toContain(
+      'PMS_STRIPE_PAYMENT_UNAVAILABLE',
+    );
+    expect(read('platform/composition/src/pms.rs')).toContain(
+      'not-yet-wired counter create/process/drain',
+    );
+    expect(read('platform/composition/src/private_development_api.rs')).not.toContain(
+      'pms_stripe_payment_create_router(',
+    );
+    expect(read('modules/pms/server/src/public/stripe_payment.rs')).toContain(
+      'pms_stripe_payment_create_router',
+    );
   });
 
   it('owns stripe-payments POST in the native PMS router with the GET status read beside it', () => {

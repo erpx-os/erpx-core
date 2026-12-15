@@ -1,9 +1,13 @@
 import { recordExecutiveEvidenceAccess } from '@erpx/platform-runtime-ui/public/native/native-executive-evidence';
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { nativeHoldingConfiguration } from "@erpx/platform-native-sdk/holding-target";
+import { nativeRequest } from "@erpx/platform-runtime-server/public/native-http";
+import { talentPackageEnforcementMode } from "@erpx/commercial-server/public/purchase-command-boundary";
+import { hasModuleAccess } from "@erpx/platform-catalogue/module-access";
+import { hasPermission } from "@erpx/identity-access-ui/lib/permissions";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
-import { executiveEvidenceSources } from "@erpx/talent-server/public/executive-evidence-sources";
 import { assertProductionModuleEnabled } from "@erpx/pms-server/public/feature-availability";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { sha256 } from "@erpx/platform-runtime-server/public/crypto";
@@ -11,7 +15,7 @@ import { currentAuthority } from "@erpx/platform-runtime-server/public/executive
 import { metricCatalogFor } from "@erpx/platform-runtime-server/public/executive/metrics";
 import { createTalentEvidenceApplication, type TalentEvidenceRepository } from '@erpx/platform-runtime-server/application/executive/talent-evidence';
 import { BusinessRuleError } from '@erpx/platform-shared-server/index';
-import type { TalentEvidenceRow } from "@erpx/platform-runtime-server/domain/executive/talent-evidence";
+import { utcRange, type TalentEvidenceRow } from "@erpx/platform-runtime-server/domain/executive/talent-evidence";
 
 const ENV = "ERPX_NATIVE_TALENT_EVIDENCE_CONFIG";
 const fail = (code = "NATIVE_TALENT_EVIDENCE_UNAVAILABLE", status = 503): never => {
@@ -143,9 +147,171 @@ function responseCode(body: unknown): string | null {
     return null;
 }
 
+/**
+ * Runtime-local successor of the retired Talent `native-talent-exec`
+ * search transport: strict owner transport for the mounted native Talent
+ * evidence-search route on the evidence router (`router_for_holdings`).
+ * The axum owner executes the owner-authored statements (and the
+ * enforced-mode gate witnesses) and returns complete rows; this client
+ * emits no SQL, accepts no SQL and keeps no fallback. The enforcement
+ * mode stays an environment fact read here and carried as a header.
+ * Missing configuration or any failed configured request fails closed
+ * with the retained `NATIVE_TALENT_READ_UNAVAILABLE` code.
+ */
+type TalentExecHolding = Readonly<{ origin: string; holdingSlug: string; holdingId: string }>;
+type TalentExecConfiguration = Readonly<{
+    privateBaseUrl: string;
+    timeoutMs: number;
+    holdings: readonly TalentExecHolding[];
+}>;
+const talentExecReserved = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
+const talentExecUnavailable = (): never => {
+    throw new ApiError(503, "NATIVE_TALENT_READ_UNAVAILABLE", "The native Talent read service is unavailable.");
+};
+function talentExecConfiguration(actor: WorkContext): { config: TalentExecConfiguration; host: string } {
+    const raw = process.env.ERPX_NATIVE_TALENT_READ_CONFIG;
+    if (raw === undefined) return talentExecUnavailable();
+    let value: unknown;
+    try {
+        value = JSON.parse(raw);
+    } catch {
+        return talentExecUnavailable();
+    }
+    if (!record(value) || typeof value.privateBaseUrl !== "string" || typeof value.timeoutMs !== "number" ||
+        !Number.isSafeInteger(value.timeoutMs) || value.timeoutMs < 250 || value.timeoutMs > 30_000 ||
+        !Array.isArray(value.holdings) || value.holdings.length < 1 || value.holdings.length > 64)
+        return talentExecUnavailable();
+    let base: URL;
+    try {
+        base = new URL(value.privateBaseUrl);
+    } catch {
+        return talentExecUnavailable();
+    }
+    const port = Number(base.port);
+    if (
+        base.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(base.hostname) || !base.port ||
+        talentExecReserved.has(port) || (port >= 3200 && port <= 3299) || base.username || base.password ||
+        value.privateBaseUrl !== base.origin
+    )
+        return talentExecUnavailable();
+    const holdings: TalentExecHolding[] = [];
+    const hosts = new Set<string>();
+    for (const item of value.holdings) {
+        if (!record(item) || typeof item.origin !== "string" || typeof item.holdingSlug !== "string" ||
+            typeof item.holdingId !== "string")
+            return talentExecUnavailable();
+        let origin: URL;
+        try {
+            origin = new URL(item.origin);
+        } catch {
+            return talentExecUnavailable();
+        }
+        if (origin.protocol !== "https:" || item.origin !== origin.origin || origin.username || origin.password ||
+            !/^[a-z0-9_-]{1,128}$/.test(item.holdingSlug) || hosts.has(origin.host))
+            return talentExecUnavailable();
+        hosts.add(origin.host);
+        holdings.push({ origin: item.origin, holdingSlug: item.holdingSlug, holdingId: item.holdingId });
+    }
+    const holding = holdings.find(
+        (item) => item.holdingSlug === actor.holdingSlug && item.holdingId === actor.holdingId,
+    );
+    if (!holding) return talentExecUnavailable();
+    const host = new URL(holding.origin).host;
+    if (!host) return talentExecUnavailable();
+    return { config: { privateBaseUrl: base.origin, timeoutMs: value.timeoutMs, holdings }, host };
+}
+async function talentExecPost(
+    actor: WorkContext,
+    path: string,
+    body: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+    const { config, host } = talentExecConfiguration(actor);
+    const holding = config.holdings.find(
+        (item) => item.holdingSlug === actor.holdingSlug && item.holdingId === actor.holdingId,
+    )!;
+    const mode = await talentPackageEnforcementMode();
+    const flag = (value: boolean) => (value ? "1" : "0");
+    const headers: Record<string, string> = {
+        host,
+        origin: holding.origin,
+        "content-type": "application/json",
+        accept: "application/json",
+        "cache-control": "no-cache",
+        "idempotency-key": randomUUID(),
+        "x-erpx-context-company": actor.companyId,
+        "x-erpx-context-actor": actor.userId,
+        "x-erpx-context-assignment": actor.assignmentId,
+        "x-erpx-context-role": actor.role,
+        "x-erpx-talent-enforcement": mode,
+        "x-erpx-talent-module": flag(hasModuleAccess(actor.modules, "talent")),
+        "x-erpx-records-read": flag(hasPermission(actor, "records.read")),
+        "x-erpx-records-review": flag(hasPermission(actor, "records.review")),
+    };
+    if (actor.branchId) headers["x-erpx-context-branch"] = actor.branchId;
+    if (actor.departmentId) headers["x-erpx-context-department"] = actor.departmentId;
+    let response: Response;
+    try {
+        response = await nativeRequest(
+            new URL(path, config.privateBaseUrl),
+            { method: "POST", headers, body: JSON.stringify(body) },
+            config.timeoutMs,
+        );
+    } catch {
+        return talentExecUnavailable();
+    }
+    const payload = (await response.json().catch(() => null)) as
+        | { data?: unknown; error?: { code?: string; message?: string } }
+        | null;
+    if (!response.ok)
+        throw new ApiError(
+            response.status,
+            typeof payload?.error?.code === "string" && payload.error.code ? payload.error.code : "NATIVE_TALENT_READ_UNAVAILABLE",
+            typeof payload?.error?.message === "string" && payload.error.message ? payload.error.message : "The native Talent read service is unavailable.",
+        );
+    const data = payload?.data;
+    if (!record(data)) return talentExecUnavailable();
+    return data;
+}
+/** Bounded evidence list rows from the mounted native search route. */
+export async function nativeTalentEvidenceSearch(
+    actor: WorkContext,
+    input: Readonly<{
+        metric: string;
+        query?: string;
+        cursor?: unknown;
+        range?: { from: number; toExclusive: number };
+        limit: number;
+    }>,
+): Promise<Record<string, unknown>[]> {
+    const body: Record<string, unknown> = { limit: input.limit };
+    if (input.query) body.query = input.query;
+    if (input.cursor !== undefined && input.cursor !== null) body.cursor = input.cursor;
+    if (input.range) {
+        body.from = input.range.from;
+        body.toExclusive = input.range.toExclusive;
+    }
+    const data = await talentExecPost(
+        actor,
+        `/api/v1/holdings/${encodeURIComponent(actor.holdingSlug)}/talent/executive-evidence/${encodeURIComponent(input.metric)}/search`,
+        body,
+    );
+    if (!Array.isArray(data.rows) || !data.rows.every(record)) return talentExecUnavailable();
+    return data.rows;
+}
+
 function application(_database: SqlDatabase) {
     const repository: TalentEvidenceRepository = {
-        ...executiveEvidenceSources(_database),
+        async searchRows0(actor, input, cursor) {
+            const range = input.metric === "application-stage-counts" ? utcRange(input.filters) : undefined;
+            const rows = await nativeTalentEvidenceSearch(actor, {
+                metric: input.metric,
+                query: input.query || undefined,
+                cursor: cursor ?? undefined,
+                range,
+                limit: input.limit,
+            });
+            return rows as unknown as TalentEvidenceRow[];
+        },
         async source0(companyId: string, userId: string, assignmentId: string, providerId: "talent-recruiting-records", metric: "open-requisitions" | "application-stage-counts", action: "search" | "open", value: string, queryHash: string, now: number, value2: string) {
             const rows = JSON.parse(value2) as Array<{ record_id: string; record_version: number | null }>;
             await recordExecutiveEvidenceAccess({

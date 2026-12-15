@@ -344,7 +344,8 @@ test('scrap is native-only in retained TS and unissued cancellation is absent fr
   expect(f.calls).not.toContain('finance');
  }
  const f=production({async scopedOrder(){return {id:'order',status:'reserved',version:2,planned_quantity_milli:1000,batch_quantity_milli:1000,specification_id:'specification',warehouse_id:'warehouse'};}});
- await expect(f.app.changeManufacturingOrder(actor,'order',{action:'cancel',expectedVersion:2,reason:'Native owner owns cancellation and capacity release'},'native-cancel')).rejects.toThrow();
+ await expect(f.app.changeManufacturingOrder(actor,'order',{action:'cancel',expectedVersion:2,reason:'Native owner owns cancellation and capacity release'},'native-cancel')).rejects.toMatchObject({name:'ZodError'});
+ expect(f.calls).toEqual(['records.write']);
  expect(f.calls.some(call=>call.startsWith('manufacturing.order.')||call.includes('prepare'))).toBe(false);
 });
 const unissuedCancelBody={entity:'order',id:'order',action:'cancel',expectedVersion:2,reason:'Original reviewed cancellation before material issue'};

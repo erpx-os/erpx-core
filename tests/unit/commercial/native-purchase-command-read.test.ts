@@ -74,11 +74,15 @@ describe('native purchase-command facts read', () => {
     expect(domain).toContain('PURCHASE_FACTS => Some(SQL_PURCHASE_FACTS)');
   });
 
-  it('keeps the purchase-command boundary on the native-backed facts reader', () => {
+  it('keeps the purchase-command boundary on the native-planned assertion boundary', () => {
     const boundary = src('adapters/purchase-command-boundary.ts');
     expect(boundary).toContain('readCompanyPurchaseFacts');
     expect(boundary).not.toContain('COALESCE((SELECT jsonb_agg(to_jsonb(g)');
-    expect(boundary).not.toContain('nativeCommercialOwnerRead'); // the transport stays behind the adapter
+    // The guard eval and the assertion write are both native-planned: the
+    // boundary renders no predicate SQL of its own.
+    expect(boundary).toContain("nativeCommercialOwnerDynamic('purchase.assertion-eval'");
+    expect(boundary).toContain("nativeCommercialOwnerDynamic('purchase.observation-eval'");
+    expect(boundary).toContain("nativeOwnerStatement('purchase.assertion'");
   });
 
   it('keeps the retired company-package-lifecycle oracle out of the tree', () => {

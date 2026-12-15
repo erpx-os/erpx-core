@@ -48,8 +48,12 @@ import { readExecutiveMetricProjection as owner22 } from '@erpx/planning-server/
 import { readExecutiveMetricProjection as owner23 } from '@erpx/ecommerce-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner24 } from '@erpx/benefits-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as readLearningExecutiveMetric, learningMetricHistoryAccess } from '@erpx/learning-server/public/executive-metric-projections';
-import { readExecutiveMetricProjection as owner26 } from '@erpx/talent-server/public/executive-metric-projections';
 import { headers } from 'next/headers';
+import { randomUUID } from 'node:crypto';
+import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
+import { talentPackageEnforcementMode } from '@erpx/commercial-server/public/purchase-command-boundary';
+import { hasModuleAccess } from '@erpx/platform-catalogue/module-access';
+import { hasPermission } from '@erpx/identity-access-ui/lib/permissions';
 import { nativeFieldExecutiveRequest, type NativeFieldExecutiveQuery } from '@erpx/platform-native-sdk/field-service-parts';
 import { nativeHoldingConfiguration } from '@erpx/platform-native-sdk/holding-target';
 import type { RawMetricRow } from '@erpx/platform-runtime-server/public/executive/metric-projection-contract';
@@ -112,7 +116,172 @@ export async function readSupportExecutiveMetricProjection(sourceDb: SqlDatabase
     const { values, results: raw } = plan;
     return { raw, referenceAtOverride: null, source: (group, reported) => readMetricSources(a, id, "support", ticket ? "support_rd_exec_ticket_metric" : "support_rd_exec_incident_metric", [...values], group, raw, `${spec.dateBasis} · ${f.from} to ${f.to} · ${f.currency}`, reported), watermarks: async () => [] };
 }
-const readers = { 'billing': owner0, 'finance': owner1, 'commerce': owner2, 'procurement': owner3, 'people_payroll': owner4, 'operations': owner5, 'inventory': owner6, 'pos': owner7, 'pms': owner8, 'projects': owner9, 'collaboration': owner10, 'customer_authority': owner11, 'support': readSupportExecutiveMetricProjection, 'assets': owner13, 'maintenance': owner14, 'quality': owner15, 'crm': owner16, 'brand': owner17, 'identity_access': owner18, 'organization': owner19, 'marketing': owner20, 'manufacturing': owner21, 'planning': owner22, 'ecommerce': owner23, 'benefits': owner24, 'learning': readLearningExecutiveMetric, 'talent': owner26, 'field_service': readFieldExecutiveMetric, 'agent': owner28, 'legal': owner29 };
+/**
+ * Runtime-local successor of the retired Talent metric-projection +
+ * `native-talent-exec` transports: metric rows over the mounted native
+ * Talent evidence router (`router_for_holdings`). The axum owner runs
+ * the enforced/open gate witnesses and the owner variant and returns
+ * the rows plus the retired plan identity (`kind` and positional
+ * `values`) the drilldown consumer forwards to the native
+ * metric-sources endpoint unchanged. No statement is planned or
+ * executed here; the drilldown closure keeps the retained
+ * history-gate recheck on the caller unit. Missing configuration or
+ * any failed configured request fails closed with the retained
+ * `NATIVE_TALENT_READ_UNAVAILABLE` code.
+ */
+type TalentExecHolding = Readonly<{ origin: string; holdingSlug: string; holdingId: string }>;
+type TalentExecConfiguration = Readonly<{
+    privateBaseUrl: string;
+    timeoutMs: number;
+    holdings: readonly TalentExecHolding[];
+}>;
+const talentRecord = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === "object" && !Array.isArray(value);
+const talentExecReserved = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
+const talentExecUnavailable = (): never => {
+    throw new ApiError(503, "NATIVE_TALENT_READ_UNAVAILABLE", "The native Talent read service is unavailable.");
+};
+function talentExecConfiguration(actor: WorkContext): { config: TalentExecConfiguration; host: string } {
+    const raw = process.env.ERPX_NATIVE_TALENT_READ_CONFIG;
+    if (raw === undefined) return talentExecUnavailable();
+    let value: unknown;
+    try {
+        value = JSON.parse(raw);
+    } catch {
+        return talentExecUnavailable();
+    }
+    if (!talentRecord(value) || typeof value.privateBaseUrl !== "string" || typeof value.timeoutMs !== "number" ||
+        !Number.isSafeInteger(value.timeoutMs) || value.timeoutMs < 250 || value.timeoutMs > 30_000 ||
+        !Array.isArray(value.holdings) || value.holdings.length < 1 || value.holdings.length > 64)
+        return talentExecUnavailable();
+    let base: URL;
+    try {
+        base = new URL(value.privateBaseUrl);
+    } catch {
+        return talentExecUnavailable();
+    }
+    const port = Number(base.port);
+    if (
+        base.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(base.hostname) || !base.port ||
+        talentExecReserved.has(port) || (port >= 3200 && port <= 3299) || base.username || base.password ||
+        value.privateBaseUrl !== base.origin
+    )
+        return talentExecUnavailable();
+    const holdings: TalentExecHolding[] = [];
+    const hosts = new Set<string>();
+    for (const item of value.holdings) {
+        if (!talentRecord(item) || typeof item.origin !== "string" || typeof item.holdingSlug !== "string" ||
+            typeof item.holdingId !== "string")
+            return talentExecUnavailable();
+        let origin: URL;
+        try {
+            origin = new URL(item.origin);
+        } catch {
+            return talentExecUnavailable();
+        }
+        if (origin.protocol !== "https:" || item.origin !== origin.origin || origin.username || origin.password ||
+            !/^[a-z0-9_-]{1,128}$/.test(item.holdingSlug) || hosts.has(origin.host))
+            return talentExecUnavailable();
+        hosts.add(origin.host);
+        holdings.push({ origin: item.origin, holdingSlug: item.holdingSlug, holdingId: item.holdingId });
+    }
+    const holding = holdings.find(
+        (item) => item.holdingSlug === actor.holdingSlug && item.holdingId === actor.holdingId,
+    );
+    if (!holding) return talentExecUnavailable();
+    const host = new URL(holding.origin).host;
+    if (!host) return talentExecUnavailable();
+    return { config: { privateBaseUrl: base.origin, timeoutMs: value.timeoutMs, holdings }, host };
+}
+async function talentExecPost(
+    actor: WorkContext,
+    path: string,
+    body: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+    const { config, host } = talentExecConfiguration(actor);
+    const holding = config.holdings.find(
+        (item) => item.holdingSlug === actor.holdingSlug && item.holdingId === actor.holdingId,
+    )!;
+    const mode = await talentPackageEnforcementMode();
+    const flag = (value: boolean) => (value ? "1" : "0");
+    const headers: Record<string, string> = {
+        host,
+        origin: holding.origin,
+        "content-type": "application/json",
+        accept: "application/json",
+        "cache-control": "no-cache",
+        "idempotency-key": randomUUID(),
+        "x-erpx-context-company": actor.companyId,
+        "x-erpx-context-actor": actor.userId,
+        "x-erpx-context-assignment": actor.assignmentId,
+        "x-erpx-context-role": actor.role,
+        "x-erpx-talent-enforcement": mode,
+        "x-erpx-talent-module": flag(hasModuleAccess(actor.modules, "talent")),
+        "x-erpx-records-read": flag(hasPermission(actor, "records.read")),
+        "x-erpx-records-review": flag(hasPermission(actor, "records.review")),
+    };
+    if (actor.branchId) headers["x-erpx-context-branch"] = actor.branchId;
+    if (actor.departmentId) headers["x-erpx-context-department"] = actor.departmentId;
+    let response: Response;
+    try {
+        response = await nativeRequest(
+            new URL(path, config.privateBaseUrl),
+            { method: "POST", headers, body: JSON.stringify(body) },
+            config.timeoutMs,
+        );
+    } catch {
+        return talentExecUnavailable();
+    }
+    const payload = (await response.json().catch(() => null)) as
+        | { data?: unknown; error?: { code?: string; message?: string } }
+        | null;
+    if (!response.ok)
+        throw new ApiError(
+            response.status,
+            typeof payload?.error?.code === "string" && payload.error.code ? payload.error.code : "NATIVE_TALENT_READ_UNAVAILABLE",
+            typeof payload?.error?.message === "string" && payload.error.message ? payload.error.message : "The native Talent read service is unavailable.",
+        );
+    const data = payload?.data;
+    if (!talentRecord(data)) return talentExecUnavailable();
+    return data;
+}
+/** Metric rows plus the retired plan identity (`kind` and positional
+ * `values`) the retained drilldown consumer forwards unchanged. */
+async function talentMetricRows(
+    actor: WorkContext,
+    input: Readonly<{ metric: string; breakdown: string; range?: { from: number; toExclusive: number } }>,
+): Promise<{ rows: Record<string, unknown>[]; kind: string; values: unknown[] }> {
+    const body: Record<string, unknown> = { breakdown: input.breakdown };
+    if (input.range) {
+        body.from = input.range.from;
+        body.toExclusive = input.range.toExclusive;
+    }
+    const data = await talentExecPost(
+        actor,
+        `/api/v1/holdings/${encodeURIComponent(actor.holdingSlug)}/talent/executive-metrics/${encodeURIComponent(input.metric)}`,
+        body,
+    );
+    if (!Array.isArray(data.rows) || !data.rows.every(talentRecord) ||
+        typeof data.kind !== "string" || !Array.isArray(data.values))
+        return talentExecUnavailable();
+    return { rows: data.rows, kind: data.kind, values: data.values };
+}
+const talentMetrics = { "open-requisitions": "recruit.positions", "application-stage-counts": "recruit.applications" } as const;
+async function readTalentExecutiveMetricProjection(sourceDb: SqlDatabase, a: WorkContext, id: MetricId, f: Filters, breakdown: Breakdown): Promise<MetricSnapshot> {
+    if (!(id in talentMetrics)) throw new ApiError(422, "METRIC_UNSUPPORTED", "This Recruitment metric has no owner source.");
+    const spec = specs[id];
+    const breakdownName = id === "open-requisitions"
+        ? breakdown === "status" ? "status" : breakdown === "branch" ? "branch" : breakdown === "department" ? "department" : "default"
+        : breakdown === "branch" ? "branch" : breakdown === "department" ? "department" : "default";
+    const range = id === "application-stage-counts"
+        ? { from: Date.parse(f.from), toExclusive: Date.parse(f.to) + 86400000 }
+        : undefined;
+    const { rows, kind, values } = await talentMetricRows(a, { metric: id, breakdown: breakdownName, range });
+    const raw = rows as unknown as RawMetricRow[];
+    const referenceAtOverride: number | null = null;
+    return { raw, referenceAtOverride, source: async (group, reported) => { const history = await talentMetricHistoryAccessFromNative(sourceDb, a); if (!history[id as keyof typeof talentMetrics]) throw new ApiError(403, "METRIC_SOURCE_UNAVAILABLE", "Recruitment history and current reviewer authority are required."); return nativeMetricSources(a, { metric: id, owner: "talent", kind: kind, values: values, selection: group, raw: raw, description: `${spec.dateBasis} · ${f.from} to ${f.to} · ${f.currency}`, reported: reported }); }, watermarks: async () => [] };
+}
+const readers = { 'billing': owner0, 'finance': owner1, 'commerce': owner2, 'procurement': owner3, 'people_payroll': owner4, 'operations': owner5, 'inventory': owner6, 'pos': owner7, 'pms': owner8, 'projects': owner9, 'collaboration': owner10, 'customer_authority': owner11, 'support': readSupportExecutiveMetricProjection, 'assets': owner13, 'maintenance': owner14, 'quality': owner15, 'crm': owner16, 'brand': owner17, 'identity_access': owner18, 'organization': owner19, 'marketing': owner20, 'manufacturing': owner21, 'planning': owner22, 'ecommerce': owner23, 'benefits': owner24, 'learning': readLearningExecutiveMetric, 'talent': readTalentExecutiveMetricProjection, 'field_service': readFieldExecutiveMetric, 'agent': owner28, 'legal': owner29 };
 const metricOwner: Record<MetricId, keyof typeof readers> = { "legal-records": "legal", "legal-contract-value": "legal", "legal-exposure": "legal", "active-legal-obligations": "legal", "active-legal-holds": "legal", "active-subscriptions": "billing", "overdue-invoices": "billing", "receivables": "finance", "payables": "finance", "invoiced-sales": "finance", "cash-receipts": "finance", "close-blockers": "finance", "sales-orders": "commerce", "sales-fulfillment-rate": "commerce", "sales-cancellations": "commerce", "sales-cancellation-value": "commerce", "purchase-orders": "commerce", "open-po-receipts": "commerce", "invoice-match-exceptions": "procurement", "headcount": "people_payroll", "approved-leave-duration": "people_payroll", "authorized-overtime-duration": "people_payroll", "payroll-summary": "people_payroll", "my-tasks": "operations", "open-operations-exceptions": "operations", "exception-resolution-time": "operations", "operations-escalations": "operations", "collaboration-thread-activity": "collaboration", "inventory": "inventory", "available-stock": "inventory", "inventory-shortages": "inventory", "inventory-movements": "inventory", "pos-sales": "pos", "net-pos-sales": "pos", "pos-payment-mix": "pos", "hotel-rooms": "pms", "hotel-occupancy": "pms", "hotel-adr": "pms", "hotel-revpar": "pms", "hotel-guest-account-balance": "pms", "hotel-night-audit-blockers": "pms", "projects": "projects", "overdue-project-milestones": "projects", "project-dependency-blockers": "projects", "project-actual-hours": "projects", "project-posted-cost": "projects", "routines": "operations", "active-customers": "finance", "recent-customer-activity": "commerce", "duplicate-reviews-pending": "customer_authority", "identity-change-events": "customer_authority", "open-support-tickets": "support", "overdue-support-sla": "support", "active-support-incidents": "support", "active-assets": "assets", "asset-condition-location": "assets", "asset-retirements": "assets", "open-work-orders": "maintenance", "blocked-maintenance": "maintenance", "asset-downtime": "maintenance", "quality-holds": "quality", "quality-releases": "quality", "inspection-pass-rate": "quality", "opportunity-pipeline": "crm", "overdue-followups": "crm", "brand-profiles": "brand", "brand-profile-updates": "brand", "active-assignments": "identity_access", "pending-access-reviews": "identity_access", "active-organization-nodes": "organization", "pending-structure-changes": "organization", "marketing-lead-candidates": "marketing", "marketing-engagement-events": "marketing", "completed-manufacturing-orders": "manufacturing", "manufacturing-orders-with-scrap": "manufacturing", "production-cost": "manufacturing", "planning-shortage-scenarios": "planning", "proposed-planning-recommendations": "planning", "capacity-feasible-recommendations": "planning", "open-ecommerce-carts": "ecommerce", "completed-ecommerce-checkouts": "ecommerce", "ecommerce-return-links": "ecommerce", "ecommerce-fulfillment-links": "ecommerce", "active-benefit-elections": "benefits", "published-benefit-plans": "benefits", "learning-completions": "learning", "overdue-required-learning": "learning", "open-requisitions": "talent", "application-stage-counts": "talent", "open-service-orders": "field_service", "service-billing-releases": "field_service", "field-visit-completion": "field_service", "approved-agent-versions": "agent", "agent-invocation-outcomes": "agent" };
 /** Validated native Field report transport (runtime-local successor of the
  * retired field-service `native-executive` port, mirroring the Talent
