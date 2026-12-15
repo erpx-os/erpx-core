@@ -13349,7 +13349,6 @@ Arc::new(crate::legal::LegalService::new(
             );
         }
         if !finance_book_workspace_targets.is_empty() {
-        if !finance_book_workspace_targets.is_empty() {
             let origin_policy = if config.environment == "development" {
                 erpx_finance_server::public::finance_book_workspace_http::FinanceBookWorkspaceOriginPolicy::NonProduction
             } else {
