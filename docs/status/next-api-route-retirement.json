@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "787e0d38517af83aa976ba6b7626fba27eb0ee03",
-  "generatedAt": "2026-12-15T16:04:59Z",
+  "sourceSha": "0b97c94ed4c57168dac812a7777a0f67c4e7b84d",
+  "generatedAt": "2026-12-15T16:25:30Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 218,
-    "remaining": 30,
-    "deleteReady": 63,
+    "retired": 219,
+    "remaining": 29,
+    "deleteReady": 64,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -8912,8 +8912,16 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
+        {
+          "path": "/api/v1/account/iam",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
         {
           "path": "/api/v1/account/iam/emergency/active",
           "methods": [
@@ -8953,24 +8961,40 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/account/iam/sessions/revoke",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
         "apps/account/src/app/api/v1/account/iam/[[...path]]/route.ts"
       ],
-      "blockers": [
-        "Catch-all serves many subpaths with TS SQL business logic (sessions/revoke, IAM overview, reviews, mappings, users/*); only emergency/* and mfa/* are native",
-        "cut.identity.iam-session-list is ready_for_integration but retained iam-api session probe and integration oracle still need cutover",
-        "No gateway entry for the catch-all and tests import the Next route"
+      "blockers": [],
+      "gatewayEntries": [
+        "account-dev-erpx.jesadakorn.com|GET|/api/v1/account/iam",
+        "account-dev-erpx.jesadakorn.com|GET|/api/v1/account/iam/emergency/active",
+        "account-dev-erpx.jesadakorn.com|POST|/api/v1/account/iam/emergency/activate",
+        "account-dev-erpx.jesadakorn.com|POST|/api/v1/account/iam/emergency/revoke",
+        "account-dev-erpx.jesadakorn.com|POST|/api/v1/account/iam/mfa/enroll",
+        "account-dev-erpx.jesadakorn.com|POST|/api/v1/account/iam/mfa/verify",
+        "account-dev-erpx.jesadakorn.com|POST|/api/v1/account/iam/sessions/revoke",
+        "admin-dev-erpx.jesadakorn.com|POST|/api/v1/account/iam/mfa/enroll",
+        "admin-dev-erpx.jesadakorn.com|POST|/api/v1/account/iam/mfa/verify",
+        "acme.jesadakorn.com|GET|/api/v1/account/iam/emergency/active",
+        "acme.jesadakorn.com|POST|/api/v1/account/iam/emergency/activate",
+        "acme.jesadakorn.com|POST|/api/v1/account/iam/emergency/revoke",
+        "northstar.jesadakorn.com|GET|/api/v1/account/iam/emergency/active",
+        "northstar.jesadakorn.com|POST|/api/v1/account/iam/emergency/activate",
+        "northstar.jesadakorn.com|POST|/api/v1/account/iam/emergency/revoke"
       ],
-      "gatewayEntries": [],
-      "deletionPlan": [
-        "Move remaining IAM subpaths (sessions/revoke, overview, reviews, mappings, users/*) to Rust",
-        "Add per-subpath gateway entries for account/admin hosts",
-        "Switch feature-iam callers and delete the catch-all plus app re-exports"
-      ],
+      "deletionPlan": [],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L12",
