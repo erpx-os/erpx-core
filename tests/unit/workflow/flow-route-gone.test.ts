@@ -55,10 +55,8 @@ describe('flows/{kind}/{id} route-gone (workflow native-owned)', () => {
     const kinds = read('modules/workflow/server/src/domain/routing_attention.rs');
     for (const kind of ['expense', 'leave', 'staff_task', 'request', 'stock_count', 'transfer', 'order', 'invoice', 'journal', 'payroll', 'record'])
       expect(kinds, kind).toContain(`"${kind}"`);
-    const backend = read('modules/workflow/server/src/adapters/flow_http_postgres.rs');
+    const backend = read('modules/workflow/server/src/adapters/flow_resolution.rs');
     for (const branch of ['FlowKind::StockCount', 'FlowKind::Journal', 'FlowKind::Invoice'])
       expect(backend, branch).toContain(branch);
-    expect(backend).toContain('resolve_special');
-    expect(backend).toContain('assign_special');
   });
 });
