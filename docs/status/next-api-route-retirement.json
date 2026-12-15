@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "34015844bb4e233e656cfda283d6592174817650",
-  "generatedAt": "2026-12-15T16:49:19Z",
+  "sourceSha": "6ecdbdf1e7bc1f648303d4e08099e7e95104d05b",
+  "generatedAt": "2026-12-15T17:08:00Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 221,
-    "remaining": 27,
-    "deleteReady": 66,
+    "retired": 222,
+    "remaining": 26,
+    "deleteReady": 67,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -5232,10 +5232,18 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
-          "path": "/api/v1/holdings/{holding_slug}/feed/handovers",
+          "path": "/api/v1/holdings/{holding_slug}/handover",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/handover",
           "methods": [
             "POST"
           ],
@@ -5247,9 +5255,7 @@
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/handover/route.ts"
       ],
       "blockers": [
-        "R3: GET handoverView and non-native POST publish path execute TS SQL with workSnapshot business calculation",
-        "Rust only covers POST /feed/handovers; no native GET /handover route",
-        "No gateway rewrite or retirement test"
+        "WAIVER (live smoke owed): no-self.tasks holder 200-not-403 (D1-B SelectedAssignment) + PMS per-item pms.read 404-skip unverified until PDA rebuild smoke (r41w02 runbook); fail-closed seams otherwise: port-unavailable 503, never wrong-owner."
       ],
       "gatewayEntries": [],
       "deletionPlan": [
@@ -5258,7 +5264,7 @@
         "wire /handover to native and delete handler/re-exports"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L06",

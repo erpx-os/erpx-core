@@ -7732,6 +7732,18 @@
       ]
     },
     {
+      "id": "collaboration.handover.route-gone.unit",
+      "lane": "unit",
+      "owner": "collaboration",
+      "path": "tests/unit/collaboration/handover-route-gone.test.ts",
+      "command": "bun run test:unit --suite=collaboration.handover.route-gone.unit",
+      "kind": "unit",
+      "requiresDb": false,
+      "requiresServer": false,
+      "enabled": true,
+      "tier": "static"
+    },
+    {
       "id": "collaboration.demo-collaboration-attachments.e2e",
       "lane": "e2e",
       "owner": "collaboration",
