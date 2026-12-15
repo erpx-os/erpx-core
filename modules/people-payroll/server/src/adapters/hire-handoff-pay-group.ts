@@ -9,7 +9,7 @@ import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtim
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
 import {companyPurchaseReadLocks,checkPurchasedCapability,readPurchasedAccesses,purchaseCommandBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
-import {nativeTalentPlan,nativeTalentStatement} from '@erpx/talent-server/public/native-talent-read';
+import {nativeTalentPlan,nativeTalentStatement} from './people-handoffs';
 import {executeNativeFirst} from '@erpx/platform-runtime-server/public/native-plan';
 import {talentHirePeopleSourceReadLocks} from '@erpx/people-payroll-server/public/hire-purchase-sources';
 import type {Source} from '@erpx/people-payroll-server/domain/people-handoffs';

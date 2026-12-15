@@ -5,19 +5,21 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import {requirePermission} from "@erpx/identity-access-server/public/iam-permissions";
 import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
-import {nativeTalentPlan} from "@erpx/talent-server/public/native-talent-read";
 import {executeNativeFirst} from "@erpx/platform-runtime-server/public/native-plan";
-import {hirePurchasedRead} from '@erpx/people-payroll-server/adapters/people-handoffs';
+import {hirePurchasedRead,beginHireProductSourceRead,nativeTalentPlan} from '@erpx/people-payroll-server/adapters/people-handoffs';
 import type {Source} from '@erpx/people-payroll-server/domain/people-handoffs';
 import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {talentPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {companyScope} from "@erpx/people-payroll-server/domain/people-handoffs";
-import {beginTalentProductSourceRead,type TalentProductPresentationOptions} from "@erpx/talent-server/public/product-entry";
 /** One accepted source, same-currency groups and exact-email reconciliation
  * identities. It does not expose the Company People directory or Payroll. */
-export async function hireHandoffWorkspace(actor:WorkContext,handoffId:string,options:TalentProductPresentationOptions={}){
+/** Presentation strictness selector: `strictProduct` requests the verified
+ * purchased-source read below. Structurally identical to the Talent
+ * product-entry options type this module previously imported. */
+export type HireHandoffWorkspaceOptions={strictProduct?:true};
+export async function hireHandoffWorkspace(actor:WorkContext,handoffId:string,options:HireHandoffWorkspaceOptions={}){
  requirePermission(actor,"people.manage");try{companyScope(actor);}catch{throw new ApiError(403,"COMPANY_HR_SCOPE_REQUIRED","Use a Company HR assignment for the handoff.");}
- const strict=options.strictProduct?await beginTalentProductSourceRead(actor,{kind:"hire",id:handoffId}):null;
+ const strict=options.strictProduct?await beginHireProductSourceRead(actor,handoffId):null;
  return hirePurchasedRead(actor,async provided=>{
   const database=provided??(await holdingResources(actor.holdingId)).write,source=await executeNativeFirst<Source>(database,await nativeTalentPlan('talent_rd_hire_source_row',[handoffId,actor.companyId]));
   if(!source||source.offer_status!=="accepted"||source.source_offer_version>source.offer_version)throw new ApiError(404,"HIRE_HANDOFF_NOT_FOUND","Accepted hire handoff not found.");

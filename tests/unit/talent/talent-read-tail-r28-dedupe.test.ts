@@ -54,10 +54,15 @@ describe('talent read-tail r28 metric source-row family dedupe', () => {
     for (const ref of [
       'talentMetricSourceFromNative',
       'METRIC_UNSUPPORTED',
-      'METRIC_SOURCE_UNAVAILABLE',
       'verdict.mode==="enforced"?[actor.assignmentId',
     ]) expect(t, ref).not.toContain(ref);
-    expect(t).toContain('"talent_rd_metric_history"');
+    // r10w30: the verdict probes the mounted metric-rows route, which runs
+    // the authority/history witnesses owner-side; the refusal code is the
+    // only owner vocabulary left in TS and maps to a per-metric false.
+    expect(t).toContain('METRIC_SOURCE_UNAVAILABLE');
+    expect(t).toContain('/talent/executive-metrics/');
+    expect(t).not.toContain('talent_rd_metric_history');
+    expect(t).not.toContain('nativeTalentPlan');
     expect(t).not.toContain('{sql:');
     expect(t).not.toMatch(/LOCK TABLE|FOR\s+UPDATE|FOR\s+SHARE|INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|pg_advisory/i);
   });

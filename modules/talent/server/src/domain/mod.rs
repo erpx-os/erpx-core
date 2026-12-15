@@ -2,6 +2,7 @@ pub mod candidate;
 pub mod native_talent_detail;
 pub mod native_talent_evidence;
 pub mod native_talent_exec;
+pub mod native_talent_owner_read;
 pub mod offer;
 pub mod receipt;
 pub mod requisition;

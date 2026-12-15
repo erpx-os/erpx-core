@@ -4,10 +4,11 @@ import { executeWithNativeEffects } from '@erpx/workflow-server/public/native-wo
 import { iamMutationGuards } from "@erpx/identity-access-server/public/iam-store";
 import { workContextGuards, financialConstraintError } from '@erpx/workflow-server/public/command-guards';
 import { flushFinanceDeferredEffects } from "@erpx/finance-server/public/finance-transactions";
-import { executeNativeAll, executeNativeFirst, nativeStatement } from "@erpx/platform-runtime-server/public/native-plan";
-import {checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import { executeNativeAll, executeNativeFirst, executeNativeRun, nativeStatement } from "@erpx/platform-runtime-server/public/native-plan";
+import {checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandBoundary, readPurchasedAccesses, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {talentPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
-import { nativeTalentGuard, nativeTalentPlan, nativeTalentStatement, nativeTalentWriteStatement } from '@erpx/talent-server/public/native-talent-read';
+import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
+import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
 import { talentHirePeopleSourceReadLocks } from '@erpx/people-payroll-server/public/hire-purchase-sources';
 import { randomUUID } from "node:crypto";
 import "server-only";
@@ -24,12 +25,199 @@ import { requirePermission } from "@erpx/identity-access-server/public/iam-permi
 import { holdingResources } from "../../../../../platform/runtime/server/src/public/runtime";
 import { isTransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
-import type { SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
+import type { SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { BusinessRuleError } from '@erpx/platform-shared-server/index';
 import { peopleHirePlacementFacts } from '@erpx/organization-server/public/people-hire-placement-facts';
 import { hireConsumptionSchema, type Source } from '@erpx/people-payroll-server/domain/people-handoffs';
 import { createPeopleHandoffApplication, type PeopleHandoffRepository } from '@erpx/people-payroll-server/application/people-handoffs';
 export { hireConsumptionSchema } from '@erpx/people-payroll-server/domain/people-handoffs';
+/** Strict People Payroll-local client for the mounted native Talent
+ * `command-plan` router (`talent_requisition_http_router`). The Talent owner
+ * plans the exact statement for a registered kind; this client executes the
+ * returned statement on the caller's already-open unit so hire-handoff reads,
+ * guards and the consumption-receipt write observe the caller's serializable
+ * transaction. No SQL is authored or accepted here, and missing configuration
+ * or any failed request fails closed with no TypeScript fallback. */
+type Holding = Readonly<{ origin: string; holdingSlug: string; holdingId: string }>;
+type Settings = Readonly<{ privateBaseUrl: string; timeoutMs: number; holdings: readonly Holding[] }>;
+type Planned = { sql: string; values: unknown[] };
+type GuardContext = Readonly<{ holdingId?: string; db?: SqlDatabase; key?: string; companyId?: string; now?: number }>;
+type NativeTalentGuard = SqlStatement & {
+  readonly __nativeGuard: true;
+  readonly __nativeWrite: true;
+  withContext(context: GuardContext): NativeTalentGuard;
+};
+const unavailable = (): never => {
+  throw new ApiError(503, 'NATIVE_TALENT_READ_UNAVAILABLE', 'The native Talent read service is unavailable.');
+};
+const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const reservedPorts = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
+function configuration(): Settings {
+  const raw = process.env.ERPX_NATIVE_TALENT_READ_CONFIG;
+  if (!raw) return unavailable();
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return unavailable(); }
+  if (!record(value) || typeof value.privateBaseUrl !== 'string' || !Array.isArray(value.holdings)) return unavailable();
+  if (typeof value.timeoutMs !== 'number' || !Number.isSafeInteger(value.timeoutMs) || value.timeoutMs < 250 || value.timeoutMs > 30_000) return unavailable();
+  let base: URL;
+  try { base = new URL(value.privateBaseUrl); } catch { return unavailable(); }
+  const port = Number(base.port);
+  if (
+    base.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(base.hostname) || !base.port ||
+    reservedPorts.has(port) || (port >= 3200 && port <= 3299) || base.username || base.password ||
+    value.privateBaseUrl !== base.origin
+  ) return unavailable();
+  const holdings = value.holdings.map((item: unknown) => {
+    if (!record(item) || typeof item.origin !== 'string' || typeof item.holdingSlug !== 'string' ||
+        typeof item.holdingId !== 'string') return unavailable();
+    let origin: URL;
+    try { origin = new URL(item.origin); } catch { return unavailable(); }
+    if (origin.protocol !== 'https:' || item.origin !== origin.origin || origin.username || origin.password ||
+        !/^[a-z0-9_-]{1,128}$/.test(item.holdingSlug)) return unavailable();
+    return { origin: item.origin, holdingSlug: item.holdingSlug, holdingId: item.holdingId };
+  });
+  if (holdings.length < 1 || holdings.length > 64) return unavailable();
+  return { privateBaseUrl: base.origin, timeoutMs: value.timeoutMs, holdings };
+}
+async function plan(kind: string, values: readonly unknown[], guard = false, write = false): Promise<Planned> {
+  const config = configuration();
+  const holding = config.holdings[0]!;
+  const url = new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/talent/command-plan`, config.privateBaseUrl);
+  let response: Response;
+  try {
+    response = await nativeRequest(url, {
+      method: 'POST',
+      headers: {
+        host: new URL(holding.origin).host,
+        origin: holding.origin,
+        'content-type': 'application/json',
+        accept: 'application/json',
+        'cache-control': 'no-cache',
+        'idempotency-key': randomUUID(),
+        'x-erpx-context-company': holding.holdingId,
+      },
+      body: JSON.stringify(write ? { kind, values, write: true } : guard ? { kind, values, guard: true } : { kind, values }),
+    }, config.timeoutMs);
+  } catch { return unavailable(); }
+  if (response.status !== 200) {
+    void response.body?.cancel().catch(() => undefined);
+    return unavailable();
+  }
+  const payload = await response.json().catch((): unknown => null);
+  const statements = record(payload) ? (payload as { data?: { statements?: unknown } }).data?.statements : undefined;
+  if (!Array.isArray(statements) || statements.length !== 1) return unavailable();
+  const entry = statements[0];
+  if (!record(entry) || typeof entry.sql !== 'string' || !Array.isArray(entry.values) || entry.values.length > 64) return unavailable();
+  return { sql: entry.sql, values: entry.values };
+}
+/** Owner-planned statement for a registered Talent read kind. */
+export async function nativeTalentPlan(kind: string, values: readonly unknown[]): Promise<Planned> {
+  return plan(kind, values);
+}
+/** One owner-planned caller-unit statement descriptor. Planning happens at
+ * execution time so a retained synchronous repository contract can still hand
+ * the descriptor to its native effect runner; no SQL is composed here. */
+export function nativeTalentStatement(
+  db: SqlDatabase,
+  kind: string,
+  values: readonly unknown[],
+): SqlStatement {
+  let context: GuardContext | undefined;
+  const bound = [...values];
+  const execute = async (): Promise<SqlResult<Record<string, unknown>>> => {
+    const planned = await plan(kind, bound);
+    return executeNativeRun<Record<string, unknown>>(context?.db ?? db, planned);
+  };
+  const descriptor = {
+    __nativeWrite: true as const,
+    kind,
+    withContext(next: GuardContext) { context = { ...context, ...next }; return descriptor; },
+    bind(...extra: unknown[]) { bound.push(...extra); return descriptor; },
+    run() { return execute(); },
+    async first<T = Record<string, unknown>>(): Promise<T | null> {
+      return ((await execute()).results[0] as T | undefined) ?? null;
+    },
+    async all<T = Record<string, unknown>>(): Promise<SqlResult<T>> {
+      return (await execute()) as unknown as SqlResult<T>;
+    },
+    async raw<T = unknown[]>(): Promise<T[]> { return [] as T[]; },
+  };
+  return descriptor as unknown as SqlStatement;
+}
+/** One owner-planned caller-unit guard descriptor. Planning and the unchanged
+ * Workflow assertion run at batch time on the caller's own unit, so no guard SQL
+ * is composed here and caller locks stay in place. Caller-unit flushes
+ * supply `{holdingId, companyId, db, key, now}` through withContext; forward it
+ * merged with the creation defaults to the Workflow assertion so it executes on
+ * that unit. Without a caller context the inner descriptor is left untouched,
+ * preserving the prior fallback exactly. */
+export function nativeTalentGuard(
+  db: SqlDatabase,
+  key: string,
+  step: string,
+  kind: string,
+  values: readonly unknown[],
+): NativeTalentGuard {
+  let context: GuardContext | undefined;
+  const bound = [...values];
+  const execute = async (): Promise<SqlResult<Record<string, unknown>>> => {
+    const planned = await plan(kind, bound, true);
+    const guard = assertionPlan(context?.db ?? db, context?.key ?? key, step, planned);
+    if (!context) return guard.run();
+    return guard.withContext({
+      ...context,
+      db: context.db ?? db,
+      key: context.key ?? key,
+      now: context.now ?? Date.now(),
+    }).run();
+  };
+  const descriptor = {
+    __nativeGuard: true as const,
+    __nativeWrite: true as const,
+    kind,
+    withContext(next: GuardContext) { context = { ...context, ...next }; return descriptor; },
+    bind(...extra: unknown[]) { bound.push(...extra); return descriptor; },
+    run() { return execute(); },
+    async first<T = Record<string, unknown>>(): Promise<T | null> { await execute(); return null; },
+    async all<T = Record<string, unknown>>(): Promise<SqlResult<T>> {
+      return (await execute()) as unknown as SqlResult<T>;
+    },
+    async raw<T = unknown[]>(): Promise<T[]> { return [] as T[]; },
+  };
+  return descriptor as unknown as NativeTalentGuard;
+}
+/** One owner-planned caller-unit write descriptor. Planning happens at
+ * execution time (through the route's write branch) so a retained synchronous
+ * repository contract can still hand the descriptor to its native effect
+ * runner on the caller's open unit; no SQL is composed here and row counts
+ * stay unchecked exactly as the retired literal's batch semantics. */
+export function nativeTalentWriteStatement(
+  db: SqlDatabase,
+  kind: string,
+  values: readonly unknown[],
+): SqlStatement {
+  let context: GuardContext | undefined;
+  const bound = [...values];
+  const execute = async (): Promise<SqlResult<Record<string, unknown>>> => {
+    const planned = await plan(kind, bound, false, true);
+    return executeNativeRun<Record<string, unknown>>(context?.db ?? db, planned);
+  };
+  const descriptor = {
+    __nativeWrite: true as const,
+    kind,
+    withContext(next: GuardContext) { context = { ...context, ...next }; return descriptor; },
+    bind(...extra: unknown[]) { bound.push(...extra); return descriptor; },
+    run() { return execute(); },
+    async first<T = Record<string, unknown>>(): Promise<T | null> {
+      return ((await execute()).results[0] as T | undefined) ?? null;
+    },
+    async all<T = Record<string, unknown>>(): Promise<SqlResult<T>> {
+      return (await execute()) as unknown as SqlResult<T>;
+    },
+    async raw<T = unknown[]>(): Promise<T[]> { return [] as T[]; },
+  };
+  return descriptor as unknown as SqlStatement;
+}
 function application(provided?:SqlDatabase) {
     let database: SqlDatabase;
     const repository: PeopleHandoffRepository<SqlStatement> = { async readHireSourceRow(...args) { return executeNativeFirst<Source>(database,await nativeTalentPlan('talent_rd_hire_source_row',args)); },
@@ -80,6 +268,30 @@ async function authority(database: SqlDatabase, actor: WorkContext, key: string)
     const row = await executeNativeFirst<{ allowed: boolean }>(database, await nativeTalentPlan("talent_rd_scope_people_manage", [actor.assignmentId, actor.userId, actor.role, actor.companyId, actor.branchId, actor.departmentId]));
     if (!row?.allowed) throw new ApiError(403, "TALENT_ACCESS_CHANGED", "Choose a current authorized Recruitment work role.");
     await executeWithNativeEffects(database, [...workContextGuards(database, actor, key), ...iamMutationGuards(database, actor, key), await nativeClearCommandAssertions(database, actor.companyId, key)], { db: database, companyId: actor.companyId, key, now: Date.now() });
+}
+/** People Payroll-local successor of Talent `beginTalentProductSourceRead`
+ * for the hire branch only: same assignment-version resolution, same
+ * `people.manage` current-authority witness (`authority` above), same enforced
+ * `recruit.offers` history gate and same accepted-offer source entry, planned
+ * through the native Talent `command-plan` client above. The returned closure
+ * re-verifies on each call, exactly as the Talent original. */
+export async function beginHireProductSourceRead(actor: WorkContext, handoffId: string) {
+    const database = (await holdingResources(actor.holdingId)).write;
+    const version = actor.authority?.assignmentVersion ?? actor.iam?.queuedAssignmentVersion ?? (await executeNativeFirst<{ version: number }>(database, await nativeTalentPlan("talent_rd_assignment_version", [actor.assignmentId, actor.userId, actor.companyId, actor.role])))?.version;
+    const scope = { companyId: actor.companyId, branchId: actor.branchId, departmentId: actor.departmentId, userId: actor.userId, assignmentId: actor.assignmentId, assignmentVersion: version ?? 0, role: actor.role };
+    const verify = async () => {
+        await authority(database, actor, `talent-product-source:${randomUUID()}`);
+        await checkPurchasedCapability(database, "enforced", { companyId: actor.companyId, capability: "recruit.offers", purpose: "history" });
+        const source = scope.branchId || scope.departmentId || !Number.isSafeInteger(scope.assignmentVersion) || scope.assignmentVersion < 1
+            ? null
+            : await executeNativeFirst(database, await nativeTalentPlan("talent_rd_product_hire_entry", [scope.companyId, handoffId, scope.assignmentId, scope.userId, scope.role, scope.assignmentId, scope.assignmentVersion]));
+        if (!source) throw new ApiError(404, "HIRE_HANDOFF_NOT_FOUND", "The current purchased source is unavailable in this Company.");
+        const access = (await readPurchasedAccesses(database, "enforced", actor.companyId, ["recruit.offers"]))["recruit.offers"];
+        if (!access.history) await checkPurchasedCapability(database, "enforced", { companyId: actor.companyId, capability: "recruit.offers", purpose: "history" });
+        return { newWork: access.newWork, settleExisting: access.settleExisting, history: access.history, revision: access.revision };
+    };
+    await verify();
+    return verify;
 }
 /** Native successor of the retained Talent purchased-history read gate for
  * the hire handoff: disabled admits without authority, otherwise the

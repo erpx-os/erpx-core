@@ -17,6 +17,10 @@
 //!   row) executed by a native sqlx adapter behind an axum owner route;
 //! - executive evidence search and metric rows (enforced/open variants with
 //!   the metric authority/history gate) on the same mounted evidence router;
+//! - owner-read execution of the allow-listed W1 read kinds (product
+//!   entry, assignment version, candidate/offer file images, scope
+//!   authority) on one owner unit, with a caller-unit
+//!   connection executor for Rust callers holding an open transaction;
 //! - talent work-queue rows (`talent_rd_work_applications` plan) exposed as
 //!   a bounded public port on a caller `PgConnection` for Work Projection
 //!   binding, with the retained presentation and purchase redaction.

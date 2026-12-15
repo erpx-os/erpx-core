@@ -14292,6 +14292,26 @@ async fn assemble_checked(
                 .map_err(|_| "PRIVATE_API_TALENT_CONFIGURATION_INVALID")?,
             );
         }
+        // Talent owner-read execution (W1 allow-list, r10w36).
+        router = router.merge(
+            erpx_talent_server::public::native_talent_owner_read::router_for_holdings(
+                config
+                    .holdings
+                    .iter()
+                    .enumerate()
+                    .map(|(i, holding)| {
+                        (
+                            erpx_talent_server::public::native_talent_owner_read::TalentOwnerReadTarget {
+                                host: holding.host.clone(),
+                                holding_slug: holding.registration.slug.clone(),
+                            },
+                            pools[i + 1].clone(),
+                        )
+                    })
+                    .collect(),
+            )
+            .map_err(|_| "PRIVATE_API_TALENT_OWNER_READ_INVALID")?,
+        );
         #[cfg(feature = "existing-business")]
         if !talent_dispatcher_targets.is_empty() {
             router = router.merge(

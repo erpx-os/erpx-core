@@ -164,6 +164,10 @@
       "path": "talent"
     },
     {
+      "method": "POST",
+      "path": "talent/owner-read"
+    },
+    {
       "method": "GET",
       "path": "customers"
     },

@@ -152941,6 +152941,38 @@
       ]
     },
     {
+     "id": "people_payroll.talent-command-plan-cutover.unit",
+     "lane": "unit",
+     "owner": "people_payroll",
+     "modules": [
+      "people_payroll",
+      "talent"
+     ],
+     "files": [
+      "tests/unit/people_payroll/talent-command-plan-cutover.test.ts"
+     ],
+     "fixture": "none",
+     "requires": {
+      "jobs": false,
+      "scanner": false
+     },
+     "apps": [],
+     "packages": [
+      "@erpx/people-payroll-server",
+      "@erpx/talent-server"
+     ],
+     "ci": {
+      "critical": false,
+      "reason": "Development dependency selection exercises this suite when affected; historical PR metadata is retained only for older receipt readers."
+     },
+     "verificationInputs": [
+      "modules/people-payroll/server/src/adapters/people-handoffs.ts",
+      "modules/people-payroll/server/src/adapters/hire-handoff-workspace.ts",
+      "modules/people-payroll/server/src/adapters/hire-handoff-pay-group.ts",
+      "tests/unit/people_payroll/talent-command-plan-cutover.test.ts"
+     ]
+    },
+    {
      "id": "shared.testing.talent-evidence-metrics-cutover.unit",
      "lane": "unit",
      "owner": "shared.testing",
