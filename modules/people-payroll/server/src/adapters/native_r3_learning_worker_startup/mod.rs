@@ -28,6 +28,7 @@ mod application;
 mod domain;
 mod engine;
 mod http;
+mod pg_backend;
 mod postgres;
 
 pub use application::{
@@ -46,6 +47,10 @@ pub use engine::{
     WorkerStartupEngine,
 };
 pub use http::{LearningWorkerStartupPorts, router, router_with_ports};
+pub use pg_backend::{
+    PgWsBackend, SQL_ACTIVE_STAFF_PERSON, SQL_WORKER_STARTUP_EVIDENCE, cancel_purpose,
+    history_purpose, require_company_hr, ws_releases,
+};
 pub use postgres::{
     ALL_STATEMENTS, PgLearningWorkerStartupStore, SQL_ORACLE_SHA256, SQL_WORKER_PLACEMENT_INSERT,
     SQL_WORKER_STARTER_INSERT, SQL_WORKER_STARTUP_RECEIPT, SQL_WORKER_STARTUP_SCHEMA,
