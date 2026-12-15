@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44217,
+    "revision": 44222,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T03:39:37.192Z",
-      "expiresAt": "2026-12-15T04:09:37.192Z",
+      "heartbeatAt": "2026-12-15T03:41:22.300Z",
+      "expiresAt": "2026-12-15T04:11:22.300Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -451590,6 +451590,74 @@
         "nextAction": "Platform-path coverage next: platform alias router or gateway slug rewrite, then delete TS platform handler+service. POST pin held until guard-effects parity proven. Gateway pin activates on dev-gateway restart.",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w01",
+          "claimedAt": "2026-12-15T03:41:02.411Z",
+          "heartbeatAt": "2026-12-15T03:41:22.300Z",
+          "expiresAt": "2026-12-15T04:11:22.300Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.page_layouts.post_guards",
+        "owner": "workflow",
+        "kind": "inventory",
+        "title": "Proof: POST page-layouts guard effects (workGuards/iamGuards/clearAssertions) Rust parity",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r11w01/**"
+        ],
+        "resources": [
+          "owner:page-layouts-guards-proof"
+        ],
+        "nextAction": "Read TS modules/work-projection/server/src/adapters/page-layouts.ts tx (workGuards+iamGuards+clearAssertions+companyAuthority recheck); locate each effect owner impl in workflow/identity-access TS+Rust; grep Rust composition/owner ports for counterparts; write REPORT.md with exact gaps + recommended port shape. Read-only: no source edits."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w02",
+          "claimedAt": "2026-12-15T03:41:04.148Z",
+          "heartbeatAt": "2026-12-15T03:41:22.300Z",
+          "expiresAt": "2026-12-15T04:11:22.300Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "cutover.work_projection.platform_alias",
+        "owner": "work-projection",
+        "kind": "migration",
+        "title": "Platform-path alias for page-layouts router (owner crate)",
+        "allowedPaths": [
+          "modules/work-projection/server/src/**"
+        ],
+        "resources": [
+          "owner:work-projection-platform-alias"
+        ],
+        "nextAction": "Determine TS platform route semantics in page-layouts.ts (pageLayoutRequest undefined arg), then add platform-path route registration to native_r3_page_layouts_read http resolving holding by Host target, wire via existing authority traits (no composition edits), add tests; REPORT.md integration package for lead mount."
       }
     ],
     "migrationProgress": {
@@ -451598,11 +451666,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3773,
+      "totalPackets": 3774,
       "migratedPackets": 3636,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 0,
+        "in_progress": 1,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3636,
@@ -451612,7 +451680,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T03:40:36.161Z",
+    "updatedAt": "2026-12-15T03:41:22.308Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
