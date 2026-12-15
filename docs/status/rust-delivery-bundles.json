@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 50757,
+    "revision": 50758,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -497311,19 +497311,33 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "integrating",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r13",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-15T15:45:47.388Z",
-          "heartbeatAt": "2026-12-15T15:45:47.388Z",
-          "expiresAt": "2026-12-15T16:15:47.388Z",
-          "generation": 361
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "866d51c4bca3f6d91e688c11acf643fd2046c93e",
+        "lastPushedSha": "866d51c4bca3f6d91e688c11acf643fd2046c93e",
+        "checks": [
+          {
+            "command": "retirement:ts-writes -- '(glob)modules/people-payroll/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "866d51c4bca3f6d91e688c11acf643fd2046c93e",
+            "before": 0,
+            "after": 0,
+            "detail": "SQL write tokens in people-payroll server TS census 0 at 95fcf40a39 and 866d51c4bc; flat-zero bound by migrated retire.people-payroll.* tasks."
+          },
+          {
+            "command": "cargo check -p erpx-platform-composition --features private-field-api,existing-business (snapshot103)",
+            "result": "passed",
+            "sourceSha": "866d51c4bca3f6d91e688c11acf643fd2046c93e",
+            "detail": "Finished dev profile, 0 errors, /tmp/snap103.log."
+          },
+          {
+            "command": "bunx vitest run tests/unit/projects/project-services.test.ts",
+            "result": "passed",
+            "sourceSha": "866d51c4bca3f6d91e688c11acf643fd2046c93e",
+            "detail": "117 passed in main file; route-eval blocks replaced by absent-file + pin assertions."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -497341,7 +497355,7 @@
         "title": "impl.r16w26.worker-startups",
         "allowedPaths": [],
         "resources": [],
-        "nextAction": "register flipped 211/248 at 0274ff7bf5; pushing ledger"
+        "nextAction": "land learning-worker-startup, auth mount, beta land waves"
       },
       {
         "goalId": "G4",
@@ -500808,20 +500822,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 4008,
-      "migratedPackets": 3695,
+      "migratedPackets": 3696,
       "statusCounts": {
         "pending": 1,
         "in_progress": 50,
         "ready_for_integration": 24,
-        "integrating": 1,
-        "migrated": 3695,
+        "integrating": 0,
+        "migrated": 3696,
         "blocked": 237,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 361,
-    "updatedAt": "2026-12-15T15:46:00.205Z",
+    "updatedAt": "2026-12-15T15:47:10.570Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
