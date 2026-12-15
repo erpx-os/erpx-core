@@ -40,4 +40,3 @@ pub fn evaluation_router(
 ) -> Result<Router, BusinessError> {
     erpx_people_payroll_server::public::native_r3_people_evaluation::router(targets)
 }
-```

@@ -7,12 +7,15 @@
 //! `adapters/native_lock_sql.rs` (locks), renumbered `?` -> `$n` and wrapped
 //! in `to_jsonb(...)` where the TS handler returned raw row objects.
 //! The command port runs locks/guards/statements plus the `command_receipts`
-//! ledger row in one transaction. Cross-owner ports with no People-owned
-//! SQL here (evidence sources, attachment status, money snapshots, the
-//! workflow approve effect and the AI provider snapshot/guard) stay
-//! composition-bound behind `EvaluationExternalPorts`; the Pg
-//! implementation below covers role-period history, attachment files/link
-//! and the identity same-person probe with their retained SQL.
+//! ledger row in one transaction. The Pg implementation below covers
+//! role-period history, attachment files/link/status, the identity
+//! same-person probe, the workflow approve effect (`decision_evidence`
+//! insert, `wf_native_people_evaluation_facts_18`) and the AI snapshot
+//! guard (`ag_guard_ai_snapshot_*` conditions as command assertions)
+//! with their retained SQL. Evidence sources (operations/projects/
+//! learning scoped reads), finance money-snapshot quotes and the agent
+//! AI provider snapshot have no People-owned SQL and stay
+//! composition-bound behind `EvaluationExternalPorts` (fail closed).
 
 use crate::application::native_r3_people_evaluation::{
     Effect, EvaluationCommandPort, EvaluationExternalPorts, EvaluationRepository,
@@ -80,6 +83,25 @@ pub const SQL_ROLE_PERIOD_HISTORY: &str = r#"SELECT to_jsonb(h) row_json FROM (S
 pub const SQL_EVALUATION_FILES: &str = "SELECT to_jsonb(f) row_json FROM (SELECT l.id,a.original_name filename FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id JOIN attachments a ON a.id=l.attachment_id WHERE s.company_id=$1 AND s.target_type='hr_evaluation_assessment' AND s.target_id=$2 AND l.state='bound' AND a.source_state='available') f";
 pub const SQL_EVALUATION_LINK: &str = "SELECT to_jsonb(f) row_json FROM (SELECT l.id FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id JOIN attachments f ON f.id=l.attachment_id WHERE l.id=$1 AND s.target_type='hr_evaluation_assessment' AND s.target_id=$2 AND s.company_id=$3 AND l.state='bound' AND f.source_state='available') f";
 pub const SQL_SAME_PERSON: &str = "SELECT COALESCE(iam_same_person($1,$2,$3),false) AS same";
+/// Workflow approve effect: retained `wf_native_people_evaluation_facts_18`
+/// (`workflow_wave3.rs`), renumbered `?` -> `$n`. Binds in TS order:
+/// evidence id (fresh `ids.newId()`), command key, draft id, operation,
+/// actor user, assignment, reviewed version, input digest, now.
+pub const SQL_WORKFLOW_APPROVE_EFFECT: &str = "INSERT INTO decision_evidence(id,command_id,record_id,action,actor_id,assignment_id,reviewed_version,input_digest,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)";
+/// Files `attachmentLinkStatus` link projection (`RD_FILES_LINK_PROJECTION`
+/// in `files_wave1b.rs`), wrapped in `to_jsonb` like the other reads.
+pub const SQL_ATTACHMENT_LINK_STATUS: &str = "SELECT to_jsonb(f) row_json FROM (SELECT l.state,l.created_by,s.target_type,s.target_id,a.source_state,a.id attachment_id FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id LEFT JOIN attachments a ON a.id=l.attachment_id AND a.company_id=s.company_id WHERE l.id=$1 AND s.company_id=$2 AND (l.attachment_id IS NULL OR a.id IS NOT NULL)) f";
+/// Files status access event (`SR_013` in `files_wave1b.rs`): binds are
+/// event id (`attachment-access-{uuid}`), company, attachment, link,
+/// actor, now, attachment again (row written only when non-null).
+pub const SQL_ATTACHMENT_ACCESS_EVENT: &str = "INSERT INTO attachment_access_events(id,company_id,attachment_id,link_id,actor_id,variant,outcome,created_at) SELECT $1,$2,$3,$4,$5,'status','allowed',$6 WHERE $7::text IS NOT NULL";
+/// Agent `aiSnapshotGuard` kinds (`ag_guard_ai_snapshot_*` in
+/// `native_read_sql.rs`), renumbered and embedded in the workflow
+/// command-assertion shape (`wf_native_command_assertions_3`): $1 is
+/// the command key, $2 the step label `ai-provider-revision`.
+pub const SQL_AI_GUARD_SETTINGS: &str = "INSERT INTO command_assertions(command_id,step,ok) VALUES($1,$2,CASE WHEN (COALESCE((SELECT version FROM ai_company_settings WHERE company_id=$3),0)=$4) THEN 1 ELSE 0 END)";
+pub const SQL_AI_GUARD_DEPLOYMENT: &str = "INSERT INTO command_assertions(command_id,step,ok) VALUES($1,$2,CASE WHEN (COALESCE((SELECT version FROM ai_company_settings WHERE company_id=$3),0)=$4 AND COALESCE((SELECT mode FROM ai_company_settings WHERE company_id=$5),'deployment')='deployment') THEN 1 ELSE 0 END)";
+pub const SQL_AI_GUARD_BYOK: &str = "INSERT INTO command_assertions(command_id,step,ok) VALUES($1,$2,CASE WHEN (COALESCE((SELECT version FROM ai_company_settings WHERE company_id=$3),0)=$4 AND EXISTS(SELECT 1 FROM ai_connections c JOIN ai_connection_revisions r ON r.connection_id=c.id AND r.revision=c.active_revision WHERE c.id=$5 AND c.company_id=$6 AND c.active_revision=$7 AND c.disabled=0 AND c.deleted_at IS NULL AND r.text_verified=1 AND ($8='text' OR r.image_verified=1))) THEN 1 ELSE 0 END)";
 
 // ------------------------------------------------------------ execution
 
@@ -844,11 +866,118 @@ impl EvaluationCommandPort for PgEvaluationCommandPort {
 
 // -------------------------------------------------------- external ports
 
-/// Cross-owner ports with retained SQL in placer. Methods whose owner SQL
-/// lives behind another service's scoped read plans (evidence sources,
-/// attachment status, money snapshots, workflow approve effect, AI
-/// provider) fail closed until composition binds them; the REPORT names
-/// each waiver candidate exactly.
+/// The workflow approve effect as a staged raw statement, mirroring the
+/// TS `stageApproveEvaluationCompensationEffect6` bind order exactly.
+fn workflow_approve_effect(
+    evidence_id: &str,
+    key: &str,
+    draft_id: &str,
+    operation: &str,
+    user_id: &str,
+    assignment_id: &str,
+    expected_version: i64,
+    input_json: &str,
+    now: i64,
+) -> Effect {
+    Effect::Raw {
+        sql: SQL_WORKFLOW_APPROVE_EFFECT,
+        binds: vec![
+            json!(evidence_id),
+            json!(key),
+            json!(draft_id),
+            json!(operation),
+            json!(user_id),
+            json!(assignment_id),
+            json!(expected_version),
+            json!(input_json),
+            json!(now),
+        ],
+    }
+}
+
+/// Files `attachmentLinkStatus` rejection rules observable to the
+/// evidence-add caller: project targets are native-owned elsewhere, and
+/// another person's draft link reads as not found. The bound/available
+/// check stays in `evidence_link`, as in TS.
+fn attachment_link_error(row: &Value, user_id: &str) -> Option<BusinessError> {
+    let target_type = row["target_type"].as_str().unwrap_or_default();
+    if target_type == "project" {
+        return Some(err(
+            FailureKind::Unavailable,
+            "NATIVE_PROJECT_FILES_REQUIRED",
+            "Project files are served by the native project file service.",
+        ));
+    }
+    if row["state"].as_str() == Some("draft")
+        && row["created_by"].as_str() != Some(user_id)
+        && target_type != "leave_request"
+    {
+        return Some(err(
+            FailureKind::NotFound,
+            "ATTACHMENT_LINK_NOT_FOUND",
+            "File link not found.",
+        ));
+    }
+    None
+}
+
+/// Agent `aiSnapshotGuard` kind selection from a provider snapshot:
+/// BYOK connection when present, simulation settings snapshot next,
+/// deployment settings otherwise (TS order). Missing snapshot fields
+/// fail closed.
+fn ai_snapshot_guard_effect(key: &str, snapshot: &Value) -> Result<Effect, BusinessError> {
+    let company_id = snapshot["companyId"].as_str().ok_or_else(unavailable)?;
+    let settings_version = snapshot["settingsVersion"]
+        .as_i64()
+        .ok_or_else(unavailable)?;
+    let label = "ai-provider-revision";
+    if let Some(connection_id) = snapshot["connectionId"].as_str() {
+        let revision = snapshot["revision"].as_i64().ok_or_else(unavailable)?;
+        let kind = snapshot["kind"].as_str().ok_or_else(unavailable)?;
+        return Ok(Effect::Raw {
+            sql: SQL_AI_GUARD_BYOK,
+            binds: vec![
+                json!(key),
+                json!(label),
+                json!(company_id),
+                json!(settings_version),
+                json!(connection_id),
+                json!(company_id),
+                json!(revision),
+                json!(kind),
+            ],
+        });
+    }
+    if snapshot["deploymentDigest"]
+        .as_str()
+        .is_some_and(|digest| digest.starts_with("simulation:"))
+    {
+        return Ok(Effect::Raw {
+            sql: SQL_AI_GUARD_SETTINGS,
+            binds: vec![
+                json!(key),
+                json!(label),
+                json!(company_id),
+                json!(settings_version),
+            ],
+        });
+    }
+    Ok(Effect::Raw {
+        sql: SQL_AI_GUARD_DEPLOYMENT,
+        binds: vec![
+            json!(key),
+            json!(label),
+            json!(company_id),
+            json!(settings_version),
+            json!(company_id),
+        ],
+    })
+}
+
+/// Cross-owner ports. Owner-local Pg implementations cover every port
+/// with retained SQL in this crate's reach; evidence sources, finance
+/// money quotes and the AI provider snapshot fail closed until
+/// composition binds the owning services (REPORT names each binding).
 pub struct PgEvaluationExternalPorts {
     pool: DatabasePool,
 }
@@ -911,10 +1040,67 @@ impl EvaluationExternalPorts for PgEvaluationExternalPorts {
 
     fn attachment_link_ok<'a>(
         &'a self,
-        _actor: &'a EvaluationActor,
-        _source_id: &'a str,
+        actor: &'a EvaluationActor,
+        source_id: &'a str,
     ) -> Fut<'a, ()> {
-        Box::pin(async move { Err(unavailable()) })
+        let pool = self.pool.clone();
+        let (company_id, user_id, source_id) = (
+            actor.company_id.clone(),
+            actor.user_id.clone(),
+            source_id.to_owned(),
+        );
+        Box::pin(async move {
+            let unit = PgUnitOfWork::new(pool);
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let (company_id, user_id, source_id) =
+                    (company_id.clone(), user_id.clone(), source_id.clone());
+                Box::pin(async move {
+                    let row = dyn_query(
+                        SQL_ATTACHMENT_LINK_STATUS,
+                        &[json!(source_id.clone()), json!(company_id.clone())],
+                    )
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(|_| unavailable())?;
+                    let row = first_json(row).map_err(PgTransactionError::Business)?;
+                    let row = match row {
+                        Some(row) => row,
+                        None => {
+                            return Err(PgTransactionError::Business(err(
+                                FailureKind::NotFound,
+                                "ATTACHMENT_LINK_NOT_FOUND",
+                                "File link not found.",
+                            )))
+                        }
+                    };
+                    if let Some(error) = attachment_link_error(&row, &user_id) {
+                        return Err(PgTransactionError::Business(error));
+                    }
+                    let attachment_id = row["attachment_id"].clone();
+                    let event_id = format!("attachment-access-{}", uuid::Uuid::new_v4());
+                    let now =
+                        crate::application::native_r3_people_evaluation::now_ms();
+                    dyn_query(
+                        SQL_ATTACHMENT_ACCESS_EVENT,
+                        &[
+                            json!(event_id),
+                            json!(company_id),
+                            attachment_id.clone(),
+                            json!(source_id),
+                            json!(user_id),
+                            json!(now),
+                            attachment_id,
+                        ],
+                    )
+                    .execute(&mut *connection)
+                    .await
+                    .map_err(|_| unavailable())?;
+                    Ok::<(), PgTransactionError<BusinessError>>(())
+                })
+            })
+            .await
+            .map_err(map_err)
+        })
     }
 
     fn same_person<'a>(
@@ -954,7 +1140,7 @@ impl EvaluationExternalPorts for PgEvaluationExternalPorts {
 
     fn money_snapshot<'a>(
         &'a self,
-        _user_id: &'a str,
+        _company_id: &'a str,
         _source_id: &'a str,
         _amount_kind: &'a str,
         _transaction_date: &'a str,
@@ -966,16 +1152,28 @@ impl EvaluationExternalPorts for PgEvaluationExternalPorts {
 
     fn approve_workflow_effect<'a>(
         &'a self,
-        _key: &'a str,
-        _draft_id: &'a str,
-        _operation: &'a str,
-        _user_id: &'a str,
-        _assignment_id: &'a str,
-        _expected_version: i64,
-        _input_json: &'a str,
-        _now: i64,
+        evidence_id: &'a str,
+        key: &'a str,
+        draft_id: &'a str,
+        operation: &'a str,
+        user_id: &'a str,
+        assignment_id: &'a str,
+        expected_version: i64,
+        input_json: &'a str,
+        now: i64,
     ) -> Fut<'a, Effect> {
-        Box::pin(async move { Err(unavailable()) })
+        let effect = workflow_approve_effect(
+            evidence_id,
+            key,
+            draft_id,
+            operation,
+            user_id,
+            assignment_id,
+            expected_version,
+            input_json,
+            now,
+        );
+        Box::pin(async move { Ok(effect) })
     }
 
     fn ai_provider_snapshot<'a>(
@@ -986,8 +1184,9 @@ impl EvaluationExternalPorts for PgEvaluationExternalPorts {
         Box::pin(async move { Err(unavailable()) })
     }
 
-    fn ai_snapshot_guard<'a>(&'a self, _key: &'a str, _snapshot: &'a Value) -> Fut<'a, Effect> {
-        Box::pin(async move { Err(unavailable()) })
+    fn ai_snapshot_guard<'a>(&'a self, key: &'a str, snapshot: &'a Value) -> Fut<'a, Effect> {
+        let effect = ai_snapshot_guard_effect(key, snapshot);
+        Box::pin(async move { effect })
     }
 }
 
@@ -1600,6 +1799,7 @@ mod tests {
             _: &'a str,
             _: &'a str,
             _: &'a str,
+            _: &'a str,
             _: i64,
             _: &'a str,
             _: i64,
@@ -1768,5 +1968,172 @@ mod tests {
         assert_eq!(code, 200, "{body}");
         assert_eq!(body["data"]["id"], json!("evaluation-skill-test-key-1234"));
         assert_eq!(body["data"]["version"], json!(1));
+    }
+
+    #[test]
+    fn workflow_approve_effect_matches_ts_binds() {
+        let Effect::Raw { sql, binds } = workflow_approve_effect(
+            "evidence-1",
+            "key-1",
+            "draft-1",
+            "people.evaluation.compensation.approve",
+            "user-1",
+            "assign-1",
+            3,
+            "{\"expectedVersion\":3}",
+            42,
+        ) else {
+            panic!("expected raw effect");
+        };
+        assert_eq!(sql, SQL_WORKFLOW_APPROVE_EFFECT);
+        assert!(sql.contains("INSERT INTO decision_evidence"));
+        assert_eq!(
+            binds,
+            vec![
+                json!("evidence-1"),
+                json!("key-1"),
+                json!("draft-1"),
+                json!("people.evaluation.compensation.approve"),
+                json!("user-1"),
+                json!("assign-1"),
+                json!(3),
+                json!("{\"expectedVersion\":3}"),
+                json!(42),
+            ]
+        );
+    }
+
+    #[test]
+    fn ai_snapshot_guard_kinds_follow_snapshot() {
+        let byok = ai_snapshot_guard_effect(
+            "key-1",
+            &json!({"companyId":"co-1","settingsVersion":7,"connectionId":"conn-1","revision":2,"kind":"text"}),
+        )
+        .unwrap();
+        let Effect::Raw { sql, binds } = byok else {
+            panic!("expected raw effect");
+        };
+        assert_eq!(sql, SQL_AI_GUARD_BYOK);
+        assert_eq!(
+            binds,
+            vec![
+                json!("key-1"),
+                json!("ai-provider-revision"),
+                json!("co-1"),
+                json!(7),
+                json!("conn-1"),
+                json!("co-1"),
+                json!(2),
+                json!("text"),
+            ]
+        );
+
+        let simulation = ai_snapshot_guard_effect(
+            "key-1",
+            &json!({"companyId":"co-1","settingsVersion":0,"connectionId":null,"deploymentDigest":"simulation:mock-1"}),
+        )
+        .unwrap();
+        let Effect::Raw { sql, binds } = simulation else {
+            panic!("expected raw effect");
+        };
+        assert_eq!(sql, SQL_AI_GUARD_SETTINGS);
+        assert_eq!(binds.len(), 4);
+
+        let deployment = ai_snapshot_guard_effect(
+            "key-1",
+            &json!({"companyId":"co-1","settingsVersion":9,"connectionId":null}),
+        )
+        .unwrap();
+        let Effect::Raw { sql, binds } = deployment else {
+            panic!("expected raw effect");
+        };
+        assert_eq!(sql, SQL_AI_GUARD_DEPLOYMENT);
+        assert_eq!(binds.len(), 5);
+
+        assert!(ai_snapshot_guard_effect("key-1", &json!({"settingsVersion":1})).is_err());
+        assert!(ai_snapshot_guard_effect(
+            "key-1",
+            &json!({"companyId":"co-1","settingsVersion":1,"connectionId":"conn-1"})
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn attachment_link_error_rules_match_files_service() {
+        let project = json!({"state":"bound","created_by":"u-1","target_type":"project"});
+        let error = attachment_link_error(&project, "u-1").unwrap();
+        assert_eq!(error.code, "NATIVE_PROJECT_FILES_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+
+        let foreign_draft =
+            json!({"state":"draft","created_by":"u-2","target_type":"hr_evaluation_assessment"});
+        let error = attachment_link_error(&foreign_draft, "u-1").unwrap();
+        assert_eq!(error.code, "ATTACHMENT_LINK_NOT_FOUND");
+
+        let own_draft =
+            json!({"state":"draft","created_by":"u-1","target_type":"hr_evaluation_assessment"});
+        assert!(attachment_link_error(&own_draft, "u-1").is_none());
+
+        let bound = json!({"state":"bound","created_by":"u-2","target_type":"hr_evaluation_assessment"});
+        assert!(attachment_link_error(&bound, "u-1").is_none());
+    }
+
+    #[tokio::test]
+    async fn every_retired_subpath_is_routed() {
+        let base = "/api/v1/holdings/acme/people/evaluation";
+        // GET compare shares the workspace read with the root.
+        let (code, body) = serve(format!(
+            "GET {base}/compare HTTP/1.1\r\n{}Connection: close\r\n\r\n",
+            headers()
+        ))
+        .await;
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(body["data"]["rows"], json!([]));
+
+        // GET detail/evidence reach the service (domain 404s, not the
+        // catch-all endpoint 404).
+        let (code, body) = serve(format!(
+            "GET {base}/assessments/a-1 HTTP/1.1\r\n{}Connection: close\r\n\r\n",
+            headers()
+        ))
+        .await;
+        assert_eq!(code, 404);
+        assert_eq!(body["error"]["code"], json!("ASSESSMENT_NOT_FOUND"));
+
+        let (code, body) = serve(format!(
+            "GET {base}/evidence/e-1 HTTP/1.1\r\n{}Connection: close\r\n\r\n",
+            headers()
+        ))
+        .await;
+        assert_eq!(code, 404);
+        assert_eq!(body["error"]["code"], json!("EVIDENCE_NOT_FOUND"));
+
+        // Every remaining POST subpath dispatches into the service; with an
+        // empty body each fails on domain validation or lookups, never on
+        // the catch-all command 404. (`criteria` dispatch is covered by
+        // `post_criteria_skill_dispatches`.)
+        for subpath in [
+            "market-import",
+            "assessments",
+            "assessments/a-1/save",
+            "assessments/a-1/transition",
+            "assessments/a-1/evidence",
+            "assessments/a-1/compensation",
+            "basis/e-1",
+            "compensation/d-1/approve",
+            "compensation/d-1/cancel",
+            "ai",
+        ] {
+            let (code, body) = serve(format!(
+                "POST {base}/{subpath} HTTP/1.1\r\n{}Origin: https://acme.test\r\nIdempotency-Key: test-key-1234\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+                headers()
+            ))
+            .await;
+            assert_ne!(
+                body["error"]["message"],
+                json!("Evaluation command not found."),
+                "{subpath} must dispatch into the service (got {code} {body})"
+            );
+        }
     }
 }

@@ -1,9 +1,21 @@
-//! Public surface for the native Executive evidence-access command stack.
+//! Public surface for the native Executive evidence-access command stack
+//! and the report-scoped evidence search/read HTTP ingress.
 pub use crate::adapters::executive_evidence_http::{
     ExecutiveEvidenceHttpBackend, ExecutiveEvidenceHttpFuture, ExecutiveEvidenceHttpKind,
     ExecutiveEvidenceHttpRequest, ExecutiveEvidenceHttpTarget, executive_evidence_http_router,
 };
 pub use crate::adapters::executive_evidence_postgres::PgEvidenceAccessCommand;
+pub use crate::adapters::executive_evidence_read_http::{
+    EXECUTIVE_EVIDENCE_METRICS, EvidenceFilters, ExecutiveEvidenceReadBackend,
+    ExecutiveEvidenceReadFuture, ExecutiveEvidenceReadHttpTarget, ExecutiveEvidenceReadRequest,
+    ExecutiveEvidenceSearchRequest, executive_evidence_read_http_router,
+};
+pub use crate::adapters::executive_evidence_read_postgres::{
+    ExecutiveEvidenceActorResolver, ExecutiveEvidenceAuditWrite, ExecutiveEvidenceDispatch,
+    ExecutiveEvidenceDispatchFuture, ExecutiveEvidenceReadActor, FailClosedEvidenceActorResolver,
+    FailClosedEvidenceDispatch, PgExecutiveEvidenceReadBackend, REPORT_ACCESS_SQL,
+    SHARE_ACCESS_SQL, SHARE_RECIPIENT_EFFECT_SQL,
+};
 pub use crate::application::executive_evidence::{
     EvidenceAccessRepository, EvidenceActor, EvidenceInsert, EvidenceLedgerEntry,
     StoredEvidenceReceipt, record_evidence_access,

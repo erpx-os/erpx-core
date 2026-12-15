@@ -290,7 +290,7 @@ pub trait EvaluationExternalPorts: Send + Sync {
     ) -> Fut<'a, bool>;
     fn money_snapshot<'a>(
         &'a self,
-        user_id: &'a str,
+        company_id: &'a str,
         source_id: &'a str,
         amount_kind: &'a str,
         transaction_date: &'a str,
@@ -299,6 +299,7 @@ pub trait EvaluationExternalPorts: Send + Sync {
     ) -> Fut<'a, Effect>;
     fn approve_workflow_effect<'a>(
         &'a self,
+        evidence_id: &'a str,
         key: &'a str,
         draft_id: &'a str,
         operation: &'a str,
@@ -2646,7 +2647,7 @@ impl EvaluationService {
             money_effects.push(
                 self.external
                     .money_snapshot(
-                        &actor.user_id,
+                        &actor.company_id,
                         &comp_id,
                         amount_kind,
                         &effective_from,
@@ -2661,7 +2662,7 @@ impl EvaluationService {
             money_effects.push(
                 self.external
                     .money_snapshot(
-                        &actor.user_id,
+                        &actor.company_id,
                         &comp_id,
                         &format!(
                             "component:{}",
@@ -2841,9 +2842,11 @@ impl EvaluationService {
         }
         let end = add_days(&effective, -1).unwrap_or_default();
         let now = now_ms();
+        let evidence_id = uuid::Uuid::new_v4().to_string();
         let workflow_effect = self
             .external
             .approve_workflow_effect(
+                &evidence_id,
                 key,
                 draft_id,
                 op.operation(),

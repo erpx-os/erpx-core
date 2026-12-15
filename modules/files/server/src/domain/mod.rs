@@ -1,3 +1,4 @@
+pub mod native_r3_attachment_sets;
 pub mod canonical_original;
 pub mod malware_scan;
 pub mod media_signature;

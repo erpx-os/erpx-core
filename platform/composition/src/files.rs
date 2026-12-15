@@ -1013,7 +1013,6 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
             )
             .await
     }
-```
     pub async fn list<Input>(
         &self,
         host: &str,
@@ -2842,7 +2841,6 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                 .map_err(business)
         })
     }
-```
     fn status<'a>(
         &'a self,
         request: AttachmentReadHttpStatusRequest<'a>,

@@ -16,7 +16,9 @@ use crate::adapters::attachment_create_set_use_cases::{
 };
 use crate::domain::attachment_create_set::{AttachmentLinkRow, AttachmentSetRow};
 use crate::domain::attachment_read::{AttachmentReader, AttachmentTarget, AttachmentTargetScope};
-use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError, PgWorkFuture};
+use erpx_platform_runtime_server::public::postgres::{
+    PersistenceError, PgTransactionError, PgWorkFuture,
+};
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::{Connection, PgConnection, Row};
 
@@ -171,7 +173,8 @@ impl<A: AttachmentCreateSetAuthority> AttachmentSetCreatePorts<PgConnection>
         Box::pin(async move {
             serializable_unit(c).await?;
             // RD_FILES_SET_BY_ID
-            let sql = format!("SELECT {SET_COLUMNS} FROM attachment_sets WHERE id=$1 AND company_id=$2");
+            let sql =
+                format!("SELECT {SET_COLUMNS} FROM attachment_sets WHERE id=$1 AND company_id=$2");
             let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(id)
                 .bind(company_id)
