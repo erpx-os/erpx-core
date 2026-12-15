@@ -5,7 +5,7 @@ import type { WorkContext } from "@erpx/identity-access-server/public/authorizat
 import { iamMutationGuards } from "@erpx/identity-access-server/public/iam-store";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import type { SqlDatabase, TransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
-import {companyPurchaseReadLocks, checkPurchasedCapability, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {companyPurchaseReadLocks, checkPurchasedCapability, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {pmsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import { pmsCommandPurchases } from "@erpx/pms-server/domain/package-commands";
 import { nativePmsReadFirst } from "./native-pms-read";
@@ -23,7 +23,7 @@ export async function withPmsPurchasedCommand<Result>(owner: TransactionalSqlDat
       await transaction.batch(companyPurchaseReadLocks(transaction, actor.companyId));
       const replay = !!await nativePmsReadFirst("pms_rd_command_receipt", [key, `pms.${operation}`, actor.userId, actor.companyId], transaction);
       const scopes = pmsCommandPurchases(operation, input).map(scope => ({ companyId: actor.companyId, ...scope, ...(replay ? { purpose: "history" as const } : {}) }));
-      const boundaries = scopes.map((scope, index) => purchaseCommandBoundary(transaction, mode, `${key}:pms-purchase:${index}`, scope)!);
+      const boundaries = await Promise.all(scopes.map(async (scope, index) => (await primePurchaseBoundary(transaction, mode, `${key}:pms-purchase:${index}`, scope))!));
       for (const scope of scopes) await checkPurchasedCapability(transaction, mode, scope);
       await runPurchaseBoundary(transaction, boundaries.flatMap(boundary => boundary.before));
       const result = await run(transaction);

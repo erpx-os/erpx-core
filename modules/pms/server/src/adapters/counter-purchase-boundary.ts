@@ -3,7 +3,7 @@ import { nativeClearCommandAssertionsMany } from '@erpx/collaboration-server/pub
 import "server-only";
 import { randomUUID } from "node:crypto";
 import type { SqlDatabase, TransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
-import {companyPurchaseReadLocks, checkPurchasedCapability, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {companyPurchaseReadLocks, checkPurchasedCapability, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {pmsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type { PmsCounterPurchase } from "@erpx/pms-server/application/pms-stripe";
 import { assertPmsProviderAuthority } from "@erpx/pms-server/adapters/provider-authority";
@@ -26,7 +26,7 @@ export async function withPmsCounterPurchasedTransaction<Result>(owner: Transact
       await transaction.batch(companyPurchaseReadLocks(transaction, input.companyId));
       for (const scope of scopes(input)) await checkPurchasedCapability(transaction, mode, scope);
       if (input.actor) await assertPmsProviderAuthority(transaction, input.actor, input.permission);
-      const key = `pms-counter:${randomUUID()}`, boundaries = scopes(input).map((scope, index) => purchaseCommandBoundary(transaction, mode, `${key}:${index}`, scope)!);
+      const key = `pms-counter:${randomUUID()}`, boundaries = await Promise.all(scopes(input).map(async (scope, index) => (await primePurchaseBoundary(transaction, mode, `${key}:${index}`, scope))!));
       await runPurchaseBoundary(transaction, boundaries.flatMap(boundary => boundary.before));
       const result = await run(transaction);
       await flushFinanceDeferredEffects(transaction);

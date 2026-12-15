@@ -4,7 +4,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { SqlDatabase, TransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
-import {companyPurchaseReadLocks, readPurchasedAccess, readPurchasedAccesses, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {companyPurchaseReadLocks, readPurchasedAccess, readPurchasedAccesses, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {pmsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type { CapabilityPurpose } from "@erpx/commercial-server/public/rules/packages";
 import type { PmsPropertyPurchase, PmsPropertyPurchaseRequest } from "@erpx/pms-server/domain/property-purchases";
@@ -70,7 +70,7 @@ export async function withPmsPropertyPurchasedTransaction<Result>(owner: Transac
       const scopes = capabilities.map(capability => ({ companyId, capability, purpose: replay ? "history" as const : input.purpose }));
       await checkScopes(transaction, mode, companyId, replay ? "history" : input.purpose);
       if (input.actor) await assertPmsProviderAuthority(transaction, input.actor, input.permission ?? "pms.read");
-      const key = `pms-property:${randomUUID()}`, boundaries = input.readOnly ? [] : scopes.map((scope, index) => purchaseCommandBoundary(transaction, mode, `${key}:${index}`, scope)!);
+      const key = `pms-property:${randomUUID()}`, boundaries = input.readOnly ? [] : await Promise.all(scopes.map(async (scope, index) => (await primePurchaseBoundary(transaction, mode, `${key}:${index}`, scope))!));
       if (boundaries.length) await runPurchaseBoundary(transaction, boundaries.flatMap(boundary => boundary.before));
       const result = await run(transaction);
       if (!input.readOnly) await flushFinanceDeferredEffects(transaction);
