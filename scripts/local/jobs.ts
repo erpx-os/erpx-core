@@ -42,6 +42,11 @@ const nativeExit=new Promise<void>(resolve=>{
   native.once("exit",(code,signal)=>{if(!stopping){nativeFailure=true;console.error(JSON.stringify({event:"native_jobs_exit",code:code??1,signal}));stopping=true;}resolve();});
 });
 const stop=()=>{stopping=true;if(native.exitCode===null&&native.signalCode===null)native.kill("SIGTERM");};
+// Floating drain promises (e.g. nativeAgentReadPlan inside a drain) can reject
+// outside every named pulse/loop catch; without this guard one rejection kills
+// the supervisor, stops the heartbeat, and PDA reads jobs as degraded while the
+// native loop orphans. Named isolation: warn by name, never abort the sweep.
+process.on('unhandledRejection',error=>{console.error(JSON.stringify({event:'jobs_unhandled_rejection',code:error instanceof Error?`${error.name}: ${error.message}`:String(error),stack:error instanceof Error?(error.stack??'').split('\n').slice(0,6):[]}));});
 for(const signal of ['SIGINT','SIGTERM'] as const) process.on(signal,stop);
 const nativeOutboxQuarantine=`(${serviceCountOutboxQuarantine}) OR (${fieldOutbox}) OR (${operationsOutbox}) OR (${collaborationOutbox}) OR (${filesOutbox}) OR (${financeCustomerOutbox}) OR (${nativeProjectionPredicate})`;
 async function heartbeat() {

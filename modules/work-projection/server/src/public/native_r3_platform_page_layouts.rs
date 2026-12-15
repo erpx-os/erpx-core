@@ -10,7 +10,8 @@ pub use crate::adapters::native_r3_platform_page_layouts::{
     PlatformLayoutAuthority, PlatformLayoutCommand, PlatformLayoutCommandAuthority,
     PlatformLayoutCommandContext, PlatformLayoutCommandQuery, PlatformLayoutContext,
     PlatformLayoutQuery, PlatformLayoutRead, command_hash, handle_command, hash_preimage,
-    idempotency_conflict, layout_json, project, replay_snapshot, router, router_with_command,
+    idempotency_conflict, layout_json, project, replay_snapshot, router,
+    router_for_platforms_with_command, router_with_command,
     router_with_ports, router_with_reader, scope_fence, validate, validate_command,
     version_conflict,
 };

@@ -54,6 +54,7 @@ pub mod self_service;
 pub mod self_service_http;
 
 pub mod source_record;
+pub mod work_review_detail;
 
 pub mod native_lane_35;
 pub mod owner_projection_head;

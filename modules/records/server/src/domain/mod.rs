@@ -19,3 +19,4 @@ pub(crate) mod self_service;
 pub(crate) mod record_social;
 pub(crate) mod record_write;
 pub(crate) mod source_record;
+pub(crate) mod work_review_detail;

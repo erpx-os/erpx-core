@@ -274,7 +274,7 @@ fn approval_label(stage: Option<&str>) -> &'static str {
     }
 }
 
-fn responsible_queue(
+pub fn responsible_queue(
     facts: &EmployeeRequestWorkFacts,
     access: &EmployeeRequestWorkAccess,
 ) -> String {
@@ -294,7 +294,7 @@ fn responsible_queue(
         .unwrap_or_else(|| "Service setup".to_owned())
 }
 
-fn next_action(
+pub fn next_action(
     facts: &EmployeeRequestWorkFacts,
     access: &EmployeeRequestWorkAccess,
     blocked: &Option<String>,

@@ -990,6 +990,19 @@ pub fn router_with_command(
     )
 }
 
+/// Holdings-symmetric alias for [`router_with_command`]: registers
+/// `/api/v1/platform/page-layouts/{page_key}` resolved by exact Host target
+/// against the platform authority traits (never the holdings slug
+/// authority), reading and commanding on the one Control pool.
+pub fn router_for_platforms_with_command(
+    hosts: Vec<String>,
+    pool: DatabasePool,
+    authority: Arc<dyn PlatformLayoutAuthority>,
+    command_authority: Arc<dyn PlatformLayoutCommandAuthority>,
+) -> Result<Router, BusinessError> {
+    router_with_command(hosts, pool, authority, command_authority)
+}
+
 /// Test-facing constructor with a deterministic owner reader. POST stays
 /// fail-closed with `WORK_LAYOUT_COMMAND_UNAVAILABLE`.
 pub fn router_with_reader(
@@ -1184,6 +1197,188 @@ mod tests {
             .0,
             404
         );
+        let _ = server.abort();
+    }
+
+    struct RecordingAuthority {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl PlatformLayoutAuthority for RecordingAuthority {
+        fn context<'a>(
+            &'a self,
+            host: &'a str,
+            page_key: &'a str,
+            _headers: &'a HeaderMap,
+        ) -> ContextFuture<'a, PlatformLayoutContext> {
+            let seen = self.seen.clone();
+            Box::pin(async move {
+                seen.lock().unwrap().push(format!("{host}:{page_key}"));
+                Ok(PlatformLayoutContext {
+                    company: "platform".into(),
+                    user: "user-1".into(),
+                    base: "/platform".into(),
+                    allowed_widget_ids: BTreeSet::from(["w1".to_owned(), "w2".to_owned()]),
+                    can_publish: true,
+                })
+            })
+        }
+    }
+
+    struct RecordingCommandAuthority {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl PlatformLayoutCommandAuthority for RecordingCommandAuthority {
+        fn context<'a>(
+            &'a self,
+            host: &'a str,
+            page_key: &'a str,
+            _headers: &'a HeaderMap,
+        ) -> ContextFuture<'a, PlatformLayoutCommandContext> {
+            let seen = self.seen.clone();
+            Box::pin(async move {
+                seen.lock().unwrap().push(format!("{host}:{page_key}"));
+                Ok(PlatformLayoutCommandContext {
+                    company: "platform".into(),
+                    user: "user-1".into(),
+                    base: "/platform".into(),
+                    assignment: Some("assignment-1".into()),
+                    allowed_widget_ids: BTreeSet::from(["w1".to_owned(), "w2".to_owned()]),
+                    can_publish: true,
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn platform_alias_correct_host_reaches_authority_backend() {
+        // Correct Host reaches the platform authority (the backend); the
+        // retained scope fence then answers 403 LAYOUT_SCOPE for a
+        // non-platform configurable key, exactly as TypeScript, and the
+        // owner read/command ports are never dispatched.
+        let auth_seen = Arc::new(Mutex::new(Vec::new()));
+        let read_seen = Arc::new(Mutex::new(Vec::new()));
+        let router = router_with_reader(
+            vec!["admin.jesadakorn.com".into()],
+            Arc::new(Fixed {
+                seen: read_seen.clone(),
+            }),
+            Arc::new(RecordingAuthority {
+                seen: auth_seen.clone(),
+            }),
+        )
+        .unwrap();
+        let (addr, server) = spawn(router).await;
+        let (status, _, value) = http(
+            addr,
+            get(
+                "admin.jesadakorn.com",
+                "/api/v1/platform/page-layouts/people-directory",
+            ),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(value["error"]["code"], "LAYOUT_SCOPE");
+        assert_eq!(
+            auth_seen.lock().unwrap().as_slice(),
+            ["admin.jesadakorn.com:people-directory"]
+        );
+        assert!(read_seen.lock().unwrap().is_empty());
+        let _ = server.abort();
+
+        let cmd_auth_seen = Arc::new(Mutex::new(Vec::new()));
+        let command_seen: Arc<Mutex<Vec<(String, String, bool)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let router = router_with_ports(
+            vec!["admin.jesadakorn.com".into()],
+            Arc::new(Fixed {
+                seen: Arc::new(Mutex::new(Vec::new())),
+            }),
+            Arc::new(Authority),
+            Arc::new(FixedCommand {
+                seen: command_seen.clone(),
+            }),
+            Arc::new(RecordingCommandAuthority {
+                seen: cmd_auth_seen.clone(),
+            }),
+        )
+        .unwrap();
+        let (addr, server) = spawn(router).await;
+        let body = r#"{"action":"save","expectedVersion":2,"layout":{"schemaVersion":1,"widgets":[{"id":"w1","columns":6,"height":null,"hidden":false}]}}"#;
+        let (status, _, value) = http(
+            addr,
+            post(
+                "admin.jesadakorn.com",
+                "/api/v1/platform/page-layouts/people-directory",
+                Some("wp-layout:save:1"),
+                Some("https://admin.jesadakorn.com"),
+                body,
+            ),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(value["error"]["code"], "LAYOUT_SCOPE");
+        assert_eq!(
+            cmd_auth_seen.lock().unwrap().as_slice(),
+            ["admin.jesadakorn.com:people-directory"]
+        );
+        assert!(command_seen.lock().unwrap().is_empty());
+        let _ = server.abort();
+    }
+
+    #[tokio::test]
+    async fn platform_alias_wrong_host_and_unknown_page_fail_closed() {
+        let auth_seen = Arc::new(Mutex::new(Vec::new()));
+        let read_seen = Arc::new(Mutex::new(Vec::new()));
+        let router = router_with_reader(
+            vec!["admin.jesadakorn.com".into()],
+            Arc::new(Fixed {
+                seen: read_seen.clone(),
+            }),
+            Arc::new(RecordingAuthority {
+                seen: auth_seen.clone(),
+            }),
+        )
+        .unwrap();
+        let (addr, server) = spawn(router).await;
+        let (status, _, value) = http(
+            addr,
+            get(
+                "other.jesadakorn.com",
+                "/api/v1/platform/page-layouts/people-directory",
+            ),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert_eq!(value["error"]["code"], "NOT_FOUND");
+        let (status, _, value) = http(
+            addr,
+            get(
+                "admin.jesadakorn.com",
+                "/api/v1/platform/page-layouts/platform-home",
+            ),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert_eq!(value["error"]["code"], "PAGE_LAYOUT_UNKNOWN");
+        assert!(auth_seen.lock().unwrap().is_empty());
+        assert!(read_seen.lock().unwrap().is_empty());
+        let _ = server.abort();
+    }
+
+    #[tokio::test]
+    async fn platform_alias_router_does_not_serve_holdings_path() {
+        let (addr, server) = spawn(router_with(Arc::new(Mutex::new(Vec::new())))).await;
+        let (status, _, _) = http(
+            addr,
+            get(
+                "admin.jesadakorn.com",
+                "/api/v1/holdings/acme/page-layouts/people-directory",
+            ),
+        )
+        .await;
+        assert_eq!(status, 404);
         let _ = server.abort();
     }
 

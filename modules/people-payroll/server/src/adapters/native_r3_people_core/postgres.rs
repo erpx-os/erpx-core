@@ -3,7 +3,11 @@
 //! ordering mirror the retired TypeScript adapters with only `?` renumbered to
 //! `$1..$n`. No TypeScript fallback and no plan-only SQL are part of this file.
 
-use super::application::{CoreFuture, PeopleCoreRead};
+use super::application::{
+    CoreFuture, LeaveAdministrationPort, PeopleCorePorts, PeopleCoreRead,
+};
+use crate::adapters::native_r3_leave_admin::{LeaveAdminRead, PgLeaveAdminRead};
+use crate::adapters::native_r3_staff::PgStaffLevelsRead;
 use super::domain::{
     HirePerson, HireReceipt, HireSource, HrAffectedPerson, HrAssignment, HrCalendar,
     HrCurrentPolicy, HrEligibility, HrEngagement, HrEngagementGroup, HrHoliday, HrPersonTotal,
@@ -13,6 +17,7 @@ use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
 use sqlx::Row;
+use std::sync::Arc;
 
 pub const SQL_TODAY: &str = "SELECT to_char(now() AT TIME ZONE 'Asia/Bangkok','YYYY-MM-DD') day";
 
@@ -555,6 +560,44 @@ impl PeopleCoreRead for PgPeopleCoreRead {
     }
 }
 
+/// `LeaveAdministrationPort` over the retained six-collection read
+/// (`native_r3_leave_admin`, plans `rd_leave_report_10..15`): the same
+/// `{types, policies, calendars, engagements, assignments, eligibilities}`
+/// object the retained `leaveAdministration` returns. The retained
+/// company-authority and workforce-purchase boundary stays with the
+/// composition wiring, as on the leave-admin slice itself.
+pub struct PgLeaveAdministration {
+    read: Arc<dyn LeaveAdminRead>,
+}
+
+impl PgLeaveAdministration {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self {
+            read: Arc::new(PgLeaveAdminRead::new(pool)),
+        }
+    }
+}
+
+impl LeaveAdministrationPort for PgLeaveAdministration {
+    fn administration(&self, company: &str, _user: &str) -> CoreFuture<'_, Value> {
+        let company = company.to_owned();
+        let read = self.read.clone();
+        Box::pin(async move { read.administration(&company).await })
+    }
+}
+
+/// Same-owner subset of `PeopleCorePorts` for one Holding pool: the
+/// levels read (`PgStaffLevelsRead`, `staff_levels`) and leave
+/// administration above. Every cross-owner field stays `None`, so its
+/// branches keep failing closed until composition supplies a port.
+pub fn pg_ports(pool: DatabasePool) -> PeopleCorePorts {
+    PeopleCorePorts {
+        levels: Some(Arc::new(PgStaffLevelsRead::new(pool.clone()))),
+        leave_administration: Some(Arc::new(PgLeaveAdministration::new(pool))),
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,5 +643,41 @@ mod tests {
             vec![1, 2, 3]
         );
         assert!(serde_json::from_str::<Vec<i64>>("not-json").is_err());
+    }
+
+    use crate::adapters::native_r3_leave_admin::{LeaveAdminFuture, LeaveAdminRead};
+    use serde_json::json;
+
+    struct FakeLeaveRead(bool);
+
+    impl LeaveAdminRead for FakeLeaveRead {
+        fn administration<'a>(&'a self, company_id: &'a str) -> LeaveAdminFuture<'a, Value> {
+            let fail = self.0;
+            Box::pin(async move {
+                if fail {
+                    return Err(unavailable());
+                }
+                Ok(json!({"company": company_id, "types": []}))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn leave_administration_delegates_company_to_leave_admin_read() {
+        let port = PgLeaveAdministration {
+            read: Arc::new(FakeLeaveRead(false)),
+        };
+        let data = port.administration("acme-co", "usr-1").await.unwrap();
+        assert_eq!(data["company"], json!("acme-co"));
+        assert_eq!(data["types"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn leave_administration_propagates_read_error() {
+        let port = PgLeaveAdministration {
+            read: Arc::new(FakeLeaveRead(true)),
+        };
+        let error = port.administration("acme-co", "usr-1").await.unwrap_err();
+        assert_eq!(error.code, "PEOPLE_PAYROLL_R3_CORE_READ_UNAVAILABLE");
     }
 }

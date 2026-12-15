@@ -28,6 +28,7 @@ pub(crate) mod request_preview;
 pub(crate) mod rfq_request_source;
 pub(crate) mod self_service;
 pub(crate) mod self_service_http;
+pub(crate) mod work_review_detail;
 
 pub mod native_lane_35;
 pub(crate) mod portal_commerce_locks;
