@@ -171,6 +171,7 @@ impl<C: Clock + Send + Sync + 'static> NativeWorkSummaryService<C> {
                     let pool = pool.clone();
                     let catalogue = catalogue.clone();
                     let available_app_ids = available_app_ids.clone();
+                    let query = query.clone();
                     let clock = clock.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding {
