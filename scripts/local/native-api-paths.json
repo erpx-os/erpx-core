@@ -1680,6 +1680,34 @@
       "path": "finance/instruments"
     },
     {
+      "method": "POST",
+      "path": "finance/instruments"
+    },
+    {
+      "method": "POST",
+      "path": "finance/instruments/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/instruments/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/instruments/{id}/runs"
+    },
+    {
+      "method": "POST",
+      "path": "finance/instrument-runs/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/instrument-runs/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/instrument-runs/{id}/reverse"
+    },
+    {
       "method": "GET",
       "path": "finance/asset-policies"
     },
