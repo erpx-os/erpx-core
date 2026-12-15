@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44188,
+    "revision": 44191,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T03:09:03.929Z",
-      "expiresAt": "2026-12-15T03:39:03.929Z",
+      "heartbeatAt": "2026-12-15T03:14:01.377Z",
+      "expiresAt": "2026-12-15T03:44:01.377Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -451296,8 +451296,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w140",
           "claimedAt": "2026-12-15T03:09:10.727Z",
-          "heartbeatAt": "2026-12-15T03:09:10.727Z",
-          "expiresAt": "2026-12-15T03:39:10.727Z",
+          "heartbeatAt": "2026-12-15T03:14:01.377Z",
+          "expiresAt": "2026-12-15T03:44:01.377Z",
           "generation": 358
         },
         "baseSha": null,
@@ -451325,23 +451325,23 @@
         "resources": [
           "owner:records"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w141",
-          "claimedAt": "2026-12-15T03:09:12.229Z",
-          "heartbeatAt": "2026-12-15T03:09:12.229Z",
-          "expiresAt": "2026-12-15T03:39:12.229Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Routers: self_service_http_router (self-service/summary GET; TS derives X-ERPX-Work-Count header — verify Rust parity), request_page_http_router (work/intake branch). Mount-readiness prep (composition mount is lead-owned; do NOT edit composition): for each router named in the task, verify it executes real SQL on the happy path (no fail-closed Unavailable stubs, no plan-only), run targeted cargo tests for those modules (default target/), and report per router: executesSql verdict, backend/port requirements, exact PDA mount lines proposed (router fn + path prefix), gateway entries needed, and any TS-branch gaps vs the TS handler named in r10w96 REPORT. Fix owner-crate defects you find inside allowedPaths only if small and test-covered; otherwise report. Report to .scratch/dev/lanes/r10w141/REPORT.md with per-router verdict table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w141 prep complete (neither router mount-ready; self-service one composition backend+mount+gateway away, request-page needs backend from scratch). Lead: implement composition backends + mounts + gateway per REPORT, then retirement lanes.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w141",
+          "at": "2026-12-15T03:16:08.413Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w141 prep complete (neither router mount-ready; self-service one composition backend+mount+gateway away, request-page needs backend from scratch). Lead: implement composition backends + mounts + gateway per REPORT, then retirement lanes."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -451364,8 +451364,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w142",
           "claimedAt": "2026-12-15T03:09:13.729Z",
-          "heartbeatAt": "2026-12-15T03:09:13.729Z",
-          "expiresAt": "2026-12-15T03:39:13.729Z",
+          "heartbeatAt": "2026-12-15T03:14:01.377Z",
+          "expiresAt": "2026-12-15T03:44:01.377Z",
           "generation": 358
         },
         "baseSha": null,
@@ -451393,23 +451393,23 @@
         "resources": [
           "owner:workflow"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w143",
-          "claimedAt": "2026-12-15T03:09:15.201Z",
-          "heartbeatAt": "2026-12-15T03:09:15.201Z",
-          "expiresAt": "2026-12-15T03:39:15.201Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Routers: routing_attention_http_router (routing-attention GET, Pg adapter exists per r10w96). Mount-readiness prep (composition mount is lead-owned; do NOT edit composition): for each router named in the task, verify it executes real SQL on the happy path (no fail-closed Unavailable stubs, no plan-only), run targeted cargo tests for those modules (default target/), and report per router: executesSql verdict, backend/port requirements, exact PDA mount lines proposed (router fn + path prefix), gateway entries needed, and any TS-branch gaps vs the TS handler named in r10w96 REPORT. Fix owner-crate defects you find inside allowedPaths only if small and test-covered; otherwise report. Report to .scratch/dev/lanes/r10w143/REPORT.md with per-router verdict table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w143 prep CONDITIONAL (router real+tested, no production RoutingAttentionPorts, unmounted/ungatewayed). Lead: implement ports backend + PDA mount + gateway per REPORT, then retirement lane.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w143",
+          "at": "2026-12-15T03:16:09.133Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w143 prep CONDITIONAL (router real+tested, no production RoutingAttentionPorts, unmounted/ungatewayed). Lead: implement ports backend + PDA mount + gateway per REPORT, then retirement lane."
+        },
         "scopeRefinementRequired": false
       }
     ],
@@ -451423,17 +451423,17 @@
       "migratedPackets": 3634,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 4,
+        "in_progress": 2,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3634,
-        "blocked": 130,
+        "blocked": 132,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T03:09:15.209Z",
+    "updatedAt": "2026-12-15T03:16:09.142Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
