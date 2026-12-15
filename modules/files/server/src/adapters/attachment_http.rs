@@ -28,6 +28,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 const BODY_LIMIT: usize = 0;
 const COMMAND_BODY_LIMIT: usize = 8 * 1024;
 const CREATE_SET_BODY_LIMIT: usize = 2 * 1024 * 1024;
+const RESERVE_BODY_LIMIT: usize = 64 * 1024;
 const COMPONENT_KINDS: [&str; 6] = ["record", "action", "line", "event", "message", "publication"];
 const CONTENT_BODY_LIMIT: usize = 10 * 1024 * 1024;
 
@@ -103,6 +104,23 @@ pub struct AttachmentUploadHttpRequest<'a> {
     pub content_type: Option<&'a str>,
     pub content_length: Option<&'a str>,
     pub bytes: &'a [u8],
+}
+
+/// One bounded reserve-file command (`POST /attachment-sets/{setId}/files`).
+/// The router proves exact Host/Origin/JSON/schema/key shape; the
+/// composition backend owns the current WorkContext, the set write
+/// authorization and the retained `reserveAttachmentFile` writer.
+pub struct AttachmentReserveFileHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub set_id: &'a str,
+    pub filename: &'a str,
+    pub media_type: &'a str,
+    pub bytes: i64,
+    pub caption: Option<&'a str>,
+    pub supersedes_link_id: Option<&'a str>,
+    pub command_key: &'a str,
 }
 
 pub struct PmsRecordBindHttpError {
@@ -275,6 +293,14 @@ pub trait AttachmentReadHttpBackend: Send + Sync {
     ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
         Box::pin(async { Err(content_unavailable()) })
     }
+    /// Reserve-file stays fail-closed until the composition backend
+    /// mounts the write-authoritative reserver behind this seam.
+    fn reserve_file<'a>(
+        &'a self,
+        _: AttachmentReserveFileHttpRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        Box::pin(async { Err(content_unavailable()) })
+    }
     /// Generic bare upload completion (Stage 1 starter owners only:
     /// non-compatibility and compatibility stage-for-domain, including the
     /// scan-now gate) stays fail-closed until the composition backend
@@ -399,6 +425,10 @@ fn validation_failed() -> BusinessError {
 // from the create-set route's `Invalid file set.`.
 fn link_validation_failed() -> BusinessError {
     BusinessError::invalid("VALIDATION_FAILED", "Invalid source link.")
+}
+// Retained reserve-file route fallback message (`Invalid file reservation.`).
+fn reserve_validation_failed() -> BusinessError {
+    BusinessError::invalid("VALIDATION_FAILED", "Invalid file reservation.")
 }
 fn json_body_limit() -> BusinessError {
     BusinessError::invalid("JSON_BODY_LIMIT", "The request body is too large.")
@@ -847,13 +877,13 @@ fn ordinary_content_response(
 pub fn attachment_read_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, true, true, false, false, false, false, false, false, false)
+    routes(targets, true, true, false, false, false, false, false, false, false, false)
 }
 
 pub fn attachment_read_router_without_withdraw(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, true, false, false, false, false, false, false, false, false)
+    routes(targets, true, false, false, false, false, false, false, false, false, false)
 }
 
 /// Bare-path content GETs only (`attachment-links/{id}/content` and
@@ -864,7 +894,7 @@ pub fn attachment_read_router_without_withdraw(
 pub fn attachment_content_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, false, false, false, false, true, false)
+    routes(targets, false, false, false, false, false, false, false, true, false, false)
 }
 
 /// Bare-path list + content GETs (`attachment-sets` list and the two
@@ -874,13 +904,13 @@ pub fn attachment_content_router(
 pub fn attachment_list_content_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, false, false, false, false, true, true)
+    routes(targets, false, false, false, false, false, false, false, true, true, false)
 }
 
 pub fn attachment_withdraw_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, true, true, false, false, false, false, false, false)
+    routes(targets, false, true, true, false, false, false, false, false, false, false)
 }
 
 /// Bare-path generic `POST /attachment-sets` create. Kept on its own router
@@ -889,7 +919,7 @@ pub fn attachment_withdraw_router(
 pub fn attachment_create_set_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, false, true, false, false, false, false)
+    routes(targets, false, false, false, false, true, false, false, false, false, false)
 }
 
 /// Generic `POST /attachment-sets/{setId}/links` reuse. Kept on its own
@@ -897,7 +927,7 @@ pub fn attachment_create_set_router(
 pub fn attachment_link_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, false, false, true, false, false, false)
+    routes(targets, false, false, false, false, false, true, false, false, false, false)
 }
 
 /// Generic bare `PUT /uploads/{uploadId}/content` completion (Stage 1
@@ -909,13 +939,22 @@ pub fn attachment_link_router(
 pub fn attachment_upload_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, false, false, false, true, false, false)
+    routes(targets, false, false, false, false, false, false, true, false, false, false)
+}
+
+/// Generic `POST /attachment-sets/{setId}/files` reservation. Kept on
+/// its own router so composition can mount it beside the create/link
+/// routers. Mounted by composition beside the create-set/link routers.
+pub fn attachment_reserve_file_router(
+    targets: Vec<AttachmentReadHttpTarget>,
+) -> Result<Router, BusinessError> {
+    routes(targets, false, false, false, false, false, false, false, false, false, true)
 }
 
 pub fn pms_record_bind_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, true, false, false, false, false, false)
+    routes(targets, false, false, false, true, false, false, false, false, false, false)
 }
 
 fn routes(
@@ -929,6 +968,7 @@ fn routes(
     upload: bool,
     content: bool,
     include_list: bool,
+    reserve_file: bool,
 ) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
@@ -1000,6 +1040,12 @@ fn routes(
         router = router.route(
             "/api/v1/holdings/{holding_slug}/uploads/{upload_id}/content",
             put(upload_content),
+        );
+    }
+    if reserve_file {
+        router = router.route(
+            "/api/v1/holdings/{holding_slug}/attachment-sets/{set_id}/files",
+            post(reserve_attachment_file),
         );
     }
     if reads || include_list {
@@ -1374,6 +1420,109 @@ async fn link_existing_attachment(
     .await;
     match result {
         Ok(reply) => created(reply.value()),
+        Err(error) => error_response(error),
+    }
+}
+
+/// Mirror of the retained reserve route's zod schema: `filename`
+/// 1..=255, `mediaType` 1..=100, `bytes` a positive int at most 10 MiB,
+/// optional `caption` at most 1000 and `supersedesLinkId` 1..=180, all
+/// UTF-16 code-unit counts. No unknown fields.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReserveFileBody {
+    filename: String,
+    media_type: String,
+    bytes: i64,
+    #[serde(default)]
+    caption: Option<String>,
+    #[serde(default)]
+    supersedes_link_id: Option<String>,
+}
+
+fn validate_reserve_file(body: &ReserveFileBody) -> Result<(), BusinessError> {
+    let supersedes_valid = body
+        .supersedes_link_id
+        .as_deref()
+        .is_none_or(|value| (1..=180).contains(&js_len(value)));
+    let valid = (1..=255).contains(&js_len(&body.filename))
+        && (1..=100).contains(&js_len(&body.media_type))
+        && (1..=10 * 1024 * 1024).contains(&body.bytes)
+        && body
+            .caption
+            .as_deref()
+            .is_none_or(|value| js_len(value) <= 1000)
+        && supersedes_valid;
+    if valid {
+        Ok(())
+    } else {
+        Err(reserve_validation_failed())
+    }
+}
+
+async fn reserve_attachment_file(
+    State(state): State<Arc<AttachmentReadHttpState>>,
+    Path((slug, set_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let result = async move {
+        let target = target(&state, &headers, &slug)?;
+        if request.uri().query().is_some_and(|value| !value.is_empty()) {
+            return Err(malformed());
+        }
+        // Retained route: a present Origin must equal the public origin;
+        // an absent Origin is not rejected at the router.
+        let origin = unique_header(&headers, header::ORIGIN)?;
+        if origin.is_some_and(|origin| origin != target.origin) {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the application origin.",
+            ));
+        }
+        // Retained route order: Idempotency-Key is proven before the
+        // body schema, so a key failure wins over a body failure.
+        let key = command_key(&headers)?;
+        json_content_type(&headers)?;
+        // Retained route: `boundedJsonBody` at 64 KiB rejects over-limit
+        // bodies with 413 JSON_BODY_LIMIT before parsing.
+        if declared_body_too_large(&headers, RESERVE_BODY_LIMIT)? {
+            return Err(json_body_limit());
+        }
+        let bytes = to_bytes(request.into_body(), RESERVE_BODY_LIMIT)
+            .await
+            .map_err(|_| reserve_validation_failed())?;
+        let body: ReserveFileBody =
+            serde_json::from_slice(&bytes).map_err(|_| reserve_validation_failed())?;
+        validate_reserve_file(&body)?;
+        // No router set-id shape gate: the retained route passes `setId`
+        // to the service, which owns the set lookup. The backend seam
+        // owns that lookup and its authorization.
+        target
+            .backend
+            .reserve_file(AttachmentReserveFileHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                set_id: &set_id,
+                filename: &body.filename,
+                media_type: &body.media_type,
+                bytes: body.bytes,
+                caption: body.caption.as_deref(),
+                supersedes_link_id: body.supersedes_link_id.as_deref(),
+                command_key: &key,
+            })
+            .await
+    }
+    .await;
+    match result {
+        Ok(reply) => created(reply.value()),
+        Err(error) if error.code == "JSON_BODY_LIMIT" => {
+            let mut response = error_response(error);
+            *response.status_mut() = StatusCode::PAYLOAD_TOO_LARGE;
+            response
+        }
         Err(error) => error_response(error),
     }
 }
@@ -1941,6 +2090,32 @@ mod tests {
             Box::pin(async move {
                 Ok(AttachmentReadHttpReply {
                     data: serde_json::json!({"attachmentLinkId": "link-1", "sourceId": "att-1"}),
+                    context: serde_json::json!({"holdingSlug": "acme"}),
+                })
+            })
+        }
+        fn reserve_file<'a>(
+            &'a self,
+            request: AttachmentReserveFileHttpRequest<'a>,
+        ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+            self.seen.lock().unwrap().push(format!(
+                "reserve|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                request.host,
+                request.holding_slug,
+                request.set_id,
+                request.filename,
+                request.media_type,
+                request.bytes,
+                request.caption.unwrap_or("-"),
+                request.supersedes_link_id.unwrap_or("-"),
+                request.command_key,
+            ));
+            Box::pin(async move {
+                Ok(AttachmentReadHttpReply {
+                    data: serde_json::json!({
+                        "uploadIntentId": "up-1",
+                        "attachmentLinkId": "link-1",
+                    }),
                     context: serde_json::json!({"holdingSlug": "acme"}),
                 })
             })
@@ -3023,6 +3198,160 @@ mod tests {
             addr,
             format!(
                 "POST /api/v1/holdings/acme/attachment-sets/set-1/links HTTP/1.1\r\nHost: acme.example.test\r\nCookie: erpx=session\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\nIdempotency-Key: command-key-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 503);
+        assert_eq!(
+            bytes,
+            br#"{"error":{"code":"ATTACHMENT_CONTENT_UNAVAILABLE","message":"The native file reader is unavailable."}}"#
+                .as_slice()
+        );
+    }
+
+    #[tokio::test]
+    async fn reserve_file_post_mirrors_retained_route_contract() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let router = attachment_reserve_file_router(vec![target(
+            "acme.example.test",
+            Arc::new(Probe {
+                seen: seen.clone(),
+                broken: false,
+            }),
+        )])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move { serve(listener, router).await.unwrap() });
+        let path = "/api/v1/holdings/acme/attachment-sets/set-1/files";
+        let valid_body = r#"{"filename":"photo.png","mediaType":"image/png","bytes":4096,"caption":"front","supersedesLinkId":"link-old"}"#;
+        let post = |path: &str, host: &str, body: &str| {
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: {host}\r\nCookie: erpx=session\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\nIdempotency-Key: command-key-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            )
+        };
+        let (status, headers, body) = http(addr, post(path, "acme.example.test", valid_body)).await;
+        assert_eq!(status, 201);
+        assert!(headers.contains("cache-control: private, no-store"));
+        assert_eq!(
+            body,
+            serde_json::to_string(&serde_json::json!({"data": {"uploadIntentId": "up-1", "attachmentLinkId": "link-1"}, "context": {"holdingSlug": "acme"}}))
+                .unwrap()
+                .into_bytes()
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                "reserve|acme.example.test|acme|set-1|photo.png|image/png|4096|front|link-old|command-key-1"
+            ]
+        );
+        const ORIGIN_FORBIDDEN: &str =
+            r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the application origin."}}"#;
+        const COMMAND_KEY_REQUIRED: &str = r#"{"error":{"code":"COMMAND_KEY_REQUIRED","message":"A valid Idempotency-Key is required."}}"#;
+        const RESERVE_VALIDATION_FAILED: &str =
+            r#"{"error":{"code":"VALIDATION_FAILED","message":"Invalid file reservation."}}"#;
+        const REQUEST_INVALID: &str = r#"{"error":{"code":"ATTACHMENT_REQUEST_INVALID","message":"Review the file request."}}"#;
+        const NOT_FOUND: &str = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
+        for (raw, expected, expected_body) in [
+            (
+                post(path, "acme.example.test", valid_body).replace(
+                    "Origin: https://acme.example.test",
+                    "Origin: https://evil.example.test",
+                ),
+                403,
+                ORIGIN_FORBIDDEN,
+            ),
+            (
+                post(path, "acme.example.test", valid_body)
+                    .replace("Idempotency-Key: command-key-1\r\n", ""),
+                422,
+                COMMAND_KEY_REQUIRED,
+            ),
+            // Retained order: a missing key wins over an invalid body.
+            (
+                post(
+                    path,
+                    "acme.example.test",
+                    r#"{"filename":"","mediaType":"image/png","bytes":4096}"#,
+                )
+                .replace("Idempotency-Key: command-key-1\r\n", ""),
+                422,
+                COMMAND_KEY_REQUIRED,
+            ),
+            (
+                post(
+                    path,
+                    "acme.example.test",
+                    &valid_body.replace(":4096", ":0"),
+                ),
+                422,
+                RESERVE_VALIDATION_FAILED,
+            ),
+            (
+                post(
+                    path,
+                    "acme.example.test",
+                    &valid_body.replace("\"filename\"", "\"extra\":1,\"filename\""),
+                ),
+                422,
+                RESERVE_VALIDATION_FAILED,
+            ),
+            (
+                post(path, "acme.example.test", valid_body)
+                    .replace("Content-Type: application/json\r\n", ""),
+                422,
+                REQUEST_INVALID,
+            ),
+            (
+                post(&format!("{path}?x=1"), "acme.example.test", valid_body),
+                422,
+                REQUEST_INVALID,
+            ),
+            (
+                format!(
+                    "POST {path} HTTP/1.1\r\nHost: acme.example.test\r\nCookie: erpx=session\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\nIdempotency-Key: command-key-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{{}}",
+                    RESERVE_BODY_LIMIT + 1,
+                ),
+                413,
+                r#"{"error":{"code":"JSON_BODY_LIMIT","message":"The request body is too large."}}"#,
+            ),
+            (
+                post(path, "foreign.example.test", valid_body),
+                404,
+                NOT_FOUND,
+            ),
+            (
+                format!(
+                    "GET {path} HTTP/1.1\r\nHost: acme.example.test\r\nCookie: erpx=session\r\nConnection: close\r\n\r\n"
+                ),
+                405,
+                "",
+            ),
+        ] {
+            let (status, _, body) = http(addr, raw).await;
+            assert_eq!(status, expected);
+            assert_eq!(body, expected_body.as_bytes());
+        }
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn reserve_file_default_backend_fails_closed() {
+        let router = attachment_reserve_file_router(vec![target(
+            "acme.example.test",
+            Arc::new(DefaultBackend),
+        )])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move { serve(listener, router).await.unwrap() });
+        let body = r#"{"filename":"photo.png","mediaType":"image/png","bytes":4096}"#;
+        let (status, _, bytes) = http(
+            addr,
+            format!(
+                "POST /api/v1/holdings/acme/attachment-sets/set-1/files HTTP/1.1\r\nHost: acme.example.test\r\nCookie: erpx=session\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\nIdempotency-Key: command-key-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len(),
             ),
         )

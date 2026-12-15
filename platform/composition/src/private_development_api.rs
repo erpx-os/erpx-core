@@ -6683,22 +6683,30 @@ async fn assemble_checked(
         .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?;
     // Resolve the registered private root once for all Files and Projects reads.
     #[cfg(feature = "files-scan-worker")]
+    let field_files_provider_targets: Vec<
+        crate::field_files_runtime_configuration::FieldFilesProviderTarget,
+    > = match config
+        .field_files_providers
+        .as_ref()
+        .filter(|_| business_routes_configured)
+    {
+        Some(raw) => {
+            let bytes = serde_json::to_vec(raw)
+                .map_err(|_| "PRIVATE_API_FIELD_FILES_CONFIGURATION_INVALID")?;
+            crate::field_files_runtime_configuration::parse_field_files_runtime_configuration(
+                &bytes,
+                &config.holdings_registry,
+            )
+            .map_err(|_| "PRIVATE_API_FIELD_FILES_CONFIGURATION_INVALID")?
+        }
+        None => Vec::new(),
+    };
+    #[cfg(feature = "files-scan-worker")]
     let messaging_files_roots: BTreeMap<HoldingId, std::path::PathBuf> =
-        match config.field_files_providers.as_ref().filter(|_| business_routes_configured) {
-            Some(raw) => {
-                let bytes = serde_json::to_vec(raw)
-                    .map_err(|_| "PRIVATE_API_FIELD_FILES_CONFIGURATION_INVALID")?;
-                crate::field_files_runtime_configuration::parse_field_files_runtime_configuration(
-                    &bytes,
-                    &config.holdings_registry,
-                )
-                .map_err(|_| "PRIVATE_API_FIELD_FILES_CONFIGURATION_INVALID")?
-                .into_iter()
-                .map(|target| (target.holding_id, target.files_root))
-                .collect()
-            }
-            None => BTreeMap::new(),
-        };
+        field_files_provider_targets
+            .iter()
+            .map(|target| (target.holding_id.clone(), target.files_root.clone()))
+            .collect();
     #[cfg(not(feature = "files-scan-worker"))]
     let messaging_files_roots: BTreeMap<HoldingId, std::path::PathBuf> = BTreeMap::new();
     #[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
@@ -6751,6 +6759,15 @@ async fn assemble_checked(
                 ),
                 Arc::new(SharedClock(clock.clone())),
             );
+            #[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+            if let Some(reserve_intake) = reserve_intake_for(
+                &field_files_provider_targets,
+                holding_id,
+                company,
+                Arc::new(SharedClock(clock.clone())),
+            ) {
+                files_service = files_service.with_reserve_intake(reserve_intake);
+            }
             if let (Some(company), Some(catalogue)) = (operations_company, &business_catalogue) {
                 files_service = files_service.with_project_bind(company.clone(), catalogue.clone());
             }
@@ -11559,6 +11576,16 @@ async fn assemble_checked(
                         },
                     )
                 };
+                #[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+                let files_service = match reserve_intake_for(
+                    &field_files_provider_targets,
+                    &holding.registration.holding_id,
+                    company,
+                    Arc::new(SharedClock(clock.clone())),
+                ) {
+                    Some(reserve_intake) => files_service.with_reserve_intake(reserve_intake),
+                    None => files_service,
+                };
                 let files_backend = Arc::new(crate::files::FilesBackend::new(
                     config.policy.clone(),
                     Arc::new(FinanceJournalReadScopeHeaders),
@@ -15665,6 +15692,14 @@ async fn assemble_checked(
         })
         .cloned()
         .collect();
+    let mut seen_reserve_targets = BTreeSet::new();
+    let reserve_targets: Vec<_> = files_targets
+        .iter()
+        .filter(|target| {
+            seen_reserve_targets.insert((target.host.clone(), target.holding_slug.clone()))
+        })
+        .cloned()
+        .collect();
         if !files_targets.is_empty() && !field_files_router_owned {
             router = router.merge(
                 erpx_files_server::public::attachment_http::attachment_read_router_without_withdraw(files_targets)
@@ -15700,6 +15735,14 @@ async fn assemble_checked(
         router = router.merge(
             erpx_files_server::public::attachment_http::attachment_link_router(link_targets)
                 .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
+        );
+    }
+    if !reserve_targets.is_empty() {
+        router = router.merge(
+            erpx_files_server::public::attachment_http::attachment_reserve_file_router(
+                reserve_targets,
+            )
+            .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
         );
     }
         // The cust360 attachment router owns POST .../attachment-links/{link_id}/withdraw
@@ -17859,11 +17902,26 @@ if !daily_plan_parts.is_empty() {
             config.holdings_registry.clone(),
         ).map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?);
         let clock = Arc::new(SharedClock(clock.clone()));
-        let service = Arc::new(crate::files::FilesService::new(
+        let service = crate::files::FilesService::new(
             authorizer,
-            crate::files::FilesConfiguration::new(holding_id.clone(), holding.registration.slug.clone(), company),
+            crate::files::FilesConfiguration::new(
+                holding_id.clone(),
+                holding.registration.slug.clone(),
+                company.clone(),
+            ),
             clock.clone(),
-        ));
+        );
+        #[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+        let service = match reserve_intake_for(
+            &field_files_provider_targets,
+            holding_id,
+            &company,
+            clock.clone(),
+        ) {
+            Some(reserve_intake) => service.with_reserve_intake(reserve_intake),
+            None => service,
+        };
+        let service = Arc::new(service);
         let owners = crate::field_upload_http::WithdrawalOwnerBindings {
             holding: holding_id.clone(),
             generic_companies,
@@ -18675,6 +18733,38 @@ impl Clock for SharedClock {
         self.0.now()
     }
 }
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+fn reserve_intake_for(
+    targets: &[crate::field_files_runtime_configuration::FieldFilesProviderTarget],
+    holding_id: &HoldingId,
+    company_id: &CompanyId,
+    clock: Arc<SharedClock>,
+) -> Option<
+    Arc<dyn erpx_files_server::public::attachment_create_set::AttachmentIntakeReadinessPort>,
+> {
+    let target = targets
+        .iter()
+        .find(|target| &target.holding_id == holding_id && &target.company_id == company_id)?;
+    let scanner = erpx_files_server::public::malware_scanner::ClamAvScanner::new(
+        target.providers.scanner.clone(),
+    )
+    .ok()?;
+    let renderer = erpx_files_server::public::preview::BoundedPreviewRenderer::new(
+        &target.providers.preview_binary,
+        &target.providers.temporary_root,
+        target.providers.preview_tools.clone(),
+    )
+    .ok()?;
+    let intake: Arc<
+        dyn erpx_files_server::public::attachment_create_set::AttachmentIntakeReadinessPort,
+    > = Arc::new(
+        erpx_files_server::public::attachment_create_set::ProviderIntakeReadiness::new(
+            scanner, renderer, clock,
+        ),
+    );
+    Some(intake)
+}
+
 struct Boundary {
     service_package_provider_host: Option<String>,
     account_mfa: bool,
@@ -22935,6 +23025,12 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         | (
             &axum::http::Method::POST,
             ["", "api", "v1", "holdings", slug, "attachment-sets", id, "links"],
+        ) if !id.is_empty() => state
+            .generic_attachment_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        (
+            &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", slug, "attachment-sets", id, "files"],
         ) if !id.is_empty() => state
             .generic_attachment_targets
             .contains(&(host.to_owned(), (*slug).to_owned())),

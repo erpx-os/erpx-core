@@ -84,6 +84,19 @@ use erpx_files_server::public::attachment_http::AttachmentLinkHttpRequest;
 use erpx_files_server::public::attachment_link::{
     LinkExistingInput, PostgresAttachmentLink, link_environment, link_existing_attachment,
 };
+#[cfg(feature = "existing-business")]
+use erpx_files_server::public::attachment_create_set::AttachmentIntakeReadinessPort;
+#[cfg(feature = "existing-business")]
+use erpx_files_server::public::attachment_features::{
+    attachment_uploads_frozen, attachments_v2_enabled,
+};
+#[cfg(feature = "existing-business")]
+use erpx_files_server::public::attachment_http::AttachmentReserveFileHttpRequest;
+#[cfg(feature = "existing-business")]
+use erpx_files_server::public::attachment_reserve::{
+    AttachmentReserveEnvironment, AttachmentReservePorts, PostgresAttachmentReserve,
+    ReserveFileInput, reserve_attachment_file,
+};
 use erpx_files_server::public::native_r3_link_set::{
     LinkRow, LinkSetExecutor, LinkSetFuture, LinkSetRequest, LinkSetWork,
 };
@@ -760,6 +773,8 @@ pub struct FilesService<C> {
     generic_content_store: Option<Arc<crate::files_object_store::HoldingOriginalStore>>,
     #[cfg(feature = "existing-business")]
     customer_ticket_preview: Option<CustomerTicketPreviewConfiguration>,
+    #[cfg(feature = "existing-business")]
+    reserve_intake: Option<Arc<dyn AttachmentIntakeReadinessPort>>,
 }
 
 impl<C: Clock + Send + Sync + 'static> FilesService<C> {
@@ -791,6 +806,8 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
             generic_content_store: None,
             #[cfg(feature = "existing-business")]
             customer_ticket_preview: None,
+            #[cfg(feature = "existing-business")]
+            reserve_intake: None,
         }
     }
 
@@ -807,6 +824,15 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
     #[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
     pub(crate) fn with_project_content_store(mut self, store: Option<Arc<LocalOriginalStore>>) -> Self {
         self.project_content_store = store;
+        self
+    }
+
+    #[cfg(feature = "existing-business")]
+    pub(crate) fn with_reserve_intake(
+        mut self,
+        intake: Arc<dyn AttachmentIntakeReadinessPort>,
+    ) -> Self {
+        self.reserve_intake = Some(intake);
         self
     }
 
@@ -1027,6 +1053,144 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
             )
             .await
     }
+    #[cfg(feature = "existing-business")]
+    pub async fn reserve_file<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        holding_slug: String,
+        set_id: String,
+        reserve_input: ReserveFileInput,
+        key: String,
+    ) -> Result<AttachmentReadHttpReply, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let action_company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let intake = self.reserve_intake.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                move || {
+                    let request = input()?;
+                    if request.company_id != company {
+                        return Err(scope());
+                    }
+                    if !request.mutation {
+                        return Err(scope());
+                    }
+                    Ok(request)
+                },
+                Self::write_access(),
+                FilesSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let action_company = action_company.clone();
+                    let clock = clock.clone();
+                    let intake = intake.clone();
+                    let holding_slug = holding_slug.clone();
+                    let set_id = set_id.clone();
+                    let reserve_input = reserve_input.clone();
+                    let key = key.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != action_company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.write")?;
+                        let intake = intake.ok_or_else(|| {
+                            PgTransactionError::Business(unavailable())
+                        })?;
+                        let selected = current.selection();
+                        let workspace = selected.workspace();
+                        let reader = AttachmentReader::new(
+                            current.user_id().as_str().to_owned(),
+                            workspace.company_id.clone(),
+                            workspace
+                                .branch_id
+                                .as_ref()
+                                .map(|value| value.as_str().to_owned()),
+                            workspace
+                                .department_id
+                                .as_ref()
+                                .map(|value| value.as_str().to_owned()),
+                            current.expires_at(),
+                        )
+                        .map_err(PgTransactionError::Business)?;
+                        let now = clock.now().get();
+                        let authority_clock = now;
+                        let authority = PgAttachmentCreateSetAuthority::new(
+                            crate::attachment_dispatcher_ports::StaffAttachmentDispatcherPorts::new(),
+                            crate::generic_attachment_bind::dispatch_actor(current),
+                            crate::media_publication_manage::permission_ids().clone(),
+                            current.modules().to_vec(),
+                            intake,
+                        )
+                        .with_clock(Arc::new(move || authority_clock));
+                        let ports = PostgresAttachmentReserve::new(authority);
+                        if let Some(set) = ports
+                            .read_set_by_id(
+                                connection,
+                                reader.company_id().as_str(),
+                                &set_id,
+                            )
+                            .await?
+                        {
+                            match classify(&set.target_type) {
+                                SetsRoute::FinanceJournal
+                                | SetsRoute::FinancePayment => {
+                                    return Err(BusinessError::new(
+                                        FailureKind::Unavailable,
+                                        "ATTACHMENT_OWNER_UNAVAILABLE",
+                                        "File evidence ownership is unavailable.",
+                                    )
+                                    .into());
+                                }
+                                SetsRoute::Generic
+                                | SetsRoute::Project
+                                | SetsRoute::FieldServiceVisit => {}
+                            }
+                        }
+                        let upload_url_prefix =
+                            format!("/api/v1/holdings/{holding_slug}/uploads");
+                        let environment = AttachmentReserveEnvironment {
+                            v2_enabled: attachments_v2_enabled(),
+                            uploads_frozen: attachment_uploads_frozen(),
+                        };
+                        let reserved = reserve_attachment_file(
+                            connection,
+                            &ports,
+                            &reader,
+                            current.holding_id().as_str(),
+                            &set_id,
+                            &reserve_input,
+                            &key,
+                            &upload_url_prefix,
+                            &environment,
+                            now,
+                        )
+                        .await?;
+                        Ok(AttachmentReadHttpReply {
+                            data: serde_json::json!({
+                                "uploadIntentId": reserved.upload_intent_id,
+                                "attachmentLinkId": reserved.attachment_link_id,
+                                "uploadUrl": reserved.upload_url,
+                                "expiresAt": reserved.expires_at,
+                            }),
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
     // --- Insertion F2: FilesService::link_existing (POST) ---
     #[cfg(feature = "existing-business")]
     pub async fn link_existing<Input>(
@@ -3054,6 +3218,31 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                 .await
                 .map_err(business)
         })
+    }
+    #[cfg(feature = "existing-business")]
+    fn reserve_file<'a>(
+        &'a self,
+        request: AttachmentReserveFileHttpRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        let (proof, selection) = self.mutation_context(request.headers)?;
+        self.service
+            .reserve_file(
+                request.host,
+                proof,
+                move || Ok(selection),
+                request.holding_slug.to_owned(),
+                request.set_id.to_owned(),
+                ReserveFileInput {
+                    filename: request.filename.to_owned(),
+                    media_type: request.media_type.to_owned(),
+                    bytes: request.bytes,
+                    caption: request.caption.map(str::to_owned),
+                    supersedes_link_id: request.supersedes_link_id.map(str::to_owned),
+                },
+                request.command_key.to_owned(),
+            )
+            .await
+            .map_err(business)
     }
     fn status<'a>(
         &'a self,
