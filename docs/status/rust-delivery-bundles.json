@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44571,
+    "revision": 44574,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -454101,22 +454101,23 @@
         "resources": [
           "owner:fleet-f34"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "f34",
-          "claimedAt": "2026-12-15T04:58:45.935Z",
-          "heartbeatAt": "2026-12-15T05:06:59.686Z",
-          "expiresAt": "2026-12-15T05:36:59.686Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "proof report reviewed .scratch/dev/lanes/f34/REPORT.md",
+            "result": "passed",
+            "sourceSha": "594dad9720c99e29bb162e83afabaebc0a6991a6",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read-only retire-first proof for register entries: /api/v1/holdings/{holdingSlug}/executive/{...path}. Per entry: TS handler anatomy, existing Rust routes (grep+read), verdict READY-MOUNT / NEEDS-IMPL (exact pieces+owner) / PROVIDER-BLOCKED, exact PDA mount+boundary+pin steps, TS deletion steps. REPORT at .scratch/dev/lanes/f34/REPORT.md with file:line citations.",
+        "nextAction": "f34 proof stamped",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -454686,7 +454687,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T05:07:56.301Z",
+    "updatedAt": "2026-12-15T05:08:16.174Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
