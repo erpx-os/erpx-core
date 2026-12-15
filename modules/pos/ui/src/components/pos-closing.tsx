@@ -128,7 +128,7 @@ export function PosDayClosePanel({
     // Deferring the start also avoids Strict Mode's discarded mount request.
     const timer = setTimeout(() => {
       void reader.read(JSON.stringify([api, branch, date]), async signal => {
-        const response = await workFetch(`${api}/day/report?${new URLSearchParams({ branch, date })}`, {signal});
+        const response = await workFetch(`${api}/day-report?${new URLSearchParams({ branch, date })}`, {signal});
         const body = await response.json();
         if (!response.ok) throw new Error(body.error?.message ?? "Report unavailable");
         return body.data as Report;
