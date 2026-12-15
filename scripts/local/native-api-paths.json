@@ -1353,6 +1353,22 @@
     },
     {
       "method": "POST",
+      "path": "commerce/fulfillments/{id}/notify"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/customer-notifications/settings"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/customer-notifications/{id}/retry"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/customer-notifications/{id}/reconcile"
+    },
+    {
+      "method": "POST",
       "path": "sales/pricing"
     },
     {

@@ -11,8 +11,6 @@ import { ApiError,errorResponse } from "@erpx/platform-runtime-server/public/htt
 import {commerceOverview,decideCommerceReturn,completeCommerceReturn,returnDecisionSchema,returnCompleteSchema} from '@erpx/commerce-server/public/commerce';
 import {nativeSalesPricingCommand} from '@erpx/sales-ui/public/native-sales-pricing';
 import {pricingWorkspace} from "@erpx/sales-server/public/sales-pricing";
-import {nativeQueueDeliveryNotification,nativeRetryCustomerNotification,nativeUpdateCustomerNotificationSettings} from "@erpx/sales-ui/public/native-sales-notification-commands";
-import {nativeSalesNotificationReconcile,salesNotificationReconciliationInput} from "@erpx/sales-ui/public/native-sales-notification-reconciliation";
 type Context={params:Promise<{holdingSlug:string;path:string[]}>};
 async function nativePricing(...args:Parameters<typeof nativeSalesPricingCommand>){const data=await nativeSalesPricingCommand(...args);if(data===undefined)throw new ApiError(503,'NATIVE_SALES_PRICING_UNAVAILABLE','The native Sales pricing service is unavailable.');return data;}
 async function assertPilotCommercePath(actor:Awaited<ReturnType<typeof requireWorkContext>>,path:string[],input:unknown){
@@ -23,16 +21,14 @@ async function assertPilotCommercePath(actor:Awaited<ReturnType<typeof requireWo
   if(root==='sales-posting-setup')return assertProductionModuleEnabled(db,actor.companyId,'sales');
   if(root==='reorder-policies')return assertProductionModuleEnabled(db,actor.companyId,'inventory');
   if(root==='products'||root==='warehouses')return assertProductionModuleEnabled(db,actor.companyId,'inventory');
-  if(root==='pricing'||root==='customer-notifications')return assertProductionModuleEnabled(db,actor.companyId,'sales');
+  if(root==='pricing')return assertProductionModuleEnabled(db,actor.companyId,'sales');
   if(root==='parties'){
     const existing=path[1]?await commerceEntrypointFinanceFacts(db).partyKind(path[1],actor.companyId):null;
     const kind=existing?.kind??(input as {kind?:string})?.kind;
     return assertProductionModuleEnabled(db,actor.companyId,kind==='supplier'?'procurement':'sales');
   }
   let kind:string|undefined;
-  if(root==='fulfillments'){
-    kind=(await commerceEntrypointFacts(db).fulfillmentKind(path[1],actor.companyId))?.kind;
-  }else if(root==='invoices'){
+  if(root==='invoices'){
     kind=(await commerceEntrypointFacts(db).invoiceKind(path[1],actor.companyId))?.kind;
   }else if(root==='returns'){
     kind=(await commerceEntrypointFacts(db).returnKind(path[1],actor.companyId))?.kind;
@@ -55,10 +51,6 @@ export async function POST(request:Request,context:Context) {
     if(p[0]==='pricing'&&p.length===1)data=await nativePricing(actor,'create',null,input,key,request.headers);
     else if(p[0]==='pricing'&&p.length===3&&p[2]==='edit')data=await nativePricing(actor,'update',p[1],input,key,request.headers);
     else if(p[0]==='pricing'&&p.length===2)data=await nativePricing(actor,'decide',p[1],input,key,request.headers);
-    else if(p[0]==='fulfillments'&&p[2]==='notify')data=await nativeQueueDeliveryNotification(actor,p[1],input,key,request.headers);
-    else if(p[0]==='customer-notifications'&&p[1]==='settings')data=await nativeUpdateCustomerNotificationSettings(actor,input,key,request.headers);
-    else if(p[0]==='customer-notifications'&&p[2]==='reconcile')data=await nativeSalesNotificationReconcile(actor,p[1],salesNotificationReconciliationInput(input),key,request.headers);
-    else if(p[0]==='customer-notifications'&&p[2]==='retry')data=await nativeRetryCustomerNotification(actor,p[1],input,key,request.headers);
     else if(p[0]==="returns"&&p[2]==="approve")data=await decideCommerceReturn(actor,p[1],"approve",returnDecisionSchema.parse(input),key);
     else if(p[0]==="returns"&&p[2]==="complete")data=await completeCommerceReturn(actor,p[1],returnCompleteSchema.parse(input),key);
     else throw new ApiError(404,"NOT_FOUND","Workflow action not found.");

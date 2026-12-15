@@ -34,8 +34,6 @@ const stillOwned = [
   // only browser transport, so it stays until a gateway arm replaces it.
   "nativePricing(actor,'create'",
   "nativePricing(actor,'update'", "nativePricing(actor,'decide'",
-  'nativeQueueDeliveryNotification', 'nativeUpdateCustomerNotificationSettings',
-  'nativeSalesNotificationReconcile', 'nativeRetryCustomerNotification',
 ];
 
 describe('commerce catch-all route branch ownership', () => {
@@ -213,6 +211,28 @@ describe('commerce catch-all route branch ownership', () => {
     expect(cutoverRoutes).toContain('tail[1] === "fulfill"');
   });
 
+  it('retires the notify branches: native sales notification handlers own all four ops', () => {
+    expect(route).not.toContain('nativeQueueDeliveryNotification');
+    expect(route).not.toContain('nativeUpdateCustomerNotificationSettings');
+    expect(route).not.toContain('nativeSalesNotificationReconcile');
+    expect(route).not.toContain('nativeRetryCustomerNotification');
+    expect(route).not.toContain('salesNotificationReconciliationInput');
+    const commandsHttp = read('modules/sales/server/src/adapters/notification_commands_http.rs');
+    expect(commandsHttp).toContain('"/api/v1/holdings/{holding_slug}/commerce/fulfillments/{fulfillment_id}/notify"');
+    expect(commandsHttp).toContain('"/api/v1/holdings/{holding_slug}/commerce/customer-notifications/settings"');
+    expect(commandsHttp).toContain('"/api/v1/holdings/{holding_slug}/commerce/customer-notifications/{notification_id}/retry"');
+    const reconcileHttp = read('modules/sales/server/src/adapters/sales_notification_reconciliation_http.rs');
+    expect(reconcileHttp).toContain('"/api/v1/holdings/{holding_slug}/commerce/customer-notifications/{notification_id}/reconcile"');
+    expect(gate).toMatch(/"commerce",\s+"fulfillments",\s+fulfillment_id,\s+"notify",/);
+    expect(gate).toMatch(/"commerce",\s+"customer-notifications",\s+"settings",/);
+    expect(gate).toMatch(/"commerce",\s+"customer-notifications",\s+notification_id,\s+"retry",/);
+    expect(gate).toMatch(/"commerce",\s+"customer-notifications",\s+notification_id,\s+"reconcile",/);
+    expect(cutoverRoutes).toContain('"commerce-fulfillment-notify"');
+    expect(cutoverRoutes).toContain('"commerce-customer-notification"');
+    expect(cutoverRoutes).toContain('tail[1] === "notify"');
+    expect(cutoverRoutes).toContain('tail[0] === "settings"');
+  });
+
   it('leaves pending-quotations to the native handler and gateway cutover', () => {
     expect(route).not.toContain('pending-quotations');
     expect(orderHttp).toContain('"/api/v1/holdings/{holding_slug}/commerce/pending-quotations"');
@@ -243,6 +263,10 @@ describe('commerce catch-all route branch ownership', () => {
         planned('POST', s => `/api/v1/holdings/${s}/commerce/invoices/{invoiceId}/settle`),
         planned('POST', s => `/api/v1/holdings/${s}/commerce/fulfillments/{fulfillmentId}/returns`),
         planned('POST', s => `/api/v1/holdings/${s}/commerce/returns/{returnId}/reject`),
+        planned('POST', s => `/api/v1/holdings/${s}/commerce/fulfillments/{fulfillmentId}/notify`),
+        planned('POST', s => `/api/v1/holdings/${s}/commerce/customer-notifications/settings`),
+        planned('POST', s => `/api/v1/holdings/${s}/commerce/customer-notifications/{notificationId}/retry`),
+        planned('POST', s => `/api/v1/holdings/${s}/commerce/customer-notifications/{notificationId}/reconcile`),
       ].join(','),
       ERPX_DEV_NATIVE_REWRITES: '',
     };
@@ -277,6 +301,15 @@ describe('commerce catch-all route branch ownership', () => {
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/fulfillments/fulfillment-1/returns`, hostname, 'POST'), hostname).toBe(true);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/fulfillments/fulfillment-1/returns`, hostname, 'DELETE'), hostname).toBe(false);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/returns/return-1/reject`, hostname, 'POST'), hostname).toBe(true);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/fulfillments/fulfillment-1/notify`, hostname, 'POST'), hostname).toBe(true);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/fulfillments/fulfillment-1/notify`, hostname, 'GET'), hostname).toBe(false);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/fulfillments/fulfillment-1/notify`, 'unregistered.example.test', 'POST'), hostname).toBe(false);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/customer-notifications/settings`, hostname, 'POST'), hostname).toBe(true);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/customer-notifications/settings`, hostname, 'GET'), hostname).toBe(false);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/customer-notifications/notification-1/retry`, hostname, 'POST'), hostname).toBe(true);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/customer-notifications/notification-1/retry`, 'unregistered.example.test', 'POST'), hostname).toBe(false);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/customer-notifications/notification-1/reconcile`, hostname, 'POST'), hostname).toBe(true);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/customer-notifications/notification-1/retry`, hostname, 'DELETE'), hostname).toBe(false);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/returns/return-1/approve`, hostname, 'POST'), hostname).toBe(false);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/returns/return-1/complete`, hostname, 'POST'), hostname).toBe(false);
     }

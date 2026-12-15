@@ -382,6 +382,18 @@ pub fn sales_notification_commands_router(
             "/api/v1/holdings/{holding_slug}/customer-notifications/{notification_id}/retry",
             post(retry_handler),
         )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/fulfillments/{fulfillment_id}/notify",
+            post(queue_handler),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/customer-notifications/settings",
+            post(settings_handler),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/customer-notifications/{notification_id}/retry",
+            post(retry_handler),
+        )
         .with_state(Arc::new(NotificationHttpState::new(targets)?)))
 }
 

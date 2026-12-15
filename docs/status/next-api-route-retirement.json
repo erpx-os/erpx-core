@@ -2263,6 +2263,38 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/fulfillments/{fulfillment_id}/notify",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/customer-notifications/settings",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/customer-notifications/{notification_id}/retry",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/customer-notifications/{notification_id}/reconcile",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
@@ -2271,7 +2303,7 @@
         "apps/finance/src/app/api/v1/holdings/[holdingSlug]/commerce/[...path]/route.ts"
       ],
       "blockers": [
-        "Catch-all still serves remaining TS-owned subpaths (pricing writes, overview reads, notify, returns approve/complete); products/parties/warehouses/posting setups ride native pins but this file remains their fallback transport",
+        "Catch-all still serves remaining TS-owned subpaths (pricing writes, overview reads, returns approve/complete); products/parties/warehouses/posting setups ride native pins but this file remains their fallback transport",
         "Orders create/update/fulfill native-mounted, gated and gateway-pinned (commerce commit 3); authenticated browser parity probes P-E4/P-W (r63d01 probe-list) owed",
         "WAIVER W-PARITY: authenticated handoff purchase + purchase-receipt replay and browser F2 checks not run at bind (no dev session at land time); unauthenticated PDA probe reached fulfill (422 vs 404 control) and cargo/vitest suites green"
       ],
@@ -2317,7 +2349,11 @@
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/sales-posting-setup/rates",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/sales-service-products",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/warehouses",
-        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/warehouses/{}"
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/warehouses/{}",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/fulfillments/{}/notify",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/customer-notifications/settings",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/customer-notifications/{}/retry",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/customer-notifications/{}/reconcile"
       ],
       "deletionPlan": [
         "Split the catch-all by subpath; migrate each TS SQL branch to an exact Rust owner route",

@@ -348,6 +348,10 @@ pub fn sales_notification_reconciliation_router(
             "/api/v1/holdings/{holding_slug}/customer-notifications/{notification_id}/reconcile",
             post(reconcile_handler),
         )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/customer-notifications/{notification_id}/reconcile",
+            post(reconcile_handler),
+        )
         .with_state(Arc::new(ReconcileHttpState::new(targets)?)))
 }
 
