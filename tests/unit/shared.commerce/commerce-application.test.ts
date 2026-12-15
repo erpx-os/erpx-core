@@ -1,4 +1,4 @@
-import {commercePackageEnforcementMode} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {afterEach,expect,it,vi} from "vitest";
 import {createCommerceApplication,type CommerceUnit} from "@erpx/commerce-server/application/commerce";
 import {createCommerceGoodsApplication,type CommerceGoodsUnit} from "@erpx/commerce-server/application/commerce-goods-accounting";

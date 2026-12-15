@@ -4,7 +4,7 @@ import { expenseDb as db, expenseFixture, key } from "../../support/helpers/expe
 import { packageGrantStore, packageGrantRevision, readCompanyPackageGrants, readCompanyPurchaseFacts } from "@erpx/commercial-server/public/package-grants";
 import { ownerPackageObligations, withOwnerPackageObligations } from "@erpx/commercial-server/public/owner-package-obligations";
 import { purchasedCapability, type CompanyPackageGrant } from "@erpx/commercial-server/public/packages";
-import { readPurchasedAccess } from "@erpx/commercial-server/public/purchase-command-boundary";
+import { readPurchasedAccess } from "@erpx/commercial-server/public/purchase-boundary-client";
 import { purchasedCapabilityPredicate } from "@erpx/commercial-server/public/purchased-capability-sql";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 
