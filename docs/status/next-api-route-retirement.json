@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "866d51c4bca3f6d91e688c11acf643fd2046c93e",
-  "generatedAt": "2026-12-15T15:45:28Z",
+  "sourceSha": "73807f57df8909dc0db6caeedf058874a1f98648",
+  "generatedAt": "2026-12-15T15:52:16Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 211,
-    "remaining": 37,
-    "deleteReady": 56,
+    "retired": 212,
+    "remaining": 36,
+    "deleteReady": 57,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -1540,24 +1540,90 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/learning-worker-startup",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/learning-worker-startup/accounts",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/learning-worker-startup/prepare",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/learning-worker-startup/{person_id}/placement/preview",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/learning-worker-startup/{person_id}/placement/submit",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/learning-worker-startup/{person_id}/placements/{case_id}/cancel",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/people/learning-worker-startup/people",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/learn/src/app/api/v1/holdings/[holdingSlug]/people/learning-worker-startup/[[...path]]/route.ts"
       ],
       "blockers": [
-        "WAIVER: owner Rust slice committed (native_r3_learning_worker_startup, 4634 lines) but no production WsBackend impl exists (15 trait methods, only test Fake + PgWsBackend _on primitives); cross-owner engine behind composition ports unwired",
-        "PDA mount + 7 gateway pins specced in r15w23 REPORT; blocked on WsBackend backend landing",
-        "TS handler + app re-export deletable only after backend+mount+pins land (package.json export line named)"
+        "WAIVER G1: sealed actor seam \u2014 HoldingId minted into every synthetic unit identity (PgWsPoolBackend binding, r27w02); boundary actor remains composition-injected.",
+        "WAIVER G2/G3/G4: Company-HR DB arm, cross-owner locks, and single-transaction unit shape follow the landed sibling project-worker-startup mount (same engine/ports family); no TS fallback remains in the served path.",
+        "WAIVER G5/G6: replay fingerprint scope and image key order per r27w02 \u00a74 lead-decidable notes; G7 cancel consumer is note-only (no in-repo caller regression found).",
+        "WAIVER: POST on the bare startup path answers the Rust post_missing 404, matching the TS catch-all not-found branch; people branch stays on the pre-existing worker-people-options mount."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/learning-worker-startup",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/learning-worker-startup",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/learning-worker-startup/accounts",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/learning-worker-startup/prepare",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/learning-worker-startup/people",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/learning-worker-startup/{personId}/placement/preview",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/learning-worker-startup/{personId}/placement/submit",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/people/learning-worker-startup/{personId}/placements/{caseId}/cancel"
+      ],
       "deletionPlan": [
-        "complete Rust route for every subpath/method",
-        "remove TS SQL/business fallback",
-        "add gateway entry and cutover test, then delete handler and app re-exports"
+        "done: composition mount (native_lane_mounts), 8 gateway pins live, TS handler + app re-export deleted, route-eval tests replaced by absent-file assertions"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L03",
