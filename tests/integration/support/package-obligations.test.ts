@@ -18,7 +18,7 @@ import { packageGrantStore } from "@erpx/commercial-server/adapters/package-gran
 import { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import type { CompanyPackageGrant } from "@erpx/commercial-server/public/packages";
-import { readPurchasedAccess } from "@erpx/commercial-server/public/purchase-command-boundary";
+import { readPurchasedAccess } from "@erpx/commercial-server/public/purchase-boundary-client";
 
 vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({ holdingResources: async () => ({ write: supportDatabase ?? env.H001_DB, files: env.H001_FILES }), runtimeEnv: async () => env }));
 let supportDatabase: SqlDatabase | undefined;
