@@ -1951,6 +1951,34 @@ impl PmsBoardEntitlementPort for PmsEntitlementImpl {
     }
 }
 
+/// Workspace entitlement bound from the purchases map already read in
+/// `workspace()` (TS wrapper gate, adapters/pms.ts:633-636): enforced
+/// only in enforced mode, history from `pms.front-desk`. The owner
+/// `require_history` (domain/room_board.rs:226-234) then duplicates the
+/// composition pre-gate with the same code/message; the pre-gate stays
+/// the TS-order authority (it fires before the beta/department gate).
+/// The port carries no connection, so composition must precompute this
+/// value — it cannot read Commercial facts itself.
+struct PmsPurchasesEntitlement {
+    enforced: bool,
+    history_allowed: bool,
+}
+
+impl PmsBoardEntitlementPort for PmsPurchasesEntitlement {
+    type Error = BusinessError;
+    fn entitlement<'a>(
+        &'a mut self,
+        _company_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, PmsBoardEntitlement, Self::Error>
+    {
+        let entitlement = PmsBoardEntitlement {
+            enforced: self.enforced,
+            history_allowed: self.history_allowed,
+        };
+        Box::pin(async move { Ok(entitlement) })
+    }
+}
+
 #[derive(Clone)]
 pub struct PmsConfiguration {
     holding: HoldingId,
@@ -3887,12 +3915,18 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         current.require_permission("pms.read")?;
                         let actor = pms_actor(current)?;
                         let now = clock.now().get();
-                        actor.require_action("pms.read", now)?;
+                        // No composition require_action pre-call: the owner
+                        // use case repeats it as its first statement
+                        // (pms_workspace.rs:341). Skipping it here lets the
+                        // department/beta gate below fire after the TS
+                        // wrapper purchases gate, like TS.
                         // purchases and fire the history gate before the
                         // owner call. Disabled mode reads no facts and
                         // attaches nothing; the owner entitlement stub
                         // stays inert behind this gate.
                         let mode = pms_package_mode()?;
+                        let purchases_enforced =
+                            mode == PackageEnforcementMode::Enforced;
                         let purchases =
                             if mode == PackageEnforcementMode::Disabled {
                                 None
@@ -3925,8 +3959,24 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                             )
                             .into());
                         }
-                        // Beta and history gates run inside the owner use
-                        // case (beta_required / entitlement.require_history);
+                        // TS application gate (application/pms.ts:1182-1183):
+                        // department-scoped or beta actors are refused here,
+                        // after the wrapper purchases gate and before any
+                        // property read. Message is byte-identical to TS
+                        // (no trailing period); the owner repeats both
+                        // checks, so this gate is the bare-path authority
+                        // without touching shared owner/domain gates.
+                        if actor.department_id.is_some() || current.beta() {
+                            return Err(BusinessError::new(
+                                FailureKind::Forbidden,
+                                "PMS_BRANCH_REQUIRED",
+                                "Select a company or branch area",
+                            )
+                            .into());
+                        }
+                        // History gate runs inside the owner use case
+                        // (entitlement.require_history); department/beta
+                        // already refused above (owner repeats both).
                         // `current.beta()` is passed through below.
                         let mut repository = PgPmsBoardRead::new(connection);
                         let properties = validate_properties(
@@ -3982,7 +4032,12 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         )
                         .await?;
                         let mut repository = PgPmsWorkspaceRead::new(connection);
-                        let mut entitlement = PmsEntitlementImpl;
+                        let mut entitlement = PmsPurchasesEntitlement {
+                            enforced: purchases_enforced,
+                            history_allowed: purchases.as_ref().is_some_and(
+                                |accesses| accesses["pms.front-desk"].history,
+                            ),
+                        };
                         let data = pms_workspace(
                             &actor,
                             current.beta(),
