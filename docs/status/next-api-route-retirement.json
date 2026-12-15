@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "724f05f611f022757feb15c4f7e42ffd63bc4795",
-  "generatedAt": "2026-12-15T19:47:23Z",
+  "sourceSha": "610a08a4191f50c99a761512fe736585304b6524",
+  "generatedAt": "2026-12-15T19:53:15Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 233,
-    "remaining": 15,
-    "deleteReady": 79,
+    "retired": 234,
+    "remaining": 14,
+    "deleteReady": 80,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -8038,16 +8038,7 @@
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/release-acceptance",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/release-acceptance/{id}/review",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/release-acceptance/{id}/revoke",
-        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal/documents/{id}",
-        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal/rule-impact/{id}",
-        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/documents/{id}/ocr",
-        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/documents/{id}/verify",
-        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal/records",
-        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal/records/{id}",
-        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/commands",
-        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/native-command",
-        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/trust/commands",
-        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/legal/retention/commands"
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/legal/documents/{id}"
       ],
       "deletionPlan": [
         "Land r50w04 C1-C3 (re-pinned at landing HEAD; 30 pins), run G4 probes; register shows present with 30 gatewayEntries (this draft).",
@@ -8287,25 +8278,86 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/startup/charts",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/startup/accounts",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/startup/periods",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/startup/rates",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/startup/mapping",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/startup/products",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pos/startup/warehouses",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/pos/src/app/api/v1/holdings/[holdingSlug]/pos/startup/[...path]/route.ts"
       ],
       "blockers": [
-        "nativeRefs 0; all seven actions execute TS SQL across finance/commerce owners with no Rust route",
-        "Catch-all (single action segment) \u2014 every action must be native before deletion",
-        "No gateway entry and no retirement test"
+        "WAIVER W-PARITY: disposable-Holding proof owed for all 7 actions incl. products money rows (USD/effective-rate/latest-fallback conversions hand-checked, single money_transaction_snapshots row, replay no-second-row, MANUAL_RATE_REQUIRED/scale 422s, orphan snapshot 409) and PDA binary smoke pending rebuild. Route-gone unit green (4/4), pos-application 233/233, owner lib tests green."
       ],
       "gatewayEntries": [
-        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pos/startup/facts"
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pos/startup/facts",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/startup/charts",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/startup/accounts",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/startup/periods",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/startup/rates",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/startup/mapping",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/startup/products",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/startup/warehouses"
       ],
       "deletionPlan": [
-        "Port charts/accounts/periods/rates/mapping/warehouses/products commands to Rust owner HTTP routes with real SQL",
-        "Rewire startup-command client and delete handler plus both app re-exports"
+        "done: owner startup_commands_pg complete for 7 actions; products money via composition-bound Finance producer (prepare/persist + require_current at both TS match points, POS_STARTUP_SOURCE_CHANGED mapping); PDA pos_startup_command_targets mount beside [144]; 7 POST holdingPaths pins added; TS catch-all handler + app re-export deleted; route-gone extended. Commerce TS masters retained for other consumers (separate lane)."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L10",
