@@ -9,6 +9,7 @@ pub(crate) mod native_command_postgres;
 pub(crate) mod native_command_sql;
 pub(crate) mod native_department_override_read;
 pub(crate) mod native_employee_request_override_read;
+pub(crate) mod native_r3_self_service_summary;
 pub(crate) mod native_records_guard_sql;
 pub(crate) mod native_records_read_sql;
 pub(crate) mod owner_projection_head;

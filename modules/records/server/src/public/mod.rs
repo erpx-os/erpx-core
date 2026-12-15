@@ -9,6 +9,7 @@ pub mod employee_request_work;
 pub mod flow_routing_request;
 pub mod native_command;
 pub mod native_command_http;
+pub mod native_r3_self_service_summary;
 pub mod native_department_override_read;
 pub mod native_employee_request_override_read;
 pub mod request_access;

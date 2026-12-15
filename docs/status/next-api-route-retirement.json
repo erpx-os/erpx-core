@@ -1,7 +1,7 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "08257bdbafc69947cbc33bdd0872287f51703061",
+  "sourceSha": "bdecdfdc644c728783c3eb0a16558ac753e62888",
   "generatedAt": "2026-12-15T02:59:57Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
@@ -997,7 +997,15 @@
       "class": "R3-ts-read",
       "catchAll": false,
       "deleteReady": false,
-      "rust": [],
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holdingSlug}/self-service/summary",
+          "methods": [
+            "GET"
+          ],
+          "owner": "records native_r3_self_service_summary (unmounted, ports pending)"
+        }
+      ],
       "consumers": [
         "apps/recruit/src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts",
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts",
@@ -1015,9 +1023,9 @@
         "apps/assets/src/app/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts"
       ],
       "blockers": [
-        "No exact Rust route for /self-service/summary",
-        "selfServiceSummary still executes TS SQL and derives X-ERPX-Work-Count header in handler",
-        "15 app re-export consumers"
+        "WAIVER: composition ports backend pending — ActorPort/StaffPort/LeavePort/OvertimePort/WorkPort unbound (router+domain landed inert, r15w16); mount blocked on backend landing",
+        "WAIVER: home cache (cachedHomeRead) not reproduced (always fresh compute; response shape identical)",
+        "WAIVER: full canonicalUiHref destination selection not ported (routePrefixes subset only)"
       ],
       "gatewayEntries": [],
       "deletionPlan": [

@@ -4,6 +4,7 @@ pub(crate) mod employee_request_save;
 pub(crate) mod employee_request_source;
 pub(crate) mod employee_request_work;
 pub(crate) mod native_command;
+pub(crate) mod native_r3_self_service_summary;
 pub(crate) mod request_access;
 pub(crate) mod request_ai_drain;
 
