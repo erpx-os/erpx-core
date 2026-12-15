@@ -488,3 +488,347 @@ mod tests {
         assert!(!legacy_session_cookie(Some("")));
     }
 }
+
+// --- Front role-state option filtering (wave 2) ---
+// Pure legs of `frontRoleState` (`application/front-app.ts`): option
+// filtering (`assignmentApplies` plus the `{app}.read` permission, empty at
+// department scope) and selected-assignment resolution. Account access,
+// role-definition loads, and selection reads stay with composition ports;
+// facts arrive pre-read as plain slices, keeping this module IO-free.
+// `front_assignment_applies` keeps the TS null-node semantics
+// (`scopeNodeId === branchId`); the identity-access Rust
+// `assignment_applies` additionally requires a present node id.
+
+/// Mirror of TS `AssignmentScopeKind`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FrontAssignmentScopeKind {
+    Platform,
+    Holding,
+    Branch,
+    Department,
+}
+
+/// Mirror of the non-platform `ResolvedWorkspaceScope` kinds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FrontScopeKind {
+    Holding,
+    Branch,
+    Department,
+}
+
+/// TS `WorkAssignment` subset the Front role gate reads.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FrontAssignmentFact<'a> {
+    pub id: &'a str,
+    pub role: &'a str,
+    pub company_id: Option<&'a str>,
+    pub scope_kind: FrontAssignmentScopeKind,
+    pub scope_node_id: Option<&'a str>,
+    pub version: Option<i64>,
+}
+
+/// TS resolved scope subset: node ids, not slugs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FrontResolvedScope<'a> {
+    pub kind: FrontScopeKind,
+    pub company_id: &'a str,
+    pub branch_id: Option<&'a str>,
+    pub department_id: Option<&'a str>,
+}
+
+/// Stored selection subset (`ActiveWorkSelection`); null fields never match.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FrontSelectionFact<'a> {
+    pub assignment_id: Option<&'a str>,
+    pub assignment_version: Option<i64>,
+    pub expires_at: i64,
+}
+
+/// The `{app}.read` permission `frontRoleState` requires for an option.
+pub fn front_read_permission(app: FrontAppKind) -> &'static str {
+    match app {
+        FrontAppKind::Pos => "pos.read",
+        FrontAppKind::Pms => "pms.read",
+    }
+}
+
+/// Port of `assignmentApplies` (identity-access `domain/workspace-access.ts`):
+/// same company only, holding assignments apply everywhere, branch
+/// assignments apply at their node, everything else (department and
+/// platform assignments alike) applies only at its department node.
+pub fn front_assignment_applies(
+    assignment: &FrontAssignmentFact<'_>,
+    scope: &FrontResolvedScope<'_>,
+) -> bool {
+    if assignment.company_id != Some(scope.company_id) {
+        return false;
+    }
+    if assignment.scope_kind == FrontAssignmentScopeKind::Holding {
+        return true;
+    }
+    if scope.kind == FrontScopeKind::Holding {
+        return false;
+    }
+    if assignment.scope_kind == FrontAssignmentScopeKind::Branch {
+        return assignment.scope_node_id == scope.branch_id;
+    }
+    scope.kind == FrontScopeKind::Department && assignment.scope_node_id == scope.department_id
+}
+
+/// `frontRoleState` options leg: department scope yields no options; every
+/// other scope keeps assignments that apply here and whose role carries the
+/// `{app}.read` permission. `has_permission(role, permission)` replaces the
+/// TS `iamRoles` map lookup (a missing role definition drops the option).
+/// Input order is preserved.
+pub fn front_role_options<'a>(
+    assignments: &'a [FrontAssignmentFact<'a>],
+    scope: &FrontResolvedScope<'_>,
+    app: FrontAppKind,
+    has_permission: impl Fn(&str, &str) -> bool,
+) -> Vec<&'a FrontAssignmentFact<'a>> {
+    if scope.kind == FrontScopeKind::Department {
+        return Vec::new();
+    }
+    let permission = front_read_permission(app);
+    assignments
+        .iter()
+        .filter(|assignment| {
+            front_assignment_applies(assignment, scope)
+                && has_permission(assignment.role, permission)
+        })
+        .collect()
+}
+
+/// `frontRoleState` selected leg: only an unexpired selection whose id and
+/// version both exactly match an option selects it.
+pub fn front_selected_assignment<'a>(
+    options: &[&'a FrontAssignmentFact<'a>],
+    selection: Option<&FrontSelectionFact<'_>>,
+    now: i64,
+) -> Option<&'a FrontAssignmentFact<'a>> {
+    let selection = selection.filter(|row| row.expires_at > now)?;
+    let id = selection.assignment_id?;
+    let version = selection.assignment_version?;
+    options
+        .iter()
+        .find(|assignment| assignment.id == id && assignment.version == Some(version))
+        .copied()
+}
+
+#[cfg(test)]
+mod front_role_tests {
+    use super::FrontAssignmentScopeKind::*;
+    use super::*;
+
+    fn fact<'a>(
+        id: &'a str,
+        role: &'a str,
+        company: Option<&'a str>,
+        kind: FrontAssignmentScopeKind,
+        node: Option<&'a str>,
+        version: Option<i64>,
+    ) -> FrontAssignmentFact<'a> {
+        FrontAssignmentFact {
+            id,
+            role,
+            company_id: company,
+            scope_kind: kind,
+            scope_node_id: node,
+            version,
+        }
+    }
+
+    fn resolved<'a>(
+        kind: FrontScopeKind,
+        branch: Option<&'a str>,
+        department: Option<&'a str>,
+    ) -> FrontResolvedScope<'a> {
+        FrontResolvedScope {
+            kind,
+            company_id: "co-1",
+            branch_id: branch,
+            department_id: department,
+        }
+    }
+
+    fn permitted(role: &str, permission: &str) -> bool {
+        matches!(
+            (role, permission),
+            ("cashier", "pos.read") | ("frontdesk", "pms.read") | ("manager", "pos.read")
+        )
+    }
+
+    #[test]
+    fn assignment_applies_matches_ts_matrix() {
+        let holding_scope = resolved(FrontScopeKind::Holding, None, None);
+        let branch_scope = resolved(FrontScopeKind::Branch, Some("b-1"), None);
+        let department_scope = resolved(FrontScopeKind::Department, Some("b-1"), Some("d-1"));
+
+        let hold = fact("a-hold", "manager", Some("co-1"), Holding, None, Some(1));
+        assert!(front_assignment_applies(&hold, &holding_scope));
+        assert!(front_assignment_applies(&hold, &branch_scope));
+        assert!(front_assignment_applies(&hold, &department_scope));
+
+        let other_company = fact("a-x", "manager", Some("co-2"), Holding, None, Some(1));
+        assert!(!front_assignment_applies(&other_company, &holding_scope));
+        let no_company = fact("a-n", "manager", None, Holding, None, Some(1));
+        assert!(!front_assignment_applies(&no_company, &department_scope));
+
+        let branch = fact(
+            "a-br",
+            "cashier",
+            Some("co-1"),
+            Branch,
+            Some("b-1"),
+            Some(1),
+        );
+        assert!(!front_assignment_applies(&branch, &holding_scope));
+        assert!(front_assignment_applies(&branch, &branch_scope));
+        assert!(front_assignment_applies(&branch, &department_scope));
+        let other_branch = fact(
+            "a-br2",
+            "cashier",
+            Some("co-1"),
+            Branch,
+            Some("b-2"),
+            Some(1),
+        );
+        assert!(!front_assignment_applies(&other_branch, &department_scope));
+
+        let department = fact(
+            "a-dep",
+            "employee",
+            Some("co-1"),
+            Department,
+            Some("d-1"),
+            Some(1),
+        );
+        assert!(!front_assignment_applies(&department, &branch_scope));
+        assert!(front_assignment_applies(&department, &department_scope));
+        let other_department = fact(
+            "a-dep2",
+            "employee",
+            Some("co-1"),
+            Department,
+            Some("d-9"),
+            Some(1),
+        );
+        assert!(!front_assignment_applies(
+            &other_department,
+            &department_scope
+        ));
+    }
+
+    #[test]
+    fn assignment_applies_keeps_ts_fallthrough_and_null_node() {
+        let department_scope = resolved(FrontScopeKind::Department, None, Some("d-1"));
+        // TS fallthrough: a platform assignment is tested like a department
+        // assignment against the scope department node.
+        let platform = fact(
+            "a-pl",
+            "employee",
+            Some("co-1"),
+            Platform,
+            Some("d-1"),
+            Some(1),
+        );
+        assert!(front_assignment_applies(&platform, &department_scope));
+        // TS `null === null`: a nodeless branch assignment applies at a
+        // department scope resolved without a branch.
+        let nodeless = fact("a-nl", "cashier", Some("co-1"), Branch, None, Some(1));
+        assert!(front_assignment_applies(&nodeless, &department_scope));
+    }
+
+    #[test]
+    fn role_options_filter_by_scope_and_permission() {
+        let assignments = vec![
+            fact("a-hold", "manager", Some("co-1"), Holding, None, Some(1)),
+            fact(
+                "a-cash",
+                "cashier",
+                Some("co-1"),
+                Branch,
+                Some("b-1"),
+                Some(2),
+            ),
+            fact("a-desk", "frontdesk", Some("co-1"), Holding, None, Some(3)),
+            fact("a-ghost", "unknown", Some("co-1"), Holding, None, Some(4)),
+            fact(
+                "a-far",
+                "cashier",
+                Some("co-1"),
+                Branch,
+                Some("b-2"),
+                Some(5),
+            ),
+        ];
+        fn ids<'a>(options: &[&'a FrontAssignmentFact<'a>]) -> Vec<&'a str> {
+            options.iter().map(|item| item.id).collect()
+        }
+
+        let branch_scope = resolved(FrontScopeKind::Branch, Some("b-1"), None);
+        let pos = front_role_options(&assignments, &branch_scope, FrontAppKind::Pos, permitted);
+        assert_eq!(ids(&pos), ["a-hold", "a-cash"]);
+        let pms = front_role_options(&assignments, &branch_scope, FrontAppKind::Pms, permitted);
+        assert_eq!(ids(&pms), ["a-desk"]);
+
+        let holding_scope = resolved(FrontScopeKind::Holding, None, None);
+        let pos = front_role_options(&assignments, &holding_scope, FrontAppKind::Pos, permitted);
+        assert_eq!(ids(&pos), ["a-hold"]);
+
+        // Department scope never offers Front options, however applicable.
+        let department_scope = resolved(FrontScopeKind::Department, Some("b-1"), Some("d-1"));
+        assert!(
+            front_role_options(
+                &assignments,
+                &department_scope,
+                FrontAppKind::Pos,
+                permitted
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn selected_assignment_requires_unexpired_exact_match() {
+        let assignments = vec![
+            fact("a-1", "cashier", Some("co-1"), Holding, None, Some(2)),
+            fact("a-2", "cashier", Some("co-1"), Holding, None, None),
+        ];
+        let branch_scope = resolved(FrontScopeKind::Branch, Some("b-1"), None);
+        let options = front_role_options(&assignments, &branch_scope, FrontAppKind::Pos, permitted);
+        let row =
+            |id: Option<&'static str>, version: Option<i64>, expires_at: i64| FrontSelectionFact {
+                assignment_id: id,
+                assignment_version: version,
+                expires_at,
+            };
+
+        let live = row(Some("a-1"), Some(2), 100);
+        assert_eq!(
+            front_selected_assignment(&options, Some(&live), 99).map(|item| item.id),
+            Some("a-1")
+        );
+        assert_eq!(front_selected_assignment(&options, Some(&live), 100), None);
+        let stale = row(Some("a-1"), Some(3), 100);
+        assert_eq!(front_selected_assignment(&options, Some(&stale), 0), None);
+        let no_version = row(None, None, 100);
+        assert_eq!(
+            front_selected_assignment(&options, Some(&no_version), 0),
+            None
+        );
+        let unversioned = row(Some("a-2"), Some(2), 100);
+        assert_eq!(
+            front_selected_assignment(&options, Some(&unversioned), 0),
+            None
+        );
+        assert_eq!(front_selected_assignment(&options, None, 0), None);
+        assert_eq!(front_selected_assignment(&[], Some(&live), 0), None);
+    }
+
+    #[test]
+    fn read_permission_names_match_route_gate() {
+        assert_eq!(front_read_permission(FrontAppKind::Pos), "pos.read");
+        assert_eq!(front_read_permission(FrontAppKind::Pms), "pms.read");
+    }
+}
