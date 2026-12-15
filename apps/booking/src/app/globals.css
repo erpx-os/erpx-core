@@ -1494,7 +1494,6 @@
 @source "../../../../platform/workplace/src/entries/booking.tsx";
 @source "../../../../platform/workplace/src/holding-proxy.ts";
 @source "../../../../platform/workplace/src/proxy.ts";
-@source "../../../../platform/workplace/src/routes/api/public/holdings/[holdingSlug]/media-publications/[publicationId]/content/route.ts";
 @source "../../../../platform/workplace/src/routes/book/[holdingSlug]/layout.tsx";
 @source "../../../../platform/workplace/src/routes/error.tsx";
 @source "../../../../platform/workplace/src/routes/forbidden.tsx";

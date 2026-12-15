@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "9cb3096a37b502362478f2f510ead0ee21a2ab1c",
+  "sourceSha": "33205a64a2f0109ded2514dc1085bbc236ea018d",
   "generatedAt": "2026-12-14T22:10:07Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 171,
-    "remaining": 77,
+    "retired": 172,
+    "remaining": 76,
     "deleteReady": 0,
     "catchAlls": 31,
     "R3-ts-read": 122,
@@ -137,11 +137,11 @@
     },
     {
       "lane": "L15",
-      "handlers": 4,
+      "handlers": 3,
       "readyToDelete": 0,
       "classes": {
         "R3-ts-read": 2,
-        "R5-provider": 2
+        "R5-provider": 1
       }
     },
     {
@@ -7490,7 +7490,7 @@
       ],
       "blockers": [
         "nativeRefs 0; all seven actions execute TS SQL across finance/commerce owners with no Rust route",
-        "Catch-all (single action segment) — every action must be native before deletion",
+        "Catch-all (single action segment) \u2014 every action must be native before deletion",
         "No gateway entry and no retirement test"
       ],
       "gatewayEntries": [
@@ -12158,24 +12158,23 @@
       "catchAll": false,
       "deleteReady": false,
       "rust": [],
-      "consumers": [
-        "apps/forms/src/app/api/public/holdings/[holdingSlug]/media-publications/[publicationId]/content/route.ts",
-        "apps/booking/src/app/api/public/holdings/[holdingSlug]/media-publications/[publicationId]/content/route.ts"
+      "consumers": [],
+      "blockers": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content",
+        "northstar.jesadakorn.com|GET|/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content",
+        "admin.jesadakorn.com|GET|/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content",
+        "ezze-dev.jesadakorn.com|GET|/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content",
+        "booking-dev-erpx.jesadakorn.com|GET|/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content",
+        "forms-dev-erpx.jesadakorn.com|GET|/api/public/holdings/{holdingSlug}/media-publications/{publicationId}/content"
       ],
-      "blockers": [
-        "R5 public content stream: no Rust HTTP route serves the publication bytes; Rust branding tests only reference the URL as data.",
-        "TS still owns the fresh-read transaction, LOCK TABLE, checksum verification and byte streaming with ETag/CSP/nosniff headers; no native parity is proven.",
-        "No gateway entry exists for the public media path.",
-        "The URL is embedded in SSR pages, browser image components, workspace-choice presentation and multiple e2e/integration assertions."
-      ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "Implement a Rust public route /api/public/holdings/{holding_slug}/media-publications/{publication_id}/content that owns the publication read, checksum guard and exact Content-Type/ETag/CSP/nosniff headers.",
         "Add a public gateway entry for the forms and booking Holding hosts and prove byte-for-byte parity plus 404/503 cases.",
         "Update attachment-client.ts URL builder and all page/test assertions, then delete the package handler and three app re-exports."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L16",
@@ -12946,9 +12945,9 @@
     }
   ],
   "routeFiles": {
-    "current": 379,
-    "app": 302,
-    "handlers": 77,
+    "current": 376,
+    "app": 300,
+    "handlers": 76,
     "baseline": {
       "app": 1044,
       "handlers": 181,

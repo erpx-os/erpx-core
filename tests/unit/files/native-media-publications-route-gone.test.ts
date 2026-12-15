@@ -43,7 +43,7 @@ describe('media publications routes gone (native-owned)', () => {
     expect(gateway).toContain('"path": "media-publications"');
   });
 
-  it('keeps sibling order/approve/revoke and public-content routes', () => {
+  it('keeps sibling order/approve/revoke routes, deletes public-content route', () => {
     const workspace = read('scripts/architecture/workspace-app-routes.json');
     expect(workspace).toContain(
       '"src/app/api/v1/holdings/[holdingSlug]/media-publications/order/route.ts"',
@@ -55,6 +55,14 @@ describe('media publications routes gone (native-owned)', () => {
           'platform/workplace/src/routes/api/public/holdings/[holdingSlug]/media-publications/[publicationId]/content/route.ts',
         ),
       ),
-    ).toBe(true);
+    ).toBe(false);
+    const gateway = read('scripts/local/native-api-paths.json');
+    for (const host of ['booking-dev-erpx.jesadakorn.com', 'forms-dev-erpx.jesadakorn.com']) {
+      expect(gateway, host).toContain(`"host": "${host}"`);
+    }
+    expect(gateway).toContain('media-publications/{publicationId}/content');
+    const mounts = read('platform/composition/src/media_r3.rs');
+    expect(mounts).toContain('booking-dev-erpx.jesadakorn.com');
+    expect(mounts).toContain('forms-dev-erpx.jesadakorn.com');
   });
 });

@@ -2328,7 +2328,6 @@
         "src/app/book/[holdingSlug]/[propertyId]/page.tsx",
         "src/app/api/v1/account/preferences/route.ts",
         "src/app/api/public/booking/[holdingSlug]/[action]/route.ts",
-        "src/app/api/public/holdings/[holdingSlug]/media-publications/[publicationId]/content/route.ts",
         "src/app/page.tsx"
       ]
     },
@@ -2382,7 +2381,6 @@
         "src/app/forms/[holdingSlug]/[formId]/page.tsx",
         "src/app/product-entry/page.tsx",
         "src/app/api/v1/account/preferences/route.ts",
-        "src/app/api/public/holdings/[holdingSlug]/media-publications/[publicationId]/content/route.ts",
         "src/app/api/public/marketing/[holdingSlug]/[formId]/route.ts",
         "src/app/page.tsx"
       ]
