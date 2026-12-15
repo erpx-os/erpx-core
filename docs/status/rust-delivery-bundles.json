@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44252,
+    "revision": 44260,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T03:57:58.570Z",
-      "expiresAt": "2026-12-15T04:27:58.570Z",
+      "heartbeatAt": "2026-12-15T03:58:41.964Z",
+      "expiresAt": "2026-12-15T04:28:41.964Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -451818,15 +451818,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "pending",
+        "status": "blocked",
         "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "handoff",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "muse-lead",
+          "at": "2026-12-15T03:59:42.651Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "Superseded by mount.platform.page_layouts_pda: PDA audience fence was config (missing productOrigins for admin/erpx-internal), not mount site. PDA boundary arm + productOrigins fix lands platform router in PDA correctly."
+        },
         "scopeRefinementRequired": false,
         "id": "mount.platform.page_layouts_account",
         "owner": "platform-administration",
@@ -451840,7 +451847,7 @@
         "resources": [
           "owner:account-profile-mount"
         ],
-        "nextAction": "PDA policy.audience fences platform hosts (admin/erpx-internal direct PDA = boundary 404 by design, proven exec-1650+). Mount router_for_platforms_with_command (r11w02, commit a363b66e3e) in account-profile builder with PgPlatformLayoutAuthority (Control+h003 pools), add GET pins admin+erpx-internal, restart account server, smoke; POST pins only after post_guards slice. Then delete TS platform handler+service, flip register."
+        "nextAction": "Superseded by mount.platform.page_layouts_pda: PDA audience fence was config (missing productOrigins for admin/erpx-internal), not mount site. PDA boundary arm + productOrigins fix lands platform router in PDA correctly."
       },
       {
         "goalId": "G4",
@@ -451852,8 +451859,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w05",
           "claimedAt": "2026-12-15T03:58:02.823Z",
-          "heartbeatAt": "2026-12-15T03:58:02.823Z",
-          "expiresAt": "2026-12-15T04:28:02.823Z",
+          "heartbeatAt": "2026-12-15T03:58:41.964Z",
+          "expiresAt": "2026-12-15T04:28:41.964Z",
           "generation": 358
         },
         "baseSha": null,
@@ -451875,6 +451882,60 @@
           "owner:work-projection-post-guards"
         ],
         "nextAction": "Per r11w01 REPORT: extend command contexts with guard binds (session/revision/assignment/role/IAM), stage workGuards+iamGuards+clearAssertions+companyAuthority in-tx (holdings) and currentSession/currentPlatform recheck in-tx (platform) following flow_http_bind precedent; tests; lead then pins POSTs."
+      },
+      {
+        "id": "mount.platform.page_layouts_pda",
+        "goalId": "G4",
+        "owner": "platform-administration",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Mount platform page-layouts in PDA + boundary arm + GET pins",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "platform/composition/src/private_development_api.rs",
+          "scripts/local/native-api-paths.json"
+        ],
+        "resources": [
+          "owner:composition-pda",
+          "pda:3197"
+        ],
+        "status": "migrated",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": "aa8efb812b94748faabacb4667279b6c6ef3cd0e",
+        "lastPushedSha": "aa8efb812b94748faabacb4667279b6c6ef3cd0e",
+        "checks": [
+          {
+            "command": "cargo build -p erpx-platform-composition --bin erpx-server --features private-development-api",
+            "result": "passed",
+            "sourceSha": "aa8efb812b94748faabacb4667279b6c6ef3cd0e",
+            "sourceKind": "committed",
+            "note": "EXIT=0 with platform merge + boundary arm"
+          },
+          {
+            "command": "curl PDA platform page-layouts Host admin/erpx-internal/wrong",
+            "result": "passed",
+            "sourceSha": "aa8efb812b94748faabacb4667279b6c6ef3cd0e",
+            "sourceKind": "committed",
+            "note": "admin people-directory -> 401 SIGN_IN_REQUIRED JSON (authority reached); erpx-internal platform-home -> 404 PAGE_LAYOUT_UNKNOWN; wrong host plain 404; holdings intact"
+          },
+          {
+            "command": "retirement:ts-writes -- ':(glob)modules/platform-administration/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "aa8efb812b94748faabacb4667279b6c6ef3cd0e",
+            "sourceKind": "committed",
+            "owner": "platform-administration",
+            "before": 0,
+            "after": 0,
+            "note": "Mount slice deletes 0 TS writes; TS platform handler retained until POST guards (r11w05) + deletion slice. flat-zero via migrated same-owner retire siblings after=0."
+          }
+        ],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Delete TS platform handler+app re-export+page-layouts service after r11w05 POST guards land and POST pins added; flip register platform entry. PDA local config needs productOrigins admin/erpx-internal (documented in start-pda flow).",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -451883,21 +451944,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3779,
-      "migratedPackets": 3640,
+      "totalPackets": 3780,
+      "migratedPackets": 3641,
       "statusCounts": {
-        "pending": 4,
+        "pending": 3,
         "in_progress": 1,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3640,
-        "blocked": 134,
+        "migrated": 3641,
+        "blocked": 135,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T03:58:02.831Z",
+    "updatedAt": "2026-12-15T04:01:14.962Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
