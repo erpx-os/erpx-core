@@ -1,6 +1,7 @@
 import {afterEach,beforeAll,beforeEach,expect,it,vi} from 'vitest';
 import {applyMigrations,env} from '../../support/runtime-env';
-import {expenseDb as db,expenseFixture,key} from '../../support/helpers/expense-fixture';
+import {expenseDb as db,expenseFixture,fixtureNativeContext,fixtureNativeHttp,key} from '../../support/helpers/expense-fixture';
+import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import {attachmentBindingState,enableAttachmentV2ForTest,seedAttachmentSet} from '../../support/helpers/attachment-v2';
 import {projectSchema,taskSchema} from '@erpx/operations-server/public/staff-tasks';
 import {saveTask} from '../../support/operations/staff-tasks-fixture';
@@ -15,6 +16,20 @@ import type {FileStore} from '@erpx/platform-runtime-server/public/runtime/types
 import {seedProjectFor} from '../projects/project-actual-fixtures';
 
 vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
+// Native PDA Inbox state write (gateway pin
+// holdings/{slug}/inbox/notifications/{id}/state) via the fixture
+// minted session, replacing the retired TS inbox state writer calls
+// in this suite. The native route requires Idempotency-Key; the
+// withdrawn-source visibility qualification runs in the native owner.
+async function changeInboxStateNative(actor:WorkContext,id:string,state:{read?:boolean;archived?:boolean}){
+ const cfg=process.env.ERPX_NATIVE_ACCOUNT_SESSION_CONFIG,base=cfg?String((JSON.parse(cfg) as {privateBaseUrl?:unknown}).privateBaseUrl??""):"";
+ if(!base)throw Object.assign(new Error("The native Collaboration service is unavailable."),{status:503,code:"NATIVE_COLLABORATION_UNAVAILABLE"});
+ const session=await fixtureNativeContext(actor),context={...session.context},authority=(actor as WorkContext&{authority?:{revision?:unknown;assignmentVersion?:unknown}}).authority;
+ if(authority){if(typeof authority.revision==="number")context["x-erpx-context-revision"]=String(authority.revision);if(typeof authority.assignmentVersion==="number")context["x-erpx-context-assignment-version"]=String(authority.assignmentVersion);}
+ const result:{status:number;json:{data?:unknown;error?:{code?:unknown;message?:unknown}}|null}=await fixtureNativeHttp(session.base,`/api/v1/holdings/${actor.holdingSlug}/inbox/notifications/${encodeURIComponent(id)}/state`,{method:"POST",host:session.host,origin:`https://${session.host}`,cookie:session.cookie,headers:{...context,"idempotency-key":crypto.randomUUID()},body:state});
+ if(result.status<200||result.status>=300)throw Object.assign(new Error(String(result.json?.error?.message??"The Collaboration request failed.")),{status:result.status||503,code:String(result.json?.error?.code??"NATIVE_COLLABORATION_FAILED")});
+ return result.json?.data as {id:string;readAt:number|null;archivedAt:number|null}|undefined;
+}
 let f:Awaited<ReturnType<typeof expenseFixture>>;
 beforeAll(async()=>applyMigrations(db,env.STAFF_TEST_MIGRATIONS));
 beforeEach(async()=>{enableAttachmentV2ForTest();f=await expenseFixture();});
@@ -50,7 +65,7 @@ it('keeps actual ordinary task evidence through active draining and normal inact
  await purchased();await purchased('work','draining');await act(id,'start');
  const files=await seedAttachmentSet(db,f.head,input(id,2,'in_progress')),objectKey=String(await db.prepare('SELECT object_key FROM attachments WHERE id=?').bind(files.sourceId).first('object_key')),bytes='%PDF-1.7 original Work evidence';await env.H001_FILES.put(objectKey,bytes,{httpMetadata:{contentType:'application/pdf'}});await db.prepare('UPDATE attachments SET legal_hold=1 WHERE id=?').bind(files.sourceId).run();
  await act(id,'save-progress',[files.setId]);expect(await attachmentBindingState(db,files.setId)).toMatchObject({set_state:'bound',link_state:'bound'});await act(id,'complete');
- const {changeInboxStateNative}=await import('../../support/helpers/inbox-fixture'),deliveries=(await db.prepare("SELECT id,user_id FROM staff_notifications WHERE company_id=? AND record_type='task' AND record_id=? AND read_at IS NULL").bind(f.company,id).all<{id:string;user_id:string}>()).results;for(const delivery of deliveries){const recipient=[f.claimant,f.head,f.manager,f.owner].find(actor=>actor.userId===delivery.user_id);if(!recipient)throw Error('ORIGINAL_WORK_FILE_NOTICE_RECIPIENT_REQUIRED');await changeInboxStateNative(recipient,delivery.id,{read:true});}await inactivate();
+ const deliveries=(await db.prepare("SELECT id,user_id FROM staff_notifications WHERE company_id=? AND record_type='task' AND record_id=? AND read_at IS NULL").bind(f.company,id).all<{id:string;user_id:string}>()).results;for(const delivery of deliveries){const recipient=[f.claimant,f.head,f.manager,f.owner].find(actor=>actor.userId===delivery.user_id);if(!recipient)throw Error('ORIGINAL_WORK_FILE_NOTICE_RECIPIENT_REQUIRED');await changeInboxStateNative(recipient,delivery.id,{read:true});}await inactivate();
  expect(await (await attachmentContent(db,env.H001_FILES,f.head,files.linkId,'original')).object.text()).toBe(bytes);expect(await db.prepare('SELECT legal_hold,revoked_at FROM attachments WHERE id=?').bind(files.sourceId).first()).toEqual({legal_hold:1,revoked_at:null});expect((await readCompanyPackageGrants(db,f.company)).map(row=>[row.packageId,row.state])).toEqual([['work','inactive']]);
  await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(f.head.assignmentId).run();await expect(attachmentContent(db,env.H001_FILES,f.head,files.linkId,'original')).rejects.toMatchObject({status:404});
 });

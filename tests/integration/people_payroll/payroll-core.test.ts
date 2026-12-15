@@ -1,6 +1,6 @@
 import { afterEach,beforeAll,beforeEach,expect,it,vi } from "vitest";
 import { applyMigrations,env } from "../../support/runtime-env";
-import { expenseDb as db,expenseFixture,key,saveExpenseNative } from "../../support/helpers/expense-fixture";
+import { expenseDb as db,expenseFixture,key } from "../../support/helpers/expense-fixture";
 import { createPaymentBatch,approvePaymentBatch,preparePaymentRetry,confirmPaymentBatch,exportPaymentBatch,getPaymentFile,decidePayrollCorrection,decidePayrollAdvance,exportPayrollReview,getPayrollReviewFile,payrollRunSchema,prepareFinalPay,finalPayPreparationSchema,requestPayrollCorrection,requestPayrollAdvance,payrollAdvanceRequestSchema,payrollAdvancePage,payrollPostSchema,verifyPayrollCostAssignment } from "@erpx/people-payroll-server/public/people-payroll";
 import { calculatePayrollRun,createPayrollRun,postPayroll,approvePayrollRunSeed } from "../../support/helpers/payroll-run-seed";
 import { submitPayrollReview } from "@erpx/people-payroll-server/public/payroll-readiness";
@@ -20,7 +20,6 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 async function getRecordTitle(actor:WorkContext,moduleId:string,id:string,_cookie?:string|null){publishRecordsConfig(actor);const rich=await richRecordsActor(actor);return nativeGetRecordTitle(rich.actor,moduleId,id,rich.cookie);}
 async function searchReferences(actor:WorkContext,query:string,_cookie?:string|null){if(!query)return nativeSearchReferences(actor,query,null);publishRecordsConfig(actor);const rich=await richRecordsActor(actor);return nativeSearchReferences(rich.actor,query,rich.cookie);}
 import {payrollSourceReadScope,payrollNotificationTarget} from "@erpx/people-payroll-server/public/record-purchases";
-import {publishInboxEvent} from "@erpx/collaboration-server/public/inbox";
 import {inboxPageNative} from "../../support/helpers/inbox-fixture";
 import {peopleReferenceRows} from "@erpx/people-payroll-server/public/people-purchases";
 
@@ -41,6 +40,17 @@ vi.mock("@erpx/work-projection-server/public/work-role-store",()=>{
  };
 });
 
+type SeedInboxEventInput={key:string,companyId:string,sourceType:string,sourceId:string,sourceVersion:number,actorUserId?:string|null,category:string,preview:string,recipientIds:string[],createdAt?:number};
+// Direct native seeding with the owner literals pinned in
+// modules/collaboration/server/src/adapters/inbox_write.rs
+// (INSERT_EVENT_SQL / INSERT_DELIVERY_SQL), replacing the retired TS
+// inbox writer calls in this suite.
+async function seedInboxEvent(database:typeof db,input:SeedInboxEventInput){
+ const now=input.createdAt??Date.now();
+ await database.prepare("INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,actor_user_id,category,preview,created_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(company_id,event_key) DO NOTHING").bind(key(),input.companyId,input.key,input.sourceType,input.sourceId,input.sourceVersion,input.actorUserId??null,input.category,input.preview,now).run();
+ const eventId=await database.prepare("SELECT id FROM inbox_events WHERE company_id=? AND event_key=?").bind(input.companyId,input.key).first<string>("id")??"";
+ for(const userId of new Set(input.recipientIds))await database.prepare("INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES(?,?,?,?,?) ON CONFLICT(event_id,user_id) DO NOTHING").bind(key(),eventId,input.companyId,userId,now).run();
+}
 let f:Awaited<ReturnType<typeof expenseFixture>>;
 beforeAll(async()=>{await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);enableAttachmentV2ForTest();});
 beforeEach(async()=>{f=await expenseFixture();});
@@ -81,7 +91,7 @@ it("Payroll projection hides unpurchased notices before limits and preserves exa
  const own=await advance(f.claimant),other=await advance(f.head),now=Date.now();
  // Both durable channels retain their rows; inaccessible newer records must
  // never consume the candidate LIMIT ahead of the older own source.
- for(let index=0;index<106;index++){const id=String(index===0?own.id:other.id),message=index===0?'Own Payroll advance source':'Other employee private advance';await db.prepare("INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) VALUES(?,?,?,'payroll_advance',?,?,?,?)").bind(key(),f.company,f.claimant.userId,id,index+100,message,now+index).run();await publishInboxEvent(db,{key:key(),companyId:f.company,sourceType:'payroll_advance',sourceId:id,sourceVersion:index+100,category:'work',preview:message,recipientIds:[f.claimant.userId]});}
+ for(let index=0;index<106;index++){const id=String(index===0?own.id:other.id),message=index===0?'Own Payroll advance source':'Other employee private advance';await db.prepare("INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) VALUES(?,?,?,'payroll_advance',?,?,?,?)").bind(key(),f.company,f.claimant.userId,id,index+100,message,now+index).run();await seedInboxEvent(db,{key:key(),companyId:f.company,sourceType:'payroll_advance',sourceId:id,sourceVersion:index+100,category:'work',preview:message,recipientIds:[f.claimant.userId]});}
  const before=(await db.prepare('SELECT COUNT(*) n FROM inbox_events WHERE company_id=?').bind(f.company).first('n'));
  vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');expect(await listStaffNotifications(db,f.claimant)).toEqual([]);expect((await inboxPageNative(f.claimant,{view:'all'})).items).toEqual([]);expect(await payrollNotificationTarget(db,f.claimant,'advance',String(own.id))).toBeNull();
  await purchasePayroll();await purchasePayroll('draining');expect(await payrollNotificationTarget(db,f.claimant,'advance',String(own.id))).toBe(own.id);expect(await payrollNotificationTarget(db,f.claimant,'advance',String(other.id))).toBeNull();const notices=await listStaffNotifications(db,f.claimant);expect(notices.some(row=>row.message==='Own Payroll advance source')).toBe(true);expect(notices.some(row=>row.message==='Other employee private advance')).toBe(false);const inbox=await inboxPageNative(f.claimant,{view:'all'});expect(inbox.items.some(row=>row.message==='Own Payroll advance source')).toBe(true);expect(inbox.items.some(row=>row.message==='Other employee private advance')).toBe(false);
@@ -374,7 +384,7 @@ it('withdraws only the Payroll addon after normal schedule disable and retained 
  await payrollAddonGrant('people');await payrollAddonGrant('people-payroll');await payrollAddonGrant('people-expenses');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');
  const engagement=await db.prepare('SELECT id FROM hr_engagements WHERE company_id=? ORDER BY id LIMIT 1').bind(f.company).first<string>('id');expect(engagement).toBeTruthy();
  await createCompensation(f.owner,compensationSchema.parse({engagementId:engagement!,effectiveFrom:'2026-09-01',payFrequency:'monthly',baseAmount:'100',currency:'THB'}),key());
- const {expenseUpdateSchema}=await import('@erpx/people-payroll-server/adapters/expense-drafts'),expense=await saveExpenseNative(f.claimant,expenseUpdateSchema.parse({expectedVersion:1,merchant:'Independent Expense work'}),key());
+ const {saveExpense,expenseUpdateSchema}=await import('@erpx/people-payroll-server/public/expenses'),expense=await saveExpense(f.claimant,null,expenseUpdateSchema.parse({expectedVersion:1,merchant:'Independent Expense work'}),key());
  expect((await payrollAddonObservation()).observations.map(row=>[row.moduleId,row.outstanding])).toEqual([['people_payroll',0],['finance',0]]);
  f.owner.role='payroll_preparer';f.owner.assignmentId=await f.grant(f.owner,'payroll_preparer');
  const group=await createPayGroup(f.owner,payGroupSchema.parse({name:'Normal addon lifecycle group',countryCode:'TH',currency:'THB',frequency:'monthly',timezone:'Asia/Bangkok'}),key()),input=payrollRunSchema.parse({payGroupId:group.id,periodStart:'2026-09-01',periodEnd:'2026-09-30',payDate:'2026-10-02',currency:'THB'}),createKey=key(),run=await createPayrollRun(f.owner,input,createKey);
