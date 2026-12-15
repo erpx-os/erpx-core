@@ -139,6 +139,9 @@ pub mod package_obligations;
 pub mod queued_purchases;
 pub mod legal_features_http;
 pub mod legal_governance_http;
+pub mod legal_lawcorpus_http;
+pub mod legal_references_http;
+pub mod legal_signing_http;
 pub mod trust_http;
 pub mod work_purchases;
 
