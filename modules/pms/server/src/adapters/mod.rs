@@ -1,4 +1,5 @@
 pub mod attachment_record;
+pub mod native_r3_hospitality_setup;
 pub mod feature_availability;
 pub mod feature_catalogue_http;
 pub mod feature_catalogue_postgres;

@@ -1,4 +1,5 @@
 pub(crate) mod initial_count_modules;
+pub mod native_r3_hospitality_setup;
 pub mod scheduled_legal;
 
 pub mod booking;

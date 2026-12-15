@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "6d36ff7268941e01857cb666a0e93a4b69736fdf",
+  "sourceSha": "6dd6791be71f7fffb031f5ac217b853a23293263",
   "generatedAt": "2026-12-15T02:59:57Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 181,
-    "remaining": 67,
-    "deleteReady": 26,
+    "retired": 182,
+    "remaining": 66,
+    "deleteReady": 27,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -12367,28 +12367,27 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
-          "path": "/api/v1/holdings/{holding_slug}/pms/command-plan",
+          "path": "/api/v1/holdings/{holding_slug}/hospitality/setup",
           "methods": [
-            "POST"
+            "GET"
           ],
-          "executesSql": false,
-          "planOnly": true
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
         "apps/pms/src/app/api/v1/holdings/[holdingSlug]/hospitality/setup/route.ts",
         "apps/finance/src/app/api/v1/holdings/[holdingSlug]/hospitality/setup/route.ts"
       ],
-      "blockers": [
-        "No Rust HTTP route for /hospitality/setup (grep of .route(\"/api/...hospitality in *.rs finds none).",
-        "properties read is R2 plan-only: Rust returns SQL text and TS binds/executes it (native-pms-read.ts:243-246).",
-        "All remaining setup facts (branches, settings, warehouses, roles, periods, charts, accounts, products, tables, stock) still execute TS SQL.",
-        "3 app re-exports, live UI/setup-guide callers, no gateway entry and no native parity test."
+      "blockers": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/hospitality/setup",
+        "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/hospitality/setup",
+        "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/hospitality/setup"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "Add an exact native GET /hospitality/setup route that owns all setup SQL and the branch/property query semantics.",
         "Convert the R2 command-plan properties read into an in-Rust read so no SQL text crosses to TS.",
@@ -12396,7 +12395,7 @@
         "Add parity test, add gateway entry, then delete the TS handler and 3 app re-exports and update setup-guide.tsx."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L16",

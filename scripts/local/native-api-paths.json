@@ -365,6 +365,10 @@
     },
     {
       "method": "GET",
+      "path": "hospitality/setup"
+    },
+    {
+      "method": "GET",
       "path": "billing/forecast"
     },
     {

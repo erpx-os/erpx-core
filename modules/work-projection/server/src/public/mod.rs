@@ -40,6 +40,7 @@ pub mod native_r3_platform_page_layouts;
 pub mod native_r3_portal_quick_access;
 pub mod native_r3_quick_access_get;
 pub mod native_r3_quick_access_save;
+pub mod destination_links;
 pub mod work_navigation_http;
 pub mod work_navigation_read;
 pub mod work_report_facts;

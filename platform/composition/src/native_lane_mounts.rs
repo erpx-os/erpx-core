@@ -2958,7 +2958,191 @@ pub fn mount(
         );
     }
 
+
+    // PMS R3: hospitality setup aggregate read (r15w30).
+    {
+        let mut setup_targets = Vec::new();
+        for (i, holding) in config.holdings.iter().enumerate() {
+            let Some(company) = config.holding_company(&holding.registration.holding_id) else {
+                continue;
+            };
+            let company = CompanyId::new(&company)
+                .map_err(|_| "PRIVATE_API_PMS_HOSPITALITY_SETUP_INVALID")?;
+            let authorizer = Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pools[i + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.account_policy()).clone(),
+                    Arc::new(SystemAccountClock),
+                    config.configured_holdings(),
+                )
+                .map_err(|_| "PRIVATE_API_PMS_HOSPITALITY_SETUP_INVALID")?,
+            );
+            let resolver = Arc::new(HospitalitySetupResolver {
+                policy: config.account_policy(),
+                authorizer,
+                holding_id: holding.registration.holding_id.clone(),
+                company,
+            });
+            setup_targets.push(
+                erpx_pms_server::public::native_r3_hospitality_setup::HospitalitySetupR3Target::over_pool_wrapped(
+                    holding.host.clone(),
+                    holding.registration.slug.clone(),
+                    pools[i + 1].clone(),
+                    resolver,
+                    Some(Arc::new(
+                        |data: &mut serde_json::Value| {
+                            erpx_work_projection_server::public::destination_links::canonical_destination_links(data)
+                        },
+                    )),
+                ),
+            );
+        }
+        if !setup_targets.is_empty() {
+            router = router.merge(
+                erpx_pms_server::public::native_r3_hospitality_setup::hospitality_setup_r3_router(
+                    setup_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PMS_HOSPITALITY_SETUP_INVALID")?,
+            );
+        }
+    }
+
     Ok(router)
+}
+
+
+/// PMS hospitality-setup actor resolver (r15w30): Account proof ->
+/// sealed work context -> `SetupActorFacts` -> `mint_actor`. Read-only;
+/// source preparation is a no-op (facts reads take no authority locks).
+struct HospitalitySetupResolver {
+    policy: Arc<erpx_identity_access_server::public::AccountPolicy>,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    holding_id: HoldingId,
+    company: CompanyId,
+}
+
+#[derive(Clone, Copy)]
+struct HospitalitySetupSources;
+
+impl erpx_identity_access_server::public::effective_authority::HoldingWorkSourcePreparation
+    for HospitalitySetupSources
+{
+    fn prepare<'c>(
+        &'c self,
+        _connection: &'c mut sqlx::PgConnection,
+    ) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move { Ok(()) })
+    }
+}
+
+fn hospitality_setup_business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => BusinessError::new(
+            FailureKind::Unavailable,
+            "PMS_SETUP_UNAVAILABLE",
+            "The hospitality setup service is unavailable.",
+        ),
+    }
+}
+
+impl erpx_pms_server::public::native_r3_hospitality_setup::SetupActorResolver
+    for HospitalitySetupResolver
+{
+    fn resolve<'a>(
+        &'a self,
+        request: &'a erpx_pms_server::public::native_r3_hospitality_setup::HospitalitySetupHttpRequest<'a>,
+    ) -> erpx_pms_server::public::native_r3_hospitality_setup::SetupActorFuture<'a> {
+        use crate::http_scope::BusinessScopeSlugs;
+        Box::pin(async move {
+            let inbound = erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request(
+                &self.policy,
+                request.headers,
+            )?;
+            if !matches!(
+                inbound.audience(),
+                erpx_identity_access_server::public::RequestAudience::Holding { .. }
+            ) {
+                return Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "NOT_FOUND",
+                    "Not found.",
+                ));
+            }
+            let (branch, department) =
+                crate::finance_journal_detail_http::FinanceJournalReadScopeHeaders.slugs(
+                    request.headers,
+                )?;
+            let holding = self.holding_id.clone();
+            let company = self.company.clone();
+            let facts = self
+                .authorizer
+                .execute_with_sources(
+                    request.host,
+                    inbound.into_proof(),
+                    erpx_identity_access_server::public::work_context::HoldingWorkspaceRequest {
+                        company_id: self.company.clone(),
+                        branch_slug: branch,
+                        department_slug: department,
+                        expected: None,
+                        mutation: false,
+                    },
+                    erpx_identity_access_server::public::effective_authority::WorkAuthorizationRequest {
+                        permission: "pms.configure".into(),
+                        module: Some("pms".into()),
+                        destination: "pms".into(),
+                        api: true,
+                    },
+                    HospitalitySetupSources,
+                    move |_connection, current| {
+                        let holding = holding.clone();
+                        let company = company.clone();
+                        Box::pin(async move {
+                            if current.holding_id() != &holding
+                                || current.selection().workspace().company_id != company
+                            {
+                                return Err(BusinessError::new(
+                                    FailureKind::Forbidden,
+                                    "PMS_SETUP_SCOPE_REQUIRED",
+                                    "Choose the current authorized Company workspace.",
+                                ));
+                            }
+                            let workspace = current.selection().workspace();
+                            Ok(
+                                erpx_pms_server::public::native_r3_hospitality_setup::SetupActorFacts {
+                                    holding_id: current.holding_id().as_str().to_owned(),
+                                    company_id: workspace.company_id.as_str().to_owned(),
+                                    branch_id: workspace
+                                        .branch_id
+                                        .as_ref()
+                                        .map(|value| value.as_str().to_owned()),
+                                    department_id: workspace
+                                        .department_id
+                                        .as_ref()
+                                        .map(|value| value.as_str().to_owned()),
+                                    beta: current.beta(),
+                                    permissions: current
+                                        .command_iam_metadata()
+                                        .permissions
+                                        .clone(),
+                                    expires_at_ms: current.expires_at(),
+                                },
+                            )
+                        })
+                    },
+                )
+                .await
+                .map_err(hospitality_setup_business)?;
+            erpx_pms_server::public::native_r3_hospitality_setup::mint_actor(
+                self.holding_id.as_str(),
+                self.company.as_str(),
+                facts,
+                erpx_pms_server::public::native_r3_hospitality_setup::system_now_ms(),
+            )
+        })
+    }
 }
 
 struct WorkflowNativeCommandBackend {
