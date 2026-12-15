@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44728,
+    "revision": 44731,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -455316,19 +455316,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r04",
-          "claimedAt": "2026-12-15T05:31:27.216Z",
-          "heartbeatAt": "2026-12-15T05:31:27.216Z",
-          "expiresAt": "2026-12-15T06:01:27.216Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "reproof report reviewed .scratch/dev/lanes/r04/REPORT.md",
+            "result": "passed",
+            "sourceSha": "c1a9a3c2386e1d0e2f911969c3fde277774ef8ab",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -455343,7 +455344,7 @@
         "resources": [
           "owner:reproof-r04"
         ],
-        "nextAction": "READ-ONLY re-proof vs HEAD: verify f10 READY-MOUNT insertion points (PDA existing-business block, boundary arm, pins) byte-exact for lead tranche; confirm PgWorkIntakeReviewBackend methods. Write .scratch/dev/lanes/r13r04/REPORT.md only."
+        "nextAction": "r04 stamped"
       },
       {
         "goalId": "G4",
@@ -456034,7 +456035,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T05:35:14.045Z",
+    "updatedAt": "2026-12-15T05:35:27.847Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
