@@ -1,6 +1,5 @@
 pub mod account_switcher;
 pub mod calendar_read_tail;
-pub mod front_catchall;
 pub mod front_quick_access;
 pub mod home_read_cursor;
 pub mod owner_write;

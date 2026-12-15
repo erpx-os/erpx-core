@@ -1,3 +1,4 @@
+pub mod front_quick_access;
 pub(crate) mod work_role_store;
 
 pub mod account_switcher;
