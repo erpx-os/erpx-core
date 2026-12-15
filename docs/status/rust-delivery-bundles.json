@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44124,
+    "revision": 44130,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:58:30.750Z",
-      "expiresAt": "2026-12-15T03:28:30.750Z",
+      "heartbeatAt": "2026-12-15T02:59:55.867Z",
+      "expiresAt": "2026-12-15T03:29:55.867Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -445790,8 +445790,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w129",
           "claimedAt": "2026-12-15T02:52:51.080Z",
-          "heartbeatAt": "2026-12-15T02:58:30.750Z",
-          "expiresAt": "2026-12-15T03:28:30.750Z",
+          "heartbeatAt": "2026-12-15T02:59:55.867Z",
+          "expiresAt": "2026-12-15T03:29:55.867Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449299,8 +449299,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w96",
           "claimedAt": "2026-12-15T02:55:20.010Z",
-          "heartbeatAt": "2026-12-15T02:58:30.750Z",
-          "expiresAt": "2026-12-15T03:28:30.750Z",
+          "heartbeatAt": "2026-12-15T02:59:55.867Z",
+          "expiresAt": "2026-12-15T03:29:55.867Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449328,15 +449328,8 @@
         "resources": [
           "owner:products-apps-ui-src-routes-api-v1-holdings-"
         ],
-        "status": "integrating",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w97",
-          "claimedAt": "2026-12-15T02:45:59.192Z",
-          "heartbeatAt": "2026-12-15T02:58:30.750Z",
-          "expiresAt": "2026-12-15T03:28:30.750Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "40a84d5f64a1d36e0085283f86b86c7109692882",
         "lastPushedSha": "40a84d5f64a1d36e0085283f86b86c7109692882",
@@ -449372,11 +449365,101 @@
             "sourceSha": "40a84d5f64a1d36e0085283f86b86c7109692882",
             "sourceKind": "committed",
             "note": "scope files before=13 after=12"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "40a84d5f64a1d36e0085283f86b86c7109692882",
+            "sourceKind": "committed",
+            "note": "r10w97 proof: stories deleted with exact-path executesSql Rust GET+POST, PDA social_router mounted, gateway GET+POST entries present; register blockers stale"
+          },
+          {
+            "command": "retirement:ts-writes scope apps",
+            "result": "passed",
+            "before": 13,
+            "after": 12,
+            "sourceSha": "40a84d5f64a1d36e0085283f86b86c7109692882",
+            "sourceKind": "committed",
+            "note": "apps holdings group route files before=13 after=12; stories retired",
+            "residual": [
+              {
+                "path": "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/beta/[[...path]]/route.ts",
+                "writes": 1,
+                "removalTaskId": "retire.apps.holdings-followup",
+                "removalCondition": "Rust executesSql coverage for every TS branch + PDA mount + gateway entry proven per r10w97 REPORT gaps, then delete handler"
+              },
+              {
+                "path": "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/collaboration/route.ts",
+                "writes": 1,
+                "removalTaskId": "retire.apps.holdings-followup",
+                "removalCondition": "field_service branches native in PDA (merge/routing + CSV 503 parity), then delete handler"
+              },
+              {
+                "path": "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/posts/[id]/ai-drafts/route.ts",
+                "writes": 1,
+                "removalTaskId": "retire.apps.holdings-followup",
+                "removalCondition": "BetaAiDraftPort bound in PDA wiring + gateway entry, then delete handler"
+              },
+              {
+                "path": "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/posts/[id]/route.ts",
+                "writes": 1,
+                "removalTaskId": "retire.apps.holdings-followup",
+                "removalCondition": "gateway admission for public GET/POST posts/{id} + TS fallback branches (postAction/delete/edit) native, then delete handler"
+              },
+              {
+                "path": "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/posts/[id]/task/route.ts",
+                "writes": 1,
+                "removalTaskId": "retire.apps.holdings-followup",
+                "removalCondition": "BetaTaskCreator bound in PDA wiring + gateway entry, then delete handler"
+              },
+              {
+                "path": "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/posts/[id]/task-source/route.ts",
+                "writes": 1,
+                "removalTaskId": "retire.apps.holdings-followup",
+                "removalCondition": "full-fidelity Rust source snapshot (files/tracking, PMS existence) + gateway entry, then delete handler"
+              },
+              {
+                "path": "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/handover/route.ts",
+                "writes": 1,
+                "removalTaskId": "retire.apps.holdings-followup",
+                "removalCondition": "handover_view port bound in PDA composition + gateway entry for public handover paths, then delete handler"
+              },
+              {
+                "path": "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/operations/route.ts",
+                "writes": 1,
+                "removalTaskId": "retire.apps.holdings-followup",
+                "removalCondition": "field policy/exception routing native (no TS-planned execution on caller DB), then delete handler"
+              },
+              {
+                "path": "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/staff/[[...path]]/route.ts",
+                "writes": 1,
+                "removalTaskId": "retire.apps.holdings-followup",
+                "removalCondition": "Rust /staff/* routes for notifications/people/settings + gateway entries, then delete handler"
+              },
+              {
+                "path": "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/approvals/[[...path]]/route.ts",
+                "writes": 1,
+                "removalTaskId": "retire.apps.holdings-followup",
+                "removalCondition": "native approval queue + reroute for non-task instances + gateway entries, then delete handler"
+              },
+              {
+                "path": "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/daily-plan/route.ts",
+                "writes": 1,
+                "removalTaskId": "retire.apps.holdings-followup",
+                "removalCondition": "daily_plan router mounted in PDA + gateway entries, then delete handler"
+              },
+              {
+                "path": "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/executive/[[...path]]/route.ts",
+                "writes": 1,
+                "removalTaskId": "retire.apps.holdings-followup",
+                "removalCondition": "exact gaps closed per r10w97 REPORT row 13 (evidence search/view Rust routes, library/view gateway entries, ezze-demo orchestration native), then delete handler"
+              }
+            ]
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "r10w97 stamp integrating",
+        "nextAction": "r10w97 migrated stamp residual-classified",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -449429,23 +449512,23 @@
         "resources": [
           "owner:products-admin-ui-src-routes-api-v1-holdings"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w99",
-          "claimedAt": "2026-12-15T02:55:20.731Z",
-          "heartbeatAt": "2026-12-15T02:58:30.750Z",
-          "expiresAt": "2026-12-15T03:28:30.750Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/beta/{...path};/api/v1/holdings/{holdingSlug}/technology/{...path};/api/v1/holdings/{holdingSlug}/authority/{...path};/api/v1/holdings/{holdingSlug}/billing/{...path};/api/v1/holdings/{holdingSlug}/business-readiness. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w99/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w99 fail-closed no deletions; proof/gaps in .scratch/dev/lanes/r10w99/REPORT.md; implement missing Rust coverage then re-claim deletion.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w99",
+          "at": "2026-12-15T03:00:00.137Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w99 fail-closed no deletions; proof/gaps in .scratch/dev/lanes/r10w99/REPORT.md; implement missing Rust coverage then re-claim deletion."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449536,8 +449619,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w102",
           "claimedAt": "2026-12-15T02:55:21.495Z",
-          "heartbeatAt": "2026-12-15T02:58:30.750Z",
-          "expiresAt": "2026-12-15T03:28:30.750Z",
+          "heartbeatAt": "2026-12-15T02:59:55.867Z",
+          "expiresAt": "2026-12-15T03:29:55.867Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449835,8 +449918,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w111",
           "claimedAt": "2026-12-15T02:55:22.352Z",
-          "heartbeatAt": "2026-12-15T02:58:30.750Z",
-          "expiresAt": "2026-12-15T03:28:30.750Z",
+          "heartbeatAt": "2026-12-15T02:59:55.867Z",
+          "expiresAt": "2026-12-15T03:29:55.867Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450655,8 +450738,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w135",
           "claimedAt": "2026-12-15T02:58:46.372Z",
-          "heartbeatAt": "2026-12-15T02:58:46.372Z",
-          "expiresAt": "2026-12-15T03:28:46.372Z",
+          "heartbeatAt": "2026-12-15T02:59:55.867Z",
+          "expiresAt": "2026-12-15T03:29:55.867Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450668,6 +450751,33 @@
         "nextAction": "Wave D step 3 per .scratch/dev/lanes/r10w119/REPORT.md + r10w132 REPORT: flip path-text oracles still reading modules/commercial/server/src/adapters/purchase-command-boundary.ts to the new home public/purchase-boundary-client.ts (native-purchase-command-read.test.ts:79-80 and any siblings found by grep in scope), preserving every asserted string (r10w132 verified all asserted strings exist in new home). Targeted suite green (baseline after fold 10/11 -> 11/11). Zero old adapter-path strings in scope after. Report to .scratch/dev/lanes/r10w135/REPORT.md.",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.apps.holdings-followup",
+        "goalId": "G4",
+        "owner": "apps",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire remaining apps holdings TS routes after Rust coverage (12 residual)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/**"
+        ],
+        "resources": [
+          "owner:apps-holdings-followup"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Per-route fail-closed retirement for the 12 residual routes classified in retire.r10w97.routes stamp (chk-r10w97.json residual): implement missing Rust coverage per r10w97 REPORT proof-table gaps (owner crates + PDA mounts are lead-integrated), then delete each TS handler with route-gone test. Stall-free order: daily-plan mount, handover port binding, ai-drafts/task ports, then catch-all branch parity (beta, collaboration, staff, approvals, executive, operations, posts).",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -450676,21 +450786,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3762,
-      "migratedPackets": 3625,
+      "totalPackets": 3763,
+      "migratedPackets": 3626,
       "statusCounts": {
-        "pending": 5,
-        "in_progress": 6,
+        "pending": 6,
+        "in_progress": 5,
         "ready_for_integration": 0,
-        "integrating": 1,
-        "migrated": 3625,
-        "blocked": 125,
+        "integrating": 0,
+        "migrated": 3626,
+        "blocked": 126,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:58:46.381Z",
+    "updatedAt": "2026-12-15T03:00:00.146Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
