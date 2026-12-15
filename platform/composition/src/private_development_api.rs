@@ -7421,6 +7421,7 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut sales_notification_command_targets = Vec::new();
         let mut files_targets = Vec::new();
+        let mut generic_link_set_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut portal_attachment_targets = Vec::new();
         let mut procurement_targets = Vec::new();
@@ -9973,6 +9974,7 @@ async fn assemble_checked(
                         backend: projects_backend.clone(),
                     },
                 );
+                let mut project_link_set_backend: Option<Arc<dyn erpx_projects_server::public::project_attachment_read_http::ProjectAttachmentReadHttpBackend>> = None;
                 #[cfg(feature = "existing-business")]
                 {
                     #[cfg(feature = "files-scan-worker")]
@@ -9986,14 +9988,16 @@ async fn assemble_checked(
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                             origin: format!("https://{}", holding.host),
-                            backend: Arc::new(
-                                crate::projects::ProjectAttachmentReadBackend::new(
+                            backend: {
+                                let project_read_backend = Arc::new(crate::projects::ProjectAttachmentReadBackend::new(
                                     config.policy.clone(),
                                     Arc::new(FinanceJournalReadScopeHeaders),
                                     projects_service.clone(),
                                     project_store,
-                                ),
-                            ),
+                                ));
+                                project_link_set_backend = Some(project_read_backend.clone());
+                                project_read_backend
+                            },
                         },
                     );
                     #[cfg(feature = "files-scan-worker")]
@@ -11454,6 +11458,20 @@ async fn assemble_checked(
                         backend: files_backend.clone(),
                     },
                 );
+    #[cfg(feature = "existing-business")]
+    let link_set_executor = match project_link_set_backend {
+        Some(backend) => files_backend
+            .generic_link_set_executor()
+            .with_project_backend(backend, pools[i + 1].clone()),
+        None => files_backend.generic_link_set_executor(),
+    };
+    generic_link_set_targets.push(
+        erpx_files_server::public::native_r3_link_set::GenericLinkSetTarget {
+            host: holding.host.clone(),
+            holding_slug: holding.registration.slug.clone(),
+            executor: Arc::new(link_set_executor),
+        },
+    );
                 #[cfg(feature = "existing-business")]
                 portal_attachment_targets.push(
                     erpx_files_server::public::portal_attachment_http::PortalAttachmentHttpTarget {
@@ -15516,6 +15534,14 @@ async fn assemble_checked(
             })
             .cloned()
             .collect();
+    let mut seen_link_targets = BTreeSet::new();
+    let link_targets: Vec<_> = files_targets
+        .iter()
+        .filter(|target| {
+            seen_link_targets.insert((target.host.clone(), target.holding_slug.clone()))
+        })
+        .cloned()
+        .collect();
         if !files_targets.is_empty() && !field_files_router_owned {
             router = router.merge(
                 erpx_files_server::public::attachment_http::attachment_read_router_without_withdraw(files_targets)
@@ -15547,6 +15573,12 @@ async fn assemble_checked(
                     .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
             );
         }
+    if !link_targets.is_empty() {
+        router = router.merge(
+            erpx_files_server::public::attachment_http::attachment_link_router(link_targets)
+                .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
+        );
+    }
         // The cust360 attachment router owns POST .../attachment-links/{link_id}/withdraw
         // when mounted; merging the files withdraw router too would panic on the
         // overlapping method route. The sanitized preview GET has no cust360
@@ -15698,28 +15730,52 @@ async fn assemble_checked(
                 .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
             );
         }
-        #[cfg(feature = "existing-business")]
-        if !project_attachment_read_targets.is_empty() {
-            router = router.merge(
-                crate::files_link_set::router(
-                    project_attachment_read_targets
-                        .iter()
-                        .map(|target| crate::files_link_set::ProjectLinkSetTarget {
-                            host: target.host.clone(),
-                            holding_slug: target.holding_slug.clone(),
-                            backend: target.backend.clone(),
-                        })
-                        .collect(),
-                )
-                .map_err(|_| "PRIVATE_API_FILES_LINK_SET_INVALID")?,
-            );
-            router = router.merge(
-                erpx_projects_server::public::project_attachment_read_http::project_attachment_read_router(
-                    project_attachment_read_targets,
-                )
-                .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
-            );
-        }
+    #[cfg(feature = "existing-business")]
+    if !generic_link_set_targets.is_empty() {
+        let link_set_route_targets: Vec<_> = generic_link_set_targets
+            .iter()
+            .map(|target| erpx_files_server::public::native_r3_link_set::LinkSetTarget {
+                host: target.host.clone(),
+                holding_slug: target.holding_slug.clone(),
+            })
+            .collect();
+        let link_set_reader = Arc::new(
+            erpx_files_server::public::native_r3_link_set::GenericLinkSetRead::new(
+                generic_link_set_targets,
+            )
+            .map_err(|_| "PRIVATE_API_FILES_LINK_SET_INVALID")?,
+        );
+        router = router.merge(
+            erpx_files_server::public::native_r3_link_set::router(
+                link_set_reader,
+                link_set_route_targets,
+            )
+            .map_err(|_| "PRIVATE_API_FILES_LINK_SET_INVALID")?,
+        );
+    } else if !project_attachment_read_targets.is_empty() {
+        router = router.merge(
+            crate::files_link_set::router(
+                project_attachment_read_targets
+                    .iter()
+                    .map(|target| crate::files_link_set::ProjectLinkSetTarget {
+                        host: target.host.clone(),
+                        holding_slug: target.holding_slug.clone(),
+                        backend: target.backend.clone(),
+                    })
+                    .collect(),
+            )
+            .map_err(|_| "PRIVATE_API_FILES_LINK_SET_INVALID")?,
+        );
+    }
+    #[cfg(feature = "existing-business")]
+    if !project_attachment_read_targets.is_empty() {
+        router = router.merge(
+            erpx_projects_server::public::project_attachment_read_http::project_attachment_read_router(
+                project_attachment_read_targets,
+            )
+            .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
+        );
+    }
         if !operations_targets.is_empty() {
             router = router.merge(
                 erpx_operations_server::public::operations_http::operations_router(
@@ -22685,6 +22741,16 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         (
             &axum::http::Method::POST,
             ["", "api", "v1", "holdings", slug, "attachment-sets", id, "bind"],
+        ) if !id.is_empty() => state
+            .generic_attachment_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        (
+            &axum::http::Method::GET,
+            ["", "api", "v1", "holdings", slug, "attachment-sets", id, "links"],
+        )
+        | (
+            &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", slug, "attachment-sets", id, "links"],
         ) if !id.is_empty() => state
             .generic_attachment_targets
             .contains(&(host.to_owned(), (*slug).to_owned())),
