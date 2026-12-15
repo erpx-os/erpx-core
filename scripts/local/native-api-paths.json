@@ -333,6 +333,34 @@
     },
     {
       "method": "GET",
+      "path": "people/project-worker-startup"
+    },
+    {
+      "method": "POST",
+      "path": "people/project-worker-startup"
+    },
+    {
+      "method": "GET",
+      "path": "people/project-worker-startup/accounts"
+    },
+    {
+      "method": "POST",
+      "path": "people/project-worker-startup/prepare"
+    },
+    {
+      "method": "POST",
+      "path": "people/project-worker-startup/{personId}/placement/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/project-worker-startup/{personId}/placement/submit"
+    },
+    {
+      "method": "POST",
+      "path": "people/project-worker-startup/{personId}/placements/{caseId}/cancel"
+    },
+    {
+      "method": "GET",
       "path": "people/organization/drafts"
     },
     {
