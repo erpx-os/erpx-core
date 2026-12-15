@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44157,
+    "revision": 44163,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T03:03:36.559Z",
-      "expiresAt": "2026-12-15T03:33:36.559Z",
+      "heartbeatAt": "2026-12-15T03:04:05.938Z",
+      "expiresAt": "2026-12-15T03:34:05.938Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -449865,8 +449865,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w108",
           "claimedAt": "2026-12-15T03:01:54.972Z",
-          "heartbeatAt": "2026-12-15T03:03:36.559Z",
-          "expiresAt": "2026-12-15T03:33:36.559Z",
+          "heartbeatAt": "2026-12-15T03:04:05.938Z",
+          "expiresAt": "2026-12-15T03:34:05.938Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450728,22 +450728,64 @@
         "resources": [
           "owner:commercial"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w133",
-          "claimedAt": "2026-12-15T03:01:06.329Z",
-          "heartbeatAt": "2026-12-15T03:03:36.559Z",
-          "expiresAt": "2026-12-15T03:33:36.559Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "a7058ba0460f68adb5afb7397ba5d4ab9b6cc67a",
+        "lastPushedSha": "a7058ba0460f68adb5afb7397ba5d4ab9b6cc67a",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "a7058ba0460f68adb5afb7397ba5d4ab9b6cc67a",
+            "sourceKind": "committed",
+            "note": "r10w133 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope commercial",
+            "result": "passed",
+            "before": 2,
+            "after": 0,
+            "sourceSha": "a7058ba0460f68adb5afb7397ba5d4ab9b6cc67a",
+            "sourceKind": "committed",
+            "note": "scope files before=2 after=0"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "a7058ba0460f68adb5afb7397ba5d4ab9b6cc67a",
+            "sourceKind": "committed",
+            "note": "r10w133 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope commercial",
+            "result": "passed",
+            "before": 2,
+            "after": 0,
+            "sourceSha": "a7058ba0460f68adb5afb7397ba5d4ab9b6cc67a",
+            "sourceKind": "committed",
+            "note": "scope files before=2 after=0"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "a7058ba0460f68adb5afb7397ba5d4ab9b6cc67a",
+            "sourceKind": "committed",
+            "note": "r10w133 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope commercial",
+            "result": "passed",
+            "before": 2,
+            "after": 0,
+            "sourceSha": "a7058ba0460f68adb5afb7397ba5d4ab9b6cc67a",
+            "sourceKind": "committed",
+            "note": "scope files before=2 after=0"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Wave D step (c): after w132 fold lands, delete public/purchase-command-boundary.ts legacy shim (4 lines) and its package.json export; verify zero importers by grep; targeted tests + tsc. QUEUED: claim only after w132 stamps. Report to .scratch/dev/lanes/r10w133/REPORT.md.",
+        "nextAction": "r10w133 stamp migrated",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -450948,8 +450990,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w136",
           "claimedAt": "2026-12-15T03:01:54.176Z",
-          "heartbeatAt": "2026-12-15T03:03:36.559Z",
-          "expiresAt": "2026-12-15T03:33:36.559Z",
+          "heartbeatAt": "2026-12-15T03:04:05.938Z",
+          "expiresAt": "2026-12-15T03:34:05.938Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450982,8 +451024,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w138",
           "claimedAt": "2026-12-15T03:03:07.762Z",
-          "heartbeatAt": "2026-12-15T03:03:36.559Z",
-          "expiresAt": "2026-12-15T03:33:36.559Z",
+          "heartbeatAt": "2026-12-15T03:04:05.938Z",
+          "expiresAt": "2026-12-15T03:34:05.938Z",
           "generation": 358
         },
         "baseSha": null,
@@ -451016,8 +451058,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w137",
           "claimedAt": "2026-12-15T03:03:38.258Z",
-          "heartbeatAt": "2026-12-15T03:03:38.258Z",
-          "expiresAt": "2026-12-15T03:33:38.258Z",
+          "heartbeatAt": "2026-12-15T03:04:05.938Z",
+          "expiresAt": "2026-12-15T03:34:05.938Z",
           "generation": 358
         },
         "baseSha": null,
@@ -451029,6 +451071,42 @@
         "nextAction": "Wave D step 1 third item per r10w119 REPORT: fix modules/crm/server/docs/SALES_CRM_MANIFEST_EVIDENCE.md lines 11-13 prose to cite the client+dev-enf split (purchase-boundary-client + development-package-enforcement) instead of the legacy purchase-command-boundary specifier. Verify the cited split against modules/commercial/server/src/public/purchase-boundary-client.ts exports (read-only). Zero legacy specifier strings in the file after. Report to .scratch/dev/lanes/r10w137/REPORT.md.",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.commercial.wave-d-adapter-deletion",
+        "goalId": "G4",
+        "owner": "commercial",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Wave D adapter file + export deletion",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/commercial/server/src/**",
+          "modules/commercial/server/package.json",
+          "tests/unit/commercial/native-purchase-command-read.test.ts"
+        ],
+        "resources": [
+          "owner:commercial"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w139",
+          "claimedAt": "2026-12-15T03:04:14.749Z",
+          "heartbeatAt": "2026-12-15T03:04:14.749Z",
+          "expiresAt": "2026-12-15T03:34:14.749Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Wave D step 5 remainder per r10w119 REPORT + r10w132/r10w133 reports: first repoint any remaining direct relative import of adapters/purchase-command-boundary (tests/unit/commercial/native-purchase-command-read.test.ts:6 primePurchaseBoundary) to @erpx/commercial-server/public/purchase-boundary-client; verify zero importers of the adapter file and its package export repo-wide by grep (excluding .cache); then delete modules/commercial/server/src/adapters/purchase-command-boundary.ts (2-line shim) and remove package.json export ./adapters/purchase-command-boundary (line 17). Targeted vitest (native-purchase-command-read 11/11) + commercial tsc pass. Report to .scratch/dev/lanes/r10w139/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -451037,21 +451115,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3766,
-      "migratedPackets": 3629,
+      "totalPackets": 3767,
+      "migratedPackets": 3630,
       "statusCounts": {
         "pending": 3,
         "in_progress": 5,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3629,
+        "migrated": 3630,
         "blocked": 129,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T03:03:39.074Z",
+    "updatedAt": "2026-12-15T03:04:14.758Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
