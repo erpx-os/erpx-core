@@ -52,6 +52,35 @@ pub const SQL_POS_GOODS: &str = r#"SELECT settings.*,mapping.command_id pos_setu
  JOIN pos_receipts approval ON approval.company_id=settings.company_id AND approval.result_json::jsonb=approval_audit.details_json::jsonb->'result' AND approval.result_json::jsonb->>'id'=settings.company_id AND approval.result_json::jsonb->>'state'='approved'
  WHERE settings.accounting_prepared_by IS NOT NULL AND settings.accounting_approved_by IS NOT NULL) accounting ON accounting.company_id=settings.company_id AND accounting.currency=settings.currency AND accounting.accounts_json::jsonb->>'chartId'=settings.chart_id AND accounting.accounts_json::jsonb->>'inventory'=settings.inventory_account_id AND (?::text IS NULL OR accounting.warehouse_id=?)
  WHERE settings.company_id=? ORDER BY mapping.created_at,mapping.command_id,accounting.bootstrap_receipt_id,accounting.approval_receipt_id LIMIT 1"#;
+/// `commerce_rd_mfg_initial_stock_source` — binds `[company_id]`.
+/// Byte-identical to the Commerce registry statement
+/// `SQL_MFG_INITIAL_STOCK_SOURCE`
+/// (`modules/commerce/server/src/adapters/native_commerce_read_sql.rs`,
+/// kind `RD_MFG_INITIAL_STOCK_SOURCE`, bind_count 1): accepts
+/// `commerce.manufacturing-posting-setup.initialize` or
+/// `.confirm-existing` with the `_manufacturingExistingPostingSetup`
+/// marker, joins the THB chart; aliases
+/// `manufacturing_setup_command_id` / `manufacturing_setup_request_hash`.
+pub const SQL_MFG_GOODS: &str = r#"SELECT s.*,r.command_id manufacturing_setup_command_id,r.request_hash manufacturing_setup_request_hash
+ FROM commerce_settings s JOIN (SELECT r.* FROM command_receipts r WHERE
+ (r.operation='commerce.manufacturing-posting-setup.initialize' AND r.result_json::jsonb->>'id'=r.record_id AND r.result_json::jsonb->>'status'='configured' AND r.result_json::jsonb->>'version'='1' AND r.authority_json::jsonb->>'companyId'=r.record_id)
+ OR (r.operation='commerce.manufacturing-posting-setup.confirm-existing' AND jsonb_exists(r.result_json::jsonb,'_manufacturingExistingPostingSetup')
+ AND r.authority_json::jsonb->>'companyId'=r.record_id AND r.result_json::jsonb->>'id'=r.record_id AND r.result_json::jsonb->>'status'='confirmed-existing' AND r.result_json::jsonb->>'version'='1'
+ AND r.result_json::jsonb->'_manufacturingExistingPostingSetup'->>'kind'='manufacturing-existing-posting-setup'
+ AND r.result_json::jsonb->'_manufacturingExistingPostingSetup'->>'companyId'=r.record_id
+ AND r.result_json::jsonb->'_manufacturingExistingPostingSetup'->>'confirmationCommandId'=r.command_id
+ AND r.result_json::jsonb->'_manufacturingExistingPostingSetup'->'mapping'->>'company_id'=r.record_id)) r ON r.record_id=s.company_id
+ AND (r.operation='commerce.manufacturing-posting-setup.initialize' OR to_regclass('commerce_mfg_existing_posting_confirmations') IS NOT NULL AND r.result_json::jsonb->'_manufacturingExistingPostingSetup'->'mapping'=to_jsonb(s))
+ JOIN finance_charts chart ON chart.id=s.chart_id AND chart.company_id=s.company_id AND chart.base_currency='THB'
+ WHERE s.company_id=? ORDER BY r.created_at,r.command_id LIMIT 1"#;
+/// Lane28 manufacturing history — binds
+/// `[$1 company, $2 warehouse, $3 product]`.
+/// Byte-identical to `STOCK_HISTORY_SQL`
+/// (`modules/manufacturing/server/src/adapters/native_lane_28/domain.rs`,
+/// sha256 `f0c4bf5922861bd1152a965183c89f9175125d30af2eab2c3c600ebd02c289cf`).
+/// Already `$n`-numbered: bind directly, do not pass through
+/// `numbered()`.
+pub const SQL_MFG_STOCK_HISTORY: &str = "SELECT EXISTS(SELECT 1 FROM manufacturing_material_reservations r JOIN manufacturing_orders o ON o.id=r.order_id WHERE o.company_id=$1 AND r.warehouse_id=$2 AND r.product_id=$3) OR EXISTS(SELECT 1 FROM manufacturing_inventory_moves m JOIN manufacturing_orders o ON o.id=m.order_id WHERE o.company_id=$1 AND m.warehouse_id=$2 AND m.product_id=$3) AS history";
 /// `commerce_rd_initial_count_warehouses` — binds `[company, branch, branch]`.
 pub const SQL_WAREHOUSES_CHOICES: &str = "SELECT id,name,branch_id FROM commerce_warehouses WHERE company_id=? AND status='active' AND (?::text IS NULL OR branch_id=?) ORDER BY name,id";
 /// `commerce_rd_count_active_stock_products` — binds `[company_id]`.
@@ -176,6 +205,87 @@ impl InitialPhysicalSourcePort for PgInitialPhysicalSourcePort {
         Box::pin(async move {
             let sql = first_statement(&numbered(SQL_GOODS), "__initial_goods");
             first(connection, &sql, &[opt(company)]).await
+        })
+    }
+
+    fn pos_goods<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company: &'a str,
+        warehouse_id: Option<&'a str>,
+    ) -> PgWorkFuture<'a, Option<Value>, BusinessError> {
+        Box::pin(async move {
+            let sql = first_statement(&numbered(SQL_POS_GOODS), "__initial_pos_goods");
+            first(
+                connection,
+                &sql,
+                &[
+                    warehouse_id.map(str::to_owned),
+                    warehouse_id.map(str::to_owned),
+                    opt(company),
+                ],
+            )
+            .await
+        })
+    }
+
+    fn pos_schema_ready<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+    ) -> PgWorkFuture<'a, bool, BusinessError> {
+        Box::pin(async move {
+            let sql = statement_sql(RD_SCHEMA_READY_POS);
+            sqlx::query_scalar::<_, bool>(AssertSqlSafe(sql.as_str()))
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(|_| PgTransactionError::Business(unavailable()))
+        })
+    }
+
+    fn mfg_goods<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company: &'a str,
+    ) -> PgWorkFuture<'a, Option<Value>, BusinessError> {
+        Box::pin(async move {
+            let sql = first_statement(&numbered(SQL_MFG_GOODS), "__initial_mfg_goods");
+            first(connection, &sql, &[opt(company)]).await
+        })
+    }
+
+    fn mfg_schema_ready<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+    ) -> PgWorkFuture<'a, bool, BusinessError> {
+        Box::pin(async move {
+            let sql = statement_sql(RD_SCHEMA_READY_MANUFACTURING);
+            sqlx::query_scalar::<_, bool>(AssertSqlSafe(sql.as_str()))
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(|_| PgTransactionError::Business(unavailable()))
+        })
+    }
+
+    fn mfg_prior_history<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company: &'a str,
+        warehouse_id: &'a str,
+        product_id: &'a str,
+    ) -> PgWorkFuture<'a, bool, BusinessError> {
+        Box::pin(async move {
+            let lane28 = sqlx::query_scalar::<_, bool>(AssertSqlSafe(SQL_MFG_STOCK_HISTORY))
+                .bind(company)
+                .bind(warehouse_id)
+                .bind(product_id)
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(|_| PgTransactionError::Business(unavailable()))?;
+            if lane28 {
+                return Ok(true);
+            }
+            self.prior_history(connection, warehouse_id, product_id)
+                .await
         })
     }
 
@@ -423,6 +533,9 @@ mod tests {
     fn statements_number_placeholders_in_bind_order() {
         let goods = numbered(SQL_GOODS);
         assert!(goods.contains("s.company_id=$1"));
+        let mfg_goods = numbered(SQL_MFG_GOODS);
+        assert!(mfg_goods.contains("s.company_id=$1"));
+        assert!(!mfg_goods.contains('?'));
         assert!(!goods.contains('?'));
         let image = numbered(SQL_FINANCE_IMAGE);
         assert!(image.contains("p.start_date<=$1 AND p.end_date>=$2"));

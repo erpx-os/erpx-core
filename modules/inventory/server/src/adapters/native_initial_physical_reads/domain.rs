@@ -179,6 +179,40 @@ pub fn pos_schema_required() -> BusinessError {
     )
 }
 
+/// Retained Manufacturing `assertSelection` failures, in TS order
+/// (`manufacturing-initial-physical-stock-count.ts`).
+pub fn mfg_setup_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "MANUFACTURING_INITIAL_PHYSICAL_STOCK_SETUP_REQUIRED",
+        "Configure the real Manufacturing posting mapping first.",
+    )
+}
+
+pub fn mfg_selection_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "MANUFACTURING_INITIAL_PHYSICAL_STOCK_SELECTION_UNAVAILABLE",
+        "Choose an active stock item and warehouse in the selected Stock scope.",
+    )
+}
+
+pub fn mfg_prior_history() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "MANUFACTURING_INITIAL_PHYSICAL_STOCK_HISTORY",
+        "Existing stock or prior stock history cannot be initialized again.",
+    )
+}
+
+pub fn mfg_context_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "MANUFACTURING_INITIAL_PHYSICAL_STOCK_CONTEXT_CHANGED",
+        "The original selected item, warehouse, posting references or Stock assignment changed.",
+    )
+}
+
 /// Retained unit source-probe miss (404).
 pub fn source_unavailable() -> BusinessError {
     BusinessError::new(
@@ -458,6 +492,76 @@ impl PosInitialView {
                 "schemaAvailable": self.schema_available,
                 "postingConfigured": self.posting_configured,
                 "accountingApproved": self.accounting_approved,
+                "varianceAccountAvailable": self.variance_account_available,
+                "postingPeriodAvailable": self.posting_period_available,
+            },
+            "warehouses": self.warehouses,
+            "branches": self.branches,
+            "products": self.products,
+            "record": self.record,
+        })
+    }
+}
+
+/// Retained Manufacturing `ManufacturingInitialPhysicalStockCountView`
+/// wire shape (exact keys). Same top-level keys as `InitialView`;
+/// readiness carries the four manufacturing keys (`schemaAvailable`,
+/// `postingConfigured`, `varianceAccountAvailable`,
+/// `postingPeriodAvailable`, no `accountingApproved`), and
+/// `canCreateWarehouse` / `canCreateProduct` stay live
+/// (`prepare && goods` in TS, unlike POS which never creates masters).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct MfgInitialView {
+    pub company_id: String,
+    pub available: bool,
+    pub currency: Option<String>,
+    pub document_currency: Option<String>,
+    pub context_key: Option<String>,
+    pub unavailable_reason: Option<&'static str>,
+    pub can_prepare: bool,
+    pub can_create_warehouse: bool,
+    pub can_create_product: bool,
+    pub selection: InitialSelection,
+    pub schema_available: bool,
+    pub posting_configured: bool,
+    pub variance_account_available: bool,
+    pub posting_period_available: bool,
+    pub warehouses: Vec<Value>,
+    pub branches: Vec<Value>,
+    pub products: Vec<Value>,
+    pub record: Option<Value>,
+}
+
+impl MfgInitialView {
+    /// Retained Manufacturing `empty(actor, reason)` view before any
+    /// unit read.
+    pub fn empty(company_id: &str, reason: &'static str) -> Self {
+        Self {
+            company_id: company_id.to_owned(),
+            unavailable_reason: Some(reason),
+            ..Self::default()
+        }
+    }
+
+    pub fn into_value(self) -> Value {
+        serde_json::json!({
+            "companyId": self.company_id,
+            "available": self.available,
+            "currency": self.currency,
+            "documentCurrency": self.document_currency,
+            "contextKey": self.context_key,
+            "unavailableReason": self.unavailable_reason,
+            "canPrepare": self.can_prepare,
+            "canCreateWarehouse": self.can_create_warehouse,
+            "canCreateProduct": self.can_create_product,
+            "selection": {
+                "warehouseId": self.selection.warehouse_id,
+                "productId": self.selection.product_id,
+                "countDate": self.selection.count_date,
+            },
+            "readiness": {
+                "schemaAvailable": self.schema_available,
+                "postingConfigured": self.posting_configured,
                 "varianceAccountAvailable": self.variance_account_available,
                 "postingPeriodAvailable": self.posting_period_available,
             },
@@ -750,6 +854,44 @@ impl PosSeedProof {
             "posApprovalRequestHash": self.pos_approval_request_hash,
             "posApprovalAuditId": self.pos_approval_audit_id,
             "posAccountingImageHash": self.pos_accounting_image_hash,
+            "chartId": self.chart_id,
+            "inventoryAccountId": self.inventory_account_id,
+            "varianceAccountId": self.variance_account_id,
+            "currency": self.currency,
+        })
+    }
+}
+
+/// Retained Manufacturing `ManufacturingInitialPhysicalStockProof`
+/// wire shape (exact keys, TS field order).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MfgSeedProof {
+    pub count_id: String,
+    pub company_id: String,
+    pub warehouse_id: String,
+    pub branch_id: String,
+    pub product_id: String,
+    pub count_command_id: String,
+    pub manufacturing_setup_command_id: String,
+    pub manufacturing_setup_request_hash: String,
+    pub chart_id: String,
+    pub inventory_account_id: String,
+    pub variance_account_id: String,
+    pub currency: String,
+}
+
+impl MfgSeedProof {
+    pub fn into_value(&self) -> Value {
+        serde_json::json!({
+            "kind": "manufacturing-initial-physical-stock-count",
+            "countId": self.count_id,
+            "companyId": self.company_id,
+            "warehouseId": self.warehouse_id,
+            "branchId": self.branch_id,
+            "productId": self.product_id,
+            "countCommandId": self.count_command_id,
+            "manufacturingSetupCommandId": self.manufacturing_setup_command_id,
+            "manufacturingSetupRequestHash": self.manufacturing_setup_request_hash,
             "chartId": self.chart_id,
             "inventoryAccountId": self.inventory_account_id,
             "varianceAccountId": self.variance_account_id,
@@ -1153,5 +1295,85 @@ mod tests {
         assert_eq!(value["currency"], "THB");
         assert!(object.get("goodsSetupCommandId").is_none());
         assert!(object.get("goodsSetupRequestHash").is_none());
+    }
+
+    #[test]
+    fn mfg_error_codes_and_messages_are_exact() {
+        let cases = [
+            (
+                mfg_setup_required(),
+                "MANUFACTURING_INITIAL_PHYSICAL_STOCK_SETUP_REQUIRED",
+                "Configure the real Manufacturing posting mapping first.",
+            ),
+            (
+                mfg_selection_unavailable(),
+                "MANUFACTURING_INITIAL_PHYSICAL_STOCK_SELECTION_UNAVAILABLE",
+                "Choose an active stock item and warehouse in the selected Stock scope.",
+            ),
+            (
+                mfg_prior_history(),
+                "MANUFACTURING_INITIAL_PHYSICAL_STOCK_HISTORY",
+                "Existing stock or prior stock history cannot be initialized again.",
+            ),
+            (
+                mfg_context_changed(),
+                "MANUFACTURING_INITIAL_PHYSICAL_STOCK_CONTEXT_CHANGED",
+                "The original selected item, warehouse, posting references or Stock assignment changed.",
+            ),
+        ];
+        for (error, code, message) in cases {
+            assert_eq!(error.code, code);
+            assert_eq!(error.message, message);
+        }
+    }
+
+    #[test]
+    fn mfg_empty_view_and_seed_proof_keep_retained_shape() {
+        let value = MfgInitialView::empty("company-1", "stock-authority-required").into_value();
+        assert_eq!(value["companyId"], "company-1");
+        assert_eq!(value["available"], false);
+        assert_eq!(value["unavailableReason"], "stock-authority-required");
+        assert_eq!(value["canCreateWarehouse"], false);
+        assert_eq!(value["canCreateProduct"], false);
+        assert_eq!(value.as_object().unwrap().len(), 15);
+        let readiness = value["readiness"].as_object().unwrap();
+        assert_eq!(readiness.len(), 4);
+        for key in [
+            "schemaAvailable",
+            "postingConfigured",
+            "varianceAccountAvailable",
+            "postingPeriodAvailable",
+        ] {
+            assert_eq!(readiness[key], false, "{key}");
+        }
+        assert!(readiness.get("accountingApproved").is_none());
+        assert!(readiness.get("goodsConfigured").is_none());
+
+        let proof = MfgSeedProof {
+            count_id: "count-command-1".into(),
+            company_id: "company-1".into(),
+            warehouse_id: "warehouse-1".into(),
+            branch_id: "branch-1".into(),
+            product_id: "product-1".into(),
+            count_command_id: "command-1".into(),
+            manufacturing_setup_command_id: "mfg-setup-1".into(),
+            manufacturing_setup_request_hash: "mfg-hash-1".into(),
+            chart_id: "chart-1".into(),
+            inventory_account_id: "inv-1".into(),
+            variance_account_id: "var-1".into(),
+            currency: "THB".into(),
+        };
+        let value = proof.into_value();
+        assert_eq!(value.as_object().unwrap().len(), 13);
+        assert_eq!(value["kind"], "manufacturing-initial-physical-stock-count");
+        assert_eq!(value["manufacturingSetupCommandId"], "mfg-setup-1");
+        assert_eq!(value["manufacturingSetupRequestHash"], "mfg-hash-1");
+        assert!(
+            value
+                .as_object()
+                .unwrap()
+                .get("goodsSetupCommandId")
+                .is_none()
+        );
     }
 }

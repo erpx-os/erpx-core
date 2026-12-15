@@ -44,14 +44,15 @@ use crate::adapters::marked_count_authority::{
     MarkedCountAuthorityPort, MarkedCountKind, package_required, permission_required,
     scope_required,
 };
-use crate::adapters::native_command_sql::{
-    RD_COUNT_DECISIONS, RD_COUNT_LINES, RD_COUNT_SCOPED, RD_INITIAL_COUNT_SOURCE_PROOF,
-};
+use crate::adapters::native_command_sql::{RD_COUNT_DECISIONS, RD_COUNT_LINES, RD_COUNT_SCOPED};
 use crate::adapters::native_initial_physical_reads::domain::{
-    CAPABILITIES, InitialPhysicalActor, InitialSelection, InitialView, SeedInput, SeedProof,
-    context_changed, context_key, minor_to_decimal, period_unavailable, prior_history,
-    record_flags, record_unavailable, selection_image, selection_unavailable, setup_required,
-    source_unavailable, unavailable, variance_required,
+    InitialPhysicalActor, InitialSelection, InitialView, MfgInitialView, MfgSeedProof,
+    PosInitialView, PosSeedProof, SeedInput, SeedProof, context_changed, context_key,
+    mfg_context_changed, mfg_prior_history, mfg_selection_unavailable, mfg_setup_required,
+    minor_to_decimal, period_unavailable, pos_accounting_required, pos_context_changed,
+    pos_prior_history, pos_schema_required, pos_selection_unavailable, pos_setup_required,
+    prior_history, record_flags, record_unavailable, selection_image, selection_unavailable,
+    setup_required, source_unavailable, unavailable, variance_required,
 };
 use crate::adapters::native_lane_17::domain::LaneReadKind;
 use crate::adapters::native_lane_17::postgres::numbered_owner_sql;
@@ -115,6 +116,61 @@ pub trait InitialPhysicalSourcePort: Send + Sync {
         company: &'a str,
         branch: Option<&'a str>,
     ) -> PgWorkFuture<'a, InitialChoices, BusinessError>;
+    /// POS variant goods (`posInitialPhysicalStockCommerceSource`):
+    /// the POS posting-setup row for the company, optionally pinned
+    /// to the selected register warehouse. Default fails closed so
+    /// unbound ports stay unavailable; the in-crate Postgres port
+    /// implements the retained statement.
+    fn pos_goods<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+        _company: &'a str,
+        _warehouse_id: Option<&'a str>,
+    ) -> PgWorkFuture<'a, Option<Value>, BusinessError> {
+        Box::pin(async { Err(unavailable().into()) })
+    }
+    /// POS schema probe (`schemaReady(database, 'pos')`): whether
+    /// `inventory_pos_initial_physical_sources` exists. Default
+    /// `false`, matching a probe miss in the retained chain.
+    fn pos_schema_ready<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+    ) -> PgWorkFuture<'a, bool, BusinessError> {
+        Box::pin(async { Ok(false) })
+    }
+    /// Manufacturing variant goods
+    /// (`manufacturingInitialPhysicalStockCommerceSource`): the
+    /// manufacturing posting-setup row for the company. Default
+    /// fails closed so unbound ports stay unavailable.
+    fn mfg_goods<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+        _company: &'a str,
+    ) -> PgWorkFuture<'a, Option<Value>, BusinessError> {
+        Box::pin(async { Err(unavailable().into()) })
+    }
+    /// Manufacturing schema probe (`schemaReady(database,
+    /// 'manufacturing')`): whether
+    /// `inventory_mfg_initial_physical_sources` exists. Default
+    /// `false`, matching a probe miss in the retained chain.
+    fn mfg_schema_ready<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+    ) -> PgWorkFuture<'a, bool, BusinessError> {
+        Box::pin(async { Ok(false) })
+    }
+    /// Manufacturing prior history: lane28 reservations/moves
+    /// EXISTS or the shared stock-history probe (TS `history()`).
+    /// Default `false`, matching a probe miss.
+    fn mfg_prior_history<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+        _company: &'a str,
+        _warehouse_id: &'a str,
+        _product_id: &'a str,
+    ) -> PgWorkFuture<'a, bool, BusinessError> {
+        Box::pin(async { Ok(false) })
+    }
 }
 
 /// Fail-closed source port used when composition has not bound the
@@ -261,6 +317,28 @@ pub fn assert_selection_pos(facts: &SelectionFacts) -> Result<(), BusinessError>
     Ok(())
 }
 
+/// Retained Manufacturing `assertSelection` in TS order: setup,
+/// masters, prior, variance, period. No schema check here (TS
+/// checks schema only as workspace readiness).
+pub fn assert_selection_mfg(facts: &SelectionFacts) -> Result<(), BusinessError> {
+    if facts.goods.is_none() {
+        return Err(mfg_setup_required());
+    }
+    if facts.masters.is_none() {
+        return Err(mfg_selection_unavailable());
+    }
+    if facts.prior {
+        return Err(mfg_prior_history());
+    }
+    if facts.finance.config.is_none() {
+        return Err(variance_required());
+    }
+    if facts.finance.period.is_none() {
+        return Err(period_unavailable());
+    }
+    Ok(())
+}
+
 fn text(row: &Value, key: &str) -> Result<String, BusinessError> {
     match row.get(key) {
         Some(Value::String(text)) => Ok(text.clone()),
@@ -332,6 +410,30 @@ pub fn shape_record_pos(
         flow,
         access,
         "pos-initial-physical-stock-count",
+    )
+}
+
+/// Manufacturing variant of `record()`: identical rows and flag
+/// conjunctions, `sourceKind` stamped
+/// `manufacturing-initial-physical-stock-count`.
+pub fn shape_record_mfg(
+    actor: &InitialPhysicalActor,
+    count: &Value,
+    lines: &[Value],
+    lots: &[Value],
+    decisions: &[Value],
+    flow: &Value,
+    access: &InventoryPurchasedAccess,
+) -> Result<Value, BusinessError> {
+    shape_record_kind(
+        actor,
+        count,
+        lines,
+        lots,
+        decisions,
+        flow,
+        access,
+        "manufacturing-initial-physical-stock-count",
     )
 }
 
@@ -712,6 +814,106 @@ pub fn shape_workspace_pos(
     view
 }
 
+/// Pure retained Manufacturing selection-workspace shaping
+/// (no-count-id branch), mirroring
+/// `manufacturingInitialPhysicalStockCountWorkspace`: no accounting
+/// gate, `postingConfigured` from the manufacturing goods row,
+/// `schemaAvailable` from the caller probe, masters offered when
+/// `prepare && goods`, and the TS reason precedence
+/// (`manufacturing-posting-required`, `schema-required`,
+/// `selection-required`, then the shared selection reasons).
+pub fn shape_workspace_mfg(
+    actor: &InitialPhysicalActor,
+    selection: &InitialSelection,
+    goods: Option<&Value>,
+    fallback: &FinanceFacts,
+    choices: Option<&InitialChoices>,
+    source: Option<&SelectionFacts>,
+    new_work: bool,
+    schema_available: bool,
+) -> MfgInitialView {
+    let prepare = actor.can_prepare() && new_work;
+    let mut view = MfgInitialView {
+        company_id: actor.company_id.clone(),
+        available: true,
+        document_currency: goods.and_then(|row| opt_text(row, "currency").ok().flatten()),
+        currency: goods
+            .map(|_| {
+                fallback
+                    .config
+                    .as_ref()
+                    .and_then(|config| opt_text(config, "currency").ok().flatten())
+                    .filter(|text| !text.is_empty())
+            })
+            .unwrap_or(None),
+        schema_available,
+        posting_configured: goods.is_some(),
+        can_create_warehouse: prepare && goods.is_some(),
+        can_create_product: prepare && goods.is_some(),
+        selection: selection.clone(),
+        ..MfgInitialView::default()
+    };
+    if prepare {
+        if let Some(choices) = choices {
+            let (warehouses, branches, products) = fill_choices(actor, choices);
+            view.warehouses = warehouses;
+            view.branches = branches;
+            view.products = products;
+        }
+    }
+    if goods.is_none() {
+        view.unavailable_reason = Some("manufacturing-posting-required");
+        return view;
+    }
+    if !schema_available {
+        view.unavailable_reason = Some("schema-required");
+        return view;
+    }
+    if selection.warehouse_id.is_none()
+        || selection.product_id.is_none()
+        || selection.count_date.is_none()
+    {
+        view.unavailable_reason = Some("selection-required");
+        return view;
+    }
+    let source = match source {
+        Some(source) => source,
+        None => {
+            view.unavailable_reason = Some("selection-required");
+            return view;
+        }
+    };
+    if let Some(config) = &source.finance.config {
+        if let Ok(Some(currency)) = opt_text(config, "currency") {
+            view.currency = Some(currency);
+        }
+    }
+    view.variance_account_available = source.finance.config.is_some();
+    view.posting_period_available = source.finance.period.is_some();
+    view.unavailable_reason = if source.masters.is_none() {
+        Some("selection-unavailable")
+    } else if source.prior {
+        Some("prior-stock-history")
+    } else if source.finance.config.is_none() {
+        Some("variance-account-required")
+    } else if source.finance.period.is_none() {
+        Some("period-required")
+    } else {
+        None
+    };
+    view.can_prepare = prepare && view.unavailable_reason.is_none();
+    if view.can_prepare {
+        view.context_key = Some(context_key(
+            actor,
+            selection.warehouse_id.as_deref().unwrap_or_default(),
+            selection.product_id.as_deref().unwrap_or_default(),
+            selection.count_date.as_deref().unwrap_or_default(),
+            &source.image(),
+        ));
+    }
+    view
+}
+
 /// Pure retained seed capture: assert the selection, bind the
 /// context key to the actor, then build the exact proof the native
 /// create/seed command persists. Performs no write.
@@ -803,6 +1005,51 @@ pub fn build_seed_pos(
     Ok(serde_json::json!({
         "input": input.input.clone(),
         "seed": {"kind": "pos", "proof": proof.into_value()},
+    }))
+}
+
+/// Pure retained Manufacturing seed capture
+/// (`manufacturingInitialPhysicalStockSeed`): Manufacturing
+/// assert, actor-bound context key, exact Manufacturing proof.
+/// No write.
+pub fn build_seed_mfg(
+    actor: &InitialPhysicalActor,
+    input: &SeedInput,
+    key: &str,
+    facts: &SelectionFacts,
+) -> Result<Value, BusinessError> {
+    assert_selection_mfg(facts)?;
+    if input.context_key
+        != context_key(
+            actor,
+            &input.warehouse_id,
+            &input.product_id,
+            &input.count_date,
+            &facts.image(),
+        )
+    {
+        return Err(mfg_context_changed());
+    }
+    let goods = facts.goods.as_ref().expect("asserted");
+    let (warehouse, _product) = facts.masters.as_ref().expect("asserted");
+    let config = facts.finance.config.as_ref().expect("asserted");
+    let proof = MfgSeedProof {
+        count_id: format!("count-{key}"),
+        company_id: actor.company_id.clone(),
+        warehouse_id: input.warehouse_id.clone(),
+        branch_id: text(warehouse, "branch_id")?,
+        product_id: input.product_id.clone(),
+        count_command_id: key.to_owned(),
+        manufacturing_setup_command_id: text(goods, "manufacturing_setup_command_id")?,
+        manufacturing_setup_request_hash: text(goods, "manufacturing_setup_request_hash")?,
+        chart_id: text(config, "chart_id")?,
+        inventory_account_id: text(config, "inventory_account_id")?,
+        variance_account_id: text(config, "variance_account_id")?,
+        currency: text(config, "currency")?,
+    };
+    Ok(serde_json::json!({
+        "input": input.input.clone(),
+        "seed": {"kind": "manufacturing", "proof": proof.into_value()},
     }))
 }
 
@@ -972,6 +1219,39 @@ async fn selection_facts_with_goods(
     let finance = sources.finance(connection, &actor.company_id, date).await?;
     let prior = sources
         .prior_history(connection, warehouse_id, product_id)
+        .await?;
+    Ok(SelectionFacts {
+        goods,
+        masters,
+        finance,
+        prior,
+    })
+}
+
+/// Manufacturing `selection_facts_with_goods`: identical fan-out,
+/// with the Manufacturing prior-history probe (lane28 OR shared)
+/// in place of the shared probe.
+async fn selection_facts_mfg_with_goods(
+    connection: &mut PgConnection,
+    actor: &InitialPhysicalActor,
+    warehouse_id: &str,
+    product_id: &str,
+    date: &str,
+    sources: &dyn InitialPhysicalSourcePort,
+    goods: Option<Value>,
+) -> TxResult<SelectionFacts> {
+    let masters = sources
+        .masters(
+            connection,
+            &actor.company_id,
+            actor.branch_id.as_deref(),
+            warehouse_id,
+            product_id,
+        )
+        .await?;
+    let finance = sources.finance(connection, &actor.company_id, date).await?;
+    let prior = sources
+        .mfg_prior_history(connection, &actor.company_id, warehouse_id, product_id)
         .await?;
     Ok(SelectionFacts {
         goods,
@@ -1328,6 +1608,183 @@ pub async fn capture_pos_initial_physical_seed_pg(
     )
     .await?;
     build_seed_pos(actor, input, key, &facts).map_err(PgTransactionError::Business)
+}
+
+/// Read the retained Manufacturing workspace view on the caller's
+/// connection (`manufacturingInitialPhysicalStockCountWorkspace`):
+/// Manufacturing unit gate, Manufacturing goods/schema readiness,
+/// Manufacturing record shaping.
+pub async fn read_manufacturing_initial_physical_workspace_pg(
+    connection: &mut PgConnection,
+    actor: &InitialPhysicalActor,
+    selection: &InitialSelection,
+    today: &str,
+    now: TimestampMillis,
+    facts: &dyn InventoryPurchaseAccessPort,
+    authority: &dyn MarkedCountAuthorityPort,
+    sources: &dyn InitialPhysicalSourcePort,
+    flow_port: &dyn InitialFlowReadPort,
+) -> TxResult<Value> {
+    if actor.department_id.is_some() || !actor.has_inventory_read {
+        return Ok(
+            MfgInitialView::empty(&actor.company_id, "stock-authority-required").into_value(),
+        );
+    }
+    let (access, proof) = require_unit(
+        connection,
+        actor,
+        selection.count_id.as_deref(),
+        now,
+        facts,
+        authority,
+        MarkedCountKind::Manufacturing,
+    )
+    .await?;
+    let schema_available = sources.mfg_schema_ready(connection).await?;
+    if let Some(count_id) = &selection.count_id {
+        let binds = [
+            Some(count_id.clone()),
+            Some(actor.company_id.clone()),
+            actor.branch_id.clone(),
+            actor.branch_id.clone(),
+        ];
+        let count = first_row(connection, &statement_sql(RD_COUNT_SCOPED), &binds)
+            .await?
+            .ok_or_else(|| PgTransactionError::Business(record_unavailable()))?;
+        let warehouse = count.get("warehouse_id").cloned().map(|value| match value {
+            Value::String(text) => text,
+            other => other.to_string(),
+        });
+        let child_binds = [warehouse, Some(count_id.clone())];
+        let lines = rows(connection, &statement_sql(RD_COUNT_LINES), &child_binds).await?;
+        let lots = rows(
+            connection,
+            &numbered_owner_sql(LaneReadKind::CountLotLines),
+            &child_binds,
+        )
+        .await?;
+        let decisions = rows(
+            connection,
+            &statement_sql(RD_COUNT_DECISIONS),
+            &[Some(actor.company_id.clone()), Some(count_id.clone())],
+        )
+        .await?;
+        let flow = flow_port.flow(connection, actor, count_id).await?;
+        let record = shape_record_mfg(actor, &count, &lines, &lots, &decisions, &flow, &access)
+            .map_err(PgTransactionError::Business)?;
+        let currency = proof
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .and_then(|value| opt_text(&value, "currency").ok().flatten());
+        let mut view = MfgInitialView {
+            company_id: actor.company_id.clone(),
+            available: true,
+            currency,
+            schema_available,
+            record: Some(record),
+            ..MfgInitialView::default()
+        };
+        view.selection = InitialSelection::default();
+        return Ok(view.into_value());
+    }
+    let goods = sources.mfg_goods(connection, &actor.company_id).await?;
+    let fallback_date = selection.count_date.as_deref().unwrap_or(today);
+    let fallback = sources
+        .finance(connection, &actor.company_id, fallback_date)
+        .await?;
+    let prepare = actor.can_prepare() && access.new_work;
+    let choices = if prepare {
+        Some(
+            sources
+                .choices(connection, &actor.company_id, actor.branch_id.as_deref())
+                .await?,
+        )
+    } else {
+        None
+    };
+    let complete = selection.warehouse_id.is_some()
+        && selection.product_id.is_some()
+        && selection.count_date.is_some();
+    let source = if goods.is_some() && schema_available && complete {
+        Some(
+            selection_facts_mfg_with_goods(
+                connection,
+                actor,
+                selection.warehouse_id.as_deref().unwrap_or_default(),
+                selection.product_id.as_deref().unwrap_or_default(),
+                selection.count_date.as_deref().unwrap_or_default(),
+                sources,
+                goods.clone(),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    Ok(shape_workspace_mfg(
+        actor,
+        selection,
+        goods.as_ref(),
+        &fallback,
+        choices.as_ref(),
+        source.as_ref(),
+        access.new_work,
+        schema_available,
+    )
+    .into_value())
+}
+
+/// Read the retained Manufacturing record Flow on the caller's
+/// connection.
+pub async fn read_manufacturing_initial_physical_flow_pg(
+    connection: &mut PgConnection,
+    actor: &InitialPhysicalActor,
+    count_id: &str,
+    now: TimestampMillis,
+    facts: &dyn InventoryPurchaseAccessPort,
+    authority: &dyn MarkedCountAuthorityPort,
+    flow_port: &dyn InitialFlowReadPort,
+) -> TxResult<Value> {
+    require_unit(
+        connection,
+        actor,
+        Some(count_id),
+        now,
+        facts,
+        authority,
+        MarkedCountKind::Manufacturing,
+    )
+    .await?;
+    Ok(flow_port.flow(connection, actor, count_id).await?)
+}
+
+/// Capture the retained Manufacturing seed proof on the caller's
+/// connection. No schema probe first: the TS seed
+/// (`manufacturingInitialPhysicalStockSeed`) calls
+/// `selectionSource` + `assertSelection` with no `schemaReady`
+/// gate (verified in `manufacturing-initial-physical-stock-count.ts`;
+/// the unit wrapper does not gate schema either). No write: the
+/// native create/seed command owns the draft, receipt and
+/// immutable source row.
+pub async fn capture_manufacturing_initial_physical_seed_pg(
+    connection: &mut PgConnection,
+    actor: &InitialPhysicalActor,
+    input: &SeedInput,
+    key: &str,
+    sources: &dyn InitialPhysicalSourcePort,
+) -> TxResult<Value> {
+    let goods = sources.mfg_goods(connection, &actor.company_id).await?;
+    let facts = selection_facts_mfg_with_goods(
+        connection,
+        actor,
+        &input.warehouse_id,
+        &input.product_id,
+        &input.count_date,
+        sources,
+        goods,
+    )
+    .await?;
+    build_seed_mfg(actor, input, key, &facts).map_err(PgTransactionError::Business)
 }
 
 #[cfg(test)]
@@ -1925,5 +2382,263 @@ mod tests {
         let unapproved = pos_facts(Some(pos_goods(false)), true, false, true, true);
         let error = build_seed_pos(&actor, &input, "command-1", &unapproved).expect_err("denied");
         assert_eq!(error.code, "POS_INITIAL_PHYSICAL_STOCK_ACCOUNTING_REQUIRED");
+    }
+
+    fn mfg_goods() -> Value {
+        serde_json::json!({
+            "currency": "THB",
+            "manufacturing_setup_command_id": "mfg-setup-1",
+            "manufacturing_setup_request_hash": "mfg-hash-1",
+        })
+    }
+
+    fn mfg_facts(
+        goods: Option<Value>,
+        masters: bool,
+        prior: bool,
+        config: bool,
+        period: bool,
+    ) -> SelectionFacts {
+        SelectionFacts {
+            goods,
+            masters: masters.then(|| {
+                (
+                    serde_json::json!({"id": "warehouse-1", "branch_id": "branch-1"}),
+                    serde_json::json!({"id": "product-1"}),
+                )
+            }),
+            finance: finance(config, period),
+            prior,
+        }
+    }
+
+    #[test]
+    fn assert_selection_mfg_follows_retained_order_and_codes() {
+        let cases = [
+            (
+                mfg_facts(None, false, true, false, false),
+                "MANUFACTURING_INITIAL_PHYSICAL_STOCK_SETUP_REQUIRED",
+            ),
+            (
+                mfg_facts(Some(mfg_goods()), false, true, false, false),
+                "MANUFACTURING_INITIAL_PHYSICAL_STOCK_SELECTION_UNAVAILABLE",
+            ),
+            (
+                mfg_facts(Some(mfg_goods()), true, true, false, false),
+                "MANUFACTURING_INITIAL_PHYSICAL_STOCK_HISTORY",
+            ),
+            (
+                mfg_facts(Some(mfg_goods()), true, false, false, false),
+                "VARIANCE_ACCOUNT_REQUIRED",
+            ),
+            (
+                mfg_facts(Some(mfg_goods()), true, false, true, false),
+                "PERIOD_UNAVAILABLE",
+            ),
+        ];
+        for (facts, code) in cases {
+            assert_eq!(assert_selection_mfg(&facts).expect_err("denied").code, code);
+        }
+        assert!(
+            assert_selection_mfg(&mfg_facts(Some(mfg_goods()), true, false, true, true)).is_ok()
+        );
+    }
+
+    #[test]
+    fn mfg_workspace_shaping_keeps_retained_reason_precedence() {
+        let actor = actor();
+        let fallback = finance(true, true);
+        let goods = mfg_goods();
+
+        let no_goods = shape_workspace_mfg(
+            &actor,
+            &complete_selection(),
+            None,
+            &fallback,
+            None,
+            None,
+            true,
+            true,
+        );
+        assert_eq!(
+            no_goods.unavailable_reason,
+            Some("manufacturing-posting-required")
+        );
+        assert!(!no_goods.posting_configured && no_goods.schema_available);
+        assert!(!no_goods.can_create_warehouse && !no_goods.can_create_product);
+        let value = shape_workspace_mfg(
+            &actor,
+            &complete_selection(),
+            None,
+            &fallback,
+            None,
+            None,
+            true,
+            true,
+        )
+        .into_value();
+        assert_eq!(value["readiness"]["postingConfigured"], false);
+        assert_eq!(value["readiness"]["schemaAvailable"], true);
+        assert!(value["readiness"].get("accountingApproved").is_none());
+        assert!(value["readiness"].get("goodsConfigured").is_none());
+
+        let no_schema = shape_workspace_mfg(
+            &actor,
+            &complete_selection(),
+            Some(&goods),
+            &fallback,
+            None,
+            None,
+            true,
+            false,
+        );
+        assert_eq!(no_schema.unavailable_reason, Some("schema-required"));
+        assert!(!no_schema.schema_available && no_schema.posting_configured);
+        assert!(no_schema.can_create_warehouse && no_schema.can_create_product);
+
+        let partial = InitialSelection {
+            warehouse_id: Some("warehouse-1".into()),
+            ..InitialSelection::default()
+        };
+        let incomplete = shape_workspace_mfg(
+            &actor,
+            &partial,
+            Some(&goods),
+            &fallback,
+            None,
+            None,
+            true,
+            true,
+        );
+        assert_eq!(incomplete.unavailable_reason, Some("selection-required"));
+
+        for (source, reason) in [
+            (
+                mfg_facts(Some(mfg_goods()), false, false, true, true),
+                "selection-unavailable",
+            ),
+            (
+                mfg_facts(Some(mfg_goods()), true, true, true, true),
+                "prior-stock-history",
+            ),
+            (
+                mfg_facts(Some(mfg_goods()), true, false, false, true),
+                "variance-account-required",
+            ),
+            (
+                mfg_facts(Some(mfg_goods()), true, false, true, false),
+                "period-required",
+            ),
+        ] {
+            let view = shape_workspace_mfg(
+                &actor,
+                &complete_selection(),
+                Some(&goods),
+                &fallback,
+                None,
+                Some(&source),
+                true,
+                true,
+            );
+            assert_eq!(view.unavailable_reason, Some(reason));
+            assert!(!view.can_prepare && view.context_key.is_none());
+            assert!(view.can_create_warehouse && view.can_create_product);
+        }
+
+        let ready_facts = mfg_facts(Some(mfg_goods()), true, false, true, true);
+        let ready = shape_workspace_mfg(
+            &actor,
+            &complete_selection(),
+            Some(&goods),
+            &fallback,
+            None,
+            Some(&ready_facts),
+            true,
+            true,
+        );
+        assert_eq!(ready.unavailable_reason, None);
+        assert!(ready.can_prepare);
+        assert!(ready.can_create_warehouse && ready.can_create_product);
+        assert_eq!(
+            ready.context_key.as_deref(),
+            Some(
+                domain_context_key(
+                    &actor,
+                    "warehouse-1",
+                    "product-1",
+                    "2026-09-06",
+                    &ready_facts.image()
+                )
+                .as_str()
+            )
+        );
+    }
+
+    #[test]
+    fn mfg_record_shaping_stamps_mfg_source_kind() {
+        let actor = actor();
+        let count = serde_json::json!({
+            "id": "count-1", "number": "CNT-1", "status": "draft", "version": 1,
+            "count_date": "2026-09-06", "reason": "Opening count", "warehouse_id": "warehouse-1",
+            "warehouse_name": "Main", "journal_id": null, "created_by": "user-1", "prepared_by": "user-1",
+        });
+        let line = serde_json::json!({
+            "product_id": "product-1", "sku": "SKU-1", "description": "Widget", "unit": "ea",
+            "tracking_mode": "none", "counted_quantity_milli": 12500, "counted_value_minor": 125000,
+            "unit_cost_minor": 1000,
+        });
+        let access = InventoryPurchasedAccess {
+            new_work: true,
+            settle_existing: true,
+            history: true,
+        };
+        let flow = serde_json::json!({"canAct": true});
+        let mfg = shape_record_mfg(&actor, &count, &[line], &[], &[], &flow, &access).unwrap();
+        assert_eq!(
+            mfg["sourceKind"],
+            "manufacturing-initial-physical-stock-count"
+        );
+    }
+
+    #[test]
+    fn mfg_seed_capture_binds_context_key_and_proof() {
+        let actor = actor();
+        let ready = mfg_facts(Some(mfg_goods()), true, false, true, true);
+        let key = domain_context_key(
+            &actor,
+            "warehouse-1",
+            "product-1",
+            "2026-09-06",
+            &ready.image(),
+        );
+        let input = parse_seed_input(&serde_json::json!({
+            "expectedVersion": 0,
+            "contextKey": key,
+            "input": {
+                "warehouseId": "warehouse-1", "countDate": "2026-09-06",
+                "reason": "Opening physical count",
+                "lines": [{"productId": "product-1", "countedQuantity": "12.500"}],
+            },
+        }))
+        .unwrap();
+        let captured = build_seed_mfg(&actor, &input, "command-1", &ready).unwrap();
+        assert_eq!(captured["seed"]["kind"], "manufacturing");
+        let proof = &captured["seed"]["proof"];
+        assert_eq!(proof["kind"], "manufacturing-initial-physical-stock-count");
+        assert_eq!(proof["countId"], "count-command-1");
+        assert_eq!(proof["branchId"], "branch-1");
+        assert_eq!(proof["manufacturingSetupCommandId"], "mfg-setup-1");
+        assert_eq!(proof["manufacturingSetupRequestHash"], "mfg-hash-1");
+        assert_eq!(proof["chartId"], "chart-1");
+        assert_eq!(proof["currency"], "THB");
+        assert_eq!(proof.as_object().unwrap().len(), 13);
+
+        let mut stale = input.clone();
+        stale.context_key = "0".repeat(64);
+        let error = build_seed_mfg(&actor, &stale, "command-1", &ready).expect_err("denied");
+        assert_eq!(
+            error.code,
+            "MANUFACTURING_INITIAL_PHYSICAL_STOCK_CONTEXT_CHANGED"
+        );
     }
 }
