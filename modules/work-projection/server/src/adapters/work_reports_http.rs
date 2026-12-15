@@ -49,7 +49,7 @@ pub struct WorkReportsProjection {
 }
 
 /// Native projection counts; `None` renders zeroes, as retained.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorkReportsCounts {
     pub total: i64,
     pub open: i64,

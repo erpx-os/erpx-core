@@ -14,6 +14,7 @@
 //! stays the single writer. Idempotent replay (`daily.plan.save`) crosses
 //! [`DailyPlanReplayPort`]. No TypeScript fallback is added.
 
+use crate::domain::work_card_availability::{WorkItemFact, WorkQueue};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode,
