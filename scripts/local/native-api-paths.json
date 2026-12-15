@@ -2458,7 +2458,129 @@
     {
       "method": "GET",
       "path": "people/summary"
+    },
+    {
+      "method": "GET",
+      "path": "legal/workspace"
+    },
+    {
+      "method": "GET",
+      "path": "legal/reports"
+    },
+    {
+      "method": "GET",
+      "path": "legal/trust"
+    },
+    {
+      "method": "GET",
+      "path": "legal/runtime-health"
+    },
+    {
+      "method": "GET",
+      "path": "legal/release-acceptance"
+    },
+    {
+      "method": "GET",
+      "path": "legal/people"
+    },
+    {
+      "method": "GET",
+      "path": "legal/views"
+    },
+    {
+      "method": "GET",
+      "path": "legal/laws"
+    },
+    {
+      "method": "GET",
+      "path": "legal/knowledge"
+    },
+    {
+      "method": "GET",
+      "path": "legal/citations"
+    },
+    {
+      "method": "GET",
+      "path": "legal/retention"
+    },
+    {
+      "method": "GET",
+      "path": "legal/governance"
+    },
+    {
+      "method": "GET",
+      "path": "legal/retention/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/governance/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/law-citations/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/citations/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/references/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/inspection-source/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/ai/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/approval/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/features/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/export/{kind}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/evidence/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/hold-preview/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "legal/items/{id}/executed-copies"
+    },
+    {
+      "method": "GET",
+      "path": "legal/processing/{id}"
     }
+,
+    {
+      "method": "POST",
+      "path": "legal/release-acceptance"
+    },
+    {
+      "method": "POST",
+      "path": "legal/release-acceptance/{id}/review"
+    },
+    {
+      "method": "POST",
+      "path": "legal/release-acceptance/{id}/revoke"
+    },
+    {
+      "method": "GET",
+      "path": "legal/documents/{id}"
+    }
+
   ],
   "platform": [
     {
