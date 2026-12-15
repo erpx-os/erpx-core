@@ -164,12 +164,17 @@ fn int_field(
     max: i64,
     message: &'static str,
 ) -> Result<i64, BusinessError> {
-    let value = body
-        .get(field)
-        .and_then(Value::as_i64)
+    let raw = body.get(field).ok_or_else(|| validation(message))?;
+    // zod `.int()` accepts integral floats (`1.0`); `as_i64` alone would
+    // reject them. Non-integral or out-of-range values stay invalid.
+    let value = raw.as_i64().or_else(|| {
+        let float = raw.as_f64()?;
+        (float.is_finite() && float.fract() == 0.0 && float.abs() <= 9_007_199_254_740_991.0)
+            .then(|| float as i64)
+    });
+    value
         .filter(|value| (min..=max).contains(value))
-        .ok_or_else(|| validation(message))?;
-    Ok(value)
+        .ok_or_else(|| validation(message))
 }
 
 fn non_empty(
@@ -237,8 +242,9 @@ pub fn parse_level(body: &Value) -> Result<LevelInput, BusinessError> {
         10000,
         "rank must be an integer between -10000 and 10000.",
     )?;
+    // zod `.optional()` omits only an absent key; explicit `null` fails.
     let level_number = match body.get("levelNumber") {
-        None | Some(Value::Null) => None,
+        None => None,
         Some(_) => Some(int_field(
             body,
             "levelNumber",
@@ -482,6 +488,23 @@ mod tests {
         .unwrap();
         assert_eq!(with_number.wire()["levelNumber"], json!(3));
         assert_eq!(with_number.wire()["active"], json!(false));
+
+        // zod `.int()` accepts integral floats; `.optional()` rejects null.
+        let floats = parse_level(&json!({
+            "code": "L4", "name": "Float", "rank": 1.0, "levelNumber": 2.0,
+            "expectedVersion": 0.0
+        }))
+        .unwrap();
+        assert_eq!(floats.rank, 1);
+        assert_eq!(floats.level_number, Some(2));
+        assert_eq!(
+            parse_level(&json!({
+                "code": "L4", "name": "Float", "rank": 1, "levelNumber": null
+            }))
+            .unwrap_err()
+            .code,
+            "VALIDATION_FAILED"
+        );
     }
 
     #[test]

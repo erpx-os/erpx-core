@@ -1,12 +1,17 @@
-//! Native staff/approvals API dispatch (r9 staff-approvals slice).
+//! Native staff API dispatch (r9 staff-approvals slice, staff-only split).
 //!
 //! Owner-local mirror of the TS `createStaffApiService`
 //! (`modules/work-projection/server/src/application/staff-api.ts`) for the
 //! `staff` and `approvals` resources behind
 //! `GET|POST /api/v1/holdings/{holdingSlug}/staff/{...path}` and
-//! `.../approvals/{...path}`. The `projects`/`staff-tasks` resources of the
-//! same TS handler stay with their owners and fail closed here with the TS
-//! `404 NOT_FOUND` wording.
+//! `.../approvals/{...path}`. [`staff_api_router`] registers staff paths
+//! only and [`staff_approvals_router`] registers approvals paths only, so
+//! composition merges either approvals owner — this router or the
+//! workflow `staff_approval_http_router`, which additionally carries the
+//! TS route-level task-reroute intercept — but never both (registering
+//! approvals in both double-registers on merge, r15w35 f.3). The
+//! `projects`/`staff-tasks` resources of the same TS handler stay with
+//! their owners and fail closed here with the TS `404 NOT_FOUND` wording.
 //!
 //! No SQL lives here: notifications (Collaboration), people/settings
 //! (Operations), the approval queue and beta lookup (Workflow) and the
@@ -44,13 +49,18 @@ pub enum StaffApiResource {
 }
 
 /// Verified work actor facts the dispatch reads (TS `WorkContext` subset:
-/// `companyId`, `beta`). Composition resolves the full context; identity
-/// beyond these fields crosses the ports opaquely through this struct.
+/// `companyId`, `beta`, `assignmentId`). Composition resolves the full
+/// context; identity beyond these fields crosses the ports opaquely
+/// through this struct. `assignment_id` carries the selected assignment
+/// the Operations authority facts bind (`companyAuthority` /
+/// `staffSettings`); `None` keeps those ports fail-closed unless a
+/// composition resolver supplies it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StaffApiActor {
     pub company_id: String,
     pub user_id: String,
     pub beta: bool,
+    pub assignment_id: Option<String>,
 }
 
 /// Parsed `POST approvals/{id}/reroute` body (TS zod object; unknown keys
@@ -500,10 +510,9 @@ fn respond(result: Result<Value, BusinessError>) -> Response {
     }
 }
 
-/// Build the native router over composition-supplied ports. One exact
-/// `(host, holding_slug)` target each; the optional catch-all mirrors the
-/// retained `[[...path]]` routes (bare resource root included).
-pub fn staff_api_router(targets: Vec<StaffApiTarget>) -> Result<Router, BusinessError> {
+fn register_targets(
+    targets: Vec<StaffApiTarget>,
+) -> Result<BTreeMap<(String, String), StaffApiTarget>, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -520,6 +529,18 @@ pub fn staff_api_router(targets: Vec<StaffApiTarget>) -> Result<Router, Business
     if configured.is_empty() {
         return Err(validation("Use exact distinct registered Holding targets."));
     }
+    Ok(configured)
+}
+
+/// Build the native staff-only router over composition-supplied ports.
+/// One exact `(host, holding_slug)` target each; the optional catch-all
+/// mirrors the retained `[[...path]]` route (bare resource root
+/// included). Approvals paths are deliberately NOT registered here:
+/// composition merges exactly one approvals router for them — either
+/// [`staff_approvals_router`] below or the workflow
+/// `staff_approval_http_router` (staff-only split, r15w35 f.3) — so
+/// this router merges with either without duplicate-route conflicts.
+pub fn staff_api_router(targets: Vec<StaffApiTarget>) -> Result<Router, BusinessError> {
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/staff",
@@ -529,6 +550,25 @@ pub fn staff_api_router(targets: Vec<StaffApiTarget>) -> Result<Router, Business
             "/api/v1/holdings/{holding_slug}/staff/{*path}",
             get(staff_wild).post(staff_wild),
         )
+        .with_state(Arc::new(AppState {
+            targets: register_targets(targets)?,
+        })))
+}
+
+/// Build the native approvals-only router over the same
+/// composition-supplied targets (one [`StaffApiTarget`] per registered
+/// Holding, the same instances the staff router consumes or clones).
+/// Mirrors the retained `approvals/[[...path]]` route plus the TS
+/// `staffHandler("approvals")` dispatch 1:1: every GET subpath returns
+/// the authority-gated queue, and POST runs the origin/key/JSON gates
+/// then `{id}/reroute` behind the beta guard, every other POST the
+/// `404 "Staff action not found."` envelope. The TS route-level native
+/// task-reroute intercept (exact `{id}/reroute` tries
+/// `task.approval.reroute` first) is NOT carried here; composition
+/// mounts the workflow `staff_approval_http_router` instead when that
+/// precedence is required. Mount exactly one approvals router.
+pub fn staff_approvals_router(targets: Vec<StaffApiTarget>) -> Result<Router, BusinessError> {
+    Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/approvals",
             get(approvals_exact).post(approvals_exact),
@@ -538,7 +578,7 @@ pub fn staff_api_router(targets: Vec<StaffApiTarget>) -> Result<Router, Business
             get(approvals_wild).post(approvals_wild),
         )
         .with_state(Arc::new(AppState {
-            targets: configured,
+            targets: register_targets(targets)?,
         })))
 }
 
@@ -630,6 +670,7 @@ mod tests {
             company_id: "company-1".into(),
             user_id: "user-1".into(),
             beta,
+            assignment_id: None,
         }
     }
 
@@ -779,5 +820,328 @@ mod tests {
         let zero = serde_json::json!({"expectedVersion":0,"instanceVersion":2,"approverUserId":"u2","reason":"abc"});
         assert!(parse_reroute(&zero).is_err());
         assert!(parse_reroute(&serde_json::json!([])).is_err());
+    }
+
+    // -- staff-only split (r15w35 f.3): this router registers staff
+    // paths only; approvals belong to the workflow approvals router.
+
+    struct FakeAuthority;
+
+    impl StaffApiAuthority for FakeAuthority {
+        fn actor<'a>(&'a self, _: &'a str, _: &'a HeaderMap) -> StaffApiFuture<'a, StaffApiActor> {
+            Box::pin(async move { Ok(actor(false)) })
+        }
+    }
+
+    fn staff_target(ports: Arc<Fake>) -> StaffApiTarget {
+        StaffApiTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            authority: Arc::new(FakeAuthority),
+            ports,
+            now_ms: Arc::new(|| 42),
+        }
+    }
+
+    struct ApprovalProbe {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl erpx_workflow_server::public::staff_approvals_http::StaffApprovalHttpBackend
+        for ApprovalProbe
+    {
+        fn execute<'a>(
+            &'a self,
+            request: erpx_workflow_server::public::staff_approvals_http::StaffApprovalHttpRequest<
+                'a,
+            >,
+        ) -> erpx_workflow_server::public::staff_approvals_http::StaffApprovalHttpFuture<
+            'a,
+            erpx_workflow_server::public::staff_approvals_http::StaffApprovalHttpResponse,
+        > {
+            use erpx_workflow_server::public::staff_approvals_http::{
+                StaffApprovalHttpCommand, StaffApprovalHttpFuture, StaffApprovalHttpResponse,
+            };
+            let seen = self.seen.clone();
+            Box::pin(async move {
+                match &request.command {
+                    StaffApprovalHttpCommand::Queue => {
+                        seen.lock().unwrap().push("queue".into());
+                        Ok(StaffApprovalHttpResponse {
+                            data: serde_json::json!([{"id": "wf-1"}]),
+                        })
+                    }
+                    StaffApprovalHttpCommand::Reroute { id, input, key } => {
+                        seen.lock().unwrap().push(format!(
+                            "reroute:{id}:{}:{}:{}",
+                            input.expected_version, key, input.reason
+                        ));
+                        Ok(StaffApprovalHttpResponse {
+                            data: serde_json::json!({"id": "rec-1", "instanceId": id}),
+                        })
+                    }
+                    StaffApprovalHttpCommand::TaskReroute { id, key, .. } => {
+                        seen.lock()
+                            .unwrap()
+                            .push(format!("task-reroute:{id}:{key}"));
+                        Err(BusinessError::new(
+                            FailureKind::NotFound,
+                            "APPROVAL_INSTANCE_NOT_FOUND",
+                            "The approval instance is not available.",
+                        ))
+                    }
+                }
+            }) as StaffApprovalHttpFuture<'a, StaffApprovalHttpResponse>
+        }
+    }
+
+    fn approvals_target(
+        seen: Arc<Mutex<Vec<String>>>,
+    ) -> erpx_workflow_server::public::staff_approvals_http::StaffApprovalHttpTarget {
+        erpx_workflow_server::public::staff_approvals_http::StaffApprovalHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: Arc::new(ApprovalProbe { seen }),
+        }
+    }
+
+    async fn serve_router(router: Router) -> std::net::SocketAddr {
+        use erpx_platform_runtime_server::public::http_support::serve;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        addr
+    }
+
+    async fn http(addr: std::net::SocketAddr, raw: &str) -> (u16, Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let status = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse().ok())
+            .unwrap();
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        (status, serde_json::from_str(body).unwrap_or(Value::Null))
+    }
+
+    fn get(path: &str) -> String {
+        format!("GET {path} HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n\r\n")
+    }
+
+    #[tokio::test]
+    async fn staff_router_registers_staff_only() {
+        let fake = Arc::new(Fake {
+            company_authority: true,
+            ..Default::default()
+        });
+        let router = staff_api_router(vec![staff_target(fake.clone())]).unwrap();
+        let addr = serve_router(router).await;
+        let (status, body) = http(addr, &get("/api/v1/holdings/acme/staff/settings")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body, serde_json::json!({"data": {"canManage": true}}));
+        for path in [
+            "/api/v1/holdings/acme/approvals",
+            "/api/v1/holdings/acme/approvals/inst-1/reroute",
+        ] {
+            let (status, _) = http(addr, &get(path)).await;
+            assert_eq!(status, 404, "approvals must not be registered here: {path}");
+        }
+        let calls = fake.calls.lock().unwrap().clone();
+        assert!(calls.iter().any(|c| c == "settings"), "{calls:?}");
+        assert!(
+            !calls.iter().any(|c| c.starts_with("queue:")),
+            "approvals queue must not run on the staff router: {calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn staff_and_workflow_approvals_routers_merge_without_duplicate() {
+        let fake = Arc::new(Fake {
+            company_authority: true,
+            ..Default::default()
+        });
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let approvals =
+            erpx_workflow_server::public::staff_approvals_http::staff_approval_http_router(vec![
+                approvals_target(seen.clone()),
+            ])
+            .unwrap();
+        // Merging must not panic: the staff router no longer registers
+        // the approvals paths the workflow router owns.
+        let merged = staff_api_router(vec![staff_target(fake.clone())])
+            .unwrap()
+            .merge(approvals);
+        let addr = serve_router(merged).await;
+
+        let (status, body) = http(addr, &get("/api/v1/holdings/acme/staff/settings")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body, serde_json::json!({"data": {"canManage": true}}));
+
+        let (status, body) = http(addr, &get("/api/v1/holdings/acme/approvals")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body, serde_json::json!({"data": [{"id": "wf-1"}]}));
+
+        let reroute_body = "{\"expectedVersion\":4,\"instanceVersion\":3,\"approverUserId\":\"u2\",\"reason\":\"Approver left\"}";
+        let raw = format!(
+            "POST /api/v1/holdings/acme/approvals/inst-1/reroute HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: key-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            reroute_body.len(),
+            reroute_body
+        );
+        let (status, body) = http(addr, &raw).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body,
+            serde_json::json!({"data": {"id": "rec-1", "instanceId": "inst-1"}})
+        );
+        // Task precedence lives in the workflow router: task attempt
+        // first, retained reroute only on APPROVAL_INSTANCE_NOT_FOUND.
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                "queue".to_owned(),
+                "task-reroute:inst-1:key-1".to_owned(),
+                "reroute:inst-1:4:key-1:Approver left".to_owned(),
+            ]
+        );
+        let calls = fake.calls.lock().unwrap().clone();
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.starts_with("queue:") || c.starts_with("reroute:")),
+            "WP approvals arms must stay unused after the split: {calls:?}"
+        );
+    }
+
+    // -- approvals-only router (r17w14): the work-projection approvals
+    // owner seam; composition mounts this OR the workflow approvals
+    // router, never both.
+
+    fn post_raw(path: &str, body: &str) -> String {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: key-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+    }
+
+    #[tokio::test]
+    async fn approvals_router_serves_queue_and_reroute() {
+        let fake = Arc::new(Fake {
+            company_authority: true,
+            beta_approval: Some(serde_json::json!({"id":"x"})),
+            ..Default::default()
+        });
+        let router = staff_approvals_router(vec![staff_target(fake.clone())]).unwrap();
+        let addr = serve_router(router).await;
+
+        // Every GET subpath is the bare queue (TS ignores the subpath).
+        for path in [
+            "/api/v1/holdings/acme/approvals",
+            "/api/v1/holdings/acme/approvals/inst-1",
+            "/api/v1/holdings/acme/approvals/inst-1/reroute",
+        ] {
+            let (status, body) = http(addr, &get(path)).await;
+            assert_eq!(status, 200, "{path}");
+            assert_eq!(body, serde_json::json!({"data": [{"id": "a1"}]}), "{path}");
+        }
+        // Staff paths are not registered here.
+        let (status, _) = http(addr, &get("/api/v1/holdings/acme/staff/settings")).await;
+        assert_eq!(status, 404);
+
+        // Retained reroute against the WP ports (no task intercept here).
+        let body = "{\"expectedVersion\":4,\"instanceVersion\":3,\"approverUserId\":\"u2\",\"reason\":\"Approver left\"}";
+        let (status, body) = http(
+            addr,
+            &post_raw("/api/v1/holdings/acme/approvals/inst-1/reroute", body),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body, serde_json::json!({"data": {"id": "inst-1"}}));
+        // Extra segments still hit the retained arm (TS checks p[1] only).
+        let (status, _) = http(
+            addr,
+            &post_raw("/api/v1/holdings/acme/approvals/inst-1/reroute/extra", body),
+        )
+        .await;
+        assert_eq!(status, 200);
+        // Every other POST is the TS action 404 after the gates.
+        for path in [
+            "/api/v1/holdings/acme/approvals",
+            "/api/v1/holdings/acme/approvals/inst-1",
+            "/api/v1/holdings/acme/approvals/inst-1/other",
+        ] {
+            let (status, body) = http(addr, &post_raw(path, body)).await;
+            assert_eq!(status, 404, "{path}");
+            assert_eq!(
+                body,
+                serde_json::json!({"error": {"code": "NOT_FOUND", "message": "Staff action not found."}}),
+                "{path}"
+            );
+        }
+        let calls = fake.calls.lock().unwrap().clone();
+        assert!(calls.iter().filter(|c| c.starts_with("queue:")).count() >= 3);
+        assert!(
+            calls
+                .iter()
+                .any(|c| c == "reroute:inst-1:key-1:Approver left"),
+            "{calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn approvals_router_get_requires_company_authority() {
+        let fake = Arc::new(Fake {
+            company_authority: false,
+            ..Default::default()
+        });
+        let router = staff_approvals_router(vec![staff_target(fake.clone())]).unwrap();
+        let addr = serve_router(router).await;
+        let (status, body) = http(addr, &get("/api/v1/holdings/acme/approvals")).await;
+        assert_eq!(status, 404);
+        assert_eq!(
+            body,
+            serde_json::json!({"error": {"code": "NOT_FOUND", "message": "Staff resource not found."}})
+        );
+        assert!(
+            !fake
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.starts_with("queue:"))
+        );
+    }
+
+    #[tokio::test]
+    async fn staff_and_wp_approvals_routers_merge_without_duplicate() {
+        let staff_fake = Arc::new(Fake {
+            company_authority: true,
+            ..Default::default()
+        });
+        let approvals_fake = Arc::new(Fake {
+            company_authority: true,
+            beta_approval: Some(serde_json::json!({"id":"x"})),
+            ..Default::default()
+        });
+        let merged = staff_api_router(vec![staff_target(staff_fake.clone())])
+            .unwrap()
+            .merge(staff_approvals_router(vec![staff_target(approvals_fake)]).unwrap());
+        let addr = serve_router(merged).await;
+        let (status, body) = http(addr, &get("/api/v1/holdings/acme/staff/settings")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body, serde_json::json!({"data": {"canManage": true}}));
+        let (status, body) = http(addr, &get("/api/v1/holdings/acme/approvals")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body, serde_json::json!({"data": [{"id": "a1"}]}));
     }
 }

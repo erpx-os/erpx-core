@@ -2776,6 +2776,73 @@ pub fn mount(
         );
     }
 
+    {
+        let staff_policy = config.account_policy();
+        let mut staff_holdings = Vec::new();
+        for (index, holding) in config.holdings.iter().enumerate() {
+            let authorizer = Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pools[index + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*staff_policy).clone(),
+                    Arc::new(SystemAccountClock),
+                    config.configured_holdings(),
+                )
+                .map_err(|_| "PRIVATE_API_STAFF_API_INVALID")?,
+            );
+            staff_holdings.push(erpx_work_projection_server::public::native_r3_staff::PgStaffHolding {
+                slug: holding.registration.slug.clone(),
+                authorizer,
+            });
+        }
+        let staff_authority: Arc<
+            dyn erpx_work_projection_server::public::staff_api::StaffApiAuthority,
+        > = Arc::new(
+            erpx_work_projection_server::public::native_r3_staff::PgStaffApiAuthority::new(
+                staff_policy.clone(),
+                staff_holdings,
+            )
+            .map_err(|_| "PRIVATE_API_STAFF_API_INVALID")?,
+        );
+        let staff_targets: Vec<erpx_work_projection_server::public::staff_api::StaffApiTarget> =
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(index, holding)| {
+                    erpx_work_projection_server::public::staff_api::StaffApiTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        authority: staff_authority.clone(),
+                        ports: Arc::new(
+                            erpx_work_projection_server::public::native_r3_staff::PgStaffApiPorts::new(
+                                pools[index + 1].clone(),
+                            ),
+                        ),
+                        now_ms: Arc::new(
+                            erpx_work_projection_server::public::native_r3_staff::now_ms,
+                        ),
+                    }
+                })
+                .collect();
+        router = router
+            .merge(
+                erpx_work_projection_server::public::staff_api::staff_api_router(
+                    staff_targets.clone(),
+                ),
+            )
+            .map_err(|_| "PRIVATE_API_STAFF_API_INVALID")?;
+        router = router
+            .merge(
+                erpx_work_projection_server::public::staff_api::staff_approvals_router(
+                    staff_targets,
+                ),
+            )
+            .map_err(|_| "PRIVATE_API_STAFF_API_INVALID")?;
+    }
+
     // Operations: native guided-intake GET/POST. One serializable Holding unit
     // per request carries authority, provider, reservation and completion.
     if let Some(authority) = crate::guided_intake::authority(config, pools[0].clone(), &pools[1..])? {

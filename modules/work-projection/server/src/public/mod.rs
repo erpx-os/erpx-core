@@ -1,3 +1,5 @@
+pub mod native_r3_staff;
+pub mod staff_api;
 pub mod front_quick_access;
 pub mod front_catalogue_postgres;
 pub mod self_service_work;

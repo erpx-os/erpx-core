@@ -1,3 +1,4 @@
+pub mod native_r3_staff;
 pub mod front_quick_access;
 pub(crate) mod work_role_store;
 

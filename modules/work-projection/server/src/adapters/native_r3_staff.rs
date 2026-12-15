@@ -11,28 +11,41 @@
 //! `canonical_staff_data` (`domain::native_r3_staff`), the retained
 //! `canonicalDestinationLinks({data})` decoration, exactly once.
 //!
-//! Three ports cannot be bound from the trait's `StaffApiActor`
-//! (`company_id`, `user_id`, `beta` only) and fail closed until the
-//! lead supplies the composition seams below or extends the actor:
-//! the notifications list executor (TS-only orchestration), the Field
-//! state loopback (needs the full work context and request), and the
-//! assignment-bound authority facts (`assignmentId` is not on the
-//! actor). The approvals reroute mirrors the workflow backend's
-//! retained unavailable until its lane B ledger unit lands.
+//! Two ports cannot be bound from the trait's `StaffApiActor` and fail
+//! closed until composition supplies their seams below: the
+//! notifications list executor (TS-only orchestration) and the Field
+//! state loopback (needs the full work context and request). The
+//! assignment-bound authority facts bind the actor's `assignment_id`,
+//! which the production [`PgStaffApiAuthority`] below stamps from the
+//! sealed work selection (a composition resolver may still override
+//! it). The approvals reroute mirrors the workflow backend's retained
+//! unavailable until its lane B ledger unit lands.
 
-use crate::adapters::staff_api::{RerouteInput, StaffApiActor, StaffApiFuture, StaffApiPorts};
+use crate::adapters::staff_api::{
+    RerouteInput, StaffApiActor, StaffApiAuthority, StaffApiFuture, StaffApiPorts,
+};
 use crate::domain::native_r3_staff::{active_staff_gate, canonical_staff_data, staff_people_binds};
 use erpx_collaboration_server::public::staff_facts::{
     mark_staff_notification_read, staff_notification_native_owned,
 };
+use erpx_identity_access_server::public::AccountPolicy;
+use erpx_identity_access_server::public::RequestAudience;
+use erpx_identity_access_server::public::account_inbound_http::{
+    CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
+};
 use erpx_identity_access_server::public::control_read_plan::plan;
+use erpx_identity_access_server::public::effective_authority::{
+    AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
+    WorkAuthorizationRequest, WorkPermissionRequirement,
+};
 use erpx_operations_server::public::native_operations_read::{read_statement, RD_STAFF_PEOPLE};
 use erpx_operations_server::public::native_operations_read_exec::sql_with_dollar_binds;
 use erpx_operations_server::public::native_people_core_ports::{
     staff_settings_object, AuthorityRoles, PgPeopleCorePorts, DEFAULT_AUTHORITY_PERMISSION,
 };
+use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
-    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+    DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use erpx_workflow_server::public::staff_approvals::staff_queue_payload;
@@ -40,8 +53,9 @@ use erpx_workflow_server::public::staff_approvals_postgres::{
     staff_approval_queue_rows, staff_reroute_instance,
 };
 use serde_json::Value;
-use sqlx::Row;
+use sqlx::{PgConnection, Row};
 use std::{
+    collections::BTreeMap,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -172,9 +186,13 @@ impl PgStaffApiPorts {
     }
 
     fn assignment(&self, actor: &StaffApiActor) -> Result<String, BusinessError> {
+        // Composition resolver wins; the production authority stamps
+        // the sealed selection onto the actor as the fallback.
         self.assignment_of
             .as_ref()
             .and_then(|resolve| resolve(actor))
+            .or_else(|| actor.assignment_id.clone())
+            .filter(|assignment| !assignment.is_empty())
             .ok_or_else(assignment_required)
     }
 }
@@ -419,7 +437,10 @@ impl StaffApiPorts for PgStaffApiPorts {
                 .await
                 .map_err(|_| staff_unavailable())?;
             match staff_queue_payload(rows) {
-                Value::Array(rows) => Ok(rows),
+                // Queue rows carry no destination hrefs (workflow domain
+                // note), so canonicalization is a no-op here; it keeps the
+                // exactly-once decoration rule uniform across success returns.
+                Value::Array(rows) => Ok(rows.into_iter().map(canonical_staff_data).collect()),
                 _ => Err(staff_unavailable()),
             }
         })
@@ -444,7 +465,7 @@ impl StaffApiPorts for PgStaffApiPorts {
             // The dispatch only tests null-ness (TS truthiness); the
             // retained row shape rides along for parity.
             Ok(row.map(|row| {
-                serde_json::json!({
+                canonical_staff_data(serde_json::json!({
                     "id": row.id,
                     "company_id": row.company_id,
                     "record_type": row.record_type,
@@ -453,7 +474,7 @@ impl StaffApiPorts for PgStaffApiPorts {
                     "state": row.state,
                     "current_step": row.current_step,
                     "version": row.version,
-                })
+                }))
             }))
         })
     }
@@ -491,8 +512,210 @@ impl StaffApiPorts for PgStaffApiPorts {
         _input: &'a RerouteInput,
         _key: &'a str,
     ) -> StaffApiFuture<'a, Value> {
-        // Sibling approvals lane B owns the ledger unit; its backend
-        // retains this exact unavailable until then.
+        // Retained reroute arm, byte-identical to the workflow approvals
+        // backend. Task-kind precedence (`task.approval.reroute` first,
+        // `APPROVAL_INSTANCE_NOT_FOUND` fallback) lives in the workflow
+        // `staff_approvals_http` router, not this dispatch; the lead must
+        // mount only one approvals router (see lane REPORT).
         Box::pin(async move { Err(reroute_unavailable()) })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Production StaffApiAuthority (requireWorkContext equivalent)
+// ---------------------------------------------------------------------------
+
+fn authority_config_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "STAFF_API_AUTHORITY_CONFIGURATION_INVALID",
+        "Use exact distinct registered Holding targets.",
+    )
+}
+
+fn authority_missing() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+/// Bounded workspace slug selector, mirroring `daily_plan_ports`.
+fn slug_header(
+    headers: &HeaderMap,
+    names: &[&'static str],
+) -> Result<Option<String>, BusinessError> {
+    for name in names {
+        if let Some(value) = unique_request_header(headers, name)? {
+            if value.is_empty()
+                || value.len() > 128
+                || !value.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || byte == b'-'
+                        || byte == b'_'
+                })
+            {
+                return Err(BusinessError::invalid(
+                    "INVALID_WORKSPACE_SELECTOR",
+                    "Use an exact workspace slug.",
+                ));
+            }
+            return Ok(Some(value.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+#[derive(Clone, Copy)]
+struct StaffSources;
+
+impl HoldingWorkSourcePreparation for StaffSources {
+    fn prepare<'c>(&'c self, _: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// One registered Holding authorizer, keyed by Holding slug. The lead
+/// builds each `HoldingWorkAuthorizer` exactly as the other native lane
+/// mounts do: Control pool `pools[0]`, Holding pool `pools[i + 1]`, the
+/// Holding id, a clone of the shared Account policy, the system clock
+/// and the configured holding registry.
+pub struct PgStaffHolding {
+    pub slug: String,
+    pub authorizer: Arc<HoldingWorkAuthorizer>,
+}
+
+fn staff_holdings_map(
+    holdings: Vec<PgStaffHolding>,
+) -> Result<BTreeMap<String, Arc<HoldingWorkAuthorizer>>, BusinessError> {
+    let mut by_slug: BTreeMap<String, Arc<HoldingWorkAuthorizer>> = BTreeMap::new();
+    for holding in holdings {
+        if holding.slug.is_empty() || by_slug.insert(holding.slug, holding.authorizer).is_some() {
+            return Err(authority_config_invalid());
+        }
+    }
+    if by_slug.is_empty() {
+        return Err(authority_config_invalid());
+    }
+    Ok(by_slug)
+}
+
+/// Pg-backed `StaffApiAuthority`: resolves the verified work context
+/// per request through one composition-built `HoldingWorkAuthorizer`
+/// per registered Holding plus the shared Account policy, exactly as
+/// `page_layouts_authority` / `daily_plan_ports` bind theirs (verified
+/// Account session proof, selected-assignment permission, branch /
+/// department slug selectors, captured selection with the mutation
+/// CAS). The sealed context maps to [`StaffApiActor`]: company and
+/// user ids, the admission-time beta fact, and the selected
+/// assignment id the Operations authority facts bind.
+pub struct PgStaffApiAuthority {
+    policy: Arc<AccountPolicy>,
+    holdings: BTreeMap<String, Arc<HoldingWorkAuthorizer>>,
+}
+
+impl PgStaffApiAuthority {
+    pub fn new(
+        policy: Arc<AccountPolicy>,
+        holdings: Vec<PgStaffHolding>,
+    ) -> Result<Self, BusinessError> {
+        policy.validate().map_err(|_| authority_config_invalid())?;
+        Ok(Self {
+            policy,
+            holdings: staff_holdings_map(holdings)?,
+        })
+    }
+}
+
+impl StaffApiAuthority for PgStaffApiAuthority {
+    fn actor<'a>(
+        &'a self,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> StaffApiFuture<'a, StaffApiActor> {
+        let authorizer = self.holdings.get(holding_slug).cloned();
+        let policy = self.policy.clone();
+        let headers = headers.clone();
+        Box::pin(async move {
+            let authorizer = authorizer.ok_or_else(authority_missing)?;
+            let host = unique_request_header(&headers, "host")?
+                .filter(|host| !host.is_empty() && host.len() <= 253)
+                .ok_or_else(authority_missing)?
+                .to_owned();
+            let inbound = parse_inbound_account_request(&policy, &headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(authority_missing());
+            }
+            let branch = slug_header(&headers, &["x-erpx-workspace-branch", "x-erpx-branch-slug"])?;
+            let department = slug_header(
+                &headers,
+                &["x-erpx-workspace-department", "x-erpx-department-slug"],
+            )?;
+            let selection =
+                CapturedHoldingMutation::capture(&headers, branch, department).resolve()?;
+            let proof = inbound.into_proof();
+            authorizer
+                .execute_with_sources_deferred(
+                    &host,
+                    proof,
+                    move || Ok(selection),
+                    WorkAuthorizationRequest {
+                        permission: WorkPermissionRequirement::SelectedAssignment,
+                        module: None,
+                        destination: "work/staff".to_owned(),
+                        api: true,
+                    },
+                    StaffSources,
+                    |_connection: &mut PgConnection, current: &AuthorizedWorkContext| {
+                        Box::pin(async move {
+                            let selection = current.selection();
+                            Ok(StaffApiActor {
+                                company_id: selection.workspace().company_id.as_str().to_owned(),
+                                user_id: current.user_id().as_str().to_owned(),
+                                beta: current.beta(),
+                                assignment_id: Some(selection.assignment().id.as_str().to_owned()),
+                            })
+                        })
+                    },
+                )
+                .await
+                .map_err(transaction_business)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        map
+    }
+
+    #[test]
+    fn holdings_map_rejects_empty_set() {
+        let err = staff_holdings_map(Vec::new()).unwrap_err();
+        assert_eq!(err.code, "STAFF_API_AUTHORITY_CONFIGURATION_INVALID");
+    }
+
+    #[test]
+    fn slug_header_mirrors_daily_plan_bounds() {
+        let map = headers(&[("x-erpx-branch-slug", "main-branch")]);
+        assert_eq!(
+            slug_header(&map, &["x-erpx-workspace-branch", "x-erpx-branch-slug"]).unwrap(),
+            Some("main-branch".to_owned())
+        );
+        assert_eq!(
+            slug_header(&HeaderMap::new(), &["x-erpx-branch-slug"]).unwrap(),
+            None
+        );
+        let bad = headers(&[("x-erpx-branch-slug", "Main Branch")]);
+        let err = slug_header(&bad, &["x-erpx-branch-slug"]).unwrap_err();
+        assert_eq!(err.code, "INVALID_WORKSPACE_SELECTOR");
     }
 }
