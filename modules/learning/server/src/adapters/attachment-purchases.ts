@@ -5,7 +5,7 @@ import {randomUUID} from "node:crypto";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
-import {checkPurchasedCapability, purchaseCommandBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {learningPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {financeDeferredEffectStatements} from "@erpx/finance-server/public/finance-transactions";
@@ -48,7 +48,7 @@ export async function learningAttachmentSourceReadLocks(database:SqlDatabase,sco
 export async function learningAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly LearningAttachmentPurchase[]){
  const mode=await learningPackageEnforcementMode();if(!scopes.length||mode==="disabled")return;
  const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.targetType}:${scope.targetId}:${scope.purpose}`,scope])).values()];
- const boundaries=unique.map(scope=>{const key=`learning-file-purchase:${randomUUID()}`;return {key,companyId:scope.companyId,boundary:purchaseCommandBoundary(database,mode,key,scope)!};});
+ const boundaries=await Promise.all(unique.map(async scope=>{const key=`learning-file-purchase:${randomUUID()}`;return {key,companyId:scope.companyId,boundary:(await primePurchaseBoundary(database,mode,key,scope))!};}));
  const guards=async (phase:string)=>(await Promise.all(unique.map(async scope=>{
   const actor=scope.actor,key=`learning-file-${phase}:${randomUUID()}`;
   // These are the original sensitive Files writers. Completion may change

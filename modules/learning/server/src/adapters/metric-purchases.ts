@@ -4,7 +4,7 @@ import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/typ
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {hasModuleAccess} from "@erpx/platform-catalogue/module-access";
-import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {learningPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {planLearningKind} from "./native-learning-plan";
 import {executeNativeFirst} from "@erpx/platform-runtime-server/public/native-plan";
