@@ -97,6 +97,28 @@ describe('technology directory: exact native routes, backend and mount', () => {
     // D4 as landed (737a90a20d): positive group only, no negated-group copy.
     expect(pda.match(/technology_directory/g)).toHaveLength(2);
   });
+
+  it('authorizes Overview as a read: iam.read and mutation=false', () => {
+    const ia = read(COMPOSITION_IA);
+    const routeAccess = ia.slice(
+      ia.indexOf('fn technology_route_access'),
+      ia.indexOf('fn management_route_access'),
+    );
+    expect(routeAccess).toContain('TechnologyHttpCommand::Overview => WorkPermissionRequirement::Exact("iam.read".into())');
+    expect(ia).toContain('let mutation = !matches!(command, TechnologyHttpCommand::Overview)');
+    expect(ia).not.toContain('let mutation = true;');
+  });
+
+  it('authorizes provisioning commands as iam.directory.apply', () => {
+    const ia = read(COMPOSITION_IA);
+    const routeAccess = ia.slice(
+      ia.indexOf('fn technology_route_access'),
+      ia.indexOf('fn management_route_access'),
+    );
+    expect(routeAccess).toContain('TechnologyHttpCommand::Preview { .. }');
+    expect(routeAccess).toContain('TechnologyHttpCommand::Apply { .. }');
+    expect(routeAccess).toContain('TechnologyHttpCommand::Retry { .. }');
+  });
 });
 
 describe('technology directory: gateway pins are exactly the seven POSTs', () => {

@@ -259,7 +259,11 @@ fn directory_operation_route_access(
 
 fn technology_route_access(command: &TechnologyHttpCommand) -> WorkAuthorizationRequest {
     let permission = match command {
-        TechnologyHttpCommand::DirectorySubmit { direct: true, .. }
+        TechnologyHttpCommand::Overview => WorkPermissionRequirement::Exact("iam.read".into()),
+        TechnologyHttpCommand::Preview { .. }
+        | TechnologyHttpCommand::Apply { .. }
+        | TechnologyHttpCommand::Retry { .. }
+        | TechnologyHttpCommand::DirectorySubmit { direct: true, .. }
         | TechnologyHttpCommand::DirectoryRetry { .. } => {
             WorkPermissionRequirement::Exact("iam.directory.apply".into())
         }
@@ -915,7 +919,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
         let clock = self.clock.clone();
         let control = self.control.clone();
         let expected = company.clone();
-        let mutation = true;
+        let mutation = !matches!(command, TechnologyHttpCommand::Overview);
         let input = move || {
             let mut request = input()?;
             if request.company_id != expected {
