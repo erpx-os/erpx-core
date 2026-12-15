@@ -4,8 +4,12 @@
 //! transaction.
 //!
 //! Slice boundary (S1+S2 of the OC579 packet): session resolution and
-//! purchased-package admission stay composition ports (`ProductionOrder-
-//! ActorSource`, `ProductionOrderPurchaseGate`). The workflow
+//! purchased-package admission stay behind the `ProductionOrder-
+//! ActorSource` / `ProductionOrderPurchaseGate` ports, whose production
+//! implementations ship in this module (`SessionProductionOrderActor-
+//! Source` over `HoldingProductionOrderIdentityPort`,
+//! `CommercialProductionOrderPurchaseGate`, plus fail-closed deny forms);
+//! composition binds one pair per registered Holding. The workflow
 //! `PgCommandLedger` lives in `erpx-workflow-server`, which this crate
 //! does not depend on, so the backend mirrors its `execute` sequence
 //! step-for-step instead (lock sources, authorize, receipt replay read,
@@ -34,11 +38,23 @@ use crate::domain::production_order_command::{
     OrderAction, OrderCommand, ProductionOrderActor, order_not_found, request_invalid,
     version_conflict,
 };
+use erpx_commercial_server::public::purchases::{
+    CapabilityPurpose, CompanyPurchaseReadPort, PackageEnforcementMode, PgCompanyPurchaseReader,
+    current_package_catalogue,
+};
+use erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request;
+use erpx_identity_access_server::public::effective_authority::{
+    AuthorizedWorkContext, HoldingWorkAuthorizer, WorkAuthorizationRequest,
+    WorkPermissionRequirement,
+};
+use erpx_identity_access_server::public::work_context::HoldingWorkspaceRequest;
+use erpx_identity_access_server::public::{AccountPolicy, RequestAudience};
+use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, HeaderValue, header};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PersistenceError, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CompanyId, FailureKind, TimestampMillis,
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId, TimestampMillis,
 };
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, Row};
@@ -1066,6 +1082,453 @@ impl ProductionOrderHttpBackend for PgProductionOrderBackend {
     }
 }
 
+/// Session failure when no current trusted actor resolves. Mirrors the
+/// retained `requireWorkContext` refusal (401) and the collaboration
+/// calendar-actor precedent; malformed verified facts keep the executor
+/// `COMMAND_ACTOR_INVALID` refusal via [`validate_resolved`].
+fn unauthenticated() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "UNAUTHENTICATED",
+        "Sign in to continue.",
+    )
+}
+
+fn actor_configuration_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "MANUFACTURING_CONFIGURATION_INVALID",
+        "Use an exact registered Holding host, slug and company.",
+    )
+}
+
+/// Commercial denial in enforced mode, exactly the purchase boundary's
+/// `PACKAGE_CAPABILITY_CHANGED` conflict.
+fn package_capability_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "PACKAGE_CAPABILITY_CHANGED",
+        "Package access changed. Reload and review before retrying.",
+    )
+}
+
+/// Replay resolves to the history purpose; fresh work follows the retained
+/// command purpose (`reserve` is new work, everything else settles).
+pub fn purchase_purpose(command: &OrderCommand, disposition: ProductionOrderDisposition) -> CapabilityPurpose {
+    match disposition {
+        ProductionOrderDisposition::Replay => CapabilityPurpose::History,
+        ProductionOrderDisposition::Execute => match command.purpose() {
+            "new-work" => CapabilityPurpose::NewWork,
+            _ => CapabilityPurpose::SettleExisting,
+        },
+    }
+}
+
+/// Fail-closed purchase gate: no configured Commercial verification, no
+/// admission. Composition mounts this only until a holding, mode and
+/// catalogue are bound; it never admits a command.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DenyProductionOrderPurchaseGate;
+
+impl ProductionOrderPurchaseGate for DenyProductionOrderPurchaseGate {
+    fn verify<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        _: &'a ProductionOrderActor,
+        _: &'a OrderCommand,
+        _: ProductionOrderDisposition,
+    ) -> ProductionOrderGateFuture<'a> {
+        Box::pin(async move { Err(unavailable().into()) })
+    }
+}
+
+/// Production purchase gate over the Commercial public purchase reader:
+/// reads the current Company grants/history on the executor connection
+/// and decides every retained command capability under the command
+/// purpose (history on replay). Disabled mode admits without a read,
+/// mirroring the boundary's `None`; shadow mode reads but never denies;
+/// enforced mode denies with `PACKAGE_CAPABILITY_CHANGED`. The boundary's
+/// assertion rows and shadow telemetry have no channel in this port (the
+/// executor owns `command_assertions` cleanup by key), and the reader
+/// path omits the boundary's JS-number grant normalization, which only
+/// differs beyond the JS safe-integer range.
+pub struct CommercialProductionOrderPurchaseGate {
+    holding: HoldingId,
+    mode: PackageEnforcementMode,
+}
+
+impl CommercialProductionOrderPurchaseGate {
+    pub fn new(holding: HoldingId, mode: PackageEnforcementMode) -> Self {
+        Self { holding, mode }
+    }
+
+    pub fn mode(&self) -> PackageEnforcementMode {
+        self.mode
+    }
+}
+
+impl ProductionOrderPurchaseGate for CommercialProductionOrderPurchaseGate {
+    fn verify<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a ProductionOrderActor,
+        command: &'a OrderCommand,
+        disposition: ProductionOrderDisposition,
+    ) -> ProductionOrderGateFuture<'a> {
+        Box::pin(async move {
+            if self.mode == PackageEnforcementMode::Disabled {
+                return Ok(());
+            }
+            let catalogue = current_package_catalogue().map_err(|_| unavailable())?;
+            let company = actor.company_id.clone();
+            let purpose = purchase_purpose(command, disposition);
+            let now: i64 = sqlx::query_scalar(
+                "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
+            )
+            .fetch_one(&mut *connection)
+            .await?;
+            let facts = {
+                let mut reader = PgCompanyPurchaseReader::new(
+                    self.holding.clone(),
+                    company.clone(),
+                    connection,
+                    &catalogue,
+                );
+                reader.read(&company).await?
+            };
+            for capability in command.capabilities() {
+                let decision = catalogue.purchased_capability(
+                    &facts.grants,
+                    company.as_str(),
+                    capability,
+                    purpose,
+                    now,
+                    &facts.history,
+                );
+                if self.mode == PackageEnforcementMode::Enforced && !decision.allowed {
+                    return Err(package_capability_changed().into());
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Identity facts verified inside the authorizer unit; the only source
+/// from which [`SessionProductionOrderActorSource`] mints an actor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProductionOrderIdentityFacts {
+    pub user_id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub session_id: String,
+    pub revision: i64,
+    pub assignment_version: i64,
+    pub assignment_id: String,
+    pub role: String,
+    pub permissions: Vec<String>,
+    pub modules: Vec<String>,
+    pub expires_at: i64,
+    pub scope_kind: String,
+    pub scope_node_id: Option<String>,
+}
+
+/// Session-proof input built only from validated bridge facts: the exact
+/// registered host, the pinned Company, the raw Cookie header, the
+/// gateway workspace slugs and the retained command permission.
+pub struct ProductionOrderIdentityRequest<'a> {
+    pub host: &'a str,
+    pub company_id: &'a str,
+    pub cookie: &'a str,
+    pub branch_slug: Option<&'a str>,
+    pub department_slug: Option<&'a str>,
+    pub permission: &'a str,
+}
+
+/// Identity port composition binds to [`SessionProductionOrderActorSource`].
+/// The production implementation is [`HoldingProductionOrderIdentityPort`];
+/// tests use a fixed-facts fake (no database).
+pub trait ProductionOrderIdentityPort: Send + Sync {
+    fn resolve_facts<'a>(
+        &'a self,
+        request: ProductionOrderIdentityRequest<'a>,
+    ) -> ProductionOrderHttpFuture<'a, ProductionOrderIdentityFacts>;
+}
+
+fn facts_from_context(actor: &AuthorizedWorkContext) -> ProductionOrderIdentityFacts {
+    let selection = actor.selection();
+    let assignment = selection.assignment();
+    let workspace = selection.workspace();
+    ProductionOrderIdentityFacts {
+        user_id: actor.user_id().as_str().to_owned(),
+        company_id: workspace.company_id.as_str().to_owned(),
+        branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().to_owned()),
+        department_id: workspace.department_id.as_ref().map(|id| id.as_str().to_owned()),
+        session_id: actor.session_id().as_str().to_owned(),
+        revision: selection.revision(),
+        assignment_version: assignment.version,
+        assignment_id: assignment.id.as_str().to_owned(),
+        role: assignment.role.clone(),
+        permissions: actor.command_iam_metadata().permissions.clone(),
+        modules: actor.modules().to_vec(),
+        expires_at: actor.expires_at(),
+        scope_kind: assignment.scope_kind.as_str().to_owned(),
+        scope_node_id: assignment.scope_node_id.as_ref().map(|id| id.as_str().to_owned()),
+    }
+}
+
+/// Production identity port over `HoldingWorkAuthorizer`, mirroring the
+/// composition `ManufacturingService` access shape and the collaboration
+/// calendar identity port: the canonical inbound parser turns the exact
+/// Host/Cookie headers into a `DeviceProof`, and the authorizer verifies
+/// the current session, selected assignment and role in its own unit.
+pub struct HoldingProductionOrderIdentityPort {
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    policy: AccountPolicy,
+}
+
+impl HoldingProductionOrderIdentityPort {
+    pub fn new(authorizer: Arc<HoldingWorkAuthorizer>, policy: AccountPolicy) -> Self {
+        Self { authorizer, policy }
+    }
+}
+
+impl ProductionOrderIdentityPort for HoldingProductionOrderIdentityPort {
+    fn resolve_facts<'a>(
+        &'a self,
+        request: ProductionOrderIdentityRequest<'a>,
+    ) -> ProductionOrderHttpFuture<'a, ProductionOrderIdentityFacts> {
+        Box::pin(async move {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::HOST,
+                HeaderValue::from_str(request.host).map_err(|_| unavailable())?,
+            );
+            headers.insert(
+                header::COOKIE,
+                HeaderValue::from_str(request.cookie).map_err(|_| unauthenticated())?,
+            );
+            let parsed = parse_inbound_account_request(&self.policy, &headers)?;
+            if !matches!(parsed.audience(), RequestAudience::Holding { .. }) {
+                return Err(unauthenticated());
+            }
+            let workspace = HoldingWorkspaceRequest {
+                company_id: CompanyId::new(request.company_id.to_owned())?,
+                branch_slug: request.branch_slug.map(str::to_owned),
+                department_slug: request.department_slug.map(str::to_owned),
+                expected: None,
+                mutation: false,
+            };
+            let access = WorkAuthorizationRequest {
+                permission: WorkPermissionRequirement::Exact(request.permission.to_owned()),
+                module: Some("manufacturing".to_owned()),
+                destination: "manufacturing".to_owned(),
+                api: true,
+            };
+            self.authorizer
+                .execute(
+                    request.host,
+                    parsed.into_proof(),
+                    workspace,
+                    access,
+                    |_connection: &mut PgConnection, actor: &AuthorizedWorkContext| {
+                        let facts = facts_from_context(actor);
+                        Box::pin(async move { Ok(facts) })
+                    },
+                )
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(e) => e,
+                    PgTransactionError::Persistence(_) => unavailable(),
+                })
+        })
+    }
+}
+
+const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const WORKSPACE_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
+const WORKSPACE_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-workspace-department");
+
+/// The one value of a header, or `None` when absent, duplicated or not
+/// visible text, so callers fail closed on every drift shape.
+fn unique_header_text<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    first.to_str().ok()
+}
+
+fn valid_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && !host
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '@'))
+}
+
+fn valid_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 128
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
+}
+
+/// Map verified identity facts to the trusted [`ResolvedActor`] for the
+/// pinned Company. A foreign Company is an authentication refusal; every
+/// other malformed fact keeps the executor `COMMAND_ACTOR_INVALID`
+/// refusal through [`validate_resolved`].
+pub fn resolved_actor_from_facts(
+    facts: &ProductionOrderIdentityFacts,
+    company: &CompanyId,
+) -> Result<ResolvedActor, BusinessError> {
+    if facts.company_id != company.as_str() {
+        return Err(unauthenticated());
+    }
+    let resolved = ResolvedActor {
+        production: ProductionOrderActor {
+            user_id: facts.user_id.clone(),
+            company_id: company.clone(),
+            branch_id: facts.branch_id.clone(),
+            modules: facts.modules.clone(),
+            permissions: facts.permissions.clone(),
+            expires_at: facts.expires_at,
+        },
+        assignment_id: facts.assignment_id.clone(),
+        role: facts.role.clone(),
+        branch: match &facts.branch_id {
+            Some(branch) => Field::Value(branch.clone()),
+            None => Field::Omitted,
+        },
+        department: match &facts.department_id {
+            Some(department) => Field::Value(department.clone()),
+            None => Field::Omitted,
+        },
+        authority: Field::Value(WorkAuthorityFacts {
+            session_id: facts.session_id.clone(),
+            revision: facts.revision,
+            assignment_version: facts.assignment_version,
+        }),
+        scope_kind: facts.scope_kind.clone(),
+        scope_node_id: facts.scope_node_id.clone(),
+    };
+    validate_resolved(&resolved).map_err(|error| match error {
+        PgTransactionError::Business(e) => e,
+        PgTransactionError::Persistence(_) => invalid_actor(),
+    })?;
+    Ok(resolved)
+}
+
+/// Fail-closed actor source: no session port bound, no actor. Safe to
+/// mount before composition supplies the session-backed source.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DenyProductionOrderActorSource;
+
+impl ProductionOrderActorSource for DenyProductionOrderActorSource {
+    fn resolve<'a>(
+        &'a self,
+        _: &'a ProductionOrderHttpRequest<'a>,
+        _: &'a OrderCommand,
+    ) -> ProductionOrderHttpFuture<'a, ResolvedActor> {
+        Box::pin(async move { Err(unauthenticated()) })
+    }
+}
+
+/// Session-backed [`ProductionOrderActorSource`]: resolves the Account
+/// session through a [`ProductionOrderIdentityPort`] instead of trusting
+/// gateway-claimed identity fields. The pinned host/slug/company, the
+/// gateway context-company claim and the raw Cookie header are required
+/// and binder-checked against the verified facts; any missing,
+/// duplicated, foreign or malformed value fails closed before an actor
+/// exists. Branch/department workspace slugs, when the gateway sent
+/// exactly one each, ride into the authorizer workspace request, which
+/// verifies them against the stored selection.
+///
+/// Binding map for the composition mount (one per registered Holding):
+/// `Arc::new(SessionProductionOrderActorSource::new(Arc::new(HoldingProductionOrderIdentityPort::new(authorizer, policy)), host, holding_slug, company)?)`
+/// passed as the `actors` argument of `PgProductionOrderBackend::new`.
+pub struct SessionProductionOrderActorSource<P: ProductionOrderIdentityPort> {
+    port: Arc<P>,
+    host: String,
+    holding_slug: String,
+    company_id: CompanyId,
+}
+
+impl<P: ProductionOrderIdentityPort> SessionProductionOrderActorSource<P> {
+    pub fn new(
+        port: Arc<P>,
+        host: &str,
+        holding_slug: &str,
+        company_id: CompanyId,
+    ) -> Result<Self, BusinessError> {
+        if !valid_host(host) || !valid_slug(holding_slug) {
+            return Err(actor_configuration_invalid());
+        }
+        Ok(Self {
+            port,
+            host: host.to_owned(),
+            holding_slug: holding_slug.to_owned(),
+            company_id,
+        })
+    }
+
+    fn workspace_slug(
+        headers: &HeaderMap,
+        name: HeaderName,
+    ) -> Result<Option<String>, BusinessError> {
+        let present = headers.get_all(name.clone()).iter().next().is_some();
+        match unique_header_text(headers, name) {
+            Some(value) if !value.is_empty() => Ok(Some(value.to_owned())),
+            Some(_) => Ok(None),
+            None if !present => Ok(None),
+            None => Err(unauthenticated()),
+        }
+    }
+}
+
+impl<P: ProductionOrderIdentityPort> ProductionOrderActorSource
+    for SessionProductionOrderActorSource<P>
+{
+    fn resolve<'a>(
+        &'a self,
+        request: &'a ProductionOrderHttpRequest<'a>,
+        command: &'a OrderCommand,
+    ) -> ProductionOrderHttpFuture<'a, ResolvedActor> {
+        Box::pin(async move {
+            if request.host != self.host || request.holding_slug != self.holding_slug {
+                return Err(unauthenticated());
+            }
+            let headers = request.headers;
+            if unique_header_text(headers, CONTEXT_COMPANY)
+                .filter(|value| *value == self.company_id.as_str())
+                .is_none()
+            {
+                return Err(unauthenticated());
+            }
+            let cookie = unique_header_text(headers, header::COOKIE)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(unauthenticated)?
+                .to_owned();
+            let branch_slug = Self::workspace_slug(headers, WORKSPACE_BRANCH)?;
+            let department_slug = Self::workspace_slug(headers, WORKSPACE_DEPARTMENT)?;
+            let facts = self
+                .port
+                .resolve_facts(ProductionOrderIdentityRequest {
+                    host: request.host,
+                    company_id: self.company_id.as_str(),
+                    cookie: &cookie,
+                    branch_slug: branch_slug.as_deref(),
+                    department_slug: department_slug.as_deref(),
+                    permission: command.permission(),
+                })
+                .await?;
+            resolved_actor_from_facts(&facts, &self.company_id)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1277,6 +1740,198 @@ mod tests {
             .unwrap();
         lock_sources(&mut tx).await.unwrap();
         tx.rollback().await.unwrap();
+    }
+
+    struct FixedIdentityPort(ProductionOrderIdentityFacts);
+
+    impl ProductionOrderIdentityPort for FixedIdentityPort {
+        fn resolve_facts<'a>(
+            &'a self,
+            _: ProductionOrderIdentityRequest<'a>,
+        ) -> ProductionOrderHttpFuture<'a, ProductionOrderIdentityFacts> {
+            let facts = self.0.clone();
+            Box::pin(async move { Ok(facts) })
+        }
+    }
+
+    fn identity_facts() -> ProductionOrderIdentityFacts {
+        ProductionOrderIdentityFacts {
+            user_id: "actor-1".into(),
+            company_id: "company-1".into(),
+            branch_id: Some("branch-1".into()),
+            department_id: None,
+            session_id: "s-1".into(),
+            revision: 3,
+            assignment_version: 2,
+            assignment_id: "asg-1".into(),
+            role: "manager".into(),
+            permissions: vec!["records.write".into()],
+            modules: vec!["manufacturing".into()],
+            expires_at: 1_900_000_000_000,
+            scope_kind: "branch".into(),
+            scope_node_id: Some("branch-1".into()),
+        }
+    }
+
+    fn session_source(
+        facts: ProductionOrderIdentityFacts,
+    ) -> SessionProductionOrderActorSource<FixedIdentityPort> {
+        SessionProductionOrderActorSource::new(
+            Arc::new(FixedIdentityPort(facts)),
+            "acme.example.test",
+            "acme",
+            CompanyId::new("company-1").unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn actor_headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(*name, HeaderValue::from_static(value));
+        }
+        headers
+    }
+
+    fn valid_actor_headers() -> HeaderMap {
+        actor_headers(&[
+            ("x-erpx-context-company", "company-1"),
+            ("cookie", "session=abc"),
+        ])
+    }
+
+    async fn resolve_with(
+        source: &dyn ProductionOrderActorSource,
+        headers: &HeaderMap,
+    ) -> Result<ResolvedActor, BusinessError> {
+        let command = parse_order_command(&json!({
+            "action": "reserve", "expectedVersion": 2, "expiresAt": 1_900_000_000_000_i64,
+            "reason": "reserve materials for the run"
+        }))
+        .unwrap();
+        let request = ProductionOrderHttpRequest {
+            host: "acme.example.test",
+            holding_slug: "acme",
+            headers,
+        };
+        source.resolve(&request, &command).await
+    }
+
+    #[tokio::test]
+    async fn session_source_maps_verified_facts_to_resolved_actor() {
+        let source = session_source(identity_facts());
+        let actor = resolve_with(&source, &valid_actor_headers()).await.unwrap();
+        assert_eq!(actor, resolved());
+        assert!(validate_resolved(&actor).is_ok());
+    }
+
+    #[tokio::test]
+    async fn session_source_refuses_missing_cookie_and_foreign_claim() {
+        let source = session_source(identity_facts());
+        for headers in [
+            actor_headers(&[("x-erpx-context-company", "company-1")]),
+            actor_headers(&[("cookie", "session=abc")]),
+            actor_headers(&[("x-erpx-context-company", "foreign"), ("cookie", "session=abc")]),
+            actor_headers(&[("x-erpx-context-company", ""), ("cookie", "session=abc")]),
+            actor_headers(&[("x-erpx-context-company", "company-1"), ("cookie", "")]),
+        ] {
+            let error = resolve_with(&source, &headers).await.unwrap_err();
+            assert_eq!(error.code, "UNAUTHENTICATED");
+            assert_eq!(error.kind, FailureKind::Unauthenticated);
+        }
+        // Duplicated context-company claim is drift, never first-value wins.
+        let mut headers = valid_actor_headers();
+        headers.append(
+            "x-erpx-context-company",
+            HeaderValue::from_static("company-1"),
+        );
+        let error = resolve_with(&source, &headers).await.unwrap_err();
+        assert_eq!(error.code, "UNAUTHENTICATED");
+    }
+
+    #[tokio::test]
+    async fn session_source_refuses_foreign_target_and_facts() {
+        let source = session_source(identity_facts());
+        let command = parse_order_command(&json!({
+            "action": "reserve", "expectedVersion": 2, "expiresAt": 1_900_000_000_000_i64,
+            "reason": "reserve materials for the run"
+        }))
+        .unwrap();
+        let headers = valid_actor_headers();
+        for (host, slug) in [("other.example.test", "acme"), ("acme.example.test", "other")] {
+            let request = ProductionOrderHttpRequest { host, holding_slug: slug, headers: &headers };
+            let error = source.resolve(&request, &command).await.unwrap_err();
+            assert_eq!(error.code, "UNAUTHENTICATED");
+        }
+        // Verified facts for another Company never bind to this target.
+        let mut foreign = identity_facts();
+        foreign.company_id = "foreign".into();
+        let source = session_source(foreign);
+        let error = resolve_with(&source, &valid_actor_headers()).await.unwrap_err();
+        assert_eq!(error.code, "UNAUTHENTICATED");
+        // Zero revision facts fail closed in the executor validator.
+        let mut stale = identity_facts();
+        stale.revision = 0;
+        let source = session_source(stale);
+        let error = resolve_with(&source, &valid_actor_headers()).await.unwrap_err();
+        assert_eq!(error.code, "COMMAND_ACTOR_INVALID");
+    }
+
+    #[tokio::test]
+    async fn deny_actor_source_always_refuses() {
+        let error = resolve_with(&DenyProductionOrderActorSource, &valid_actor_headers())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "UNAUTHENTICATED");
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
+    }
+
+    #[test]
+    fn session_source_rejects_invalid_pins_at_construction() {
+        for (host, slug) in [("", "acme"), ("acme.example.test", "Acme Slug")] {
+            match SessionProductionOrderActorSource::new(
+                Arc::new(FixedIdentityPort(identity_facts())),
+                host,
+                slug,
+                CompanyId::new("company-1").unwrap(),
+            ) {
+                Ok(_) => panic!("invalid pin must refuse construction"),
+                Err(error) => {
+                    assert_eq!(error.code, "MANUFACTURING_CONFIGURATION_INVALID");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn purchase_purpose_maps_replay_to_history() {
+        let reserve = parse_order_command(&json!({
+            "action": "reserve", "expectedVersion": 2, "expiresAt": 1_900_000_000_000_i64,
+            "reason": "reserve materials for the run"
+        }))
+        .unwrap();
+        let rework = parse_order_command(&json!({
+            "action": "rework", "expectedVersion": 2,
+            "reason": "send failed output back to work"
+        }))
+        .unwrap();
+        assert_eq!(
+            purchase_purpose(&reserve, ProductionOrderDisposition::Replay),
+            CapabilityPurpose::History
+        );
+        assert_eq!(
+            purchase_purpose(&reserve, ProductionOrderDisposition::Execute),
+            CapabilityPurpose::NewWork
+        );
+        assert_eq!(
+            purchase_purpose(&rework, ProductionOrderDisposition::Execute),
+            CapabilityPurpose::SettleExisting
+        );
+        // The deny gate's refusal is the trait's unavailable error.
+        assert_eq!(unavailable().code, "PRODUCTION_ORDER_UNAVAILABLE");
+        assert_eq!(unavailable().kind, FailureKind::Unavailable);
+        assert_eq!(package_capability_changed().code, "PACKAGE_CAPABILITY_CHANGED");
+        assert_eq!(package_capability_changed().kind, FailureKind::Conflict);
     }
 }
 

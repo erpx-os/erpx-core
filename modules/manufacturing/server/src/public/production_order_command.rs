@@ -10,15 +10,19 @@ pub use crate::adapters::production_order_command_http::{
     ProductionOrderHttpResponse, ProductionOrderHttpTarget, production_order_command_router,
 };
 pub use crate::adapters::production_order_command_executor::{
-    AccountingProfileFacts, ExecError, Field, GUARD_APPROVED_PROFILE_SQL,
+    AccountingProfileFacts, CommercialProductionOrderPurchaseGate, DenyProductionOrderActorSource,
+    DenyProductionOrderPurchaseGate, ExecError, Field, GUARD_APPROVED_PROFILE_SQL,
     GUARD_COMPLETED_ROUTING_SQL, GUARD_FUNCTIONAL_CURRENCY_RAW, GUARD_FUNCTIONAL_CURRENCY_SQL,
-    GUARD_INDEPENDENT_QC_SQL, GUARD_ORDER_VERSION_SQL, GUARD_ROUTING_SEQUENCE_SQL, LOCK_ORDER_SQL,
-    LOCK_SOURCES_SQL, PROFILE_APPROVED_SQL, PgProductionOrderBackend, ProductionOrderActorSource,
-    ProductionOrderAuthority, ProductionOrderDisposition, ProductionOrderEffects,
-    ProductionOrderGateFuture, ProductionOrderPurchaseGate, ResolvedActor,
-    STOCK_AVAILABILITY_GUARD_RAW, STOCK_AVAILABILITY_GUARD_SQL, STOCK_LOCK_SQL,
+    GUARD_INDEPENDENT_QC_SQL, GUARD_ORDER_VERSION_SQL, GUARD_ROUTING_SEQUENCE_SQL,
+    HoldingProductionOrderIdentityPort, LOCK_ORDER_SQL, LOCK_SOURCES_SQL, PROFILE_APPROVED_SQL,
+    PgProductionOrderBackend, ProductionOrderActorSource, ProductionOrderAuthority,
+    ProductionOrderDisposition, ProductionOrderEffects, ProductionOrderGateFuture,
+    ProductionOrderIdentityFacts, ProductionOrderIdentityPort, ProductionOrderIdentityRequest,
+    ProductionOrderPurchaseGate, ResolvedActor, STOCK_AVAILABILITY_GUARD_RAW,
+    STOCK_AVAILABILITY_GUARD_SQL, STOCK_LOCK_SQL, SessionProductionOrderActorSource,
     WorkAuthorityFacts, fingerprint_preimage, lock_sources, order_id_from_input,
-    outbox_payload_json, receipt_authority_json, to_pg_binds, valid_command_key, validate_resolved,
+    outbox_payload_json, purchase_purpose, receipt_authority_json, resolved_actor_from_facts,
+    to_pg_binds, valid_command_key, validate_resolved,
 };
 pub use crate::adapters::production_order_command_postgres::{
     ATTACHMENT_SETS_SQL, OPERATION_SQL, PgProductionOrderRead, REPORT_ACTOR_SQL, SCOPED_ORDER_SQL,

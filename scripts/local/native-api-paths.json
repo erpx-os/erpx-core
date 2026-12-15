@@ -368,6 +368,10 @@
       "path": "hospitality/setup"
     },
     {
+      "method": "POST",
+      "path": "production"
+    },
+    {
       "method": "GET",
       "path": "billing/forecast"
     },

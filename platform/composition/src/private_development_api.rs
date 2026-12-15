@@ -6692,6 +6692,10 @@ async fn assemble_checked(
             erpx_manufacturing_server::public::accounting_profile_wave3_http::ProfileHttpTarget,
         > = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut production_root_targets: Vec<
+            erpx_manufacturing_server::public::production_root::ProductionRootHttpTarget,
+        > = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut manufacturing_owner_write_targets: Vec<
             erpx_manufacturing_server::public::owner_write_wave3_http::OwnerWriteTarget,
         > = Vec::new();
@@ -8079,29 +8083,88 @@ async fn assemble_checked(
                         backend: manufacturing_backend.clone(),
                     },
                 );
+                let manufacturing_order_command = Arc::new(ManufacturingOrderCommand {
+                    authorizer: authorizer.clone(),
+                    holding: holding.registration.holding_id.clone(),
+                    company: company.clone(),
+                    clock: Arc::new(SharedClock(clock.clone())),
+                });
                 manufacturing_order_targets.push(ManufacturingOrderHttpTarget {
                     host: holding.host.clone(),
                     holding_slug: holding.registration.slug.clone(),
-                    command: Arc::new(ManufacturingOrderCommand {
-                        authorizer: authorizer.clone(),
-                        holding: holding.registration.holding_id.clone(),
-                        company: company.clone(),
-                        clock: Arc::new(SharedClock(clock.clone())),
-                    }),
+                    command: manufacturing_order_command.clone(),
                 });
+                let wave3_backend = Arc::new(
+                    crate::manufacturing_wave3::ManufacturingProfileBackend::new(
+                        pools[i + 1].clone(),
+                        Arc::new(SharedClock(clock.clone())),
+                    ),
+                );
                 manufacturing_profile_targets.push(
                     erpx_manufacturing_server::public::accounting_profile_wave3_http::ProfileHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: Arc::new(
-                            crate::manufacturing_wave3::ManufacturingProfileBackend::new(
-                                pools[i + 1].clone(),
-                                Arc::new(SharedClock(clock.clone())),
-                            ),
-                        ),
+                        backend: wave3_backend.clone(),
                     },
                 );
+                #[cfg(feature = "existing-business")]
+                {
+                    let identity_port = Arc::new(
+                        erpx_manufacturing_server::public::production_order_command::HoldingProductionOrderIdentityPort::new(
+                            authorizer.clone(),
+                            (*config.account_policy()).clone(),
+                        ),
+                    );
+                    let actors = Arc::new(
+                        erpx_manufacturing_server::public::production_order_command::SessionProductionOrderActorSource::new(
+                            identity_port,
+                            &holding.host,
+                            &holding.registration.slug,
+                            company.clone(),
+                        )
+                        .map_err(|_| "PRIVATE_API_PRODUCTION_ROOT_INVALID")?,
+                    );
+                    let gate = Arc::new(
+                        erpx_manufacturing_server::public::production_order_command::CommercialProductionOrderPurchaseGate::new(
+                            holding.registration.holding_id.clone(),
+                            crate::manufacturing::manufacturing_purchase_mode()
+                                .map_err(|_| "PRIVATE_API_PRODUCTION_ROOT_INVALID")?,
+                        ),
+                    );
+                    let orders_backend = Arc::new(
+                        erpx_manufacturing_server::public::production_order_command::PgProductionOrderBackend::new(
+                            pools[i + 1].clone(),
+                            company.clone(),
+                            actors,
+                            gate,
+                            Arc::new(SharedClock(clock.clone())),
+                        ),
+                    );
+                    let order_router = manufacturing_order_http_router(
+                        config.policy.clone(),
+                        Arc::new(FieldServiceReadScopeHeaders),
+                        vec![ManufacturingOrderHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            command: manufacturing_order_command.clone(),
+                        }],
+                    )
+                    .map_err(|_| "PRIVATE_API_PRODUCTION_ROOT_INVALID")?;
+                    production_root_targets.push(
+                        erpx_manufacturing_server::public::production_root::ProductionRootHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            backend: Arc::new(crate::manufacturing::ProductionRootBackendImpl::new(
+                                manufacturing_backend.clone(),
+                                order_router,
+                                wave3_backend.clone(),
+                                orders_backend,
+                            )),
+                        },
+                    );
+                }
                 manufacturing_owner_write_targets.push(
                     erpx_manufacturing_server::public::owner_write_wave3_http::OwnerWriteTarget {
                         host: holding.host.clone(),
@@ -14183,6 +14246,15 @@ async fn assemble_checked(
                     specification_targets,
                 )
                 .map_err(|_| "PRIVATE_API_MANUFACTURING_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !production_root_targets.is_empty() {
+            router = router.merge(
+                erpx_manufacturing_server::public::production_root::production_root_router(
+                    production_root_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PRODUCTION_ROOT_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]

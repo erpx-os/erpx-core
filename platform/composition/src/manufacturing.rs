@@ -924,3 +924,325 @@ pub type ManufacturingBomBackend<C> = ManufacturingBackend<C>;
 pub type ManufacturingPlanningConfiguration = ManufacturingConfiguration;
 pub type ManufacturingPlanningService<C> = ManufacturingService<C>;
 pub type ManufacturingPlanningBackend<C> = ManufacturingBackend<C>;
+
+/// Production root composition backend (r15w18): planning and
+/// specification commands delegate to the mounted ManufacturingBackend
+/// HTTP traits, order actions to a single-target manufacturing-order
+/// router, accounting profile commands to wave3, and fallback order
+/// commands to `PgProductionOrderBackend` (session actor source +
+/// commercial purchase gate).
+pub struct ProductionRootBackendImpl<C> {
+    manufacturing: Arc<ManufacturingBackend<C>>,
+    order_router: axum::Router,
+    wave3: Arc<crate::manufacturing_wave3::ManufacturingProfileBackend<C>>,
+    orders: Arc<erpx_manufacturing_server::public::production_order_command::PgProductionOrderBackend>,
+}
+
+impl<C> ProductionRootBackendImpl<C> {
+    pub fn new(
+        manufacturing: Arc<ManufacturingBackend<C>>,
+        order_router: axum::Router,
+        wave3: Arc<crate::manufacturing_wave3::ManufacturingProfileBackend<C>>,
+        orders: Arc<erpx_manufacturing_server::public::production_order_command::PgProductionOrderBackend>,
+    ) -> Self {
+        Self {
+            manufacturing,
+            order_router,
+            wave3,
+            orders,
+        }
+    }
+
+    async fn order_action(
+        &self,
+        request: &erpx_manufacturing_server::public::production_root::ProductionRootHttpRequest<'_>,
+        path: &str,
+        input: &serde_json::Value,
+        key: &str,
+    ) -> Result<Option<serde_json::Value>, BusinessError> {
+        use erpx_platform_runtime_server::public::http_support::{Body, Request, body};
+        use tower::ServiceExt;
+        let uri = format!("/api/v1/holdings/{}{}", request.holding_slug, path);
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("host", request.host)
+            .header("idempotency-key", key);
+        for (name, value) in request.headers.iter() {
+            let lowered = name.as_str().to_ascii_lowercase();
+            if lowered == "host" || lowered == "content-length" || lowered == "idempotency-key" {
+                continue;
+            }
+            builder = builder.header(name, value);
+        }
+        let bytes = serde_json::to_vec(input).map_err(|_| production_root_unavailable())?;
+        let http_request = builder
+            .body(Body::from(bytes))
+            .map_err(|_| production_root_unavailable())?;
+        let response = self
+            .order_router
+            .clone()
+            .oneshot(http_request)
+            .await
+            .map_err(|_| production_root_unavailable())?;
+        let status = response.status().as_u16();
+        let payload = body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .map_err(|_| production_root_unavailable())?;
+        if (200..300).contains(&status) {
+            let value: serde_json::Value =
+                serde_json::from_slice(&payload).map_err(|_| production_root_unavailable())?;
+            return Ok(value.get("data").cloned());
+        }
+        Err(production_root_forward_error(status, &payload))
+    }
+}
+
+fn production_root_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "MANUFACTURING_ORDER_UNAVAILABLE",
+        "The production command is unavailable.",
+    )
+}
+
+fn production_root_not_found() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn production_root_forward_error(status: u16, payload: &[u8]) -> BusinessError {
+    let parsed: serde_json::Value = serde_json::from_slice(payload).unwrap_or(serde_json::Value::Null);
+    let code = parsed
+        .get("error")
+        .and_then(|error| error.get("code"))
+        .and_then(|code| code.as_str())
+        .unwrap_or("");
+    if code.contains("UNAVAILABLE") {
+        return production_root_unavailable();
+    }
+    if code.contains("ORIGIN") || code.contains("SCOPE") {
+        return BusinessError::new(
+            FailureKind::Forbidden,
+            "MANUFACTURING_SCOPE_REQUIRED",
+            "Choose the current authorized Company workspace.",
+        );
+    }
+    if code.contains("INVALID") {
+        return BusinessError::new(
+            FailureKind::InvalidInput,
+            "MANUFACTURING_ORDER_INPUT_INVALID",
+            "Provide a valid production command.",
+        );
+    }
+    match status {
+        400 | 422 => BusinessError::new(
+            FailureKind::InvalidInput,
+            "MANUFACTURING_ORDER_INPUT_INVALID",
+            "Provide a valid production command.",
+        ),
+        401 => BusinessError::new(
+            FailureKind::Unauthenticated,
+            "UNAUTHENTICATED",
+            "Sign in to continue.",
+        ),
+        403 => BusinessError::new(
+            FailureKind::Forbidden,
+            "FORBIDDEN",
+            "This action is not permitted.",
+        ),
+        404 => production_root_not_found(),
+        409 => BusinessError::new(FailureKind::Conflict, "CONFLICT", "The request conflicts with current state."),
+        _ => production_root_unavailable(),
+    }
+}
+
+fn production_root_percent_decode(segment: &str) -> String {
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(value) = u8::from_str_radix(hex, 16) {
+                out.push(value);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn production_root_decode_id(segment: &str) -> Result<String, BusinessError> {
+    let decoded = production_root_percent_decode(segment);
+    if decoded.is_empty() {
+        return Err(production_root_not_found());
+    }
+    Ok(decoded)
+}
+
+fn production_planning_command(
+    path: &str,
+    body: serde_json::Value,
+    key: &str,
+) -> Result<erpx_planning_server::public::planning_command_http::PlanningCommandHttpCommand, BusinessError> {
+    use erpx_planning_server::public::planning_command_http::PlanningCommandHttpCommand;
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let key = key.to_owned();
+    match segments.as_slice() {
+        ["planning", "resources"] => Ok(PlanningCommandHttpCommand::CreateResource {
+            body,
+            idempotency_key: key,
+        }),
+        ["planning", "resources", id] => Ok(PlanningCommandHttpCommand::UpdateResource {
+            resource_id: production_root_decode_id(id)?,
+            body,
+            idempotency_key: key,
+        }),
+        ["planning", "resources", id, "calendar"] => Ok(PlanningCommandHttpCommand::SaveCalendar {
+            resource_id: production_root_decode_id(id)?,
+            body,
+            idempotency_key: key,
+        }),
+        ["planning", "scenarios"] => Ok(PlanningCommandHttpCommand::Calculate {
+            body,
+            idempotency_key: key,
+        }),
+        ["planning", "scenarios", id] => Ok(PlanningCommandHttpCommand::Cancel {
+            scenario_id: production_root_decode_id(id)?,
+            body,
+            idempotency_key: key,
+        }),
+        ["planning", "recommendations", id] => Ok(PlanningCommandHttpCommand::Review {
+            recommendation_id: production_root_decode_id(id)?,
+            body,
+            idempotency_key: key,
+        }),
+        _ => Err(production_root_not_found()),
+    }
+}
+
+fn production_specification_command(
+    path: &str,
+    body: serde_json::Value,
+    key: &str,
+) -> Result<SpecificationHttpCommand, BusinessError> {
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let key = key.to_owned();
+    match segments.as_slice() {
+        ["manufacturing", "specifications"] => Ok(SpecificationHttpCommand::Create {
+            body,
+            idempotency_key: key,
+        }),
+        ["manufacturing", "specifications", id] => Ok(SpecificationHttpCommand::Review {
+            specification_id: production_root_decode_id(id)?,
+            body,
+            idempotency_key: key,
+        }),
+        _ => Err(production_root_not_found()),
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> erpx_manufacturing_server::public::production_root::ProductionRootBackend
+    for ProductionRootBackendImpl<C>
+{
+    fn native_command<'a>(
+        &'a self,
+        request: erpx_manufacturing_server::public::production_root::ProductionRootHttpRequest<'a>,
+        path: &'a str,
+        input: &'a serde_json::Value,
+        key: &'a str,
+    ) -> erpx_manufacturing_server::public::production_root::ProductionRootFuture<'a, Option<serde_json::Value>> {
+        Box::pin(async move {
+            if path.starts_with("/manufacturing/orders/") {
+                return self.order_action(&request, path, input, key).await;
+            }
+            if path.starts_with("/planning/") {
+                let command = production_planning_command(path, input.clone(), key)?;
+                let response = erpx_planning_server::public::planning_command_http::PlanningCommandHttpBackend::execute(
+                    self.manufacturing.as_ref(),
+                    erpx_planning_server::public::planning_command_http::PlanningCommandHttpRequest {
+                        host: request.host,
+                        holding_slug: request.holding_slug,
+                        headers: request.headers,
+                        command,
+                    },
+                )
+                .await?;
+                return Ok(Some(response.data));
+            }
+            if path.starts_with("/manufacturing/specifications") {
+                let command = production_specification_command(path, input.clone(), key)?;
+                let response = SpecificationHttpBackend::execute(
+                    self.manufacturing.as_ref(),
+                    SpecificationHttpRequest {
+                        host: request.host,
+                        holding_slug: request.holding_slug,
+                        headers: request.headers,
+                        command,
+                    },
+                )
+                .await?;
+                return Ok(Some(response.data));
+            }
+            Ok(None)
+        })
+    }
+
+    fn accounting_command<'a>(
+        &'a self,
+        request: erpx_manufacturing_server::public::production_root::ProductionRootHttpRequest<'a>,
+        review_id: Option<&'a str>,
+        input: &'a serde_json::Value,
+        key: &'a str,
+    ) -> erpx_manufacturing_server::public::production_root::ProductionRootFuture<'a, Option<serde_json::Value>> {
+        Box::pin(async move {
+            let kind = match review_id {
+                Some(id) => erpx_manufacturing_server::public::accounting_profile_wave3_http::ProfileHttpKind::Review {
+                    profile_id: production_root_decode_id(id)?,
+                },
+                None => erpx_manufacturing_server::public::accounting_profile_wave3_http::ProfileHttpKind::Create,
+            };
+            let command_key = erpx_platform_shared_server::public::CommandKey::new(key.to_owned())?;
+            let response = erpx_manufacturing_server::public::accounting_profile_wave3_http::ProfileHttpBackend::command(
+                self.wave3.as_ref(),
+                erpx_manufacturing_server::public::accounting_profile_wave3_http::ProfileHttpRequest {
+                    host: request.host,
+                    holding_slug: request.holding_slug,
+                    headers: request.headers,
+                    kind,
+                    body: input,
+                    key: Some(&command_key),
+                },
+            )
+            .await?;
+            Ok(Some(response.data))
+        })
+    }
+
+    fn change_order<'a>(
+        &'a self,
+        request: erpx_manufacturing_server::public::production_root::ProductionRootHttpRequest<'a>,
+        command: &'a erpx_manufacturing_server::public::production_order_command::OrderCommand,
+        input: &'a serde_json::Value,
+        key: &'a str,
+    ) -> erpx_manufacturing_server::public::production_root::ProductionRootFuture<'a, Option<serde_json::Value>> {
+        Box::pin(async move {
+            let response = erpx_manufacturing_server::public::production_order_command::ProductionOrderHttpBackend::change_order(
+                self.orders.as_ref(),
+                erpx_manufacturing_server::public::production_order_command::ProductionOrderHttpRequest {
+                    host: request.host,
+                    holding_slug: request.holding_slug,
+                    headers: request.headers,
+                },
+                command,
+                input.clone(),
+                key,
+            )
+            .await?;
+            Ok(Some(response.data))
+        })
+    }
+}
