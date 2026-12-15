@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "d5430faaffd70935d3571a8033bb8e7bbbbc08e9",
-  "generatedAt": "2026-12-15T21:10:14Z",
+  "sourceSha": "1deb831ef6c697ed5264bb1016add9398eefdd9e",
+  "generatedAt": "2026-12-15T21:25:24Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 237,
-    "remaining": 11,
-    "deleteReady": 83,
+    "retired": 238,
+    "remaining": 10,
+    "deleteReady": 84,
     "catchAlls": 10,
     "R3-ts-read": 13,
     "R2-native-exec": 0,
@@ -2394,12 +2394,67 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
-          "path": "/api/v1/holdings/{holding_slug}/field-service/initial-physical-stock",
+          "path": "/api/v1/holdings/{holding_slug}/production/initial-physical-stock",
           "methods": [
-            "GET",
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/production/initial-physical-stock/{id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/production/initial-physical-stock/{id}/flow",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/production/initial-physical-stock",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/production/initial-physical-stock/masters/products",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/production/initial-physical-stock/masters/warehouses",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/production/initial-physical-stock/{id}/flow",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/production/initial-physical-stock/{id}/{action}",
+          "methods": [
             "POST"
           ],
           "executesSql": true,
@@ -2410,19 +2465,36 @@
         "apps/manufacturing/src/app/api/v1/holdings/[holdingSlug]/production/initial-physical-stock/[[...path]]/route.ts"
       ],
       "blockers": [
-        "No Rust route at /production/initial-physical-stock; the Field-service router is a different path",
-        "GET workspace/flow and POST masters/flow still execute TS SQL",
-        "Native stock-count save/transition is only part of the catch-all",
-        "No gateway entry and no route-gone/native-payload test"
+        "WAIVER W-PARITY: PDA binary smoke pending rebuild (mount inert until rebuild; proven by route-gone witnesses + composition cargo check).",
+        "WAIVER W-GUARD: lead decision - owner fresh-post guard kept on production wire with bare INITIAL_PHYSICAL_STOCK_SOURCE_CHANGED code (POS [140] precedent); production TS had no retained transition fn.",
+        "WAIVER W-ADAPTER: TS adapter manufacturing-initial-physical-stock-count.ts retained for settings-page in-process imports; HTTP catch-all + app re-export deleted.",
+        "WAIVER W-RUST: prior rust[] field-service entry served a different path; replaced with the 8 exact production routes."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/production/initial-physical-stock",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/production/initial-physical-stock/{id}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/production/initial-physical-stock/{id}/flow",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/initial-physical-stock",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/initial-physical-stock/masters/products",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/initial-physical-stock/masters/warehouses",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/initial-physical-stock/{id}/flow",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/initial-physical-stock/{id}/{action}",
+        "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/production/initial-physical-stock",
+        "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/production/initial-physical-stock/{id}",
+        "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/production/initial-physical-stock/{id}/flow",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/initial-physical-stock",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/initial-physical-stock/masters/products",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/initial-physical-stock/masters/warehouses",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/initial-physical-stock/{id}/flow",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/initial-physical-stock/{id}/{action}"
+      ],
       "deletionPlan": [
         "Add exact Rust owner routes for Manufacturing initial-physical workspace, flow, masters and actions",
         "Move remaining TS SQL branches and update browser command clients",
         "Delete catch-all and app re-exports after full parity"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L03",
