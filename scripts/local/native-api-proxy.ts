@@ -461,6 +461,8 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
     return nativeApiError(res, 422, "RECORDS_REGISTRY_REQUEST_INVALID", "Choose a bounded Records query.");
   const guidedIntake = contextGuard === "guided-intake";
   const memberProfile = contextGuard === "member-profile";
+  const postsDetail = /^\/api\/v1\/holdings\/[^/]+\/posts\/[^/]+(\/task-source)?$/.test(apiPath)
+    && (req.method === "GET" || req.method === "POST");
   const projectId = staffWork && queryStart !== -1 && (req.method === "GET" || req.method === "HEAD")
     ? new URLSearchParams(url.slice(queryStart + 1)).get("projectId") : null;
   const id = maintenance && queryStart !== -1 && (req.method === "GET" || req.method === "HEAD")
@@ -561,7 +563,7 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
       host: upstreamBase.hostname,
       port: Number(upstreamBase.port || 80),
       method: req.method,
-      path: brandingBrowser || betaWebhook || platformForecast || options.shellPreference || options.portalTicketAcknowledgement || options.directHoldingResource || guidedIntake || memberProfile || contextGuard === "supplier-bill-policy" ? target : nativeApiRewrite(environment ?? process.env, target),
+      path: brandingBrowser || betaWebhook || platformForecast || options.shellPreference || options.portalTicketAcknowledgement || options.directHoldingResource || guidedIntake || memberProfile || postsDetail || contextGuard === "supplier-bill-policy" ? target : nativeApiRewrite(environment ?? process.env, target),
       headers: { ...stripInternalHeaders(req.headers), ...context,
         ...(platformProvision ? provisionPreconditions(req.headers) : {}),
         ...(brandingBrowser ? {

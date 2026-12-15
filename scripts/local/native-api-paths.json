@@ -321,6 +321,18 @@
     },
     {
       "method": "GET",
+      "path": "posts/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "posts/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "posts/{id}/task-source"
+    },
+    {
+      "method": "GET",
       "path": "pms/imports"
     },
     {
