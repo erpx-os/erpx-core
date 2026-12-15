@@ -6,7 +6,7 @@ import {expenseApprovalReadBatch} from '@erpx/workflow-server/public/approval-pl
 import {type ApprovalView} from '@erpx/workflow-server/public/approvals';
 import {attachmentsV2Readable} from "@erpx/files-server/public/attachments/feature";
 import {nativeExpenseEmployment,nativeExpenseRequirements} from '@erpx/people-payroll-server/adapters/expense-requirements';
-import type {ExpenseRow} from '@erpx/people-payroll-server/adapters/expenses';
+import type {ExpenseRow} from '@erpx/people-payroll-server/adapters/expense-read';
 import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
 
 export interface ExpenseBatchFacts {

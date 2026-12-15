@@ -2,7 +2,7 @@ import "server-only";
 import { publicScope } from "@erpx/identity-access-server/public/authorization";
 import { holdingResources } from "../../../../../platform/runtime/server/src/public/runtime";
 import {nativeEmployeeRequestDetailVariant} from '@erpx/records-server/public/native-employee-requests';
-import {expenseDetail} from '@erpx/people-payroll-server/public/expenses';
+import {nativeExpenseDetail} from '@erpx/people-payroll-server/public/native-expense-read';
 import {getLeave} from '@erpx/people-payroll-server/public/leave-read';
 import {taskDetail} from '@erpx/operations-server/public/staff-tasks';
 import {resolveFlow} from '@erpx/workflow-server/public/flow-routing';
@@ -16,7 +16,7 @@ import { workReviewPeopleFacts } from "@erpx/people-payroll-server/public/work-r
 import { createWorkReview, type RequestDetail, type WorkReviewUnit } from "../application/work-review";
 function workReviewUnit(db: SqlDatabase, cookie: string | null = null): WorkReviewUnit {
     return {
-        ...workReviewPeopleFacts(db), expense: (actor, id) => expenseDetail(actor, id, db), leave: (actor, id) => getLeave(actor.holdingId, id, actor, db),
+        ...workReviewPeopleFacts(db), expense: (actor, id) => nativeExpenseDetail(actor, id), leave: (actor, id) => getLeave(actor.holdingId, id, actor, db),
         leaveEvidence: (actor, id) => createWorkRead({ resource: async () => workReadUnit(db), readable: attachmentsV2Readable }).getLeaveEvidence(actor.holdingId, id, actor),
         task: (actor, id) => taskDetail(db, actor, id), request: (actor, id) => nativeEmployeeRequestDetailVariant(actor, id, cookie) as unknown as Promise<RequestDetail>, flow: (actor, kind, id) => resolveFlow(db, actor, kind, id)
     };

@@ -20,7 +20,7 @@ import { z } from "zod";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { holdingResources } from "../../../../../platform/runtime/server/src/public/runtime";
 import {expenseFromDatabase} from '@erpx/people-payroll-server/adapters/expense-read';
-import {type ExpenseRow} from '@erpx/people-payroll-server/adapters/expenses';
+import {type ExpenseRow} from '@erpx/people-payroll-server/adapters/expense-read';
 import {expensePayers} from '@erpx/people-payroll-server/adapters/expense-workflow-read';
 
 import {assertion} from "@erpx/workflow-server/public/command-assertions";

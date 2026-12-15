@@ -20,7 +20,7 @@ import { activeStaff, notification, staffGuard } from "@erpx/operations-server/p
 import { expenseRoute, expenseAuthoritySnapshot } from "@erpx/people-payroll-server/adapters/expense-routing";
 import {expenseRequirements} from '@erpx/people-payroll-server/adapters/expense-requirements';
 import {expenseFromDatabase} from '@erpx/people-payroll-server/adapters/expense-read';
-import {type ExpenseRow} from '@erpx/people-payroll-server/adapters/expenses';
+import {type ExpenseRow} from '@erpx/people-payroll-server/adapters/expense-read';
 import { holdingResources } from "../../../../../platform/runtime/server/src/public/runtime";
 import {decimalToMinor} from '@erpx/finance-server/public/money-primitives';
 

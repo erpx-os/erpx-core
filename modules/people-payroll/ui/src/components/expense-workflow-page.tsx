@@ -10,11 +10,8 @@ import { canManagePeople } from "@erpx/people-payroll-server/public/people-direc
 import { administrationAccess } from "@erpx/platform-runtime-server/public/administration";
 import { RecordLink as Link } from "@erpx/records-ui/components/record-link";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
-import {
-  canEditExpense,
-  type expenseDetail,
-  type expenseOptions,
-} from "@erpx/people-payroll-server/expense";
+import { canEditExpense } from "@erpx/people-payroll-server/expense";
+import type { nativeExpenseDetail, nativeExpenseOptions } from '@erpx/people-payroll-server/public/native-expense-read';
 import { expenseStageLabels, type ExpenseStage } from "@erpx/people-payroll-ui/lib/expense-workflow";
 import { ExpenseEditor, ExpenseReceipts } from "@erpx/records-ui/components/loaders/modules--expense-controls";
 import {
@@ -38,8 +35,8 @@ export async function ExpenseWorkflowPage({
 }: {
   base: string;
   actor: WorkContext;
-  data: Awaited<ReturnType<typeof expenseDetail>>;
-  options: Awaited<ReturnType<typeof expenseOptions>>;
+  data: Awaited<ReturnType<typeof nativeExpenseDetail>>;
+  options: Awaited<ReturnType<typeof nativeExpenseOptions>>;
   canRepair: boolean;
 }) {
   const {

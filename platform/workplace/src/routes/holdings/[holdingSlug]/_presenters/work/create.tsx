@@ -16,7 +16,7 @@ import { LeaveControls } from "@erpx/people-payroll-ui/components/lazy-leave-con
 import { RequestEditor } from "@erpx/platform-workplace/components/lazy-request-editor";
 import { TransferEditor } from "@erpx/inventory-ui/components/lazy-transfer-editor";
 
-import {expenseOptions} from '@erpx/people-payroll-server/public/expenses';
+import {nativeExpenseOptions} from '@erpx/people-payroll-server/public/native-expense-read';
 import type { CountRow } from "@erpx/inventory-server/public/inventory-counts";
 import { nativeCountList } from "@erpx/inventory-server/public/native-count-read";
 import { transferOptions } from "@erpx/inventory-server/public/inventory-transfers";
@@ -80,7 +80,7 @@ export async function CreateWork({actor,base,newKind,current,query}:{actor:WorkC
         {newKind === "expense" && (
           <FeatureWidget appearance="standard" id="work-expense-details" title="Expense details"><ExpenseEditor
             base={base}
-            options={await expenseOptions(actor)}
+            options={await nativeExpenseOptions(actor)}
             initialOpen
           /></FeatureWidget>
         )}

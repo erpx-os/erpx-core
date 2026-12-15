@@ -6,7 +6,7 @@ import type {WorkReview,WorkReviewKind,ReviewDecision} from "@erpx/work-projecti
 import type {SavedApproval} from '@erpx/records-server/public/employee-requests';
 import type {NativeEmployeeRequestDetail} from '@erpx/records-server/public/native-employee-requests';
 export type RequestDetail = NativeEmployeeRequestDetail;
-import type {expenseDetail} from '@erpx/people-payroll-server/public/expenses';
+import type {nativeExpenseDetail} from '@erpx/people-payroll-server/public/native-expense-read';
 import type {getLeave} from '@erpx/people-payroll-server/public/leave-read';
 import type {getLeaveEvidence} from "@erpx/work-projection-server/public/work";
 import type {taskDetail} from '@erpx/operations-server/public/staff-tasks';
@@ -15,7 +15,7 @@ import type {ApprovalView} from '@erpx/workflow-server/public/approvals';
 import type {attachmentContentUrl} from "@erpx/files-ui/lib/attachment-client";
 import {minorToDecimal} from "@erpx/platform-contracts/money";
 export type WorkReviewUnit={
- expense(actor:WorkContext,id:string):ReturnType<typeof expenseDetail>;
+ expense(actor:WorkContext,id:string):ReturnType<typeof nativeExpenseDetail>;
  leave(actor:WorkContext,id:string):ReturnType<typeof getLeave>;
  leaveEvidence(actor:WorkContext,id:string):ReturnType<typeof getLeaveEvidence>;
  task(actor:WorkContext,id:string):ReturnType<typeof taskDetail>;
@@ -44,7 +44,7 @@ async function getWorkReview(actor: WorkContext, kind: WorkReviewKind, id: strin
       { label: "Expense date", value: String(row.expense_date ?? "—") },
       { label: "Settlement", value: row.request_kind === "payment" ? "Company must pay" : "Employee reimbursement" }];
     result.evidence = detail.attachments.map(file => ({ name: String(file.original_name), href: `${href}#attachments`,contentHref:`/api/v1${base}/attachments/${file.id}/content`,previewHref:`/api/v1${base}/attachments/${file.id}/content?variant=preview`,mediaType:String(file.media_type??""),bytes:Number(file.bytes) }));
-    approval = detail.approval; actions = detail.permittedActions;
+    approval = detail.approval as ApprovalView; actions = detail.permittedActions;
     if (["accounts_review", "accounts_approval", "gl_posting", "payment"].includes(String(row.workflow_stage))) {
       result.fullReviewReason = "Review accounting details and payment evidence in the full expense workspace.";
       actions = [];

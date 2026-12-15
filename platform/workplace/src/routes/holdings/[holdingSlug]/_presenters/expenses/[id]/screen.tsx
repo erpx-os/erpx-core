@@ -23,9 +23,8 @@ canAccountExpenses,
 canEditExpense,
 canPostExpenses,
 canReviewExpense,
-expenseDetail,
-expenseOptions,
 } from "@erpx/people-payroll-server/expense";
+import {nativeExpenseDetail, nativeExpenseOptions} from '@erpx/people-payroll-server/public/native-expense-read';
 import { pageError } from "@erpx/work-projection-server/public/page-error";
 import { expensePageCapabilities } from "@erpx/people-payroll-server/expense";
 import { RecordLink as Link } from "@erpx/records-ui/components/record-link";
@@ -44,10 +43,10 @@ export default async function Expense({
     actor = await requireWorkContext(holdingSlug),
     base = workspaceBase(publicScope(actor));
   const [data, options] = await Promise.all([
-    expenseDetail(actor, id).catch((e) => {
+    nativeExpenseDetail(actor, id).catch((e) => {
       return pageError(e, holdingSlug);
     }),
-    expenseOptions(actor),
+    nativeExpenseOptions(actor),
   ]);
   const {
       expense,
