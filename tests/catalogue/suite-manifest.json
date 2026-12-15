@@ -152941,6 +152941,36 @@
       ]
     },
     {
+     "id": "shared.testing.talent-evidence-metrics-cutover.unit",
+     "lane": "unit",
+     "owner": "shared.testing",
+     "modules": [
+      "talent"
+     ],
+     "files": [
+      "tests/unit/shared.testing/talent-evidence-metrics-cutover.test.ts"
+     ],
+     "fixture": "none",
+     "requires": {
+      "jobs": false,
+      "scanner": false
+     },
+     "apps": [],
+     "packages": [
+      "@erpx/platform-runtime-server",
+      "@erpx/talent-server"
+     ],
+     "ci": {
+      "critical": false,
+      "reason": "Development dependency selection exercises this suite when affected; historical PR metadata is retained only for older receipt readers."
+     },
+     "verificationInputs": [
+      "platform/runtime/server/src/adapters/executive/talent-evidence.ts",
+      "platform/runtime/server/src/adapters/executive/metrics.ts",
+      "tests/unit/shared.testing/talent-evidence-metrics-cutover.test.ts"
+     ]
+    },
+    {
       "id": "shared.ui.application-hmr.e2e",
       "lane": "e2e",
       "owner": "shared.ui",
