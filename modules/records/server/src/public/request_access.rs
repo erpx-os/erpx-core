@@ -1,5 +1,17 @@
 //! Public native employee-request `requestAccess` port.
 //!
+//! Records-local Pg binding: [`PgEmployeeRequestAccessPorts`]
+//! (caller connection + policy `now`) proves service membership,
+//! holding-owner authority, team handlers, department-step
+//! eligibility (roster + seat/legacy head) and Workflow superior
+//! override on the same connection; spending/resource route
+//! derivations outside the department-policy branch refuse as
+//! Unavailable instead of guessing a pool.
+//! [`resolve_employee_request_access`] /
+//! [`read_employee_request_access`] run the retained decision and
+//! map visibility refusals to the 404 `REQUEST_NOT_FOUND` shape
+//! (the Work review `request_detail` gate consumes these).
+//!
 //! Composition/WP binding contract for `employeeRequestWork`: on the
 //! caller's serializable Holding transaction, enumerate candidate
 //! ids from the retained employee-request list read, read each
@@ -17,7 +29,10 @@
 //! Every other failure propagates (the WP snapshot degrades the
 //! `employeeRequestWork` source by label). Then map each granted
 //! row with `employee_request_work_item`.
-pub use crate::adapters::request_access::NoEmployeeRequestAccessPorts;
+pub use crate::adapters::request_access::{
+    NoEmployeeRequestAccessPorts, PgEmployeeRequestAccessPorts, read_employee_request_access,
+    resolve_employee_request_access,
+};
 pub use crate::application::request_access::{
     EmployeeRequestAccessPorts, RequestAccessOutcome, request_access,
 };
