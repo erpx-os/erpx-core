@@ -3224,7 +3224,8 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
         &'a self,
         request: AttachmentReserveFileHttpRequest<'a>,
     ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
-        let (proof, selection) = self.mutation_context(request.headers)?;
+        Box::pin(async move {
+            let (proof, selection) = self.mutation_context(request.headers)?;
         self.service
             .reserve_file(
                 request.host,
@@ -3243,6 +3244,7 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
             )
             .await
             .map_err(business)
+        })
     }
     fn status<'a>(
         &'a self,

@@ -22,6 +22,7 @@ pub mod native_r3_uploads;
 pub mod attachment_upload;
 pub mod attachment_read;
 pub mod attachment_create_set;
+pub mod attachment_reserve;
 pub mod attachment_link;
 pub mod attachment_legacy_policy;
 pub mod attachment_scan;
