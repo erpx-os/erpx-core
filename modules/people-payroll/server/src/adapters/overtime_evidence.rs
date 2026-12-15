@@ -449,7 +449,7 @@ async fn exec_step(connection: &mut PgConnection, step: &OvertimeBindingStep) ->
             Value::String(text) => query.bind(text.clone()),
             Value::Number(number) => query.bind(number.as_i64().unwrap_or_default()),
             Value::Null => query.bind(Option::<String>::None),
-            Value::Bool(flag) => query.bind(*flag),
+            Value::Bool(flag) => query.bind(flag),
             _ => query.bind(Option::<String>::None),
         };
     }

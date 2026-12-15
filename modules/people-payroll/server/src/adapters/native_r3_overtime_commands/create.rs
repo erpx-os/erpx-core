@@ -40,7 +40,13 @@
 //! (`expense_approval::approval_view_for`, kind `overtime`); the
 //! actor role it binds is read from the actor's assignment row
 //! because the header actor carries none (same thin-actor class as
-//! above; permissions ride the header). Preview/setup is read once
+//! above; permissions ride the header). The decide arm builds the
+//! retained TS decision evidence owner-side (plain activeAuthority,
+//! or the override shape from the view's current approver) and
+//! carries the view `can_override` on the prepare request; the
+//! retained `next?.stage` is derived owner-side from the advanced
+//! instance's current step after prepare (the workflow port returns
+//! only final/phase). Preview/setup is read once
 //! per save-branch command (the retained code reads setup inside
 //! preview and again for the branch; one read serves both here).
 
@@ -52,6 +58,9 @@ use super::postgres::{
 };
 use super::preview::{SQL_ACTIVE_STAFF, now, preview_input, staff_link};
 use crate::adapters::expense_approval::approval_view_for;
+use crate::adapters::expense_flow_facts::{
+    ExpenseDecisionEvidenceActor, override_decision_evidence_json, plain_decision_evidence_json,
+};
 use crate::adapters::native_r3_overtime_requests::SQL_OVERTIME_ROW;
 use crate::adapters::overtime_flow_facts::{
     OvertimeApprovalClosePort, OvertimeApprovalOpenPort, OvertimeApprovalPreparePort,
@@ -382,6 +391,11 @@ const SQL_EVIDENCE_SETS: &str = "SELECT id,purpose_key,component_kind FROM attac
 /// company, engagement, from date, to date).
 const SQL_TIME_CONFLICT: &str = "SELECT id FROM hr_time_entries WHERE company_id=$1 AND engagement_id=$2 AND work_date BETWEEN $3 AND $4 AND overtime_hours>0 AND status IN ('draft','submitted','approved') LIMIT 1";
 
+/// Stage of the advanced instance's current step (binds: record
+/// id, company) — the retained `decision.next?.stage` after the
+/// workflow advance lands `current_step` on the next pending step.
+const SQL_NEXT_STAGE: &str = "SELECT s.stage FROM approval_steps s JOIN approval_instances i ON i.id=s.instance_id WHERE i.record_type='overtime' AND i.record_id=$1 AND i.company_id=$2 AND s.ordinal=i.current_step ORDER BY i.insertion_order DESC LIMIT 1";
+
 /// The overtime row subset `applyCommand` gates and writes on
 /// (`OvertimeRow`).
 struct CommandRow {
@@ -665,16 +679,26 @@ pub struct OvertimeBindingRequest {
     pub expected_target_version: i64,
     pub command_id: String,
     pub binding_id: String,
+    pub now: i64,
+}
+
+/// One Files bind step: `$n`-numbered SQL plus its ordered binds
+/// (the retained TS step statement shape), executed verbatim by
+/// composition's `apply_steps` on the caller's connection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OvertimeBindingStep {
+    pub sql: String,
+    pub binds: Vec<Value>,
 }
 
 /// Files binding outcome: the guard statements were executed by
 /// `prepare` on the caller's connection (retained guards-first
 /// order); `step_statements` execute at the retained tail position
 /// (after the state update, before notification). Composition's
-/// adapter maps the Files bind assembly plan onto this shape.
+/// adapter maps the Files overtime-evidence plan onto this shape.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct OvertimePreparedBinding {
-    pub step_statements: Vec<String>,
+    pub step_statements: Vec<OvertimeBindingStep>,
 }
 
 /// Files-owned attachment binding port (composition binds the real
@@ -903,7 +927,7 @@ async fn run_command(
         .await
         .map_err(|_| biz(unavailable()))?
         .unwrap_or_default();
-    let row = if input.override_flag {
+    let (row, can_override, current_approver_id) = if input.override_flag {
         let found = sqlx::query(SQL_RECORD_ROW)
             .bind(id)
             .bind(&actor.company_id)
@@ -932,7 +956,7 @@ async fn run_command(
         if !permitted.iter().any(|action| *action == input.action) {
             return Err(biz(action_denied()));
         }
-        packed
+        (packed, view.can_override, view.current_approver_id)
     } else {
         let found = sqlx::query(SQL_OVERTIME_ROW)
             .bind(id)
@@ -966,7 +990,7 @@ async fn run_command(
         if !permitted.iter().any(|action| *action == input.action) {
             return Err(biz(action_denied()));
         }
-        packed
+        (packed, view.can_override, view.current_approver_id)
     };
     let allowed_purposes: Vec<&'static str> = if input.action == "submit" {
         if row.mode == "advance" {
@@ -1035,6 +1059,7 @@ async fn run_command(
             expected_target_version: input.expected_version,
             command_id: key.to_owned(),
             binding_id: format!("{id}:{}:{}", input.action, input.expected_version + 1),
+            now: now.get(),
         })
     };
     let prepared_binding = match &binding_request {
@@ -1157,6 +1182,31 @@ async fn run_command(
         "withdrawn".to_owned()
     } else {
         let approve = !["return", "reject"].contains(&input.action.as_str());
+        // Retained TS `decisionEvidence` (workflow `prepareDecision`):
+        // override shape on the override arm, plain activeAuthority
+        // otherwise — owner-built from the thin header actor (role
+        // from the assignment row, scope from the overtime row, no
+        // authority object; same thin-actor class as the ledger
+        // fingerprint). `can_override` is the view eligibility the
+        // workflow override guard consumes.
+        let evidence_actor = ExpenseDecisionEvidenceActor {
+            user_id: actor.user_id.clone(),
+            company_id: actor.company_id.clone(),
+            assignment_id: actor.assignment_id.clone(),
+            role: role.clone(),
+            branch_id: row.branch_id.clone(),
+            department_id: row.department_id.clone(),
+            authority_entries: Vec::new(),
+        };
+        let evidence_json = if input.override_flag {
+            override_decision_evidence_json(
+                &evidence_actor,
+                approve,
+                current_approver_id.as_deref().unwrap_or_default(),
+            )
+        } else {
+            plain_decision_evidence_json(&evidence_actor)
+        };
         let prepared = prepare
             .prepare_decision(
                 &mut *connection,
@@ -1171,15 +1221,32 @@ async fn run_command(
                     note: input.note.clone(),
                     expected_version: row.version,
                     override_decision: input.override_flag,
+                    can_override,
+                    evidence_json,
                     now: now.get(),
                 },
             )
             .await?;
+        // Retained `decision.next?.stage`: the workflow port returns
+        // only final/phase, so an approving non-final decision
+        // derives the stage owner-side from the advanced instance's
+        // current step (the workflow advance lands there).
+        let next_stage = if approve && !prepared.final_decision {
+            let derived: Option<Option<String>> = sqlx::query_scalar(SQL_NEXT_STAGE)
+                .bind(id)
+                .bind(&actor.company_id)
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(|_| biz(unavailable()))?;
+            derived.flatten().or_else(|| prepared.next_stage.clone())
+        } else {
+            prepared.next_stage.clone()
+        };
         let next_state = overtime_decision_next_state(
             &row.state,
             approve,
             prepared.final_decision,
-            prepared.next_stage.as_deref(),
+            next_stage.as_deref(),
         );
         if next_state == "approved" {
             if !prepared.final_decision || row.actuals_snapshot.is_none() || row.ends_at > now.get()
@@ -2169,6 +2236,11 @@ mod tests {
                 assert_eq!(prepared.len(), 1);
                 assert!(prepared[0].approve);
                 assert_eq!(prepared[0].expected_version, 1);
+                assert!(!prepared[0].can_override);
+                assert_eq!(
+                    prepared[0].evidence_json,
+                    "{\"activeAuthority\":{\"role\":\"manager-role\",\"assignmentId\":\"a-head-mgr\",\"companyId\":\"company\",\"branchId\":\"branch-1\",\"departmentId\":\"dept-a\"}}"
+                );
             }
             assert_eq!(count(&pool, "SELECT count(*) FROM overtime_payroll_handoffs WHERE id='handoff-ot-decide' AND request_version=2".to_owned()).await, 1);
             let note: String = sqlx::query_scalar(sqlx::AssertSqlSafe("SELECT decision_note FROM overtime_requests WHERE id='ot-decide'".to_owned()))

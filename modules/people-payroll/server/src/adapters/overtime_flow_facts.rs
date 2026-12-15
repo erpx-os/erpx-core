@@ -979,8 +979,11 @@ impl PgOvertimeFlowFacts {
 
 /// Workflow prepare-decision request (field-for-field the workflow
 /// `prepare_owner_decision` inputs with `kind = "overtime"` fixed,
-/// plus the retained TS `override` flag — see the port docs on the
-/// workflow port's current override gap).
+/// plus the retained TS `override` flag, the view-layer
+/// `can_override` eligibility and the caller-built TS decision
+/// evidence — the leave/expense workflow-prepare precedent:
+/// composition forwards `can_override`/`evidence_json` into the
+/// workflow `DecisionOverride` / `..._with_evidence` variants).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OvertimePrepareRequest {
     pub key: String,
@@ -993,14 +996,22 @@ pub struct OvertimePrepareRequest {
     pub note: String,
     pub expected_version: i64,
     pub override_decision: bool,
+    /// Only consumed on the override arm (view `canOverride`).
+    pub can_override: bool,
+    /// Plain activeAuthority or override evidence payload (TS
+    /// `decisionEvidence`, owner-built — see `create.rs`).
+    pub evidence_json: String,
     pub now: i64,
 }
 
 /// Workflow prepare-decision outcome: the TS `decision.final` /
 /// `decision.next?.stage` pair plus the instance phase. The landed
-/// workflow port returns only `final_decision`/`phase`; composition
-/// derives `next_stage` from the advanced instance's next pending
-/// step when binding.
+/// workflow port returns only `final_decision`/`phase`, so
+/// composition binds `next_stage: None`; the native command path
+/// (`create.rs`) derives the stage owner-side from the advanced
+/// instance's current step after prepare (the workflow advance
+/// lands `current_step` on the next pending step, whose stage is
+/// the retained `next?.stage`). This helper's callers supply it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OvertimePrepareOutcome {
     pub final_decision: bool,
@@ -1117,6 +1128,9 @@ impl PgOvertimeFlowFacts {
     /// transaction; a gate failure after the port prepare relies on
     /// that transaction rolling back, exactly as the retained
     /// staged-effects commit discards the whole command.
+    /// `can_override`/`evidence_json` ride the prepare request
+    /// verbatim (the caller owns the TS evidence assembly, exactly
+    /// as the leave/expense adapters own theirs).
     #[allow(clippy::too_many_arguments)]
     pub async fn apply_overtime_decision<P>(
         &self,
@@ -1129,6 +1143,8 @@ impl PgOvertimeFlowFacts {
         approve: bool,
         note: &str,
         override_decision: bool,
+        can_override: bool,
+        evidence_json: &str,
         now: TimestampMillis,
     ) -> TxResult<OvertimeDecisionApplication>
     where
@@ -1145,6 +1161,8 @@ impl PgOvertimeFlowFacts {
             note: note.to_owned(),
             expected_version: row.version,
             override_decision,
+            can_override,
+            evidence_json: evidence_json.to_owned(),
             now: now.get(),
         };
         let prepared = port.prepare_decision(connection, &request).await?;
@@ -2875,6 +2893,8 @@ mod tests {
                     true,
                     "ok",
                     false,
+                    false,
+                    "{}",
                     now(),
                 )
                 .await
@@ -2908,6 +2928,8 @@ mod tests {
                     true,
                     "",
                     false,
+                    false,
+                    "{}",
                     now(),
                 )
                 .await
@@ -2934,6 +2956,8 @@ mod tests {
                     true,
                     "",
                     false,
+                    false,
+                    "{}",
                     now(),
                 )
                 .await
@@ -2958,6 +2982,8 @@ mod tests {
                     true,
                     "",
                     false,
+                    false,
+                    "{}",
                     now(),
                 )
                 .await
@@ -3003,6 +3029,8 @@ mod tests {
                     true,
                     "",
                     false,
+                    false,
+                    "{}",
                     now(),
                 )
                 .await
