@@ -832,7 +832,7 @@ pub fn unavailable_intake_probe() -> AttachmentIntakeProbe {
     })
 }
 
-fn system_clock() -> Arc<dyn Fn() -> i64 + Send + Sync> {
+pub(crate) fn system_clock() -> Arc<dyn Fn() -> i64 + Send + Sync> {
     Arc::new(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
