@@ -46,6 +46,144 @@ const date = (n: number | null) =>
 const time = (n: number) => <TimeText appearance="standard" value={n} />;
 const dayInput = (n: number) => new Date(n + 7 * 3600000).toISOString().slice(0, 10);
 const dayValue = (s: FormDataEntryValue | null) => new Date(`${s}T00:00:00+07:00`).getTime();
+// Direct native subpath + exact owner body per action, mirroring
+// nativeBillingCommandRequest (owner structs deny unknown fields) and the
+// pinned routes in native-api-paths.json. portal/setup/resolve-legacy/
+// payment-mode have no native pin or mount yet (lead L1) and stay on the
+// retained POST /billing path.
+function nativePost(action: string, p: Record<string, unknown>, base: string) {
+  const c = { version: p.version, reason: p.reason };
+  switch (action) {
+    case "cost":
+      return {
+        url: `${base}/costs/record`,
+        body: {
+          ...c,
+          periodId: p.periodId,
+          ...(p.costId ? { costId: p.costId } : {}),
+          category: p.category,
+          amountSatang: p.amountSatang,
+          serviceStart: p.serviceStart,
+          serviceEnd: p.serviceEnd,
+          note: p.note ?? "",
+          simulated: p.simulated ?? false,
+          evidenceId: p.evidenceId ?? null,
+          ...(p.originalInvoiceId ? { originalInvoiceId: p.originalInvoiceId } : {}),
+        },
+      };
+    case "delete-cost":
+      return { url: `${base}/costs/delete`, body: { ...c, costId: p.costId } };
+    case "complete-costs":
+      return {
+        url: `${base}/costs/complete`,
+        body: { ...c, periodId: p.periodId, complete: p.complete ?? false },
+      };
+    case "retry":
+      return { url: `${base}/jobs/retry`, body: { jobId: p.jobId, reason: p.reason } };
+    case "approve":
+      return { url: `${base}/invoices`, body: { ...c, periodId: p.periodId } };
+    case "void":
+      return { url: `${base}/invoices/${p.invoiceId}/void`, body: { ...c } };
+    case "approve-target-rollout":
+      return {
+        url: `${base}/target/rollout/approve`,
+        body: { ...c, targetMonth: p.targetMonth, minimumMarginBps: p.minimumMarginBps },
+      };
+    case "verify-statement":
+      return {
+        url: `${base}/target/provider/statement`,
+        body: {
+          ...c,
+          targetMonth: p.targetMonth,
+          provider: p.provider,
+          statementId: p.statementId,
+          originalCurrency: p.originalCurrency,
+          providerTotalMinor: p.providerTotalMinor,
+          evidenceId: p.evidenceId,
+        },
+      };
+    case "verify-provider-cost":
+      return {
+        url: `${base}/target/provider/cost`,
+        body: {
+          ...c,
+          targetMonth: p.targetMonth,
+          sourceKey: p.sourceKey,
+          provider: p.provider,
+          statementId: p.statementId,
+          originalCurrency: p.originalCurrency,
+          originalMinor: p.originalMinor,
+          fxNumerator: p.fxNumerator,
+          fxDenominator: p.fxDenominator,
+          providerCostSatang: p.providerCostSatang,
+          evidenceId: p.evidenceId,
+        },
+      };
+    case "record-operating-cost":
+      return {
+        url: `${base}/target/evidence/operating-cost`,
+        body: {
+          ...c,
+          targetMonth: p.targetMonth,
+          category: p.operatingCategory,
+          amountSatang: p.operatingCostSatang,
+          evidenceId: p.evidenceId,
+        },
+      };
+    case "review-target-capacity":
+      return {
+        url: `${base}/target/evidence/capacity`,
+        body: {
+          ...c,
+          targetMonth: p.targetMonth,
+          projectedOriginalBytes: p.projectedOriginalBytes,
+          primaryAvailableBytes: p.primaryAvailableBytes,
+          backupAvailableBytes: p.backupAvailableBytes,
+          reservedBytes: p.reservedBytes,
+          companyLimitBytes: p.companyLimitBytes,
+          evidenceId: p.evidenceId,
+        },
+      };
+    case "approve-target-extra":
+      return {
+        url: `${base}/target/extra`,
+        body: {
+          ...c,
+          targetMonth: p.targetMonth,
+          extraKind: p.extraKind,
+          amountSatang: p.amountSatang,
+          serviceStart: p.serviceStart,
+          serviceEnd: p.serviceEnd,
+          note: p.note,
+          evidenceId: p.evidenceId,
+        },
+      };
+    case "approve-target":
+      return { url: `${base}/target/approve`, body: { ...c, targetMonth: p.targetMonth } };
+    case "rate-target":
+      return { url: `${base}/target/rate`, body: { ...c, targetMonth: p.targetMonth } };
+    case "enroll":
+      return { url: `${base}/hosted/enroll`, body: { ...c, planId: p.planId } };
+    case "change-plan":
+      return { url: `${base}/plans/change`, body: { ...c, planId: p.planId } };
+    case "cancel-hosted":
+      return { url: `${base}/hosted/cancel`, body: { ...c } };
+    case "withdraw":
+      return { url: `${base}/hosted/withdraw`, body: { ...c } };
+    case "revise-plan":
+      return {
+        url: `${base}/plans/revise`,
+        body: { ...c, planId: p.planId, supportSatang: p.supportSatang, planRevision: p.planRevision },
+      };
+    case "assign-target":
+      return {
+        url: `${base}/target/assign`,
+        body: { ...c, targetMonth: p.targetMonth, targetMode: p.targetMode, priceId: p.priceId },
+      };
+    default:
+      return null;
+  }
+}
 type AccountChoice = { holding_id: string; display_name: string; slug: string };
 export function BillingConsole({
   base,
@@ -232,27 +370,16 @@ export function BillingConsole({
     };
     pending.current.set(digest, saved);
     try {
-      const nativePath = platform
+      const native = platform
         ? null
-        : action === "revise-plan"
-          ? `${api.split("?")[0]}/plans/revise`
-          : action === "assign-target"
-            ? `${api.split("?")[0]}/target/assign`
-            : action === "change-plan"
-              ? `${api.split("?")[0]}/plans/change`
-              : action === "cancel-hosted"
-                ? `${api.split("?")[0]}/hosted/cancel`
-                : action === "withdraw"
-                  ? `${api.split("?")[0]}/hosted/withdraw`
-                  : null;
-      const { action: _dropped, ...nativePayload } = saved.payload;
-      const response = await workFetch(nativePath ?? api, {
+        : nativePost(action, saved.payload, api.split("?")[0]);
+      const response = await workFetch(native?.url ?? api, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "Idempotency-Key": saved.key,
         },
-        body: JSON.stringify(nativePath ? nativePayload : saved.payload),
+        body: JSON.stringify(native ? native.body : saved.payload),
       });
       const body = await response.json();
       if (!response.ok) {
