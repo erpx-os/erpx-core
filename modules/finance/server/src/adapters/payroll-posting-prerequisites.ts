@@ -11,7 +11,7 @@ import {requirePermission} from '@erpx/identity-access-server/public/iam-permiss
 import {lockQueuedCommandAuthority,requireQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {loadIamAuthority} from '@erpx/identity-access-server/public/iam-store';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
-import {companyPurchaseReadLocks,checkPurchasedCapability,readPurchasedAccesses,purchaseCommandBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks,checkPurchasedCapability,readPurchasedAccesses,primePurchaseBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
 import { assertProductionModuleEnabled } from "@erpx/pms-server/public/feature-availability";
 import {payrollPostingPrerequisiteSourceLocks,payrollPostingPrerequisiteSources} from '@erpx/people-payroll-server/public/payroll-posting-prerequisite-sources';
@@ -120,7 +120,7 @@ export async function withPayrollPostingPrerequisiteCommand<Result extends {id:s
   await leases(database,actor.companyId,kind);const current=await authority(database,actor,permission),receipt=await nativeFinanceReadFirst<{image:string;record_id:string}>('finance_rd_posting_receipt_image',[key,operation,actor.userId,actor.companyId],database),purpose=receipt?'history' as const:'new-work' as const,guard=`payroll-posting-prerequisite:${randomUUID()}`;
   for(const capability of capabilities)await checkPurchasedCapability(database,'enforced',{companyId:actor.companyId,capability,purpose});
   const before=await references(database,actor);
-  const boundaries=capabilities.map((capability,index)=>({key:`${guard}:${index}`,boundary:purchaseCommandBoundary(database,'enforced',`${guard}:${index}`,{companyId:actor.companyId,capability,purpose})!}));await runPurchaseBoundary(database,boundaries.flatMap(item=>item.boundary.before));
+  const boundaries=await Promise.all(capabilities.map(async (capability,index)=>({key:`${guard}:${index}`,boundary:(await primePurchaseBoundary(database,'enforced',`${guard}:${index}`,{companyId:actor.companyId,capability,purpose}))!})));await runPurchaseBoundary(database,boundaries.flatMap(item=>item.boundary.before));
   let result:Result;
   if(receipt){const replay=await replayCommand<Result>(database,actor,key,operation,receipt.record_id,request);if(!replay)throw new ApiError(409,'IDEMPOTENCY_CONFLICT','The original Payroll prerequisite receipt is unavailable.');if(replay.id!==receipt.record_id||!before[kind].some(row=>row.id===receipt.record_id)||!before.payroll.groups.some(row=>row.id===request.payGroupId))throw changed();result=replay;}
   else{if(request.contextKey!==contextKey(current,before,request.payGroupId))throw new ApiError(409,'PAYROLL_POSTING_CONTEXT_CHANGED','Refresh the current original Payroll group and Finance prerequisites.');await validateFresh(database,actor,before,kind,request);result=await run(database);}

@@ -1,6 +1,6 @@
 import { withFinancePurchasedCommand, withFinancePurchasedRead, requireFinanceCurrentAuthority } from "@erpx/finance-server/adapters/purchase-boundary";
 import { financeDueDrafts, financeDueDraftsWorker } from '@erpx/collaboration-server/public/native/native-finance-due-drafts';
-import {holdingPurchaseReadLocks, checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {holdingPurchaseReadLocks, checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import { flushFinanceDeferredEffects } from "@erpx/finance-server/adapters/finance-transactions";
 import "server-only";

@@ -10,7 +10,7 @@ import {nativeFinanceLock,nativeFinanceLockEffect} from './native-finance-lock';
 import { isTransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { holdingResources } from "../../../../../platform/runtime/server/src/public/runtime";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
-import {companyPurchaseReadLocks, checkPurchasedCapability, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure, readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {companyPurchaseReadLocks, checkPurchasedCapability, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure, readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import { commercialPackages } from "@erpx/commercial-server/public/packages";
 import type { CapabilityPurpose } from "@erpx/commercial-server/public/rules/packages";
@@ -128,7 +128,7 @@ export async function withFinancePurchasedCommand<Result>(actor: WorkContext, co
       const scopes = [{ companyId: actor.companyId, capability, purpose }, ...sourcePurchases.map(scope => ({...scope, purpose: receipt ? "history" as const : scope.purpose}))];
       for (const scope of scopes) await checkPurchasedCapability(transaction, mode, scope);
       const key = `finance-purchase:${randomUUID()}`;
-      const boundaries = scopes.map((scope,index) => ({ key: `${key}:${index}`, boundary: purchaseCommandBoundary(transaction, mode, `${key}:${index}`, scope)! }));
+      const boundaries = await Promise.all(scopes.map(async (scope,index) => ({ key: `${key}:${index}`, boundary: (await primePurchaseBoundary(transaction, mode, `${key}:${index}`, scope))! })));
       await runPurchaseBoundary(transaction, boundaries.flatMap(item => item.boundary.before));
       await requireFinanceCurrentAuthority(transaction, actor, key);
       const result = await run(transaction);

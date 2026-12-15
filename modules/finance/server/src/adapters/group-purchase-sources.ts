@@ -3,7 +3,7 @@ import {nativeFinanceReadAll,nativeFinanceReadFirst,nativeFinanceReadStatement} 
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
-import {checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 
 export const groupCompanyPurchases = (companies: readonly string[]) => [...new Set(companies.filter(company=>typeof company==="string"&&company.length>0))].map(companyId => ({companyId,capability:"finance.accounting",purpose:"history" as const}));

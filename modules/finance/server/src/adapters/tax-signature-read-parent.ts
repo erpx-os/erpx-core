@@ -5,7 +5,7 @@ import type {WorkContext} from '@erpx/identity-access-server/public/authorizatio
 import {privateFileDenialAuthoritySourceLocks} from '@erpx/identity-access-server/public/private-file-denial-authority';
 import {lockQueuedCommandAuthority,requireQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
-import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {attachmentPrivateReadSourceLocks} from '@erpx/files-server/public/private-attachment-reads';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';

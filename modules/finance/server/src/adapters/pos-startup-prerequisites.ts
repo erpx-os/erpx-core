@@ -9,7 +9,7 @@ import {lockQueuedCommandAuthority} from '@erpx/identity-access-server/public/qu
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
-import {companyPurchaseReadLocks,readPurchasedAccesses,checkPurchasedCapability,purchaseCommandBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks,readPurchasedAccesses,checkPurchasedCapability,primePurchaseBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
 import {posStartupCommerceReadLocks,posStartupMappingState,posStartupDocumentState} from '@erpx/commerce-server/public/pos-posting-setup-sources';
 import {posStartupSourceReadLocks,posStartupSourceState} from '@erpx/pos-server/public/startup-sources';
@@ -98,7 +98,7 @@ export async function withPosStartupPrerequisiteCommand<Result extends {id:strin
   const receipt=await nativeFinanceReadFirst<{record_id:string}>('finance_rd_posting_receipt_record',[key,operation,actor.userId,actor.companyId],database);
   const purpose=receipt?'history' as const:'new-work' as const,guard=`pos-startup-prerequisite:${randomUUID()}`;
   for(const capability of capabilities)await checkPurchasedCapability(database,'enforced',{companyId:actor.companyId,capability,purpose});
-  const boundaries=capabilities.map((capability,index)=>({key:`${guard}:${index}`,boundary:purchaseCommandBoundary(database,'enforced',`${guard}:${index}`,{companyId:actor.companyId,capability,purpose})!}));
+  const boundaries=await Promise.all(capabilities.map(async (capability,index)=>({key:`${guard}:${index}`,boundary:(await primePurchaseBoundary(database,'enforced',`${guard}:${index}`,{companyId:actor.companyId,capability,purpose}))!})));
   await runPurchaseBoundary(database,boundaries.flatMap(item=>item.boundary.before));
   const before=await references(database,actor),state=await postingState(database,actor);
   let result:Result;

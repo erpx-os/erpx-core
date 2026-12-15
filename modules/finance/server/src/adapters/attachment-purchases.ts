@@ -6,7 +6,7 @@ import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/typ
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import type {AttachmentOperation} from "@erpx/files-server/public/attachments/types";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
-import {readPurchasedAccesses, checkPurchasedCapability, purchaseCommandBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses, checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {commerceFinanceSourceReadLocks} from "@erpx/commerce-server/public/finance-record-sources";
 import {maintenanceFinanceSourceReadLocks} from "@erpx/maintenance-server/adapters/finance-record-sources";
@@ -81,7 +81,7 @@ export async function authorizeFinanceAttachmentPurchase(database:SqlDatabase,ac
 export async function financeAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly FinanceAttachmentPurchase[]) {
   if(!scopes.length)return undefined;const mode=await financePackageEnforcementMode();if(mode==="disabled"&&!scopes.some(scope=>scope.strictPurchase))return undefined;
   const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.capability}:${scope.purpose}`,scope])).values()].sort((a,b)=>a.companyId.localeCompare(b.companyId)||a.capability.localeCompare(b.capability));
-  const boundaries=unique.map(scope=>{const key=`finance-file-purchase:${crypto.randomUUID()}`;return {key,boundary:purchaseCommandBoundary(database,scope.strictPurchase?"enforced":mode,key,scope)!};});
+  const boundaries=await Promise.all(unique.map(async scope=>{const key=`finance-file-purchase:${crypto.randomUUID()}`;return {key,boundary:(await primePurchaseBoundary(database,scope.strictPurchase?"enforced":mode,key,scope))!};}));
   const actors=[...new Map(scopes.flatMap(scope=>scope.actor?[[scope.actor.assignmentId,scope.actor] as const]:[])).values()];
   const authority=async(phase:string)=>{const steps=[];for(const actor of actors){
     const key=`finance-file-${phase}:${crypto.randomUUID()}`;

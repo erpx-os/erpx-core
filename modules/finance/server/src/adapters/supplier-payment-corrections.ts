@@ -6,7 +6,7 @@ import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/typ
 import {isTransactionalSqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
-import {readPurchasedAccesses, checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses, checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {financeSourceDocumentReadLocks,financeDocumentSourceGuards} from "@erpx/finance-server/adapters/document-purchases";
 import {requireFinanceCurrentAuthority,withFinancePurchasedCommand} from "@erpx/finance-server/adapters/purchase-boundary";

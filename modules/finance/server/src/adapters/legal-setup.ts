@@ -1,7 +1,7 @@
 import {financeCapabilityPredicate,nativeFinanceReadFirst,nativeFinanceFragmentReadFirst} from './native-finance-read';
 import { engineeringVerificationPredicate } from "@erpx/platform-administration-server/public/engineering-verification";
 import "server-only";
-import { readPurchasedAccesses } from "@erpx/commercial-server/public/purchase-command-boundary";
+import { readPurchasedAccesses } from "@erpx/commercial-server/public/purchase-boundary-client";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { holdingResources } from "../../../../../platform/runtime/server/src/public/runtime";
 import { financeReferenceCapabilities, financePurchaseControls, requireFinanceCurrentAuthority } from "@erpx/finance-server/adapters/purchase-boundary";

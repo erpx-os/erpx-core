@@ -12,7 +12,7 @@ import {loadIamAuthority} from '@erpx/identity-access-server/public/iam-store';
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
-import {companyPurchaseReadLocks, readPurchasedAccesses, checkPurchasedCapability, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks, readPurchasedAccesses, checkPurchasedCapability, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {financePackageEnforcementMode, commercePackageEnforcementMode, type PackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import {commerceCompleteOwnerSourceReadLocks} from '@erpx/commerce-server/public/owner-source-locks';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
@@ -135,7 +135,7 @@ export async function withSalesPostingCommand<Result extends {id:string}>(actor:
   const receipt=await nativeFinanceReadFirst<{record_id:string}>('finance_rd_posting_receipt_record',[key,operation,actor.userId,actor.companyId],database),purpose=receipt?'history' as const:kind==='decision'&&decisionInput.action==='reject'?'settle-existing' as const:'new-work' as const;
   const selected=await accessFor(database,actor,mode,!legacy,purpose),current=await authority(database,actor,permission,selected.sales);
   await checkPurchasedCapability(database,mode,{companyId:actor.companyId,capability:selected.capability,purpose});
-  const guard=`sales-posting:${randomUUID()}`,boundary=purchaseCommandBoundary(database,mode,guard,{companyId:actor.companyId,capability:selected.capability,purpose});if(boundary)await runPurchaseBoundary(database,boundary.before);
+  const guard=`sales-posting:${randomUUID()}`,boundary=await primePurchaseBoundary(database,mode,guard,{companyId:actor.companyId,capability:selected.capability,purpose});if(boundary)await runPurchaseBoundary(database,boundary.before);
   const before=await references(database,actor);let result:Result;
   if(receipt){const replay=await replayCommand<Result>(database,actor,key,operation,recordId??receipt.record_id,request);if(!replay)throw new ApiError(409,'IDEMPOTENCY_CONFLICT','The original Sales setup receipt is unavailable.');result=replay;}
   else{

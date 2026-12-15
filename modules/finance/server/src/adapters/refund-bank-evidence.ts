@@ -10,7 +10,7 @@ import {requirePermission} from '@erpx/identity-access-server/public/iam-permiss
 import {lockQueuedCommandAuthority,requireQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
 import { assertProductionModuleEnabled } from "@erpx/pms-server/public/feature-availability";
-import {companyPurchaseReadLocks, checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks, checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {financePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
 import {attachmentPrivateReadSourceLocks} from '@erpx/files-server/public/private-attachment-reads';

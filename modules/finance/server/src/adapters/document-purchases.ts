@@ -12,7 +12,7 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import {assignmentReadSql} from "@erpx/identity-access-server/public/record-source-authority";
 import {assertionPlan} from "@erpx/workflow-server/public/command-assertions";
-import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {pmsFinanceRecordSources} from "@erpx/pms-server/public/finance-record-sources";
 import {payrollFinanceRecordSources} from "@erpx/people-payroll-server/public/finance-record-sources";

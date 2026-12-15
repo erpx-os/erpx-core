@@ -6,10 +6,10 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
 import {isTransactionalSqlDatabase,type SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
-import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {requireFinanceDocumentHistory,withFinanceSourceDocuments,financeSourceDocumentReadLocks,financeSourceDocumentReadLeases} from "@erpx/finance-server/adapters/document-purchases";
-import {companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {serviceRefundCashOwnerShape,serviceRefundCashSourceReadLocks,readServiceRefundCashSource,serviceRefundCashSourceGuard,type ServiceRefundCashSource} from "@erpx/commerce-server/public/finance-refund-source";
 import {requireFinanceCurrentAuthority} from "@erpx/finance-server/adapters/purchase-boundary";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/adapters/finance-transactions";

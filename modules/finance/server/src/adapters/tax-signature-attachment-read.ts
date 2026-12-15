@@ -5,7 +5,7 @@ import type {WorkContext} from '@erpx/identity-access-server/public/authorizatio
 import {privateFileDenialAuthorityWitness} from '@erpx/identity-access-server/public/private-file-denial-authority';
 import {currentAssignmentReadScope} from '@erpx/identity-access-server/public/record-source-authority';
 import {attachmentDeniedReadAudits} from '@erpx/files-server/public/attachment-denied-read-audits';
-import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {attachmentReadSource,assertAttachmentReadRoute,attachmentReadChanged,bufferedAttachmentRead,requirePrivateAttachmentReaderCurrent,type AttachmentReadRoute,type AttachmentReadSource} from '@erpx/files-server/public/private-attachment-reads';
 import {isTransactionalSqlDatabase,type SqlDatabase,type StoredFile} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';

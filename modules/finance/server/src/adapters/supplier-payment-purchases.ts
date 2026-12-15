@@ -6,7 +6,7 @@ import {holdingResources} from "../../../../../platform/runtime/server/src/publi
 import {withFinancePurchasedRead,requireFinanceCurrentAuthority} from "@erpx/finance-server/adapters/purchase-boundary";
 import {financeSourceAccess} from "@erpx/finance-server/adapters/source-purchases";
 import {requireFinanceDocumentHistory} from "@erpx/finance-server/adapters/document-purchases";
-import {readPurchasedAccesses, checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses, checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 
