@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43734,
+    "revision": 43739,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:13:06.732Z",
-      "expiresAt": "2026-12-15T02:43:06.732Z",
+      "heartbeatAt": "2026-12-15T02:13:29.123Z",
+      "expiresAt": "2026-12-15T02:43:29.123Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -47153,8 +47153,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-15T01:31:17.203Z",
-          "heartbeatAt": "2026-12-15T02:13:06.732Z",
-          "expiresAt": "2026-12-15T02:43:06.732Z",
+          "heartbeatAt": "2026-12-15T02:13:29.123Z",
+          "expiresAt": "2026-12-15T02:43:29.123Z",
           "generation": 358
         },
         "baseSha": null,
@@ -126381,7 +126381,7 @@
         "owner": "collaboration",
         "title": "Native social handover authority port (owner-side)",
         "kind": "migration",
-        "status": "integrating",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -126396,14 +126396,7 @@
         "resources": [
           "lane:migrate-collaboration-handover-authority"
         ],
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-15T02:08:07.555Z",
-          "heartbeatAt": "2026-12-15T02:13:06.732Z",
-          "expiresAt": "2026-12-15T02:43:06.732Z",
-          "generation": 358
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "ccc58ff5179ff5bf75fe0916ec0fde68fd61effc",
         "lastPushedSha": "ccc58ff5179ff5bf75fe0916ec0fde68fd61effc",
@@ -126443,11 +126436,35 @@
             "before": 4,
             "after": 2,
             "evidence": "lead r10: baseline HEAD-file 4 failed/123 passed -> after section-10 conversion 2 failed/124 passed (remaining 2 pre-existing dirty-WIP in beta allow-list + policy helper pins); publishHandover refs 0 in server+tests"
+          },
+          {
+            "command": "retirement:ts-statements",
+            "result": "passed",
+            "before": 3256,
+            "after": 3254,
+            "sourceSha": "ccc58ff5179ff5bf75fe0916ec0fde68fd61effc",
+            "evidence": "git grep -I -o SELECT occurrences modules/collaboration/server/src: 3256 at 5edf33ca5a -> 3254 after train r10-4 patch (publishHandover TS removed from collaboration surface)"
+          },
+          {
+            "command": "cargo test -p erpx-collaboration-server --test rust-social-postgres handover",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "ccc58ff5179ff5bf75fe0916ec0fde68fd61effc",
+            "evidence": "r10w39 at 31d38b5b7 (Rust social code unchanged by train-4): handover PG 8/8 pass, lib social 75/22 pass; social_http 1 unrelated pre-existing fail (story-create 201vs200)"
+          },
+          {
+            "command": "vitest tests/unit/operations/operations-services.test.ts",
+            "result": "passed",
+            "before": 4,
+            "after": 2,
+            "sourceSha": "ccc58ff5179ff5bf75fe0916ec0fde68fd61effc",
+            "evidence": "Lead r10: baseline HEAD-file 4 failed/123 passed -> after section-10 conversion 2 failed/124 passed (remaining 2 pre-existing dirty-WIP); publishHandover refs 0 in server+tests"
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Lead r10 integrating handover stamp.",
+        "nextAction": "Stamped migrated by lead r10 at ccc58ff5179ff5bf75fe0916ec0fde68fd61effc: TS publishHandover deleted (operations/collaboration/pms surfaces + catch-all 503 gate), native publish-only chain owns execution, collab SELECT census 3256->3254, PG handover suite 8/8 green (r10w39). Retained TS: handoverView/handoverAcknowledgement/client submit fns (read/presentation). Package-gate composition coverage follow-up noted.",
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w39",
@@ -126456,7 +126473,8 @@
           "reason": "handoff",
           "nextAction": "r10w39 GO (.scratch/dev/lanes/r10w39/REPORT.md): PG handover suite green 8/8 (lib social 75/22 pass; social_http 1 unrelated fail story-create 201vs200 at rust-social-http.test.rs:516, clean-tree rerun at train). Deletion patch .scratch/dev/lanes/r10w39/deletion.patch (9 files +9/-108, apply-check PASS, census publishHandover=0 after). Lead train: apply patch + r10w20 report section 10-11 test conversions (4 test files import deleted symbol), rerun social_http clean-tree, commit, stamp."
         },
-        "scopeRefinementRequired": false
+        "scopeRefinementRequired": false,
+        "retireTaskId": "retire.collaboration.maintenance-oracle-generator"
       },
       {
         "id": "retire.manufacturing.accounting-dead-writers",
@@ -445774,29 +445792,22 @@
         "resources": [
           "owner:talent"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w40",
-          "claimedAt": "2026-12-15T02:07:47.261Z",
-          "heartbeatAt": "2026-12-15T02:13:06.732Z",
-          "expiresAt": "2026-12-15T02:43:06.732Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "r10w30 partial (.scratch/dev/lanes/r10w30/REPORT.md): row6 native-metric-gate.ts CONVERTED to native probe (zero transport imports; vitest 24+28 pass, tsc clean, cargo exec 4 pass; WT edits preserved). Rows 5,7,8,9,10,11 BLOCKED on transactional Rust ports outside lane paths: W1 talent owner-read route (rows 7reads+9), W2 files purchase-boundary->Rust (rows7guard+8), W3 package settlement composition (row5), W4 attachment-read transaction port (rows10+11), W5 optional metric verdict endpoint. Lead adds W1 task next; W2-W4 queue as widening slices. Talent deletion still blocked.",
+        "blocker": "handoff",
+        "nextAction": "r10w40 C1 adoption done WT (.scratch/dev/lanes/r10w40/REPORT.md): rows 7-8 adopted (purchases.ts locks via primed client + scope/file reads via W1 owner-read route; attachment-purchases.ts primePurchaseBoundary; zero legacy/transport imports for adopted flows; vitest 68 pass + read-tail 33 pass, 2 pre-existing HEAD ENOENT fails unrelated; tsc clean). Rows 5 (W3), 9 (W1 landed, adoption pending in purchases remainder), 10-11 (W4) untouched+censused. Lead: commit WT in train r10-5, then W3/W4 slices; talent deletion after.",
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w30",
-          "at": "2026-12-15T01:55:17.441Z",
+          "agentId": "r10w40",
+          "at": "2026-12-15T02:13:31.253Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "r10w30 partial (.scratch/dev/lanes/r10w30/REPORT.md): row6 native-metric-gate.ts CONVERTED to native probe (zero transport imports; vitest 24+28 pass, tsc clean, cargo exec 4 pass; WT edits preserved). Rows 5,7,8,9,10,11 BLOCKED on transactional Rust ports outside lane paths: W1 talent owner-read route (rows 7reads+9), W2 files purchase-boundary->Rust (rows7guard+8), W3 package settlement composition (row5), W4 attachment-read transaction port (rows10+11), W5 optional metric verdict endpoint. Lead adds W1 task next; W2-W4 queue as widening slices. Talent deletion still blocked."
+          "nextAction": "r10w40 C1 adoption done WT (.scratch/dev/lanes/r10w40/REPORT.md): rows 7-8 adopted (purchases.ts locks via primed client + scope/file reads via W1 owner-read route; attachment-purchases.ts primePurchaseBoundary; zero legacy/transport imports for adopted flows; vitest 68 pass + read-tail 33 pass, 2 pre-existing HEAD ENOENT fails unrelated; tsc clean). Rows 5 (W3), 9 (W1 landed, adoption pending in purchases remainder), 10-11 (W4) untouched+censused. Lead: commit WT in train r10-5, then W3/W4 slices; talent deletion after."
         },
         "scopeRefinementRequired": false
       },
@@ -446047,8 +446058,15 @@
         "resources": [
           "owner:collaboration"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w42",
+          "claimedAt": "2026-12-15T02:13:31.925Z",
+          "heartbeatAt": "2026-12-15T02:13:31.925Z",
+          "expiresAt": "2026-12-15T02:43:31.925Z",
+          "generation": 358
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -446081,8 +446099,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w43",
           "claimedAt": "2026-12-15T02:13:10.518Z",
-          "heartbeatAt": "2026-12-15T02:13:10.518Z",
-          "expiresAt": "2026-12-15T02:43:10.518Z",
+          "heartbeatAt": "2026-12-15T02:13:29.123Z",
+          "expiresAt": "2026-12-15T02:43:29.123Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446103,20 +446121,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3678,
-      "migratedPackets": 3577,
+      "migratedPackets": 3578,
       "statusCounts": {
-        "pending": 2,
+        "pending": 1,
         "in_progress": 3,
         "ready_for_integration": 0,
-        "integrating": 1,
-        "migrated": 3577,
-        "blocked": 95,
+        "integrating": 0,
+        "migrated": 3578,
+        "blocked": 96,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:13:10.528Z",
+    "updatedAt": "2026-12-15T02:13:31.933Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
