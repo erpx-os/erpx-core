@@ -7422,6 +7422,7 @@ async fn assemble_checked(
         let mut sales_notification_command_targets = Vec::new();
         let mut files_targets = Vec::new();
         let mut generic_link_set_targets = Vec::new();
+        let mut project_link_set_backends: Vec<(String, Arc<dyn erpx_projects_server::public::project_attachment_read_http::ProjectAttachmentReadHttpBackend>)> = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut portal_attachment_targets = Vec::new();
         let mut procurement_targets = Vec::new();
@@ -9974,7 +9975,6 @@ async fn assemble_checked(
                         backend: projects_backend.clone(),
                     },
                 );
-                let mut project_link_set_backend: Option<Arc<dyn erpx_projects_server::public::project_attachment_read_http::ProjectAttachmentReadHttpBackend>> = None;
                 #[cfg(feature = "existing-business")]
                 {
                     #[cfg(feature = "files-scan-worker")]
@@ -9995,7 +9995,7 @@ async fn assemble_checked(
                                     projects_service.clone(),
                                     project_store,
                                 ));
-                                project_link_set_backend = Some(project_read_backend.clone());
+                                project_link_set_backends.push((holding.registration.holding_id.clone(), project_read_backend.clone()));
                                 project_read_backend
                             },
                         },
@@ -11459,7 +11459,7 @@ async fn assemble_checked(
                     },
                 );
     #[cfg(feature = "existing-business")]
-    let link_set_executor = match project_link_set_backend {
+    let link_set_executor = match project_link_set_backends.iter().find(|(holding_id, _)| holding_id == &holding.registration.holding_id).map(|(_, backend)| backend.clone()) {
         Some(backend) => files_backend
             .generic_link_set_executor()
             .with_project_backend(backend, pools[i + 1].clone()),
