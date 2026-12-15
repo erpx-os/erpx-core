@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44782,
+    "revision": 44787,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -456124,19 +456124,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r15",
-          "claimedAt": "2026-12-15T05:37:22.799Z",
-          "heartbeatAt": "2026-12-15T05:37:22.799Z",
-          "expiresAt": "2026-12-15T06:07:22.799Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r15/REPORT.md",
+            "result": "passed",
+            "sourceSha": "897e0ba2c8a3e578730c7da5db1e0d5ac40f71c7",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -456151,7 +456152,7 @@
         "resources": [
           "owner:reproof-r15"
         ],
-        "nextAction": "READ-ONLY byte-exact spec: POS images composition backend (files store bind incl draft-to-bound) + PDA merge + gateway pins for catalog.image upload/GET (r02 recount). Write REPORT.md only."
+        "nextAction": "r15 stamped"
       },
       {
         "goalId": "G4",
@@ -456531,6 +456532,40 @@
           "owner:reproof-r26"
         ],
         "nextAction": "READ-ONLY byte-exact spec: composition bind for PgRoutingAttentionPorts (r12i08) — RoutingFlowAccessPort/RoutingFlowResolverPort composition impls, PDA mount, boundary, pin steps. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r27",
+          "claimedAt": "2026-12-15T05:46:02.994Z",
+          "heartbeatAt": "2026-12-15T05:46:02.994Z",
+          "expiresAt": "2026-12-15T06:16:02.994Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r27.dailyplan-snapshot",
+        "owner": "work",
+        "kind": "inventory",
+        "title": "Spec: daily-plan snapshot adapter + authority/replay impl points",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r27/**"
+        ],
+        "resources": [
+          "owner:reproof-r27"
+        ],
+        "nextAction": "READ-ONLY byte-exact spec for f33 pieces: snapshot adapter (NativeWorkSnapshotService public JSON field loss), authority impl, replay-port impl with fingerprint-conflict parity — exact composition insertion points per r13r12 canonical decision. Write REPORT.md only."
       }
     ],
     "migrationProgress": {
@@ -456553,7 +456588,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T05:45:26.421Z",
+    "updatedAt": "2026-12-15T05:46:03.005Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
