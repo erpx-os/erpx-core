@@ -1776,4 +1776,55 @@ impl PgStripeWorkRepository<'_> {
         sqlx::query("UPDATE pos_stripe_events SET applied_at=COALESCE(applied_at,$1) WHERE id=$2 AND company_id=$3 AND native_verified=true").bind(now).bind(event.id()).bind(company).execute(&mut *self.connection).await?;
         Ok(())
     }
+
+    /// Legacy host-webhook accept (TS `posStripeWebhook` holding
+    /// transaction, application/pos-stripe.ts:455-459): insert the signed
+    /// event, stamp `provider_created_at`, and enqueue the legacy `event`
+    /// job for the legacy drain. Statement SQL mirrors the retained
+    /// registry (`stripe_writeposstripeevents1_49`,
+    /// `stripe_writeposstripeevents2_53`, `writePosJobs1` with the default
+    /// `{}` payload). Both writes are conflict-do-nothing, so an exact
+    /// provider replay is an acknowledged no-op. Unlike
+    /// [`Self::accept_webhook`] (the native holding-scoped lane) this
+    /// requires no native-bound connection, matching the TS control-route
+    /// binding in `pos_stripe_routes`.
+    pub async fn accept_host_webhook(
+        &mut self,
+        company: &str,
+        event: &crate::domain::stripe::VerifiedStripeEvent,
+        now: i64,
+    ) -> Result<(), StripeDbError> {
+        self.ready().await?;
+        if company.is_empty() || company.len() > 200 || now <= 0 {
+            return Err(invalid().into());
+        }
+        sqlx::query("INSERT INTO pos_stripe_events(id,account_id,livemode,company_id,event_type,payload_json,received_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING")
+            .bind(event.id())
+            .bind(event.account_id())
+            .bind(event.mode().live())
+            .bind(company)
+            .bind(event.event_type())
+            .bind(event.object().to_string())
+            .bind(now)
+            .execute(&mut *self.connection)
+            .await?;
+        sqlx::query(
+            "UPDATE pos_stripe_events SET provider_created_at=COALESCE(provider_created_at,$1) WHERE id=$2",
+        )
+        .bind(event.created_at())
+        .bind(event.id())
+        .execute(&mut *self.connection)
+        .await?;
+        let id: String = sqlx::query_scalar("SELECT gen_random_uuid()::text")
+            .fetch_one(&mut *self.connection)
+            .await?;
+        sqlx::query("INSERT INTO pos_jobs(id,company_id,kind,record_id,payload_json,created_at) VALUES($1,$2,'event',$3,'{}',$4) ON CONFLICT(kind,record_id) DO NOTHING")
+            .bind(id)
+            .bind(company)
+            .bind(event.id())
+            .bind(now)
+            .execute(&mut *self.connection)
+            .await?;
+        Ok(())
+    }
 }

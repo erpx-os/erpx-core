@@ -11928,6 +11928,56 @@ async fn assemble_checked(
                 .map_err(|_| "PRIVATE_API_POS_STRIPE_CONFIGURATION_INVALID")?,
             );
         }
+
+        {
+            let entries: Vec<(&str, &str, &str)> = config
+                .holdings
+                .iter()
+                .map(|h| {
+                    (
+                        h.host.as_str(),
+                        h.registration.holding_id.as_str(),
+                        h.registration.slug.as_str(),
+                    )
+                })
+                .collect();
+            let resolver =
+                erpx_pos_server::public::stripe::ExactHoldingHostResolver::new(entries)
+                    .ok_or("PRIVATE_API_POS_STRIPE_CONFIGURATION_INVALID")?;
+            let secrets = erpx_pos_server::public::stripe::HostWebhookSecrets::new(
+                std::env::var("POS_STRIPE_TEST_WEBHOOK_SECRET")
+                    .ok()
+                    .filter(|v| !v.is_empty()),
+                std::env::var("POS_STRIPE_LIVE_WEBHOOK_SECRET")
+                    .ok()
+                    .filter(|v| !v.is_empty()),
+            )
+            .map_err(|_| "PRIVATE_API_POS_STRIPE_CONFIGURATION_INVALID")?;
+            let mut pools_by_holding = std::collections::BTreeMap::new();
+            for (i, h) in config.holdings.iter().enumerate() {
+                pools_by_holding.insert(
+                    h.registration.holding_id.as_str().to_owned(),
+                    pools[i + 1].clone(),
+                );
+            }
+            router = router.merge(
+                erpx_pos_server::public::stripe::pos_stripe_host_webhook_router(
+                    erpx_pos_server::public::stripe::HostStripeWebhookTarget {
+                        host_resolver: std::sync::Arc::new(resolver),
+                        secrets: std::sync::Arc::new(secrets),
+                        route_port: std::sync::Arc::new(crate::pos_stripe::PosStripeHostRouteService {
+                            control: pools[0].clone(),
+                        }),
+                        backend: std::sync::Arc::new(crate::pos_stripe::PosStripeHostWebhookService {
+                            pools: pools_by_holding,
+                            clock: pos_service_clock.clone(),
+                        }),
+                        clock: pos_service_clock.clone(),
+                        routing_enabled: true,
+                    },
+                ),
+            );
+        }
         #[cfg(feature = "existing-business")]
         {
             // The beta Stripe webhook mounts unconditionally: with no

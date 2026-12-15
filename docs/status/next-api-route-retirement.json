@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "eed426f062c153279d32ec537807564e2be0d8fe",
+  "sourceSha": "967e580b0adfd0375832f938c0f35c371772b138",
   "generatedAt": "2026-12-15T02:59:57Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 185,
-    "remaining": 63,
-    "deleteReady": 30,
+    "retired": 186,
+    "remaining": 62,
+    "deleteReady": 31,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -7568,22 +7568,32 @@
       ],
       "class": "R5-provider",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/pos/stripe/webhook",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/pos/src/app/api/pos/stripe/webhook/route.ts"
       ],
       "blockers": [
-        "R5: Stripe webhook signature verification, raw-body limit and host-based holding routing need provider-specific proof",
-        "nativeRefs 0; no Rust route and no gateway entry for this public provider callback"
+        "waiver: legacy `event` pos_jobs drain owner post-cutover undecided (r16w03 REPORT); TS createPosStripe provider/drain ports retained for OAuth/settings, webhook fn retired."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "*|POST|/api/pos/stripe/webhook"
+      ],
       "deletionPlan": [
         "Implement native Stripe webhook ingress with signature verification and owner SQL effects",
         "Prove provider parity then delete handler and both app re-exports"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L10",

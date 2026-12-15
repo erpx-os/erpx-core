@@ -2769,6 +2769,10 @@
       "host": "admin-dev-erpx.jesadakorn.com",
       "method": "POST",
       "path": "/api/v1/platform/operations/recover"
+    },
+    {
+      "method": "POST",
+      "path": "/api/pos/stripe/webhook"
     }
   ],
   "platformPages": [

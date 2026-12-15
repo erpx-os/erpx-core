@@ -830,3 +830,77 @@ impl<C: Clock + Send + Sync + 'static> erpx_pos_server::public::stripe::PosStrip
         })
     }
 }
+
+/// Host-level (top-level path) Stripe webhook route lookup over the
+/// control pool `pos_stripe_routes` table (r16w03 cutover).
+pub struct PosStripeHostRouteService {
+    pub control: DatabasePool,
+}
+
+impl erpx_pos_server::public::stripe::StripeAccountRoutePort for PosStripeHostRouteService {
+    fn route<'a>(
+        &'a self,
+        account_id: &'a str,
+        mode: erpx_pos_server::public::stripe::StripeMode,
+    ) -> erpx_pos_server::public::stripe::StripeFuture<
+        'a,
+        Option<erpx_pos_server::public::stripe::StripeAccountRoute>,
+    > {
+        Box::pin(async move {
+            let row = sqlx::query_scalar::<_, (String, String)>(
+                "SELECT holding_id,company_id FROM pos_stripe_routes WHERE account_id=$1 AND livemode=$2",
+            )
+            .bind(account_id)
+            .bind(mode.live())
+            .fetch_optional(&self.control)
+            .await
+            .map_err(|_| unavailable())?;
+            Ok(row.map(|(holding_id, company_id)| {
+                erpx_pos_server::public::stripe::StripeAccountRoute {
+                    holding_id,
+                    company_id,
+                }
+            }))
+        })
+    }
+}
+
+/// Host webhook backend: per-holding pool dispatch to the owner
+/// `accept_host_webhook` legacy-accept transaction.
+pub struct PosStripeHostWebhookService {
+    pub pools: std::collections::BTreeMap<String, DatabasePool>,
+    pub clock: std::sync::Arc<dyn erpx_platform_shared_server::public::Clock + Send + Sync>,
+}
+
+impl erpx_pos_server::public::stripe::HostStripeWebhookBackend for PosStripeHostWebhookService {
+    fn accept<'a>(
+        &'a self,
+        event: &'a erpx_pos_server::public::stripe::VerifiedStripeEvent,
+        route: &'a erpx_pos_server::public::stripe::StripeAccountRoute,
+    ) -> erpx_pos_server::public::stripe::StripeFuture<'a, ()> {
+        Box::pin(async move {
+            let pool = self.pools.get(&route.holding_id).cloned().ok_or_else(|| {
+                BusinessError::new(
+                    erpx_platform_shared_server::public::FailureKind::NotFound,
+                    "NOT_FOUND",
+                    "Not found.",
+                )
+            })?;
+            let event = event.clone();
+            let company = route.company_id.clone();
+            let now = self.clock.now().get();
+            PgUnitOfWork::new(pool)
+                .run::<(), BusinessError, _>(TransactionOptions::default(), move |c| {
+                    let event = event.clone();
+                    let company = company.clone();
+                    Box::pin(async move {
+                        PgStripeWorkRepository::new(c)
+                            .accept_host_webhook(&company, &event, now)
+                            .await
+                    })
+                })
+                .await
+                .map_err(business)
+        })
+    }
+}
