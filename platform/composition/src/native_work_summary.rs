@@ -210,6 +210,7 @@ impl<C: Clock + Send + Sync + 'static> NativeWorkSummaryService<C> {
                             clock.now(),
                         )
                         .await
+                        .map_err(PgTransactionError::Business)
                     })
                 },
             )
