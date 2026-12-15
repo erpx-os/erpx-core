@@ -6179,6 +6179,58 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
             )
             .await
     }
+    /// `field_service` module fact for the collaboration work HTTP ingress:
+    /// the retained route's `modules.includes('field_service')`, resolved
+    /// inside the same authorized transaction shape as `export` (the module
+    /// list exists only on `AuthorizedWorkContext`). Non-field actors answer
+    /// `false`; the `collaboration` module gate stays on the request so a
+    /// missing field module is a fact, not an authorization denial.
+    pub async fn field_presence(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+    ) -> Result<bool, Error> {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let expected = company.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                move || {
+                    let mut request = selection;
+                    if request.company_id != expected {
+                        return Err(scope_error());
+                    }
+                    request.mutation = false;
+                    Ok(request)
+                },
+                WorkAuthorizationRequest {
+                    permission: "records.read".into(),
+                    module: Some("collaboration".into()),
+                    destination: "collaboration".into(),
+                    api: true,
+                },
+                CollaborationSources,
+                move |_connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope_error().into());
+                        }
+                        Ok(current
+                            .modules()
+                            .iter()
+                            .any(|module| module == "field_service"))
+                    })
+                },
+            )
+            .await
+    }
 }
 
 pub struct CollaborationWorkBackend<C> {
@@ -6269,6 +6321,21 @@ impl<C: Clock + Send + Sync + 'static>
             let (proof, selection) = self.context(request.headers)?;
             self.service
                 .export(request.host, proof, selection)
+                .await
+                .map_err(business)
+        })
+    }
+    fn field_presence<'a>(
+        &'a self,
+        request: erpx_collaboration_server::public::collaboration_work_http::CollaborationWorkHttpFieldReadRequest<'a>,
+    ) -> erpx_collaboration_server::public::collaboration_work_http::CollaborationWorkHttpFuture<
+        'a,
+        bool,
+    > {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .field_presence(request.host, proof, selection)
                 .await
                 .map_err(business)
         })
