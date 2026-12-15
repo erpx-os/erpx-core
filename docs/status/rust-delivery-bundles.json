@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44695,
+    "revision": 44698,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -455352,9 +455352,9 @@
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r12i14b",
-          "claimedAt": "2026-12-15T05:32:35.108Z",
-          "heartbeatAt": "2026-12-15T05:32:35.108Z",
-          "expiresAt": "2026-12-15T06:02:35.108Z",
+          "claimedAt": "2026-12-15T05:33:26.320Z",
+          "heartbeatAt": "2026-12-15T05:33:26.320Z",
+          "expiresAt": "2026-12-15T06:03:26.320Z",
           "generation": 358
         },
         "baseSha": null,
@@ -455363,19 +455363,27 @@
         "checks": [],
         "retainedLegacy": [],
         "blocker": null,
-        "handoff": null,
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i14b",
+          "at": "2026-12-15T05:33:24.703Z",
+          "previousStatus": "in_progress",
+          "reason": "released with work preserved",
+          "nextAction": "Per .scratch/dev/lanes/f02/REPORT.md roster lane: enrich roster GET (native_lane_8 application/postgres) — real departments/people/conflicts/coverage SQL + scope/purchase gate parity vs TS map in report. Tests incl gates. Write .scratch/dev/lanes/r12i14/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i14.roster-get",
         "owner": "people-payroll",
         "kind": "migration",
         "title": "f02: roster GET enrichment in native_lane_8",
         "allowedPaths": [
-          "modules/people-payroll/server/src/adapters/native_lane_8/**"
+          "modules/people-payroll/server/src/adapters/native_r3_roster/**",
+          "modules/people-payroll/server/src/public/native_r3_roster.rs"
         ],
         "resources": [
           "owner:peoplepayroll-roster-get"
         ],
-        "nextAction": "Per .scratch/dev/lanes/f02/REPORT.md roster lane: enrich roster GET (native_lane_8 application/postgres) — real departments/people/conflicts/coverage SQL + scope/purchase gate parity vs TS map in report. Tests incl gates. Write .scratch/dev/lanes/r12i14/REPORT.md."
+        "nextAction": "Per .scratch/dev/lanes/f02/REPORT.md roster lane + corrected paths from r12i14 blocked report: enrich roster GET in native_r3_roster (http/application/postgres/domain) with real SQL + scope/purchase gate parity. Tests incl gates. Write .scratch/dev/lanes/r12i14/REPORT.md."
       },
       {
         "goalId": "G4",
@@ -455615,7 +455623,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T05:32:40.158Z",
+    "updatedAt": "2026-12-15T05:33:26.329Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
