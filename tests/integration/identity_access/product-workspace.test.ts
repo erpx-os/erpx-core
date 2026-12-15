@@ -13,7 +13,7 @@ import { packageGrantStore, readCompanyPackageGrants, readCompanyPurchaseFacts }
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { ownerPackageObligations, withOwnerPackageObligations } from "@erpx/commercial-server/public/owner-package-obligations";
 import { packageGrantRevision } from "@erpx/commercial-server/public/package-grants";
-import { readPurchasedAccess } from "@erpx/commercial-server/public/purchase-command-boundary";
+import { readPurchasedAccess } from "@erpx/commercial-server/public/purchase-boundary-client";
 
 vi.mock("@erpx/platform-runtime-server/public/runtime", () => ({ holdingResources: async () => ({ write: env.H001_DB }), runtimeEnv: async () => env }));
 // Native Brand identity successor stub (deployed read: identity_read_use_cases.rs:60,

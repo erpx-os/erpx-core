@@ -872,7 +872,11 @@ async fn mounted_guided_intake_preserves_signed_public_options_and_denials() {
     account::with_system(|system| async move {
         // Guided Intake's assembled authority uses the real clock. Keep the
         // fixture's issued sessions and Work selection on that same time base.
-        system.scenario.clock.0.store(SystemAccountClock.now().get(), Ordering::SeqCst);
+        system
+            .scenario
+            .clock
+            .0
+            .store(SystemAccountClock.now().get(), Ordering::SeqCst);
         let p = finance_facts::setup_without_finance_references(system).await;
         let pool = &p.system.holdings[0];
 
@@ -882,15 +886,23 @@ async fn mounted_guided_intake_preserves_signed_public_options_and_denials() {
             DevelopmentApiConfiguration::parse(&config.to_string()).unwrap(),
             p.system.scenario.clock.clone(),
             Arc::new(SystemAuthenticationSecrets),
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         let router = runtime.router();
         check_and_close(runtime, async {
             let count_turns = || async {
                 sqlx::query_scalar::<_, i64>("SELECT count(*) FROM ai_workspace_turns")
-                    .fetch_one(pool.raw()).await.unwrap()
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap()
             };
             let before = count_turns().await;
-            let send = |method: &str, origin: &str, revision: &str, token: Option<&str>, body: &'static str| {
+            let send = |method: &str,
+                        origin: &str,
+                        revision: &str,
+                        token: Option<&str>,
+                        body: &'static str| {
                 let mut request = Request::builder()
                     .method(method)
                     .uri("/api/v1/holdings/acme/assistant/intake?legacy=ignored")
@@ -929,19 +941,26 @@ async fn mounted_guided_intake_preserves_signed_public_options_and_denials() {
             let (parts, denial) = send("GET", origin, "7", None, "").await;
             assert_eq!(parts.status, StatusCode::UNAUTHORIZED, "{denial}");
             let (parts, denial) = send(
-                "POST", origin, "6", token,
+                "POST",
+                origin,
+                "6",
+                token,
                 r#"{"message":"  Prepare a follow-up  ","privateActor":"ignored"}"#,
-            ).await;
+            )
+            .await;
             assert_eq!(parts.status, StatusCode::CONFLICT, "{denial}");
-            let (parts, denial) = send("POST", "https://northstar.example.test", "7", token, "{}").await;
+            let (parts, denial) =
+                send("POST", "https://northstar.example.test", "7", token, "{}").await;
             assert_eq!(parts.status, StatusCode::FORBIDDEN, "{denial}");
             assert_eq!(denial["error"]["code"], "ORIGIN_FORBIDDEN");
             let (parts, denial) = send("POST", origin, "7", token, r#"{"message":" "}"#).await;
             assert_eq!(parts.status, StatusCode::UNPROCESSABLE_ENTITY, "{denial}");
             assert_eq!(denial["error"]["code"], "VALIDATION_FAILED");
             assert_eq!(count_turns().await, before);
-        }).await;
-    }).await;
+        })
+        .await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1403,9 +1422,14 @@ async fn mounted_finance_root_preserves_signed_http_read_contract() {
         const HOST: &str = "acme.example.test";
         check_and_close(runtime, async {
             let send = |method, host, path, signed, revision| {
-                router.clone().oneshot(request(method, host, path, signed, revision))
+                router
+                    .clone()
+                    .oneshot(request(method, host, path, signed, revision))
             };
-            for path in [ROOT, "/api/v1/holdings/acme/finance?chartId=book-chart&chartId=missing"] {
+            for path in [
+                ROOT,
+                "/api/v1/holdings/acme/finance?chartId=book-chart&chartId=missing",
+            ] {
                 let response = send("GET", HOST, path, true, "7").await.unwrap();
                 let status = response.status();
                 assert_eq!(response.headers()["cache-control"], "private, no-store");
@@ -1413,8 +1437,13 @@ async fn mounted_finance_root_preserves_signed_http_read_contract() {
                 assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
                 let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
                 assert_eq!(data["data"]["charts"].as_array().unwrap().len(), 2);
-                assert!(data["data"]["journals"].as_array().unwrap().iter()
-                    .any(|row| row["id"] == "journal-private-root"));
+                assert!(
+                    data["data"]["journals"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|row| row["id"] == "journal-private-root")
+                );
                 assert!(data["data"]["invoices"].is_array());
                 assert!(data["data"]["payments"].is_array());
                 assert!(data["data"]["report"].is_object());
@@ -1423,7 +1452,15 @@ async fn mounted_finance_root_preserves_signed_http_read_contract() {
             assert_eq!(head.status(), StatusCode::OK);
             assert!(to_bytes(head.into_body(), 1024).await.unwrap().is_empty());
 
-            let empty = send("GET", HOST, "/api/v1/holdings/acme/finance?chartId=", true, "7").await.unwrap();
+            let empty = send(
+                "GET",
+                HOST,
+                "/api/v1/holdings/acme/finance?chartId=",
+                true,
+                "7",
+            )
+            .await
+            .unwrap();
             assert_eq!(empty.status(), StatusCode::UNPROCESSABLE_ENTITY);
             let body = to_bytes(empty.into_body(), 8192).await.unwrap();
             let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -1432,9 +1469,30 @@ async fn mounted_finance_root_preserves_signed_http_read_contract() {
             for (method, host, path, signed, revision, expected) in [
                 ("GET", HOST, ROOT, false, "7", StatusCode::UNAUTHORIZED),
                 ("GET", HOST, ROOT, true, "8", StatusCode::CONFLICT),
-                ("GET", "northstar.example.test", ROOT, true, "7", StatusCode::NOT_FOUND),
-                ("GET", HOST, "/api/v1/holdings/northstar/finance", true, "7", StatusCode::NOT_FOUND),
-                ("POST", HOST, ROOT, true, "7", StatusCode::METHOD_NOT_ALLOWED),
+                (
+                    "GET",
+                    "northstar.example.test",
+                    ROOT,
+                    true,
+                    "7",
+                    StatusCode::NOT_FOUND,
+                ),
+                (
+                    "GET",
+                    HOST,
+                    "/api/v1/holdings/northstar/finance",
+                    true,
+                    "7",
+                    StatusCode::NOT_FOUND,
+                ),
+                (
+                    "POST",
+                    HOST,
+                    ROOT,
+                    true,
+                    "7",
+                    StatusCode::METHOD_NOT_ALLOWED,
+                ),
             ] {
                 let response = send(method, host, path, signed, revision).await.unwrap();
                 assert_eq!(response.status(), expected, "{method} {host} {path}");
@@ -6863,22 +6921,50 @@ async fn verify_mounted_specialized_content(
     };
     for (variant, media_type) in [("original", "image/png"), ("preview", "image/webp")] {
         let before = audit(variant).await.unwrap();
-        let exact = format!("/api/v1/holdings/acme/{owner_path}/attachment-links/{link}/content?variant={variant}");
+        let exact = format!(
+            "/api/v1/holdings/acme/{owner_path}/attachment-links/{link}/content?variant={variant}"
+        );
         let alias = format!("{shared}?variant={variant}");
-        let direct = router.clone().oneshot(request("GET", &exact, "", "", Body::empty())).await.unwrap();
-        let proxied = router.clone().oneshot(request("GET", &alias, "", "", Body::empty())).await.unwrap();
+        let direct = router
+            .clone()
+            .oneshot(request("GET", &exact, "", "", Body::empty()))
+            .await
+            .unwrap();
+        let proxied = router
+            .clone()
+            .oneshot(request("GET", &alias, "", "", Body::empty()))
+            .await
+            .unwrap();
         assert_eq!(direct.status(), StatusCode::OK, "{owner}/{variant}");
         assert_eq!(proxied.status(), direct.status(), "{owner}/{variant}");
         assert_eq!(proxied.headers()["x-erpx-link-content-owner"], owner);
         assert_eq!(proxied.headers()["content-type"], media_type);
-        assert!(proxied.headers()["cache-control"].to_str().unwrap().split(',')
-            .any(|directive| directive.trim() == "no-store"));
+        assert!(
+            proxied.headers()["cache-control"]
+                .to_str()
+                .unwrap()
+                .split(',')
+                .any(|directive| directive.trim() == "no-store")
+        );
         assert_eq!(proxied.headers()["x-content-type-options"], "nosniff");
-        for header in ["x-erpx-checksum-sha256", "content-type", "content-length", "content-disposition", "cache-control", "x-content-type-options"] {
-            assert_eq!(proxied.headers().get(header), direct.headers().get(header), "{owner}/{variant}: {header}");
+        for header in [
+            "x-erpx-checksum-sha256",
+            "content-type",
+            "content-length",
+            "content-disposition",
+            "cache-control",
+            "x-content-type-options",
+        ] {
+            assert_eq!(
+                proxied.headers().get(header),
+                direct.headers().get(header),
+                "{owner}/{variant}: {header}"
+            );
         }
         let direct = to_bytes(direct.into_body(), 2 * 1024 * 1024).await.unwrap();
-        let proxied = to_bytes(proxied.into_body(), 2 * 1024 * 1024).await.unwrap();
+        let proxied = to_bytes(proxied.into_body(), 2 * 1024 * 1024)
+            .await
+            .unwrap();
         assert_eq!(proxied, direct);
         assert_eq!(audit(variant).await.unwrap(), before + 2);
         if variant == "original" {
@@ -6895,8 +6981,14 @@ async fn verify_mounted_specialized_content(
         ("x-erpx-context-revision", "8", StatusCode::CONFLICT),
     ] {
         let mut denied = request("GET", &shared, "", "", Body::empty());
-        denied.headers_mut().insert(header, axum::http::HeaderValue::from_static(value));
-        assert_eq!(router.clone().oneshot(denied).await.unwrap().status(), status, "{owner}/{header}");
+        denied
+            .headers_mut()
+            .insert(header, axum::http::HeaderValue::from_static(value));
+        assert_eq!(
+            router.clone().oneshot(denied).await.unwrap().status(),
+            status,
+            "{owner}/{header}"
+        );
     }
     assert_eq!(audit("original").await.unwrap(), before);
 }
@@ -7877,11 +7969,11 @@ async fn mounted_admin_branding_browser_preserves_signed_reads_and_patch_targets
 
 #[tokio::test]
 async fn selected_brand_publication_binds_and_replays_without_bumping_owner() {
-    use erpx_identity_access_server::public::effective_authority::{
-        HoldingWorkSourcePreparation, WorkAuthorizationRequest,
-    };
     use erpx_commercial_server::public::purchases::{
         PackageEnforcementMode, current_package_catalogue, lock_commercial_authority_sources,
+    };
+    use erpx_identity_access_server::public::effective_authority::{
+        HoldingWorkSourcePreparation, WorkAuthorizationRequest,
     };
     use erpx_platform_composition::generic_attachment_bind::{
         PmsAttachmentPurchases, SharedGenericBindOutcome, bind_ready_shared_generic_in_unit,
@@ -8382,7 +8474,8 @@ async fn mounted_staff_work_requires_signed_holding_session_and_serves_workspace
 #[tokio::test]
 async fn shared_files_bind_witness_rechecks_scoped_compatibility_event() {
     use erpx_platform_composition::field_attachment_link_routing::{
-        BindSetRoute, NativeGenericBindOwner, inspect_bind_set_routing, lock_bind_set_routing_sources,
+        BindSetRoute, NativeGenericBindOwner, inspect_bind_set_routing,
+        lock_bind_set_routing_sources,
     };
     use erpx_platform_runtime_server::public::postgres::PgTransactionError;
     use erpx_platform_shared_server::public::CompanyId;
@@ -8893,9 +8986,14 @@ async fn mounted_candidate_privacy_preserves_company_legal_authority_and_purchas
 #[cfg(feature = "existing-business")]
 #[tokio::test]
 async fn native_social_draft_commands_require_new_work_and_preserve_native_history() {
-    use axum::{body::{Body, to_bytes}, http::{Request, StatusCode}};
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
     use erpx_collaboration_server::public::social_http::social_router;
-    use erpx_platform_composition::collaboration::{SocialBackend, SocialConfiguration, SocialService, social_target};
+    use erpx_platform_composition::collaboration::{
+        SocialBackend, SocialConfiguration, SocialService, social_target,
+    };
     use erpx_platform_composition::finance_journal_detail_http::FinanceJournalReadScopeHeaders;
     use erpx_platform_shared_server::public::{CompanyId, HoldingId};
     use serde_json::{Value, json};
