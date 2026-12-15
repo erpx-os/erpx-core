@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "083689e60e85a33371204d7cb12c856f556a7bd9",
-  "generatedAt": "2026-12-15T15:17:14Z",
+  "sourceSha": "2c77b1e2c7363b5d31b8fd0ce9134feede440d88",
+  "generatedAt": "2026-12-15T15:30:28Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 209,
-    "remaining": 39,
-    "deleteReady": 54,
+    "retired": 210,
+    "remaining": 38,
+    "deleteReady": 55,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -2610,12 +2610,28 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/projects/{project_id}/attachment-sets|attachment-sets/{set_id}/links|attachment-links/{link_id}/status|attachment-links/{link_id}/content",
           "methods": [
             "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/attachment-sets/{set_id}/links",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/attachment-sets/{set_id}/links",
+          "methods": [
+            "POST"
           ],
           "executesSql": true,
           "planOnly": false
@@ -2640,12 +2656,13 @@
         "apps/assets/src/app/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/links/route.ts"
       ],
       "blockers": [
-        "No gateway entry found in tracked config: ERPX_DEV_NATIVE_PATHS has no entry for this public path; native routes exist only on the private loopback service.",
-        "No exact generic Rust link route; only /projects/{project_id}/attachment-sets/{set_id}/links (GET) and prefixed Field/Finance write routes.",
-        "POST falls back to TS linkExistingAttachment with no native branch; delivery bundle records files.field.link-existing as fenced with no native capability.",
-        "GET returns 404 for non-project owners unless a native generic read is added."
+        "WAIVER: non-project sets become readable company-wide via generic authority (pre-landed owner module intended expansion); missing-set code ATTACHMENT_SET_NOT_FOUND vs TS NOT_FOUND (both 404); project-hidden sets never fall through to generic authority (peek dispatch).",
+        "WAIVER: POST response gains cache/referrer/nosniff headers from owner created() (TS sent none); Leave lock order documented in attachment_create_set_authority module doc."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/attachment-sets/{setId}/links",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/attachment-sets/{setId}/links"
+      ],
       "deletionPlan": [
         "delete handler file",
         "delete all app re-export route files",
@@ -2653,7 +2670,7 @@
         "add gateway entry and native-route parity test before removal"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L04",

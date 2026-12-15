@@ -2622,7 +2622,6 @@
 @source "../../../../modules/projects/server/src/public/staff-projects.ts";
 @source "../../../../modules/projects/server/src/public/task-purchases.ts";
 @source "../../../../modules/projects/ui/src/adapters/server/next-native-project-wbs.ts";
-@source "../../../../modules/projects/ui/src/public/native-project-attachment-read.ts";
 @source "../../../../modules/projects/ui/src/public/native-project-attachment.ts";
 @source "../../../../modules/projects/ui/src/public/native-project-wbs-page.ts";
 @source "../../../../modules/projects/ui/src/public/native-project-wbs.ts";
@@ -3311,7 +3310,6 @@
 @source "../../../../platform/workplace/src/lib/product-entry.ts";
 @source "../../../../platform/workplace/src/proxy.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/files/route.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/links/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/media-publications/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/people/[...path]/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/work/reports/route.ts";
