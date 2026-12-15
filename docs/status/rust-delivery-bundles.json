@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43746,
+    "revision": 43755,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:18:15.577Z",
-      "expiresAt": "2026-12-15T02:48:15.577Z",
+      "heartbeatAt": "2026-12-15T02:18:43.289Z",
+      "expiresAt": "2026-12-15T02:48:43.289Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -47153,8 +47153,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-15T01:31:17.203Z",
-          "heartbeatAt": "2026-12-15T02:18:15.577Z",
-          "expiresAt": "2026-12-15T02:48:15.577Z",
+          "heartbeatAt": "2026-12-15T02:18:43.289Z",
+          "expiresAt": "2026-12-15T02:48:43.289Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446135,8 +446135,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w44",
           "claimedAt": "2026-12-15T02:16:15.122Z",
-          "heartbeatAt": "2026-12-15T02:18:15.577Z",
-          "expiresAt": "2026-12-15T02:48:15.577Z",
+          "heartbeatAt": "2026-12-15T02:18:43.289Z",
+          "expiresAt": "2026-12-15T02:48:43.289Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446148,6 +446148,154 @@
         "nextAction": "Read .scratch/dev/lanes/r10w43/REPORT.md Handoff 1 (exact 16-file list + per-class recipe). Switch modules/commerce/server/src/adapters/** from @erpx/commercial-server/public/purchase-command-boundary to @erpx/commercial-server/public/purchase-boundary-client: 11 sync users replace purchaseCommandBoundary(...) with awaited primePurchaseBoundary(...) at existing assembly points (preserve lock order, guard steps, idempotency keys); 5 read-only users specifier-only swap. Preserve dirty native_commerce_read_sql.rs WIP untouched. Final state: zero legacy specifier imports in commerce crate. Targeted vitest commerce + tsc. Report to .scratch/dev/lanes/r10w44/REPORT.md with census delta.",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.shared.inbox-test-writers",
+        "goalId": "G4",
+        "owner": "collaboration",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Migrate shared/support inbox test writers to native seeding (Patch B group A)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "tests/integration/shared.inbox/**",
+          "tests/integration/shared.commerce/**",
+          "tests/integration/shared.executive/**",
+          "tests/support/helpers/**"
+        ],
+        "resources": [
+          "lane:inbox-tests-a"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w45",
+          "claimedAt": "2026-12-15T02:18:44.748Z",
+          "heartbeatAt": "2026-12-15T02:18:44.748Z",
+          "expiresAt": "2026-12-15T02:48:44.748Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read .scratch/dev/lanes/r10w42/REPORT.md rows for your files + recipe (lines 99-110) and .scratch/dev/lanes/r10w26/REPORT.md Patch B. Migrate writer calls (publishInboxEvent/sendNotice/changeInboxState/markStaffNotificationRead/inboxPage real import in shared.inbox) in tests/integration/shared.inbox/**, shared.commerce/**, shared.executive/**, tests/support/helpers/** to native seeding (direct inbox_events/inbox_deliveries INSERTs per adapters/inbox_write.rs literals), nativeInboxPublish client (modules/work-projection/server/src/adapters/native-inbox-write.ts), or fixtureNativeHttp state POST. Final state: zero imports of collaboration public/inbox writer surface in your paths. Targeted vitest. Report to .scratch/dev/lanes/r10w45/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.operations.inbox-test-writers",
+        "goalId": "G4",
+        "owner": "operations",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Migrate operations/people-payroll inbox test writers to native seeding (Patch B group B)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "tests/integration/operations/**",
+          "tests/integration/people_payroll/**",
+          "tests/unit/operations/**"
+        ],
+        "resources": [
+          "lane:inbox-tests-b"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w46",
+          "claimedAt": "2026-12-15T02:18:46.128Z",
+          "heartbeatAt": "2026-12-15T02:18:46.128Z",
+          "expiresAt": "2026-12-15T02:48:46.128Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read .scratch/dev/lanes/r10w42/REPORT.md rows for operations (staff-work, handover, work-task-files, work-projections) + people_payroll (payroll-core, people-lifecycle, people-roster, self-service-journeys) + recipe lines 99-110. Migrate writer calls (publishInboxEvent/changeInboxState) to native seeding (direct inbox_events/inbox_deliveries INSERTs per adapters/inbox_write.rs literals), nativeInboxPublish client, or fixtureNativeHttp state POST (prefer native POST for changeInboxState where withdrawn-source qualification matters). Final state: zero public/inbox writer imports in your paths. Targeted vitest. Report to .scratch/dev/lanes/r10w46/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.finance.inbox-test-writers",
+        "goalId": "G4",
+        "owner": "finance",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Migrate finance/crm/inventory/legal/maintenance/manufacturing/marketing inbox test writers (Patch B group C)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "tests/integration/finance/**",
+          "tests/integration/crm/**",
+          "tests/integration/inventory/**",
+          "tests/integration/legal/**",
+          "tests/integration/maintenance/**",
+          "tests/integration/manufacturing/**",
+          "tests/integration/marketing/**"
+        ],
+        "resources": [
+          "lane:inbox-tests-c"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w47",
+          "claimedAt": "2026-12-15T02:18:47.535Z",
+          "heartbeatAt": "2026-12-15T02:18:47.535Z",
+          "expiresAt": "2026-12-15T02:48:47.535Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read .scratch/dev/lanes/r10w42/REPORT.md rows for finance-generic-payments, crm, inventory-lot-serial, inventory-transit, legal, maintenance-preventive, production, marketing + recipe lines 99-110. Migrate publishInboxEvent (and sendNotice in finance) calls to native seeding (direct inbox_events/inbox_deliveries INSERTs per adapters/inbox_write.rs literals) or nativeInboxPublish client (modules/work-projection/server/src/adapters/native-inbox-write.ts). Final state: zero public/inbox writer imports in your paths. Targeted vitest per touched suite. Report to .scratch/dev/lanes/r10w47/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.identity_access.inbox-test-writers",
+        "goalId": "G4",
+        "owner": "identity_access",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Migrate identity-access/talent inbox test writers (Patch B group D)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "tests/integration/identity_access/**",
+          "tests/integration/talent/**"
+        ],
+        "resources": [
+          "lane:inbox-tests-d"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w48",
+          "claimedAt": "2026-12-15T02:18:48.931Z",
+          "heartbeatAt": "2026-12-15T02:18:48.931Z",
+          "expiresAt": "2026-12-15T02:48:48.931Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read .scratch/dev/lanes/r10w42/REPORT.md rows for product-workspace (sendNotice, changeInboxState) + talent.test.ts (publishInboxEvent) + recipe lines 99-110. Migrate to native seeding (direct inbox_events/inbox_deliveries INSERTs per adapters/inbox_write.rs literals), nativeInboxPublish client, or fixtureNativeHttp state POST (prefer native POST for changeInboxState). Final state: zero public/inbox writer imports in your paths. Targeted vitest. Report to .scratch/dev/lanes/r10w48/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -446156,11 +446304,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3679,
+      "totalPackets": 3683,
       "migratedPackets": 3578,
       "statusCounts": {
         "pending": 1,
-        "in_progress": 2,
+        "in_progress": 6,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3578,
@@ -446170,7 +446318,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:18:16.309Z",
+    "updatedAt": "2026-12-15T02:18:48.940Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
