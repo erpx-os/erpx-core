@@ -1269,7 +1269,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
         }
     }
     if s0 == "company-tools" && n == 1 {
-        return Ok(classified(Action::CompanyToolSet, DUE));
+        return Ok(classified(Action::CompanyToolSet, PINNED));
     }
     if s0 == "group-editions" && n == 1 {
         return Ok(classified(Action::GroupEditionPrepare, DUE));
@@ -2801,6 +2801,16 @@ mod tests {
             post(&["group-editions"]).unwrap().disposition,
             Disposition::TsOnly
         );
+    }
+
+    #[test]
+    fn company_tool_set_is_native_pinned() {
+        let c = post(&["company-tools"]).unwrap();
+        assert_eq!(c.action, Action::CompanyToolSet);
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 200);
+        assert_eq!(c.action.service(), "setFinanceCompanyTool");
+        assert_eq!(post(&["company-tools", "planning"]).unwrap_err(), not_found());
     }
 
     #[test]

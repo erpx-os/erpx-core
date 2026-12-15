@@ -56,6 +56,8 @@ pub(crate) mod finance_business_contract_workspace;
 pub(crate) mod finance_business_contract_workspace_http;
 pub(crate) mod company_tools_list;
 pub(crate) mod company_tools_list_http;
+pub(crate) mod company_tool_set;
+pub(crate) mod company_tool_set_http;
 pub(crate) mod finance_book_workspace;
 pub(crate) mod finance_book_workspace_http;
 pub(crate) mod accounting_profiles_list;

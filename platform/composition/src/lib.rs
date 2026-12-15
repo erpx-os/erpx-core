@@ -166,6 +166,8 @@ pub mod financial_asset_ports;
 pub mod finance_payments_list;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod finance_workspace_reads;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod finance_company_tool_command;
 #[cfg(feature = "existing-business")]
 pub mod commerce;
 #[cfg(feature = "existing-business")]
