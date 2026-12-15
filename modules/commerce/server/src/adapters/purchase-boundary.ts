@@ -9,7 +9,7 @@ import {holdingResources} from "../../../../../platform/runtime/server/src/publi
 import {isTransactionalSqlDatabase,type SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
-import {checkPurchasedCapability, readPurchasedAccesses, companyPurchaseReadLocks, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, readPurchasedAccesses, companyPurchaseReadLocks, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {commercePackageEnforcementMode, type PackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {commerceCompleteOwnerSourceReadLocks} from "@erpx/commerce-server/adapters/owner-source-locks";
@@ -157,7 +157,7 @@ export async function withCommercePurchasedCommand<Result>(actor:WorkContext,com
   if(command.receiving&&kind==="purchase")scopes.push({companyId:actor.companyId,capability:"supply.receiving",purpose});
   if(await hasStock(database,record,command))scopes.push({companyId:actor.companyId,capability:kind==="purchase"?"supply.stock":"inventory.stock-core",purpose});
   if(command.financial)scopes.push({companyId:actor.companyId,capability:kind==="purchase"?"finance.inventory-valuation":"finance.sales-posting",purpose});
-  const key=`commerce-purchase:${randomUUID()}`,boundaries=scopes.map((scope,index)=>({key:`${key}:${index}`,boundary:purchaseCommandBoundary(database,mode,`${key}:${index}`,scope)!}));
+  const key=`commerce-purchase:${randomUUID()}`,boundaries=await Promise.all(scopes.map(async (scope,index)=>({key:`${key}:${index}`,boundary:(await primePurchaseBoundary(database,mode,`${key}:${index}`,scope))!})));
   for(const scope of scopes)await checkPurchasedCapability(database,mode,scope);
   await requireCurrent(database,actor,permissions,record,key);
   await runPurchaseBoundary(database,boundaries.flatMap(item=>item.boundary.before));

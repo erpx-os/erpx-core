@@ -4,7 +4,7 @@ import type {FlowView} from "@erpx/platform-shared-ui/lib/flow";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {isTransactionalSqlDatabase,type SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
-import {checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, companyPurchaseReadLocks, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
 import {financialConstraintError} from '@erpx/workflow-server/public/command-guards';
@@ -48,7 +48,7 @@ export async function withCommerceFlowAssignment<Result>(owner:SqlDatabase,actor
   const newWork=command.saveDefault||["draft","submitted"].includes(order?.state??"")||before.kind==="quote"&&order?.state==="confirmed"
    ||["draft","submitted"].includes(command.stepKey)||before.kind==="quote"&&command.stepKey==="confirmed";
   const scope={companyId:actor.companyId,capability:commerceKindCapability(before.kind),purpose:replay?"history" as const:newWork?"new-work" as const:"settle-existing" as const};
-  const key=`commerce-flow:${randomUUID()}`,boundary=purchaseCommandBoundary(database,mode,key,scope)!;
+  const key=`commerce-flow:${randomUUID()}`,boundary=(await primePurchaseBoundary(database,mode,key,scope))!;
   await checkPurchasedCapability(database,mode,scope);
   await requireCommerceCurrentAuthority(database,actor,["commerce.read"],before,key);
   await runPurchaseBoundary(database,boundary.before);

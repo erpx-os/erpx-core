@@ -10,7 +10,7 @@ import {lockQueuedCommandAuthority} from '@erpx/identity-access-server/public/qu
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
-import {companyPurchaseReadLocks,readPurchasedAccesses,checkPurchasedCapability,purchaseCommandBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks,readPurchasedAccesses,checkPurchasedCapability,primePurchaseBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
 import {replayCommand} from '@erpx/workflow-server/public/commands';
 import {financialConstraintError} from '@erpx/workflow-server/public/command-guards';
@@ -63,7 +63,7 @@ export async function initializeSalesGoodsPostingSetup(actor:WorkContext,raw:unk
   await leases(database,actor.companyId);const authority=await requireSalesGoodsPostingFinanceAuthority(database,actor);
   const receipt=await nativeCommerceReadFirst('commerce_rd_posting_receipt',[key,operation,actor.userId,actor.companyId],database),purpose=receipt?'history' as const:'new-work' as const;
   for(const capability of capabilities)await checkPurchasedCapability(database,'enforced',{companyId:actor.companyId,capability,purpose});
-  const guard=`sales-goods-posting:${randomUUID()}`,boundaries=capabilities.map((capability,index)=>({key:`${guard}:${index}`,boundary:purchaseCommandBoundary(database,'enforced',`${guard}:${index}`,{companyId:actor.companyId,capability,purpose})!}));
+  const guard=`sales-goods-posting:${randomUUID()}`,boundaries=await Promise.all(capabilities.map(async (capability,index)=>({key:`${guard}:${index}`,boundary:(await primePurchaseBoundary(database,'enforced',`${guard}:${index}`,{companyId:actor.companyId,capability,purpose}))!})));
   await runPurchaseBoundary(database,boundaries.flatMap(item=>item.boundary.before));
   const configuration=await current(database,actor.companyId),finance=await salesGoodsPostingFinanceState(database,actor),documents=await documentState(database,actor.companyId);
   const replay=await replayCommand<SalesGoodsPostingSetupResult>(database,actor,key,operation,actor.companyId,input);let result:SalesGoodsPostingSetupResult;

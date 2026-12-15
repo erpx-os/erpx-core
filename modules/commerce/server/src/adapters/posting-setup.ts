@@ -14,7 +14,7 @@ import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-fea
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
-import {companyPurchaseReadLocks,readPurchasedAccesses,checkPurchasedCapability,purchaseCommandBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks,readPurchasedAccesses,checkPurchasedCapability,primePurchaseBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {nativeCommercialCapabilityPredicate}from '@erpx/commercial-server/adapters/native-owner-read';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {requireCommercePostingFinanceAuthority,commercePostingFinanceSourceReadLocks,commercePostingFinanceReferences,validateCommercePostingFinanceReferences} from '@erpx/finance-server/public/commerce-posting-setup';
@@ -68,7 +68,7 @@ export async function initializeCommercePostingSetup(actor:WorkContext,raw:unkno
   const receipt=await nativeCommerceReadFirst('commerce_rd_posting_receipt',[key,operation,actor.userId,actor.companyId],database);
   const purpose=receipt?'history' as const:'new-work' as const,boundaryKey=`commerce-posting-setup:${randomUUID()}`;
   for(const capability of capabilities)await checkPurchasedCapability(database,'enforced',{companyId:actor.companyId,capability,purpose});
-  const boundaries=capabilities.map((capability,index)=>({key:`${boundaryKey}:${index}`,boundary:purchaseCommandBoundary(database,'enforced',`${boundaryKey}:${index}`,{companyId:actor.companyId,capability,purpose})!}));
+  const boundaries=await Promise.all(capabilities.map(async (capability,index)=>({key:`${boundaryKey}:${index}`,boundary:(await primePurchaseBoundary(database,'enforced',`${boundaryKey}:${index}`,{companyId:actor.companyId,capability,purpose}))!})));
   await runPurchaseBoundary(database,boundaries.flatMap(item=>item.boundary.before));
   const references=await commercePostingFinanceReferences(database,actor);
   let applied:CommercePostingSetupInput|undefined;

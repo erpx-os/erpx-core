@@ -8,7 +8,7 @@ import type {WorkContext} from '@erpx/identity-access-server/public/authorizatio
 import {lockQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
-import {companyPurchaseReadLocks,readPurchasedAccesses,checkPurchasedCapability,purchaseCommandBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks,readPurchasedAccesses,checkPurchasedCapability,primePurchaseBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
@@ -70,7 +70,7 @@ export async function initializeExpensePostingSetup(actor:WorkContext,raw:unknow
  try{return await (await owner(actor)).transaction(async database=>{
   await leases(database,actor.companyId,true);const current=await requireExpensePostingFinanceAuthority(database,actor),receipt=await nativeCommerceReadFirst<string>('commerce_rd_expense_receipt_image',[key,operation,actor.userId,actor.companyId,actor.companyId],database),purpose=receipt?'history' as const:'new-work' as const;
   for(const capability of capabilities)await checkPurchasedCapability(database,'enforced',{companyId:actor.companyId,capability,purpose});
-  const before=await state(database,actor.companyId),finance=await expensePostingFinanceState(database,actor),guard=`expense-posting-setup:${randomUUID()}`,boundaries=capabilities.map((capability,index)=>({key:`${guard}:${index}`,boundary:purchaseCommandBoundary(database,'enforced',`${guard}:${index}`,{companyId:actor.companyId,capability,purpose})!}));await runPurchaseBoundary(database,boundaries.flatMap(item=>item.boundary.before));
+  const before=await state(database,actor.companyId),finance=await expensePostingFinanceState(database,actor),guard=`expense-posting-setup:${randomUUID()}`,boundaries=await Promise.all(capabilities.map(async (capability,index)=>({key:`${guard}:${index}`,boundary:(await primePurchaseBoundary(database,'enforced',`${guard}:${index}`,{companyId:actor.companyId,capability,purpose}))!})));await runPurchaseBoundary(database,boundaries.flatMap(item=>item.boundary.before));
   let result:ExpensePostingSetupResult;
   if(receipt){const replay=await replayCommand<ExpensePostingSetupResult>(database,actor,key,operation,actor.companyId,input);if(!replay||replay.id!==actor.companyId||replay.status!=='configured'||replay.version!==1||!before.mapping)throw changed();result=replay;}
   else{

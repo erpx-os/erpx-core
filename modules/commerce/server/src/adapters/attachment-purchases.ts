@@ -4,7 +4,7 @@ import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/typ
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import type {AttachmentOperation,AttachmentPolicy} from "@erpx/files-server/public/attachments/types";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
-import {checkPurchasedCapability, purchaseCommandBoundary, observePurchaseResults} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
@@ -56,7 +56,7 @@ export async function authorizeCommerceAttachmentPurchase(database:SqlDatabase,a
 export async function commerceAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly CommerceAttachmentPurchase[]){
  const mode=await commercePackageEnforcementMode();if(!scopes.length||mode==="disabled")return undefined;
  const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.target.type}:${scope.target.id}:${scope.capability}:${scope.purpose}`,scope])).values()];
- const boundaries=unique.map(scope=>{const key=`commerce-file-purchase:${randomUUID()}`;return {key,boundary:purchaseCommandBoundary(database,mode,key,scope)!};});
+ const boundaries=await Promise.all(unique.map(async scope=>{const key=`commerce-file-purchase:${randomUUID()}`;return {key,boundary:(await primePurchaseBoundary(database,mode,key,scope))!};}));
  const guards=(phase:string)=>unique.flatMap(scope=>{
   const key=`commerce-file-${phase}:${randomUUID()}`,actor=scope.actor,record=scope.source;
   const guardKind=scope.permissions.length===1&&scope.permissions[0]==="inventory.prepare"?'commerce_rd_guard_attachment_file_scope_inventory_prepare':scope.permissions.length===2&&scope.permissions[0]==="inventory.prepare"&&scope.permissions[1]==="commerce.purchase"?'commerce_rd_guard_attachment_file_scope_inventory_prepare_purchase':scope.permissions.length===1&&scope.permissions[0]==="commerce.purchase"?'commerce_rd_guard_attachment_file_scope_purchase':scope.permissions.length===1&&scope.permissions[0]==="commerce.sales"?'commerce_rd_guard_attachment_file_scope_sales':null;
