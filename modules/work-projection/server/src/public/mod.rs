@@ -51,3 +51,4 @@ pub mod work_snapshot_http;
 pub mod work_snapshot_read;
 pub mod work_summary_facts;
 pub mod work_summary_http;
+pub mod native_r3_work_summary;

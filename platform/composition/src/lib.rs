@@ -74,6 +74,7 @@ pub mod approval_oversight;
 mod asset_command_wire;
 pub mod asset_http;
 pub mod native_work_snapshot;
+pub mod native_work_summary;
 pub mod native_work_report;
 mod work_card_preferences;
 mod work_expense_probe;

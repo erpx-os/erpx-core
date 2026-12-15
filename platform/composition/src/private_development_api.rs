@@ -16189,6 +16189,7 @@ async fn assemble_checked(
     {
         let mut work_card_targets = Vec::new();
         let mut work_snapshot_targets = Vec::new();
+        let mut work_summary_targets = Vec::new();
         let mut work_home_unread_targets = Vec::new();
         let mut work_intake_targets = Vec::new();
         let mut work_report_targets = Vec::new();
@@ -16216,6 +16217,7 @@ async fn assemble_checked(
             let report_authorizer = authorizer.clone();
             let navigation_authorizer = authorizer.clone();
             let intake_authorizer = authorizer.clone();
+            let summary_authorizer = authorizer.clone();
             layout_holdings.push(
                 erpx_work_projection_server::public::page_layouts_authority::PgLayoutHolding {
                     slug: holding.registration.slug.clone(),
@@ -16282,6 +16284,36 @@ async fn assemble_checked(
                                 holding.registration.holding_id.clone(),
                                 pools[i + 1].clone(),
                                 finance_composition_environment(config),
+                            ),
+                            Arc::new(SharedClock(clock.clone())),
+                        )),
+                    )),
+                },
+            );
+            work_summary_targets.push(
+                erpx_work_projection_server::public::native_r3_work_summary::NativeWorkSummaryHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: config
+                        .policy
+                        .holdings
+                        .iter()
+                        .find(|registered| registered.host == holding.host)
+                        .map(|registered| registered.origin.clone())
+                        .unwrap_or_else(|| format!("https://{}", holding.host)),
+                    backend: Arc::new(crate::native_work_summary::NativeWorkSummaryHttpBackend::new(
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        Arc::new(crate::native_work_summary::NativeWorkSummaryService::new(
+                            summary_authorizer,
+                            crate::native_work_summary::NativeWorkSummaryConfiguration::new(
+                                holding.registration.holding_id.clone(),
+                                pools[i + 1].clone(),
+                                finance_composition_environment(config),
+                                expense_catalogue.clone(),
+                                None,
+                                std::env::var("ERPX_FINANCE_WORKSPACE_V2")
+                                    .is_ok_and(|value| value == "1"),
                             ),
                             Arc::new(SharedClock(clock.clone())),
                         )),
@@ -16405,6 +16437,14 @@ async fn assemble_checked(
             router = router.merge(
                 erpx_work_projection_server::public::work_snapshot_http::work_snapshot_router(
                     work_snapshot_targets,
+                )
+                .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !work_summary_targets.is_empty() {
+            router = router.merge(
+                erpx_work_projection_server::public::native_r3_work_summary::native_work_summary_router(
+                    work_summary_targets,
                 )
                 .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
             );
@@ -21610,6 +21650,19 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             }
             _ => false,
         };
+    let work_summary = request.method() == axum::http::Method::GET
+        && match request
+            .uri()
+            .path()
+            .split('/')
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["", "api", "v1", "holdings", slug, "work", "summary"] if !slug.is_empty() => {
+                state.policy.audience(host).is_some()
+            }
+            _ => false,
+        };
     let work_home_unread = request.method() == axum::http::Method::GET
         && match request
             .uri()
@@ -21806,6 +21859,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || work_card_preferences
         || work_navigation
         || work_snapshot
+        || work_summary
         || work_home_unread
         || work_intake
         || field_operations

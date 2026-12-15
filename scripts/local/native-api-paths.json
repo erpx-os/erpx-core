@@ -1910,6 +1910,10 @@
     {
       "method": "POST",
       "path": "projects/{id}/work-logs/{record_id}/review"
+    },
+    {
+      "method": "GET",
+      "path": "work/summary"
     }
   ],
   "platform": [
