@@ -8,7 +8,6 @@ const src = (name: string) => readFileSync(new URL(name, adapters), 'utf8');
 const writerAdapters = [
   'leave.ts',
   'leave-self-service.ts',
-  'expenses.ts',
   'expense-payments.ts',
   'expense-workflow.ts',
   'expense-payment-cancellation.ts',
@@ -26,7 +25,7 @@ describe('People Payroll employees/leave/expense writers stay native-owned', () 
   });
 
   test('write stages bind owner statement ids instead of SQL', () => {
-    for (const name of ['leave.ts', 'leave-self-service.ts', 'expenses.ts', 'expense-payments.ts', 'expense-workflow.ts']) {
+    for (const name of ['leave.ts', 'leave-self-service.ts', 'expense-payments.ts', 'expense-workflow.ts']) {
       expect(src(name).match(/nativePpStatement\(/g)?.length ?? 0, name).toBeGreaterThan(0);
     }
   });

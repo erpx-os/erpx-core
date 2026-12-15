@@ -18,7 +18,8 @@ import { templateSchema } from "@erpx/operations-server/domain/routines";
 import {seedRoutineFor,seedRoutineRunTask,seedRoutineSchedule} from "./routine-fixtures";
 import {createLeave,submitLeave,approveLeave,transitionLeave,leaveDraftSchema,leaveDecisionSchema,leaveLifecycleSchema} from '@erpx/people-payroll-server/public/leave';
 import {getLeave} from '@erpx/people-payroll-server/public/leave-read';
-import {saveExpense,expenseUpdateSchema} from '@erpx/people-payroll-server/public/expenses';
+import {expenseUpdateSchema} from '@erpx/people-payroll-server/adapters/expense-drafts';
+import {saveExpenseNative} from "../../support/helpers/expense-fixture";
 import {getExpense} from '@erpx/people-payroll-server/public/expense-read';
 import {commitWorkflowCommand} from "../../support/helpers/native-workflow-commit";
 import { administrationAccess } from "@erpx/platform-runtime-server/public/administration";
@@ -294,9 +295,8 @@ describe("Staff request routing and approval transactions", () => {
             )
           ).state,
         ).toBe("draft");
-        const expense = await saveExpense(
+        const expense = await saveExpenseNative(
           { ...person, departmentId: otherDepartment },
-          null,
           expenseUpdateSchema.parse({
             personId: `person-${person.userId}`,
             expenseDate: "2026-09-07",

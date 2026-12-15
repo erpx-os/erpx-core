@@ -1,6 +1,6 @@
 import { afterEach,beforeAll,beforeEach,expect,it,vi } from "vitest";
 import { applyMigrations,env } from "../../support/runtime-env";
-import { expenseDb as db,expenseFixture,key } from "../../support/helpers/expense-fixture";
+import { expenseDb as db,expenseFixture,key,saveExpenseNative } from "../../support/helpers/expense-fixture";
 import { createPaymentBatch,approvePaymentBatch,preparePaymentRetry,confirmPaymentBatch,exportPaymentBatch,getPaymentFile,decidePayrollCorrection,decidePayrollAdvance,exportPayrollReview,getPayrollReviewFile,payrollRunSchema,prepareFinalPay,finalPayPreparationSchema,requestPayrollCorrection,requestPayrollAdvance,payrollAdvanceRequestSchema,payrollAdvancePage,payrollPostSchema,verifyPayrollCostAssignment } from "@erpx/people-payroll-server/public/people-payroll";
 import { calculatePayrollRun,createPayrollRun,postPayroll,approvePayrollRunSeed } from "../../support/helpers/payroll-run-seed";
 import { submitPayrollReview } from "@erpx/people-payroll-server/public/payroll-readiness";
@@ -374,7 +374,7 @@ it('withdraws only the Payroll addon after normal schedule disable and retained 
  await payrollAddonGrant('people');await payrollAddonGrant('people-payroll');await payrollAddonGrant('people-expenses');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');
  const engagement=await db.prepare('SELECT id FROM hr_engagements WHERE company_id=? ORDER BY id LIMIT 1').bind(f.company).first<string>('id');expect(engagement).toBeTruthy();
  await createCompensation(f.owner,compensationSchema.parse({engagementId:engagement!,effectiveFrom:'2026-09-01',payFrequency:'monthly',baseAmount:'100',currency:'THB'}),key());
- const {saveExpense,expenseUpdateSchema}=await import('@erpx/people-payroll-server/public/expenses'),expense=await saveExpense(f.claimant,null,expenseUpdateSchema.parse({expectedVersion:1,merchant:'Independent Expense work'}),key());
+ const {expenseUpdateSchema}=await import('@erpx/people-payroll-server/adapters/expense-drafts'),expense=await saveExpenseNative(f.claimant,expenseUpdateSchema.parse({expectedVersion:1,merchant:'Independent Expense work'}),key());
  expect((await payrollAddonObservation()).observations.map(row=>[row.moduleId,row.outstanding])).toEqual([['people_payroll',0],['finance',0]]);
  f.owner.role='payroll_preparer';f.owner.assignmentId=await f.grant(f.owner,'payroll_preparer');
  const group=await createPayGroup(f.owner,payGroupSchema.parse({name:'Normal addon lifecycle group',countryCode:'TH',currency:'THB',frequency:'monthly',timezone:'Asia/Bangkok'}),key()),input=payrollRunSchema.parse({payGroupId:group.id,periodStart:'2026-09-01',periodEnd:'2026-09-30',payDate:'2026-10-02',currency:'THB'}),createKey=key(),run=await createPayrollRun(f.owner,input,createKey);

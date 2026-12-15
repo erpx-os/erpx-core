@@ -18,7 +18,7 @@ import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {BusinessRuleError} from "@erpx/platform-shared-server/index";
 import {prepareAttachmentBinding} from '@erpx/files-server/public/attachments/service';
 import {getExpense} from '@erpx/people-payroll-server/public/expense-read';
-import {postExpense} from '@erpx/people-payroll-server/public/expenses';
+import {postExpenseNative as postExpense} from "./expense-fixture";
 import {saveExpenseAccounting} from '@erpx/people-payroll-server/public/expense-workflow';
 import {createAttachmentSet,reserveAttachmentFile,completeAttachmentUpload,drainAttachmentScans,bindRecordAttachmentSet} from "@erpx/files-server/public/attachments/service";
 import {env} from "../runtime-env";

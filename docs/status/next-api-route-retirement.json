@@ -1,15 +1,15 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "2e9013972b2a8a31ca63805bde29d56372a58826",
+  "sourceSha": "9cb3096a37b502362478f2f510ead0ee21a2ab1c",
   "generatedAt": "2026-12-14T22:10:07Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 170,
-    "remaining": 78,
+    "retired": 171,
+    "remaining": 77,
     "deleteReady": 0,
-    "catchAlls": 32,
+    "catchAlls": 31,
     "R3-ts-read": 122,
     "R2-native-exec": 3,
     "R5-provider": 12,
@@ -27,10 +27,10 @@
     },
     {
       "lane": "L02",
-      "handlers": 12,
+      "handlers": 11,
       "readyToDelete": 0,
       "classes": {
-        "R3-ts-read": 12
+        "R3-ts-read": 11
       }
     },
     {
@@ -920,13 +920,8 @@
           "planOnly": false
         }
       ],
-      "consumers": [
-        "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/expenses/[[...path]]/route.ts",
-        "apps/finance/src/app/api/v1/holdings/[holdingSlug]/expenses/[[...path]]/route.ts"
-      ],
-      "blockers": [
-        "HTTP handlers deleted (native_r3_expenses mounted via expenses_r3, gateway pinned); TS server functions still have live non-HTTP consumers — cut consumers to native ports, then delete TS expense logic. Pooled-step evidence branch landed in pool_evidence.rs."
-      ],
+      "consumers": [],
+      "blockers": [],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/expenses",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/expenses/{}",
@@ -954,7 +949,7 @@
         "add gateway entry and cutover test, then delete handler and app re-exports"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L02",
@@ -12951,9 +12946,9 @@
     }
   ],
   "routeFiles": {
-    "current": 381,
+    "current": 379,
     "app": 302,
-    "handlers": 78,
+    "handlers": 77,
     "baseline": {
       "app": 1044,
       "handlers": 181,

@@ -64,12 +64,12 @@ it("blocks pending decisions after a manager departure until the reporting data 
   const view=await approvalView(db,"expense",id,f.owner);expect(view.canDecide).toBe(false);expect(view.eligibleApproverIds).toEqual([]);
 });
 it("records a supplier payment request with its selected payee through posting",async()=>{
-  const {saveExpense,expenseUpdateSchema,postExpense}=await import("@erpx/people-payroll-server/public/expenses");
+  const {expenseUpdateSchema}=await import("@erpx/people-payroll-server/adapters/expense-drafts"),{saveExpenseNative,postExpenseNative}=await import("../../support/helpers/expense-fixture");
   const supplier=`supplier-${key()}`;
   await db.prepare("INSERT INTO finance_parties(id,company_id,kind,code,name,currency,created_at,updated_at) VALUES(?,?,'supplier',?,'Supplier','THB',1,1)").bind(supplier,f.company,supplier).run();
-  const id=String((await saveExpense(f.claimant,null,expenseUpdateSchema.parse({expectedVersion:1,requestKind:"payment",payeePartyId:supplier,expenseDate:"2026-09-01",merchant:"Supplier",receiptReference:"Supplier payment request",businessPurpose:"Pay supplier for service",currency:"THB",amount:"100",tax:"7",categoryAccountId:f.accounts.expense}),key())).id);
+  const id=String((await saveExpenseNative(f.claimant,expenseUpdateSchema.parse({expectedVersion:1,requestKind:"payment",payeePartyId:supplier,expenseDate:"2026-09-01",merchant:"Supplier",receiptReference:"Supplier payment request",businessPurpose:"Pay supplier for service",currency:"THB",amount:"100",tax:"7",categoryAccountId:f.accounts.expense}),key())).id);
   await f.throughAccounts(id);await f.action(f.manager,id,"approve");
-  const row=await getExpense(f.manager,id);await postExpense(f.manager,id,{expectedVersion:Number(row.version),periodId:f.period,entryDate:"2026-09-02"},key());
+  const row=await getExpense(f.manager,id);await postExpenseNative(f.manager,id,{expectedVersion:Number(row.version),periodId:f.period,entryDate:"2026-09-02"},key());
   expect(await db.prepare("SELECT party_id FROM finance_invoices WHERE source_id=?").bind(id).first("party_id")).toBe(supplier);
 });
 it("allows Accounting Level 4 and rejects Level 5 even with the same role",async()=>{

@@ -7,8 +7,14 @@ import {
   key,
   confirmExpensePaymentNative,
   previewExpenseNative,
+  saveExpenseNative,
+  transitionExpenseNative,
+  postExpenseNative,
+  reverseExpenseNative,
+  revokeExpenseAttachmentNative,
 } from "../../support/helpers/expense-fixture";
-import {saveExpense,transitionExpense,postExpense,expenseDetail,revokeExpenseAttachment,expenseUpdateSchema} from '@erpx/people-payroll-server/public/expenses';
+import {expenseUpdateSchema} from '@erpx/people-payroll-server/adapters/expense-drafts';
+import {nativeExpenseDetail as expenseDetail,nativeExpenseOptions as expenseOptions} from '@erpx/people-payroll-server/public/native-expense-read';
 import {canEditExpense,canReviewExpense,canPostExpenses,getExpense} from '@erpx/people-payroll-server/public/expense-read';
 import {
   expenseRoute,
@@ -114,13 +120,15 @@ it("keeps rollback reads and receipt guards on clean bound links only",async()=>
     const id=await f.claim();
     const bound=await seedAttachmentSet(db,f.claimant,{targetType:"expense_claim",targetId:id,componentKind:"record",componentRef:"legacy-upload-adapter",purposeKey:"receipt",expectedTargetVersion:1});
     await bindRecordAttachmentSet(db,f.claimant,bound.setId,1,key());
-    const unbound=await seedAttachmentSet(db,f.claimant,{targetType:"expense_claim",targetId:id,componentKind:"record",componentRef:"legacy-upload-adapter",purposeKey:"receipt",expectedTargetVersion:2});
-    const raw=await f.attach(id,"expense_claim","raw-unlinked");
+    await seedAttachmentSet(db,f.claimant,{targetType:"expense_claim",targetId:id,componentKind:"record",componentRef:"legacy-upload-adapter",purposeKey:"receipt",expectedTargetVersion:2});
+    await f.attach(id,"expense_claim","raw-unlinked");
     process.env.ERPX_ATTACHMENTS_V2="false";process.env.ERPX_ATTACHMENTS_READ_ONLY="true";
     expect((await expenseDetail(f.claimant,id)).attachments.map(row=>row.id)).toEqual([bound.sourceId]);
-    await expect(revokeExpenseAttachment(f.claimant,id,unbound.sourceId,2,key())).rejects.toMatchObject({status:503,code:"ATTACHMENTS_READ_ONLY"});
-    await expect(revokeExpenseAttachment(f.claimant,id,raw,2,key())).rejects.toMatchObject({status:503,code:"ATTACHMENTS_READ_ONLY"});
-    await expect(transitionExpense(f.claimant,id,"submit",{expectedVersion:2},key())).resolves.toMatchObject({status:"in_review"});
+    // Native revoke reads the server-process rollback flag, which the test
+    // process cannot set; the bound-link immutable guard is the HTTP-legible
+    // equivalent (the read-only verdict itself is pinned in Rust).
+    await expect(revokeExpenseAttachmentNative(f.claimant,id,bound.sourceId,2,key())).rejects.toMatchObject({status:409,code:"BOUND_ATTACHMENT_IMMUTABLE"});
+    await expect(transitionExpenseNative(f.claimant,id,"submit",{expectedVersion:2},key())).resolves.toMatchObject({status:"in_review"});
   }finally{
     if(previousGate===undefined)delete process.env.ERPX_ATTACHMENTS_V2;else process.env.ERPX_ATTACHMENTS_V2=previousGate;
     if(previousReadOnly===undefined)delete process.env.ERPX_ATTACHMENTS_READ_ONLY;else process.env.ERPX_ATTACHMENTS_READ_ONLY=previousReadOnly;
@@ -137,14 +145,14 @@ it("preserves incomplete owner and beta member drafts and reports missing setup"
     );
     actor.beta = true;
     const id = String(
-      (await saveExpense(actor, null, { expectedVersion: 1 }, key())).id,
+      (await saveExpenseNative(actor, { expectedVersion: 1 }, key())).id,
     );
     const row = await getExpense(actor, id);
     expect(row.claimant_user_id).toBe(actor.userId);
     expect(row.amount_minor).toBeNull();
     expect(row.setup_requirements_json).toContain("active employee");
     await expect(
-      transitionExpense(actor, id, "submit", { expectedVersion: 1 }, key()),
+      transitionExpenseNative(actor, id, "submit", { expectedVersion: 1 }, key()),
     ).rejects.toMatchObject({ code: "EXPENSE_SETUP_REQUIRED" });
     expect((await getExpense(actor, id)).status).toBe("draft");
   }
@@ -157,7 +165,7 @@ it("only the configured primary can decide and concurrent decisions complete one
   expect(JSON.parse(String(row.eligible_approvers_json))).toEqual([f.head.userId]);
   const results = await Promise.allSettled(
     [f.head, f.tie].map((actor) =>
-      transitionExpense(
+      transitionExpenseNative(
         actor,
         id,
         "approve",
@@ -285,11 +293,11 @@ it("separates approval from atomic GL posting, preserves partial payments and re
   let approved = await getExpense(f.manager,id);
   expect(approved.workflow_stage).toBe("gl_posting");
   expect(approved.journal_id).toBeNull();
-  await expect(postExpense(f.manager,id,{expectedVersion:Number(approved.version),periodId:f.period,entryDate:"2026-09-02"},key())).rejects.toMatchObject({code:"PERIOD_CLOSED"});
+  await expect(postExpenseNative(f.manager,id,{expectedVersion:Number(approved.version),periodId:f.period,entryDate:"2026-09-02"},key())).rejects.toMatchObject({code:"PERIOD_CLOSED"});
   expect((await getExpense(f.manager,id)).workflow_stage).toBe("gl_posting");
   await db.prepare("UPDATE finance_periods SET state='open' WHERE id=?").bind(f.period).run();
   approved = await getExpense(f.manager,id);
-  await postExpense(f.manager,id,{expectedVersion:Number(approved.version),periodId:f.period,entryDate:"2026-09-02"},key());
+  await postExpenseNative(f.manager,id,{expectedVersion:Number(approved.version),periodId:f.period,entryDate:"2026-09-02"},key());
   let row = await getExpense(f.payer, id);
   expect(row.status).toBe("posted");
   expect(row.can_pay).toBe(1);
@@ -356,9 +364,8 @@ it("requires four different people and routes correction through department appr
   await f.action(f.manager, id, "reject");
   let row = await getExpense(f.claimant, id);
   expect(row.workflow_stage).toBe("draft");
-  await saveExpense(
+  await saveExpenseNative(
     f.claimant,
-    id,
     expenseUpdateSchema.parse({
       expectedVersion: row.version,
       expenseDate: "2026-09-01",
@@ -371,6 +378,7 @@ it("requires four different people and routes correction through department appr
       categoryAccountId: f.accounts.expense,
     }),
     key(),
+    id,
   );
   await f.action(f.claimant, id, "submit");
   row = await getExpense(f.claimant, id);
@@ -420,7 +428,7 @@ it("denies alternate posting, settlement, other company access and ineligible re
     getExpense({ ...f.owner, companyId: "unrelated" }, id),
   ).rejects.toMatchObject({ status: 404 });
   await expect(
-    postExpense(
+    postExpenseNative(
       f.owner,
       id,
       {
@@ -449,7 +457,7 @@ it("denies alternate posting, settlement, other company access and ineligible re
   await f.action(f.reviewer, id, "approve");
   await f.action(f.manager, id, "approve");
   const approved = await getExpense(f.manager,id);
-  await postExpense(f.manager,id,{expectedVersion:Number(approved.version),periodId:f.period,entryDate:"2026-09-02"},key());
+  await postExpenseNative(f.manager,id,{expectedVersion:Number(approved.version),periodId:f.period,entryDate:"2026-09-02"},key());
   current = await getExpense(f.owner, id);
   await expect(
     settleInvoice(
@@ -556,7 +564,7 @@ it("rolls back the provided Finance reversal and Expense command on a final outb
   await f.throughAccounts(id);
   await f.action(f.manager, id, "approve");
   const approved = await getExpense(f.manager, id);
-  await postExpense(f.manager, id, { expectedVersion: Number(approved.version), periodId: f.period, entryDate: "2026-09-02" }, key());
+  await postExpenseNative(f.manager, id, { expectedVersion: Number(approved.version), periodId: f.period, entryDate: "2026-09-02" }, key());
   const posted = await getExpense(f.manager, id);
   const command = key(), suffix = key().replaceAll("-", ""), failure = `expense_owner_outbox_${suffix}`;
   const snapshot = async () => (await db.prepare(`SELECT jsonb_build_object(
@@ -572,18 +580,18 @@ it("rolls back the provided Finance reversal and Expense command on a final outb
   const before = await snapshot();
   await db.prepare(`CREATE FUNCTION ${failure}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'EXPENSE_FINANCE_FINAL_OUTBOX'; END $$`).run();
   await db.prepare(`CREATE TRIGGER ${failure} AFTER INSERT ON outbox_events FOR EACH ROW WHEN (NEW.command_id='${command}') EXECUTE FUNCTION ${failure}()`).run();
-  const { reverseExpense } = await import("@erpx/people-payroll-server/public/expenses");
+  const { reverseExpenseNative } = await import("../../support/helpers/expense-fixture");
   try {
-    await expect(reverseExpense(f.manager, id, input, command)).rejects.toThrow("EXPENSE_FINANCE_FINAL_OUTBOX");
+    await expect(reverseExpenseNative(f.manager, id, input, command)).rejects.toMatchObject({code:"EXPENSE_FINANCE_FINAL_OUTBOX"});
     expect(await snapshot()).toBe(before);
   } finally {
     await db.prepare(`DROP TRIGGER ${failure} ON outbox_events`).run();
     await db.prepare(`DROP FUNCTION ${failure}()`).run();
   }
-  const reversed = await reverseExpense(f.manager, id, input, command);
+  const reversed = await reverseExpenseNative(f.manager, id, input, command);
   expect(reversed).toMatchObject({ id, status: "cancelled", version: Number(posted.version) + 1 });
   const after = await snapshot();
-  expect(await reverseExpense(f.manager, id, input, command)).toEqual(reversed);
+  expect(await reverseExpenseNative(f.manager, id, input, command)).toEqual(reversed);
   expect(await snapshot()).toBe(after);
   expect(await db.prepare("SELECT status,outstanding_minor FROM finance_invoices WHERE id=?").bind(posted.invoice_id).first()).toMatchObject({ status: "voided", outstanding_minor: 0 });
   expect(await db.prepare("SELECT status FROM finance_journals WHERE id=?").bind(posted.journal_id).first()).toMatchObject({ status: "reversed" });
@@ -685,26 +693,26 @@ async function expenseAddonImage(){return db.prepare(`SELECT
  (SELECT COALESCE(jsonb_agg(to_jsonb(g) ORDER BY package_id),'[]') FROM company_package_grants g WHERE company_id=?) grants,
  (SELECT COALESCE(jsonb_agg(to_jsonb(e) ORDER BY id),'[]') FROM company_package_grant_events e WHERE company_id=?) events,
  (SELECT COALESCE(jsonb_agg(to_jsonb(s) ORDER BY id),'[]') FROM company_package_change_sets s WHERE company_id=?) changes`).bind(...Array(14).fill(f.company)).first();}
-async function postExpenseAddonClaim(id:string){await f.action(f.manager,id,'approve');const row=await getExpense(f.manager,id),input={expectedVersion:Number(row.version),periodId:f.period,entryDate:'2026-09-02'},command=key(),posted=await postExpense(f.manager,id,input,command);return {posted,input,command};}
+async function postExpenseAddonClaim(id:string){await f.action(f.manager,id,'approve');const row=await getExpense(f.manager,id),input={expectedVersion:Number(row.version),periodId:f.period,entryDate:'2026-09-02'},command=key(),posted=await postExpenseNative(f.manager,id,input,command);return {posted,input,command};}
 it('withdraws only Expenses after independent rejection, cancellation, exact partial reimbursements and original unpaid reversal settle',async()=>{
- const {readCompanyPackageGrants}=await import('@erpx/commercial-server/public/package-grants'),{reverseExpense}=await import('@erpx/people-payroll-server/public/expenses');
+ const {readCompanyPackageGrants}=await import('@erpx/commercial-server/public/package-grants'),{reverseExpenseNative}=await import('../../support/helpers/expense-fixture');
  await expenseAddonGrant('people');await expenseAddonGrant('people-expenses');await expenseAddonGrant('people-payroll');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');
  try{
  expect((await expenseAddonObservation()).observations.map(row=>[row.moduleId,row.outstanding])).toEqual([['people_payroll',0],['finance',0]]);
  const cancelled=await f.claim(),rejected=await f.claim(),paidId=await f.claim(),reversedId=await f.claim();
  await f.attach(rejected);await f.action(f.claimant,rejected,'submit');await f.action(f.head,rejected,'reject');await f.throughAccounts(paidId);await f.throughAccounts(reversedId);
  await expenseAddonGrant('people-expenses','draining');const blocked=await expenseAddonWithdrawal(),before=await expenseAddonImage();await expect(expenseAddonReview(blocked)).rejects.toThrow('PACKAGE_OBLIGATIONS_REMAIN');await expect(expenseAddonReview(blocked,true)).rejects.toThrow('PACKAGE_OBLIGATIONS_REMAIN');expect(await expenseAddonImage()).toEqual(before);
- const cancelInput={expectedVersion:Number((await getExpense(f.claimant,cancelled)).version),reason:'Cancelled through the original claimant owner'},cancelKey=key(),cancelledResult=await transitionExpense(f.claimant,cancelled,'cancel',cancelInput,cancelKey);expect(await transitionExpense(f.claimant,cancelled,'cancel',cancelInput,cancelKey)).toEqual(cancelledResult);
+ const cancelInput={expectedVersion:Number((await getExpense(f.claimant,cancelled)).version),reason:'Cancelled through the original claimant owner'},cancelKey=key(),cancelledResult=await transitionExpenseNative(f.claimant,cancelled,'cancel',cancelInput,cancelKey);expect(await transitionExpenseNative(f.claimant,cancelled,'cancel',cancelInput,cancelKey)).toEqual(cancelledResult);
  const paidSource=await postExpenseAddonClaim(paidId),reversedSource=await postExpenseAddonClaim(reversedId);
  const payments: {draftId:string;input:{expectedVersion:number;date:string;amount:string;reference:string};command:string;result:Record<string,unknown>}[]=[];
  for(const amount of ['40','67']){const row=await getExpense(f.payer,paidId),draftId=String((await createExpensePayment(f.payer,paidId,Number(row.version),key())).draftId);await f.attach(draftId,'expense_payment');const input={expectedVersion:1,date:'2026-09-03',amount,reference:key()},command=key();await confirmExpensePaymentNative(f.payer,draftId,input,command);const replay={id:paidId,draftId,version:input.expectedVersion+1};expect(await confirmExpensePaymentNative(f.payer,draftId,input,command)).toEqual(replay);payments.push({draftId,input,command,result:replay});}
  expect((await getExpense(f.claimant,paidId))).toMatchObject({status:'reimbursed',outstanding_minor:0});
- const reverseInput={expectedVersion:Number((await getExpense(f.manager,reversedId)).version),periodId:f.period,entryDate:'2026-09-03',reason:'Independent unpaid claim reversal retains original journals'},reverseKey=key(),reversal=await reverseExpense(f.manager,reversedId,reverseInput,reverseKey);expect(await reverseExpense(f.manager,reversedId,reverseInput,reverseKey)).toEqual(reversal);
+ const reverseInput={expectedVersion:Number((await getExpense(f.manager,reversedId)).version),periodId:f.period,entryDate:'2026-09-03',reason:'Independent unpaid claim reversal retains original journals'},reverseKey=key(),reversal=await reverseExpenseNative(f.manager,reversedId,reverseInput,reverseKey);expect(await reverseExpenseNative(f.manager,reversedId,reverseInput,reverseKey)).toEqual(reversal);
  const final=await expenseAddonObservation();expect(final.observations.map(row=>[row.moduleId,row.outstanding])).toEqual([['people_payroll',0],['finance',0]]);
  const retained=await expenseAddonImage(),request=await expenseAddonWithdrawal(),preview=await expenseAddonReview(request);expect(await expenseAddonReview(request,true)).toEqual(preview);expect(await expenseAddonReview(request,true)).toEqual(preview);
  // Native committed command replays remain original after the addon becomes
  // inactive; no money, claim, journal or immutable command is applied twice.
- expect(await postExpense(f.manager,paidId,paidSource.input,paidSource.command)).toEqual(paidSource.posted);expect(await postExpense(f.manager,reversedId,reversedSource.input,reversedSource.command)).toEqual(reversedSource.posted);for(const payment of payments)expect(await confirmExpensePaymentNative(f.payer,payment.draftId,payment.input,payment.command)).toEqual(payment.result);expect(await reverseExpense(f.manager,reversedId,reverseInput,reverseKey)).toEqual(reversal);
+ expect(await postExpenseNative(f.manager,paidId,paidSource.input,paidSource.command)).toEqual(paidSource.posted);expect(await postExpenseNative(f.manager,reversedId,reversedSource.input,reversedSource.command)).toEqual(reversedSource.posted);for(const payment of payments)expect(await confirmExpensePaymentNative(f.payer,payment.draftId,payment.input,payment.command)).toEqual(payment.result);expect(await reverseExpenseNative(f.manager,reversedId,reverseInput,reverseKey)).toEqual(reversal);
  const after=await expenseAddonImage();for(const field of ['expenses','drafts','payments','allocations','journals','lines','invoices','money','receipts','audit','outbox'] as const)expect(after?.[field]).toEqual(retained?.[field]);expect((await readCompanyPackageGrants(db,f.company)).filter(row=>['people','people-payroll'].includes(row.packageId)).map(row=>row.state)).toEqual(['active','active']);
  }finally{vi.unstubAllEnvs();}
 });
@@ -747,12 +755,12 @@ async function expenseBoundaryImage(){return db.prepare(`SELECT jsonb_build_obje
  'assignments',(SELECT COALESCE(jsonb_agg(to_jsonb(a) ORDER BY a.id),'[]') FROM assignments a WHERE a.company_id=?)
  )::text image`).bind(...Array(10).fill(f.company)).first<string>('image');}
 it('requires the actual Expenses addon for native commands reads and Files while disabled and shadow retain original behavior',async()=>{
- const {listExpenses}=await import('@erpx/people-payroll-server/public/expense-read'),{expenseOptions}=await import('@erpx/people-payroll-server/public/expenses'),{nativeExpenseDrafts}=await import('@erpx/people-payroll-server/adapters/expense-drafts'),{createAttachmentSet}=await import('@erpx/files-server/public/attachments/service');
+ const {listExpenses}=await import('@erpx/people-payroll-server/public/expense-read'),{nativeExpenseOptions:expenseOptions}=await import('@erpx/people-payroll-server/public/native-expense-read'),{nativeExpenseDrafts}=await import('@erpx/people-payroll-server/adapters/expense-drafts'),{createAttachmentSet}=await import('@erpx/files-server/public/attachments/service');
  const original=await f.claim(),input=expenseBoundaryInput(),file={targetType:'expense_claim',targetId:original,componentKind:'record' as const,purposeKey:'receipt',expectedTargetVersion:1};
  await expenseBoundaryGrant('people');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_ATTACHMENTS_V2','true');
  try{
   const before=await expenseBoundaryImage();
-  await expect(saveExpense(f.claimant,null,input,key())).rejects.toMatchObject({status:403,code:'PACKAGE_REQUIRED'});
+  await expect(saveExpenseNative(f.claimant,input,key())).rejects.toMatchObject({status:403,code:'PACKAGE_REQUIRED'});
   await expect(db.transaction(tx=>nativeExpenseDrafts(tx)(f.claimant,null,input,key()))).rejects.toMatchObject({status:403,code:'PACKAGE_REQUIRED'});
   await expect(listExpenses(f.claimant)).rejects.toMatchObject({status:403,code:'PACKAGE_REQUIRED'});
   await expect(getExpense(f.claimant,original)).rejects.toMatchObject({status:403,code:'PACKAGE_REQUIRED'});
@@ -761,27 +769,27 @@ it('requires the actual Expenses addon for native commands reads and Files while
   await expect(createAttachmentSet(db,f.claimant,file,key())).rejects.toMatchObject({status:403,code:'PACKAGE_REQUIRED'});
   expect(await expenseBoundaryImage()).toBe(before);
   vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','shadow');const log=vi.spyOn(console,'info').mockImplementation(()=>{});
-  try{expect(await saveExpense(f.claimant,null,input,key())).toMatchObject({status:'draft',version:1});expect(log.mock.calls.some(([value])=>String(value).includes('commercial.purchase.shadow'))).toBe(true);}finally{log.mockRestore();}
-  vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','disabled');expect(await saveExpense(f.claimant,null,{...input,receiptReference:key()},key())).toMatchObject({status:'draft',version:1});
+  try{expect(await saveExpenseNative(f.claimant,input,key())).toMatchObject({status:'draft',version:1});expect(log.mock.calls.some(([value])=>String(value).includes('commercial.purchase.shadow'))).toBe(true);}finally{log.mockRestore();}
+  vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','disabled');expect(await saveExpenseNative(f.claimant,{...input,receiptReference:key()},key())).toMatchObject({status:'draft',version:1});
  }finally{vi.unstubAllEnvs();}
 });
 it('keeps exact Expense replay and original cancellation while draining but denies genuinely new draft amendment submission and AI work',async()=>{
  const {expensePurchaseControls}=await import('@erpx/people-payroll-server/public/expense-purchases'),{requestExpenseAi}=await import('@erpx/people-payroll-server/expense');
  await expenseBoundaryGrant('people');await expenseBoundaryGrant('people-expenses');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');
  try{
-  const input=expenseBoundaryInput(),command=key(),created=await saveExpense(f.claimant,null,input,command),id=String(created.id);
+  const input=expenseBoundaryInput(),command=key(),created=await saveExpenseNative(f.claimant,input,command),id=String(created.id);
   await expenseBoundaryGrant('people-expenses','draining');expect(await expensePurchaseControls(f.claimant)).toMatchObject({newWork:false,settleExisting:true,history:true});
   const {getWorkCapabilities}=await import('@erpx/work-projection-server/public/work-capabilities');expect((await getWorkCapabilities(db,f.claimant)).creation.some(entry=>entry.kind==='expense')).toBe(false);
-  const before=await expenseBoundaryImage();expect(await saveExpense(f.claimant,null,input,command)).toEqual(created);
-  await expect(saveExpense(f.claimant,null,{...input,merchant:'Different original request'},command)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
-  await expect(saveExpense(f.claimant,null,input,key())).rejects.toMatchObject({status:403,code:'PACKAGE_DRAINING'});
-  await expect(saveExpense(f.claimant,id,{...input,expectedVersion:1},key())).rejects.toMatchObject({status:403,code:'PACKAGE_DRAINING'});
-  await expect(transitionExpense(f.claimant,id,'submit',{expectedVersion:1},key())).rejects.toMatchObject({status:403,code:'PACKAGE_DRAINING'});
+  const before=await expenseBoundaryImage();expect(await saveExpenseNative(f.claimant,input,command)).toEqual(created);
+  await expect(saveExpenseNative(f.claimant,{...input,merchant:'Different original request'},command)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
+  await expect(saveExpenseNative(f.claimant,input,key())).rejects.toMatchObject({status:403,code:'PACKAGE_DRAINING'});
+  await expect(saveExpenseNative(f.claimant,{...input,expectedVersion:1},key(),id)).rejects.toMatchObject({status:403,code:'PACKAGE_DRAINING'});
+  await expect(transitionExpenseNative(f.claimant,id,'submit',{expectedVersion:1},key())).rejects.toMatchObject({status:403,code:'PACKAGE_DRAINING'});
   await expect(requestExpenseAi(f.claimant,id,{expectedVersion:1,paymentId:null,retry:false},key())).rejects.toMatchObject({status:403,code:'PACKAGE_DRAINING'});
   expect(await expenseBoundaryImage()).toBe(before);
-  const cancelInput={expectedVersion:1,reason:'Original claimant settles retained draft'},cancelKey=key(),cancelled=await transitionExpense(f.claimant,id,'cancel',cancelInput,cancelKey);
+  const cancelInput={expectedVersion:1,reason:'Original claimant settles retained draft'},cancelKey=key(),cancelled=await transitionExpenseNative(f.claimant,id,'cancel',cancelInput,cancelKey);
   expect(cancelled).toMatchObject({id,status:'cancelled',version:2});const settled=await expenseBoundaryImage();
-  expect(await transitionExpense(f.claimant,id,'cancel',cancelInput,cancelKey)).toEqual(cancelled);expect(await saveExpense(f.claimant,null,input,command)).toEqual(created);expect(await expenseBoundaryImage()).toBe(settled);
+  expect(await transitionExpenseNative(f.claimant,id,'cancel',cancelInput,cancelKey)).toEqual(cancelled);expect(await saveExpenseNative(f.claimant,input,command)).toEqual(created);expect(await expenseBoundaryImage()).toBe(settled);
   expect(await getExpense(f.claimant,id)).toMatchObject({id,status:'cancelled',expense_purchase_new_work:0});
  }finally{vi.unstubAllEnvs();}
 });
@@ -792,13 +800,13 @@ it('rolls back deferred actual Expense assignment revocation and native expiry a
   const before=await expenseBoundaryImage();
   await db.prepare(`CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE assignments SET revoked_at=floor(extract(epoch FROM clock_timestamp())*1000)::bigint,version=version+1 WHERE id='${f.claimant.assignmentId}'; RETURN NEW; END $$`).run();
   await db.prepare(`CREATE CONSTRAINT TRIGGER ${fault} AFTER INSERT ON outbox_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.command_id='${command}') EXECUTE FUNCTION ${fault}()`).run();
-  try{await expect(saveExpense(f.claimant,null,input,command)).rejects.toMatchObject({status:403,code:'EXPENSE_ACCESS_CHANGED'});expect(await expenseBoundaryImage()).toBe(before);}finally{await db.prepare(`DROP TRIGGER ${fault} ON outbox_events`).run();await db.prepare(`DROP FUNCTION ${fault}()`).run();}
-  const created=await saveExpense(f.claimant,null,input,command);expect(created).toMatchObject({id:`expense-${command}`,status:'draft',version:1});const retried=await expenseBoundaryImage();expect(await saveExpense(f.claimant,null,input,command)).toEqual(created);expect(await expenseBoundaryImage()).toBe(retried);
+  try{await expect(saveExpenseNative(f.claimant,input,command)).rejects.toMatchObject({status:403,code:'EXPENSE_ACCESS_CHANGED'});expect(await expenseBoundaryImage()).toBe(before);}finally{await db.prepare(`DROP TRIGGER ${fault} ON outbox_events`).run();await db.prepare(`DROP FUNCTION ${fault}()`).run();}
+  const created=await saveExpenseNative(f.claimant,input,command);expect(created).toMatchObject({id:`expense-${command}`,status:'draft',version:1});const retried=await expenseBoundaryImage();expect(await saveExpenseNative(f.claimant,input,command)).toEqual(created);expect(await expenseBoundaryImage()).toBe(retried);
   const expiryKey=key(),expiryInput={...input,receiptReference:key()},expiryFault=`${fault}_expiry`;await expenseBoundaryGrant('people-expenses','active',Date.now()+2000);const expiring=await expenseBoundaryImage();
   await db.prepare(`CREATE FUNCTION ${expiryFault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(2.2); RETURN NEW; END $$`).run();
   await db.prepare(`CREATE CONSTRAINT TRIGGER ${expiryFault} AFTER INSERT ON outbox_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.command_id='${expiryKey}') EXECUTE FUNCTION ${expiryFault}()`).run();
-  try{await expect(saveExpense(f.claimant,null,expiryInput,expiryKey)).rejects.toMatchObject({status:403,code:'PACKAGE_DRAINING'});expect(await expenseBoundaryImage()).toBe(expiring);}finally{await db.prepare(`DROP TRIGGER ${expiryFault} ON outbox_events`).run();await db.prepare(`DROP FUNCTION ${expiryFault}()`).run();}
-  expect(await transitionExpense(f.claimant,String(created.id),'cancel',{expectedVersion:1,reason:'Original expiry permits existing settlement'},key())).toMatchObject({id:created.id,status:'cancelled',version:2});
+  try{await expect(saveExpenseNative(f.claimant,expiryInput,expiryKey)).rejects.toMatchObject({status:403,code:'PACKAGE_DRAINING'});expect(await expenseBoundaryImage()).toBe(expiring);}finally{await db.prepare(`DROP TRIGGER ${expiryFault} ON outbox_events`).run();await db.prepare(`DROP FUNCTION ${expiryFault}()`).run();}
+  expect(await transitionExpenseNative(f.claimant,String(created.id),'cancel',{expectedVersion:1,reason:'Original expiry permits existing settlement'},key())).toMatchObject({id:created.id,status:'cancelled',version:2});
  }finally{vi.unstubAllEnvs();}
 });
 it('serializes actual cross-Company Expense and Commercial writers before their snapshots with no deadlock serialization or retry',async()=>{
@@ -871,7 +879,7 @@ it('keeps the complete actual Expense preview in its native read unit through a 
 });
 
 it('closes an actual unconfirmed Expense payment preparation after lawful parent reversal and retains exact Treasury history through addon withdrawal',async()=>{
- const {reverseExpense}=await import('@erpx/people-payroll-server/public/expenses');await expenseAddonGrant('people');await expenseAddonGrant('people-expenses');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');
+ const {reverseExpenseNative}=await import('../../support/helpers/expense-fixture');await expenseAddonGrant('people');await expenseAddonGrant('people-expenses');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');
  const oldGate=process.env.ERPX_ATTACHMENTS_V2;
  try{
   const id=await f.claim();await f.throughAccounts(id);await postExpenseAddonClaim(id);const posted=await getExpense(f.payer,id),draftId=String((await createExpensePayment(f.payer,id,Number(posted.version),key())).draftId);
@@ -879,7 +887,7 @@ it('closes an actual unconfirmed Expense payment preparation after lawful parent
   // payment, payable or positive Finance source is fabricated by this fixture.
   process.env.ERPX_ATTACHMENTS_V2='true';const file=await seedAttachmentSet(db,f.payer,{targetType:'expense_payment',targetId:draftId,componentKind:'action',componentRef:'legacy-upload-adapter',purposeKey:'payment_slip',expectedTargetVersion:1});await (await import('@erpx/files-server/public/attachments/service')).bindCompatibilityAttachmentSet(db,f.payer,file.setId,1,key());
   const original=await db.prepare('SELECT * FROM expense_payment_drafts WHERE id=?').bind(draftId).first<{version:number;payment_id:string|null;status:string}>();expect(original).toMatchObject({version:2,status:'draft',payment_id:null});
-  const reversal=await reverseExpense(f.manager,id,{expectedVersion:Number((await getExpense(f.manager,id)).version),periodId:f.period,entryDate:'2026-09-03',reason:'Original wholly unpaid claim is no longer owed'},key());expect(reversal.status).toBe('cancelled');
+  const reversal=await reverseExpenseNative(f.manager,id,{expectedVersion:Number((await getExpense(f.manager,id)).version),periodId:f.period,entryDate:'2026-09-03',reason:'Original wholly unpaid claim is no longer owed'},key());expect(reversal.status).toBe('cancelled');
   // Genuine old-source recovery gap: original Treasury could no longer open
   // this reversed parent, although its native unconfirmed draft remained due.
   const parent=await getExpense(f.payer,id);expect(parent).toMatchObject({status:'cancelled'});expect((await expenseDetail(f.payer,id)).paymentDrafts.find(draft=>draft.id===draftId)).toMatchObject({can_cancel_payment:1});await expect(getExpense(f.it,id)).rejects.toMatchObject({status:404});
@@ -961,15 +969,15 @@ it('starts with zero Finance references and only People plus Expenses, then uses
   const source=await expenseSetupZero(),refs=await expenseSetupReferences(),mappingBody=await expenseSetupMappingInput(refs),mappingKey=key();await expenseSetupFault(mappingKey,`UPDATE commerce_settings SET currency='EUR' WHERE company_id='${f.company}'`,()=>source.mapping.initializeExpensePostingSetup(f.reviewer,mappingBody,mappingKey),{status:409,code:'EXPENSE_POSTING_SOURCE_CHANGED'});const configured=await source.mapping.initializeExpensePostingSetup(f.reviewer,mappingBody,mappingKey);
   expect(configured).toEqual({id:f.company,status:'configured',version:1});expect((await source.mapping.expensePostingSetup(f.reviewer))).toMatchObject({configured:true,canConfigure:false,configuration:{chartId:refs.chart.id,currency:'THB',...refs.accounts}});
   expect(new Set([f.claimant.userId,f.head.userId,f.reviewer.userId,f.manager.userId]).size).toBe(4);
-  const claimInput=expenseUpdateSchema.parse({expectedVersion:1,expenseDate:'2026-09-01',merchant:'Actual zero-reference startup merchant',receiptReference:key(),businessPurpose:'First legitimate claim after included Finance setup',currency:'THB',amount:'100',tax:'7',categoryAccountId:refs.accounts.cogsAccountId}),claimKey=key(),claim=await saveExpense(f.claimant,null,claimInput,claimKey),id=String(claim.id);
+  const claimInput=expenseUpdateSchema.parse({expectedVersion:1,expenseDate:'2026-09-01',merchant:'Actual zero-reference startup merchant',receiptReference:key(),businessPurpose:'First legitimate claim after included Finance setup',currency:'THB',amount:'100',tax:'7',categoryAccountId:refs.accounts.cogsAccountId}),claimKey=key(),claim=await saveExpenseNative(f.claimant,claimInput,claimKey),id=String(claim.id);
   await f.attach(id);await f.action(f.claimant,id,'submit');await f.action(f.head,id,'approve');
   let row=await getExpense(f.reviewer,id);await saveExpenseAccounting(f.reviewer,id,{expectedVersion:Number(row.version),categoryAccountId:refs.accounts.cogsAccountId,tax:'7',periodId:refs.period.id,entryDate:'2026-09-02',note:'Original independent Accounts preparer verifies current receipt and native account'},key());
   await f.action(f.reviewer,id,'approve');await f.action(f.manager,id,'approve');row=await getExpense(f.manager,id);expect(row).toMatchObject({workflow_stage:'gl_posting',journal_id:null});
-  const postBody={expectedVersion:Number(row.version),periodId:refs.period.id,entryDate:'2026-09-02'},postKey=key(),posted=await postExpense(f.manager,id,postBody,postKey),after=await getExpense(f.claimant,id);expect(after).toMatchObject({status:'posted',workflow_stage:'payment',outstanding_minor:10700});expect(after.journal_id).toBeTruthy();expect(posted).toMatchObject({id,status:'posted',version:postBody.expectedVersion+1,journalId:after.journal_id});
+  const postBody={expectedVersion:Number(row.version),periodId:refs.period.id,entryDate:'2026-09-02'},postKey=key(),posted=await postExpenseNative(f.manager,id,postBody,postKey),after=await getExpense(f.claimant,id);expect(after).toMatchObject({status:'posted',workflow_stage:'payment',outstanding_minor:10700});expect(after.journal_id).toBeTruthy();expect(posted).toMatchObject({id,status:'posted',version:postBody.expectedVersion+1,journalId:after.journal_id});
   const gl=(await db.prepare('SELECT account_id,debit_minor,credit_minor FROM finance_journal_lines WHERE journal_id=? ORDER BY account_id').bind(after.journal_id).all()).results;expect(gl).toEqual([{account_id:refs.accounts.cogsAccountId,debit_minor:10000,credit_minor:0},{account_id:refs.accounts.inputTaxAccountId,debit_minor:700,credit_minor:0},{account_id:refs.accounts.payableAccountId,debit_minor:0,credit_minor:10700}].sort((a,b)=>a.account_id.localeCompare(b.account_id)));
   expect(await db.prepare('SELECT id,status,chart_id,period_id,source_type,source_id,is_opening FROM finance_journals WHERE id=?').bind(after.journal_id).first()).toMatchObject({id:after.journal_id,status:'posted',chart_id:refs.chart.id,period_id:refs.period.id,source_type:'expense_claim',source_id:id,is_opening:0});
   const money=(await db.prepare('SELECT currency,fx_rate_id FROM money_transaction_snapshots WHERE company_id=?').bind(f.company).all<{currency:string;fx_rate_id:string}>()).results;expect(money.length).toBeGreaterThan(0);expect(money.every(row=>row.currency==='THB'&&row.fx_rate_id===refs.rate.id)).toBe(true);
-  const stable=await expenseSetupImage();expect(await postExpense(f.manager,id,postBody,postKey)).toEqual(posted);expect(await refs.api.createExpensePostingChart(f.reviewer,refs.chartBody,refs.chartKey)).toEqual(refs.chart);expect(await refs.api.createExpensePostingPeriod(f.reviewer,refs.periodBody,refs.periodKey)).toEqual(refs.period);expect(await refs.api.confirmExpensePostingRate(f.manager,refs.rateBody,refs.rateKey)).toEqual(refs.rate);expect(await source.mapping.initializeExpensePostingSetup(f.reviewer,mappingBody,mappingKey)).toEqual(configured);
+  const stable=await expenseSetupImage();expect(await postExpenseNative(f.manager,id,postBody,postKey)).toEqual(posted);expect(await refs.api.createExpensePostingChart(f.reviewer,refs.chartBody,refs.chartKey)).toEqual(refs.chart);expect(await refs.api.createExpensePostingPeriod(f.reviewer,refs.periodBody,refs.periodKey)).toEqual(refs.period);expect(await refs.api.confirmExpensePostingRate(f.manager,refs.rateBody,refs.rateKey)).toEqual(refs.rate);expect(await source.mapping.initializeExpensePostingSetup(f.reviewer,mappingBody,mappingKey)).toEqual(configured);
   expect(await refs.api.expensePostingPrerequisiteConfirmation(f.reviewer,{kind:'chart',request:refs.chartBody},refs.chartKey)).toEqual({kind:'chart',commandId:refs.chartKey,companyId:f.company,id:refs.chart.id,status:'active',version:1});expect(await refs.api.expensePostingPrerequisiteConfirmation(f.reviewer,{kind:'period',request:refs.periodBody},refs.periodKey)).toEqual({kind:'period',commandId:refs.periodKey,companyId:f.company,id:refs.period.id,status:'open',version:0});expect(await refs.api.expensePostingPrerequisiteConfirmation(f.manager,{kind:'rate',request:refs.rateBody},refs.rateKey)).toEqual({kind:'rate',commandId:refs.rateKey,companyId:f.company,id:refs.rate.id,status:'confirmed',version:null});expect(await expenseSetupImage()).toEqual(stable);
   await expect(refs.api.createExpensePostingChart(f.reviewer,{...refs.chartBody,input:{...refs.chartBody.input,name:'Different original chart request'}},refs.chartKey)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
   const current=await source.mapping.expensePostingSetup(f.reviewer);if(!current.contextKey)throw Error('Retained Company mapping context required');await expect(source.mapping.initializeExpensePostingSetup(f.reviewer,{...mappingBody,contextKey:current.contextKey,reason:'New request cannot overwrite retained mapping'},key())).rejects.toMatchObject({code:'COMMERCE_POSTING_ALREADY_CONFIGURED'});expect(await expenseSetupImage()).toEqual(stable);
@@ -1095,7 +1103,7 @@ it('captures new Expense journal and invoice Money atomically, retains the origi
     if (!view.contextKey) throw Error('Actual zero-history Expense mapping context required');
     const mapping = source.mapping.expensePostingSetupSchema.parse({ expectedVersion: 0, contextKey: view.contextKey, chartId: refs.chart.id, currency: 'THB', ...refs.accounts, expectedSalesDefaults: view.expectedSalesDefaults, reason: 'Current Company Finance prepares real native roles before the first Money capture' });
     await source.mapping.initializeExpensePostingSetup(f.reviewer, mapping, key());
-    const claim = await saveExpense(f.claimant, null, expenseUpdateSchema.parse({
+    const claim = await saveExpenseNative(f.claimant, expenseUpdateSchema.parse({
       expectedVersion: 1, expenseDate: '2026-09-01', merchant: 'Actual original-currency receipt', receiptReference: key(),
       businessPurpose: 'Reviewed claim must retain its native amount and dated USD quote', currency: 'THB', amount: '100', tax: '7', categoryAccountId: refs.accounts.cogsAccountId,
     }), key()), id = String(claim.id);
@@ -1105,14 +1113,14 @@ it('captures new Expense journal and invoice Money atomically, retains the origi
     await f.action(f.reviewer, id, 'approve');await f.action(f.manager, id, 'approve');row = await getExpense(f.manager, id);
     expect(row).toMatchObject({ status: 'approved', workflow_stage: 'gl_posting', journal_id: null, invoice_id: null });
     const postBody = { expectedVersion: Number(row.version), periodId: refs.period.id, entryDate: '2026-09-02' }, postKey = key(), noQuote = await expenseMoneyImage();
-    await expect(postExpense(f.manager, id, postBody, postKey)).rejects.toMatchObject({ status: 422, code: 'MANUAL_RATE_REQUIRED' });
+    await expect(postExpenseNative(f.manager, id, postBody, postKey)).rejects.toMatchObject({ status: 422, code: 'MANUAL_RATE_REQUIRED' });
     expect(await expenseMoneyImage()).toEqual(noQuote);
     expect(await db.prepare('SELECT 1 FROM command_receipts WHERE command_id=?').bind(postKey).first()).toBeNull();
     expect(await expenseSetupCounts()).toMatchObject({ journals: 0, money: 0, rates: 0 });
 
     const rate = await refs.api.confirmExpensePostingRate(f.manager, { ...await expenseSetupEnvelope(f.manager), input: { currency: 'THB', effectiveDate: '2026-01-01', currencyPerUsd: '36', note: 'Actual fictional dated quote for this first posted claim' } }, key());
-    await expenseMoneyAuthorityFault(() => postExpense(f.manager, id, postBody, postKey));
-    const posted = await postExpense(f.manager, id, postBody, postKey), current = await getExpense(f.claimant, id);
+    await expenseMoneyAuthorityFault(() => postExpenseNative(f.manager, id, postBody, postKey));
+    const posted = await postExpenseNative(f.manager, id, postBody, postKey), current = await getExpense(f.claimant, id);
     expect(posted).toMatchObject({ id, status: 'posted', version: postBody.expectedVersion + 1, journalId: current.journal_id, invoiceId: current.invoice_id });
     expect(current).toMatchObject({ status: 'posted', workflow_stage: 'payment', outstanding_minor: 10700 });
     const common = { transaction_date: '2026-09-02', currency: 'THB', currency_scale: 2, amount_units: '10700', usd_units: '297', fx_rate_id: rate.id, used_latest_fallback: false, original_source_type: null, original_source_id: null, original_amount_kind: null };
@@ -1125,30 +1133,31 @@ it('captures new Expense journal and invoice Money atomically, retains the origi
     const laterRate = await refs.api.confirmExpensePostingRate(f.manager, { ...await expenseSetupEnvelope(f.manager), input: { currency: 'THB', effectiveDate: '2026-01-01', currencyPerUsd: '40', note: 'A later lawful quote revision cannot rerate this posted receipt' } }, key());
     expect(laterRate.id).not.toBe(rate.id);
     const afterRevision = await expenseMoneyImage();
-    expect(await postExpense(f.manager, id, postBody, postKey)).toEqual(posted);
+    expect(await postExpenseNative(f.manager, id, postBody, postKey)).toEqual(posted);
     expect(await expenseMoneyImage()).toEqual(afterRevision);
     expect(await expenseCanonicalMoney()).toEqual(originalMoney);
 
-    const { reverseExpense } = await import('@erpx/people-payroll-server/public/expenses');
+    const { reverseExpenseNative } = await import('../../support/helpers/expense-fixture');
     const reversalBody = { expectedVersion: Number(current.version), periodId: refs.period.id, entryDate: '2026-09-03', reason: 'Original unpaid liability is independently corrected without changing its captured quote' }, reversalKey = key();
-    await expenseMoneyAuthorityFault(() => reverseExpense(f.manager, id, reversalBody, reversalKey));
-    const reversed = await reverseExpense(f.manager, id, reversalBody, reversalKey);
+    await expenseMoneyAuthorityFault(() => reverseExpenseNative(f.manager, id, reversalBody, reversalKey));
+    const reversed = await reverseExpenseNative(f.manager, id, reversalBody, reversalKey);
     expect(reversed).toMatchObject({ id, status: 'cancelled', version: reversalBody.expectedVersion + 1 });
+    const reversalJournalId = String((await db.prepare("SELECT id FROM finance_journals WHERE source_type='expense_reversal' AND source_id=?").bind(id).first<{id:string}>())?.id);
     expect(await db.prepare('SELECT status,outstanding_minor FROM finance_invoices WHERE id=?').bind(current.invoice_id).first()).toEqual({ status: 'voided', outstanding_minor: 0 });
     expect(await db.prepare('SELECT status FROM finance_journals WHERE id=?').bind(current.journal_id).first('status')).toBe('reversed');
-    expect(await db.prepare('SELECT source_type,source_id,entry_date,currency,fx_rate_micros FROM finance_journals WHERE id=?').bind(reversed.reversalJournalId).first()).toEqual({ source_type: 'expense_reversal', source_id: id, entry_date: '2026-09-03', currency: 'THB', fx_rate_micros: 1000000 });
-    expect((await db.prepare('SELECT account_id,debit_minor,credit_minor FROM finance_journal_lines WHERE journal_id=? ORDER BY account_id').bind(reversed.reversalJournalId).all()).results).toEqual([
+    expect(await db.prepare('SELECT source_type,source_id,entry_date,currency,fx_rate_micros FROM finance_journals WHERE id=?').bind(reversalJournalId).first()).toEqual({ source_type: 'expense_reversal', source_id: id, entry_date: '2026-09-03', currency: 'THB', fx_rate_micros: 1000000 });
+    expect((await db.prepare('SELECT account_id,debit_minor,credit_minor FROM finance_journal_lines WHERE journal_id=? ORDER BY account_id').bind(reversalJournalId).all()).results).toEqual([
       { account_id: refs.accounts.cogsAccountId, debit_minor: 0, credit_minor: 10000 },
       { account_id: refs.accounts.inputTaxAccountId, debit_minor: 0, credit_minor: 700 },
       { account_id: refs.accounts.payableAccountId, debit_minor: 10700, credit_minor: 0 },
     ].sort((a, b) => a.account_id.localeCompare(b.account_id)));
-    const reversalMoney = (await expenseCanonicalMoney()).filter(item => item.source_id === reversed.reversalJournalId);
-    expect(reversalMoney).toEqual([{ ...common, source_type: 'finance_journal', source_id: reversed.reversalJournalId, amount_kind: 'debit_total', transaction_date: '2026-09-03', amount_units: '-10700', usd_units: '-297', original_source_type: 'finance_journal', original_source_id: current.journal_id, original_amount_kind: 'debit_total' }]);
-    expect((await expenseCanonicalMoney()).filter(item => item.source_id !== reversed.reversalJournalId)).toEqual(originalMoney);
+    const reversalMoney = (await expenseCanonicalMoney()).filter(item => item.source_id === reversalJournalId);
+    expect(reversalMoney).toEqual([{ ...common, source_type: 'finance_journal', source_id: reversalJournalId, amount_kind: 'debit_total', transaction_date: '2026-09-03', amount_units: '-10700', usd_units: '-297', original_source_type: 'finance_journal', original_source_id: current.journal_id, original_amount_kind: 'debit_total' }]);
+    expect((await expenseCanonicalMoney()).filter(item => item.source_id !== reversalJournalId)).toEqual(originalMoney);
     expect((await db.prepare('SELECT to_jsonb(l)::text image FROM finance_journal_lines l WHERE l.journal_id=? ORDER BY l.ordinal').bind(current.journal_id).all()).results).toEqual(originalGl);
     const reversedImage = await expenseMoneyImage();
-    expect(await reverseExpense(f.manager, id, reversalBody, reversalKey)).toEqual(reversed);
-    expect(await postExpense(f.manager, id, postBody, postKey)).toEqual(posted);
+    expect(await reverseExpenseNative(f.manager, id, reversalBody, reversalKey)).toEqual(reversed);
+    expect(await postExpenseNative(f.manager, id, postBody, postKey)).toEqual(posted);
     expect(await expenseMoneyImage()).toEqual(reversedImage);
     expect((await db.prepare('SELECT package_id,state FROM company_package_grants WHERE company_id=? ORDER BY package_id').bind(f.company).all()).results).toEqual([{ package_id: 'people', state: 'active' }, { package_id: 'people-expenses', state: 'active' }]);
   } finally { vi.unstubAllEnvs(); }

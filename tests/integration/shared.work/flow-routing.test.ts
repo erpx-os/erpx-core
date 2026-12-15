@@ -4,7 +4,7 @@ import { env, applyMigrations } from "../../support/runtime-env";
 import { expenseFixture, expenseDb as db, key } from "../../support/helpers/expense-fixture";
 import {assignFlowPrimary,resolveFlow} from '@erpx/workflow-server/public/flow-routing';
 import {saveExpenseAccounting} from '@erpx/people-payroll-server/public/expense-workflow';
-import {postExpense} from '@erpx/people-payroll-server/public/expenses';
+import {postExpenseNative as postExpense} from "../../support/helpers/expense-fixture";
 import {getExpense} from '@erpx/people-payroll-server/public/expense-read';
 import {createInvoice,invoiceSchema,postInvoice} from '@erpx/finance-server/public/finance';
 import {settleInvoice} from '@erpx/commerce-server/public/commerce';

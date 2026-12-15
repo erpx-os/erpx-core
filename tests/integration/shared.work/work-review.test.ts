@@ -1,9 +1,8 @@
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { applyMigrations, env } from "../../support/runtime-env";
-import { expenseFixture, expenseDb as db, key } from "../../support/helpers/expense-fixture";
+import { expenseFixture, expenseDb as db, key, transitionExpenseNative } from "../../support/helpers/expense-fixture";
 import { getWorkReview } from "@erpx/work-projection-server/public/work-review";
 import { workReviewCommand } from "@erpx/work-projection-ui/lib/work-review";
-import {expenseDecisionSchema,transitionExpense} from '@erpx/people-payroll-server/public/expenses';
 import {seedEmployeeRequestRow,applyEmployeeRequestFixture} from '../../support/helpers/engineering-service-hospitality-attachment-owners';
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { recordsPresentationQueries } from "@erpx/records-server/public/presentation-queries";
@@ -28,11 +27,11 @@ it("reads the recorded independent expense route and uses an idempotent owner co
   expect(review.permittedActions).toEqual(expect.arrayContaining(["approve","reject"]));
   expect((await getWorkReview(f.claimant,"expense",id)).permittedActions).toEqual([]);
   const command=workReviewCommand("expense",id,review.version,"approve","Reviewed original evidence"), receipt=key();
-  const input=expenseDecisionSchema.parse(command.body);
-  await expect(transitionExpense(f.head,id,"approve",{...input,expectedVersion:review.version-1},key())).rejects.toMatchObject({status:409});
-  const result=await transitionExpense(f.head,id,"approve",input,receipt);
-  expect(await transitionExpense(f.head,id,"approve",input,receipt)).toEqual(result);
-  await expect(transitionExpense(f.head,id,"approve",input,key())).rejects.toMatchObject({status:403});
+  const input=command.body;
+  await expect(transitionExpenseNative(f.head,id,"approve",{...input,expectedVersion:review.version-1},key())).rejects.toMatchObject({status:409});
+  const result=await transitionExpenseNative(f.head,id,"approve",input,receipt);
+  expect(await transitionExpenseNative(f.head,id,"approve",input,receipt)).toEqual(result);
+  await expect(transitionExpenseNative(f.head,id,"approve",input,key())).rejects.toMatchObject({status:403});
   expect((await getWorkReview(f.head,"expense",id)).permittedActions).toEqual([]);
   expect((await getWorkReview(f.reviewer,"expense",id)).fullReviewReason).toContain("accounting");
 });

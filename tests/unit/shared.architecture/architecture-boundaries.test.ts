@@ -152,7 +152,7 @@ describe("architecture enforcement", () => {
     const source = "src/app/pos/page.tsx";
     for (const code of [
       'import {holdingBindingBySlug,isHoldingId} from "@erpx/platform-runtime-server/public/runtime"; const binding=await holdingBindingBySlug(slug); isHoldingId(binding.id);',
-      'import {getExpense} from "@erpx/people-payroll-server/public/expenses"; getExpense(actor,id);',
+      'import {nativeExpenseDetail} from "@erpx/people-payroll-server/public/native-expense-read"; nativeExpenseDetail(actor,id);',
       'owner.query({companyId,filters:{state:"posted"}}); owner.prepare({periodId});',
       'showMessage("Select a current delivery from this checkout.");',
       'fail(409,"DELIVERY_REQUIRED","Select a current delivery from this checkout.");',
@@ -228,7 +228,7 @@ describe("architecture enforcement", () => {
     expect(rules(source, 'periodsForCompany(write, companyId); prepareInvoice(actor, input);')).toEqual([]);
     expect(rules("modules/finance/server/src/adapters/period-queries.ts", 'db.prepare("SELECT * FROM finance_periods"); db.pool.query("SELECT id FROM finance_periods");')).toEqual([]);
     expect(rules("packages/feature-client/src/components/finance.tsx", '"use client"; const text="SELECT id FROM finance_periods"; owner.prepare({periodId});')).toEqual([]);
-    expect(rules("src/components/finance.tsx", 'import {getExpense} from "@erpx/people-payroll-server/public/expenses"; getExpense(actor,id);')).toEqual([]);
+    expect(rules("src/components/finance.tsx", 'import {nativeExpenseDetail} from "@erpx/people-payroll-server/public/native-expense-read"; nativeExpenseDetail(actor,id);')).toEqual([]);
   });
   test("rejects native runtime composition in components through aliases and dynamic imports", () => {
     const source = "modules/workflow/ui/src/components/approval-administration.tsx";
