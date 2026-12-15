@@ -29,7 +29,11 @@
 //! Dependency direction: this crate does not depend on the people-payroll
 //! server crate, so no `PurchaseControlsPort` impl lives here. Composition
 //! (which depends on both crates) supplies a trait adapter delegating to
-//! [`PgPeoplePurchaseControls`]; see `.scratch/dev/lanes/r11w11/REPORT.md`.
+//! [`PgPeoplePurchaseControls`]; see `.scratch/dev/lanes/r11w11/REPORT.md`
+//! and `.scratch/dev/lanes/r11w14/REPORT.md`. Two entries mirror the two
+//! trait shapes: `purchase_controls(company, user)` stays fail-closed
+//! outside disabled mode (no actor binds), while the actor-bound
+//! `purchase_controls_for_actor(actor, now)` is exact in every mode.
 
 use crate::adapters::capability_decision_postgres::PgCapabilityDecisionReader;
 use crate::adapters::native_lane_37::domain::valid_id;
@@ -155,6 +159,35 @@ fn controls_value(accesses: &BTreeMap<String, PurchasedAccess>) -> Result<Value,
     Ok(Value::Object(object))
 }
 
+/// Pure mode core of the actor-bound entry: one already-read purchase
+/// snapshot shaped per mode, exactly as TS `readPurchasedAccesses`
+/// (`purchase-boundary-client.ts:70-83`). Disabled reads no facts (the
+/// snapshot is ignored, never validated) and returns the disabled
+/// contract; shadow allows all purposes over the observed decisions;
+/// enforced returns the per-purpose decisions as flags (the TS read path
+/// never throws on a denial — only `checkPurchasedCapability` does). All
+/// three capabilities share the one snapshot revision.
+fn actor_controls_from_facts(
+    mode: PackageEnforcementMode,
+    company: &str,
+    catalogue: &CommercialCatalogue,
+    facts: &CompanyPurchaseFacts,
+    now: TimestampMillis,
+) -> Result<Value, BusinessError> {
+    if mode == PackageEnforcementMode::Disabled {
+        return disabled_controls(catalogue, company);
+    }
+    let accesses = purchased_accesses(
+        catalogue,
+        facts,
+        company,
+        &PEOPLE_PURCHASE_CAPABILITIES.map(str::to_owned),
+        mode,
+        now,
+    )?;
+    controls_value(&accesses)
+}
+
 /// Disabled-mode controls: no facts are read (`purchased_accesses` returns
 /// the explicit disabled contract before touching the catalogue facts).
 fn disabled_controls(
@@ -262,14 +295,11 @@ impl PgPeoplePurchaseControls {
                 if !allowed {
                     return Err(PgTransactionError::Business(access_changed()));
                 }
-                let accesses = PgCapabilityDecisionReader::new(company, connection, &catalogue)
-                    .accesses(
-                        &PEOPLE_PURCHASE_CAPABILITIES.map(str::to_owned),
-                        mode,
-                        now,
-                    )
+                let facts = PgCapabilityDecisionReader::new(company, connection, &catalogue)
+                    .facts()
                     .await?;
-                Ok(controls_value(&accesses)?)
+                actor_controls_from_facts(mode, &actor.company_id, &catalogue, &facts, now)
+                    .map_err(PgTransactionError::Business)
             })
         })
         .await
@@ -279,6 +309,24 @@ impl PgPeoplePurchaseControls {
                 unavailable("COMMERCIAL_PEOPLE_PURCHASE_CONTROLS_UNAVAILABLE")
             }
         })
+    }
+
+    /// Actor-bound entry in the trait's future-returning shape: the exact
+    /// counterpart of [`Self::people_purchase_controls`] for a widened
+    /// `PurchaseControlsPort` whose method carries the request actor binds
+    /// (`assignment_id`, `user_id`, `role`, `company_id`, `branch_id`,
+    /// `department_id` — precisely the six TS `current()` binds, no
+    /// session or permission fact, since `peoplePurchaseControls` calls
+    /// `current()` without a permission). Delegates unchanged, so disabled
+    /// reads no facts, shadow observes and allows all, and enforced
+    /// returns the per-purpose purchase flags over one shared snapshot.
+    pub fn purchase_controls_for_actor<'a>(
+        &'a self,
+        actor: &'a PeopleControlsActor,
+        now: TimestampMillis,
+    ) -> PeoplePurchaseControlsFuture<'a> {
+        let actor = actor.clone();
+        Box::pin(async move { self.people_purchase_controls(&actor, now).await })
     }
 
     /// Trait-mirroring entry (`PurchaseControlsPort::purchase_controls`).
@@ -440,6 +488,131 @@ mod tests {
         assert_eq!(code(&error), "PACKAGE_ENFORCEMENT_ENVIRONMENT");
         let error = people_enforcement_mode_from(Some("enforced"), None).unwrap_err();
         assert_eq!(code(&error), "PACKAGE_ENFORCEMENT_ENVIRONMENT");
+    }
+
+    fn grant(company_id: &str) -> crate::domain::packages::CompanyPackageGrant {
+        crate::domain::packages::CompanyPackageGrant {
+            company_id: company_id.to_owned(),
+            package_id: "people-core".to_owned(),
+            package_version: 1,
+            state: "active".to_owned(),
+            starts_at: 0,
+            ends_at: None,
+            version: 1,
+            reason: String::new(),
+            evidence: String::new(),
+        }
+    }
+
+    fn now() -> TimestampMillis {
+        TimestampMillis::new(1_700_000_000_000)
+    }
+
+    #[test]
+    fn actor_controls_disabled_contract_reads_no_facts() {
+        let catalogue = current_package_catalogue().expect("catalogue");
+        // A snapshot that would fail validation in any other mode: the
+        // disabled branch must ignore it entirely (TS reads no facts).
+        let facts = CompanyPurchaseFacts {
+            grants: vec![grant("other-co")],
+            history: Vec::new(),
+        };
+        let value = actor_controls_from_facts(
+            PackageEnforcementMode::Disabled,
+            "acme-co",
+            &catalogue,
+            &facts,
+            now(),
+        )
+        .expect("disabled actor controls");
+        let minimal = json!({
+            "newWork": true,
+            "settleExisting": true,
+            "history": true,
+            "revision": "disabled",
+        });
+        assert_eq!(
+            value,
+            json!({
+                "directory": minimal,
+                "lifecycle": minimal,
+                "identity": minimal,
+            })
+        );
+    }
+
+    #[test]
+    fn actor_controls_shadow_allows_all_over_shared_snapshot() {
+        let catalogue = current_package_catalogue().expect("catalogue");
+        // No grants: every enforced decision would deny, so shadow's
+        // allow-all observe semantics are decisive here.
+        let facts = CompanyPurchaseFacts {
+            grants: Vec::new(),
+            history: Vec::new(),
+        };
+        let value = actor_controls_from_facts(
+            PackageEnforcementMode::Shadow,
+            "acme-co",
+            &catalogue,
+            &facts,
+            now(),
+        )
+        .expect("shadow actor controls");
+        for key in KEYS {
+            let access = &value[key];
+            assert_eq!(access["newWork"], json!(true), "{key}");
+            assert_eq!(access["settleExisting"], json!(true), "{key}");
+            assert_eq!(access["history"], json!(true), "{key}");
+            // Minimal projection: codes never reach the browser shape.
+            assert_eq!(access.as_object().expect("access").len(), 4, "{key}");
+            assert_ne!(access["revision"], json!("disabled"), "{key}");
+        }
+        // One shared Company snapshot: a single revision for all three.
+        assert_eq!(value["directory"]["revision"], value["lifecycle"]["revision"]);
+        assert_eq!(value["lifecycle"]["revision"], value["identity"]["revision"]);
+    }
+
+    #[test]
+    fn actor_controls_enforced_returns_flags_and_validates_facts() {
+        let catalogue = current_package_catalogue().expect("catalogue");
+        let facts = CompanyPurchaseFacts {
+            grants: Vec::new(),
+            history: Vec::new(),
+        };
+        // The read path returns denied flags; it never throws on denial
+        // (only `checkPurchasedCapability` refuses in enforced mode).
+        let value = actor_controls_from_facts(
+            PackageEnforcementMode::Enforced,
+            "acme-co",
+            &catalogue,
+            &facts,
+            now(),
+        )
+        .expect("enforced actor controls");
+        for key in KEYS {
+            let access = &value[key];
+            assert_eq!(access["newWork"], json!(false), "{key}");
+            assert_eq!(access["settleExisting"], json!(false), "{key}");
+            assert_eq!(access["history"], json!(false), "{key}");
+            assert_eq!(access.as_object().expect("access").len(), 4, "{key}");
+        }
+        assert_eq!(value["directory"]["revision"], value["identity"]["revision"]);
+        assert_ne!(value["directory"]["revision"], json!("disabled"));
+
+        // Malformed persisted facts fail closed instead of shaping flags.
+        let malformed = CompanyPurchaseFacts {
+            grants: vec![grant("other-co")],
+            history: Vec::new(),
+        };
+        let error = actor_controls_from_facts(
+            PackageEnforcementMode::Enforced,
+            "acme-co",
+            &catalogue,
+            &malformed,
+            now(),
+        )
+        .expect_err("malformed facts");
+        assert_eq!(code(&error), "COMMERCIAL_PURCHASE_FACTS_INVALID");
     }
 
     #[test]
