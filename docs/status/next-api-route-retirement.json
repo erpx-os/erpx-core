@@ -1,7 +1,7 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "0abbc9c4ed3851c80ea315f8d6aab4239c892544",
+  "sourceSha": "f0173bbcc9430d600f7fb7a6541ff4d39b214368",
   "generatedAt": "2026-12-15T02:59:57Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
@@ -1481,9 +1481,9 @@
         "apps/learn/src/app/api/v1/holdings/[holdingSlug]/people/learning-worker-startup/[[...path]]/route.ts"
       ],
       "blockers": [
-        "Catch-all serves workspace/people/accounts/prepare/placement preview/submit/cancel; no Rust equivalents",
-        "TS worker-startup adapter still prepares raw SELECT and batch writes",
-        "Tests read and execute this route file directly"
+        "WAIVER: owner Rust slice committed (native_r3_learning_worker_startup, 4634 lines) but no production WsBackend impl exists (15 trait methods, only test Fake + PgWsBackend _on primitives); cross-owner engine behind composition ports unwired",
+        "PDA mount + 7 gateway pins specced in r15w23 REPORT; blocked on WsBackend backend landing",
+        "TS handler + app re-export deletable only after backend+mount+pins land (package.json export line named)"
       ],
       "gatewayEntries": [],
       "deletionPlan": [
@@ -5291,9 +5291,9 @@
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/staff/[[...path]]/route.ts"
       ],
       "blockers": [
-        "R3: staffHandler executes TS SQL across staff/levels/settings/projects/tasks/notifications; Rust only covers /staff-tasks",
-        "Catch-all cannot be deleted until every /staff subpath is native",
-        "No gateway rewrite /staff -> /staff-tasks and no retirement test"
+        "WAIVER: work-projection staff_api.rs exists only as untracked foreign WIP, unmounted; no composition StaffApiPorts impl outside test fake",
+        "Operations settings writes native under /staff-settings (needs gateway rewrite); staff_people filtered read port missing",
+        "canonicalDestinationLinks envelope + settings-write precedence parity gaps in WIP dispatch"
       ],
       "gatewayEntries": [],
       "deletionPlan": [
