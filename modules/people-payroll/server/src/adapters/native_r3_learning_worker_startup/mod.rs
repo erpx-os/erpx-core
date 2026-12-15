@@ -25,6 +25,7 @@
 //! route is left in place for the lead.
 
 mod application;
+mod directory_lifecycle;
 mod domain;
 mod engine;
 mod http;
@@ -42,14 +43,23 @@ pub use domain::{
     not_found, origin_forbidden, source_changed, unavailable, valid_cancel, valid_context_key,
     valid_id, valid_origin, valid_placement, valid_prepare, valid_profile, valid_slug,
 };
+pub use directory_lifecycle::{
+    cancel_lifecycle_on, preview_lifecycle_on, save_directory_person_on, save_lifecycle_on,
+};
 pub use engine::{
     OP_DIRECTORY_CREATE, OP_DIRECTORY_UPDATE, OP_LIFECYCLE_CANCEL, OP_LIFECYCLE_SUBMIT,
     WorkerStartupEngine,
 };
 pub use http::{LearningWorkerStartupPorts, router, router_with_ports};
 pub use pg_backend::{
-    PgWsBackend, SQL_ACTIVE_STAFF_PERSON, SQL_WORKER_STARTUP_EVIDENCE, cancel_purpose,
-    history_purpose, require_company_hr, ws_releases,
+    PgWsBackend, PgWsPoolBackend, SQL_ACTIVE_STAFF_PERSON, SQL_WORKER_STARTUP_CONTROL_ACCOUNT,
+    SQL_WORKER_STARTUP_CONTROL_OPTIONS, SQL_WORKER_STARTUP_EVIDENCE, SQL_WORKER_STARTUP_ORG_IMAGE,
+    SQL_WORKER_STARTUP_ORG_LEVELS, SQL_WORKER_STARTUP_ORG_NODES, SQL_WORKER_STARTUP_ORG_POSITIONS,
+    SQL_WORKER_STARTUP_SUBJECTS, SQL_WORKER_STARTUP_SUBJECT_LINKAGE,
+    SQL_WORKER_STARTUP_SUBJECT_MEMBERS, SQL_WORKER_STARTUP_SUBJECT_RETAINED, WsHoldingState,
+    WsNativeBinding, WsOwnedSelfDirectory, WsUnitIdentity, WsUnitRegistry, cancel_purpose,
+    history_purpose, require_company_hr, require_company_hr_scope, ws_boundaries, ws_boundary_keys,
+    ws_owned_eligible, ws_purchase_unit_key, ws_releases,
 };
 pub use postgres::{
     ALL_STATEMENTS, PgLearningWorkerStartupStore, SQL_ORACLE_SHA256, SQL_WORKER_PLACEMENT_INSERT,
