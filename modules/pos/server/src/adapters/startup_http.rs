@@ -634,4 +634,88 @@ mod tests {
             "company"
         ));
     }
+
+    #[tokio::test]
+    async fn duplicate_or_invalid_dispatch_headers_fail_closed() {
+        let probe = Arc::new(Probe::default());
+        let mut duplicate_company = headers(&[]);
+        duplicate_company.append(
+            "x-erpx-context-company",
+            HeaderValue::from_static("company"),
+        );
+        let duplicate = state(probe.clone())
+            .read(&duplicate_company, "acme")
+            .await;
+        assert_eq!(duplicate.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            body(duplicate).await["error"]["code"],
+            "POS_STARTUP_REQUEST_INVALID"
+        );
+        let mut duplicate_host = headers(&[]);
+        duplicate_host.append("host", HeaderValue::from_static("acme.example.test"));
+        let duplicate = state(probe.clone()).read(&duplicate_host, "acme").await;
+        assert_eq!(duplicate.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let mut duplicate_origin = headers(&[]);
+        duplicate_origin.append(
+            "origin",
+            HeaderValue::from_static("https://acme.example.test"),
+        );
+        let duplicate = state(probe.clone()).read(&duplicate_origin, "acme").await;
+        assert_eq!(duplicate.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        // CompanyId accepts any bounded identifier, so an unregistered
+        // company simply misses every configured target: fail-closed 404.
+        let unregistered_company = state(probe)
+            .read(&headers(&[("x-erpx-context-company", "other-company")]), "acme")
+            .await;
+        assert_eq!(unregistered_company.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            body(unregistered_company).await["error"]["code"],
+            "NOT_FOUND"
+        );
+    }
+
+    #[tokio::test]
+    async fn wrong_company_prerequisites_or_mapping_view_fails_closed() {
+        for at in ["prerequisites", "mapping"] {
+            let wrong = state(Arc::new(Probe {
+                wrong_company_at: Some(at),
+                ..Probe::default()
+            }));
+            let response = wrong.read(&headers(&[]), "acme").await;
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(
+                body(response).await["error"]["code"],
+                "POS_STARTUP_SOURCE_INVALID"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn first_backend_error_short_circuits_later_reads() {
+        let probe = Arc::new(Probe {
+            fail_at: Some("prerequisites"),
+            ..Probe::default()
+        });
+        let seen = probe.seen.clone();
+        let response = state(probe).read(&headers(&[]), "acme").await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["prerequisites|acme.example.test|acme"]
+        );
+        let probe = Arc::new(Probe {
+            fail_at: Some("mapping"),
+            ..Probe::default()
+        });
+        let seen = probe.seen.clone();
+        let response = state(probe).read(&headers(&[]), "acme").await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [
+                "prerequisites|acme.example.test|acme",
+                "mapping|acme.example.test|acme",
+            ]
+        );
+    }
 }
