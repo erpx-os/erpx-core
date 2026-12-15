@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 50294,
+    "revision": 50304,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -494791,19 +494791,61 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r11",
-          "agentId": "r15w02",
-          "claimedAt": "2026-12-15T09:18:21.098Z",
-          "heartbeatAt": "2026-12-15T09:25:51.414Z",
-          "expiresAt": "2026-12-15T09:55:51.414Z",
-          "generation": 359
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "6e67a2e200fd50289aa35003f47287e311d38680",
+        "lastPushedSha": "6e67a2e200fd50289aa35003f47287e311d38680",
+        "checks": [
+          {
+            "command": "retirement:ts-writes -- ':(glob)modules/work-projection/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "6e67a2e200fd50289aa35003f47287e311d38680",
+            "sourceKind": "committed",
+            "owner": "work-projection",
+            "before": 16,
+            "after": 16,
+            "note": "flatBound: handler lived in platform/workplace (deleted); owner TS census unchanged. Waivers g1/g2 in register."
+          },
+          {
+            "command": "bunx vitest run tests/unit/work_projection/work-intake-route-gone.test.ts",
+            "result": "passed",
+            "sourceSha": "6e67a2e200fd50289aa35003f47287e311d38680",
+            "sourceKind": "committed",
+            "note": "4 passed"
+          },
+          {
+            "command": "snapshot git archive HEAD cargo check -p erpx-platform-composition --features private-field-api",
+            "result": "passed",
+            "sourceSha": "6e67a2e200fd50289aa35003f47287e311d38680",
+            "sourceKind": "committed",
+            "note": "clean HEAD compiles"
+          },
+          {
+            "command": "retirement:ts-writes -- ':(glob)modules/work-projection/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "6e67a2e200fd50289aa35003f47287e311d38680",
+            "sourceKind": "committed",
+            "owner": "work-projection",
+            "before": 16,
+            "after": 16,
+            "note": "flatBound: handler lived in platform/workplace (deleted); owner TS census unchanged. Waivers g1/g2 in register."
+          },
+          {
+            "command": "bunx vitest run tests/unit/work_projection/work-intake-route-gone.test.ts",
+            "result": "passed",
+            "sourceSha": "6e67a2e200fd50289aa35003f47287e311d38680",
+            "sourceKind": "committed",
+            "note": "4 passed"
+          },
+          {
+            "command": "snapshot git archive HEAD cargo check -p erpx-platform-composition --features private-field-api",
+            "result": "passed",
+            "sourceSha": "6e67a2e200fd50289aa35003f47287e311d38680",
+            "sourceKind": "committed",
+            "note": "clean HEAD compiles"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -494822,7 +494864,8 @@
         "resources": [
           "impl:r15w02"
         ],
-        "nextAction": "Implement owner-local Rust route for the named register handler; REPORT.md carries gateway pins, TS files to delete, route-gone test. Lead integrates mount+pin+deletion+register"
+        "nextAction": "intake migrated: TS deleted, native serving (smoke 409 Rust), waivers g1/g2 in register",
+        "retireTaskId": "retire.work-projection.calendar-purchase-reads"
       },
       {
         "goalId": "G4",
@@ -495528,7 +495571,7 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "claim": {
           "runId": "run-20261215-muse-lead-r11",
           "agentId": "r15w22",
@@ -495540,7 +495583,15 @@
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r15w22/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "08257bdbafc69947cbc33bdd0872287f51703061",
+            "sourceKind": "committed",
+            "note": "BLOCKED package: true owner work-projection; staff_api.rs untracked WIP unmounted; re-claimed as r15w35"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -495557,7 +495608,7 @@
         "resources": [
           "impl:r15w22"
         ],
-        "nextAction": "Implement owner-local Rust route for the named register handler; REPORT.md carries gateway pins, TS files to delete, route-gone test. Lead integrates mount+pin+deletion+register"
+        "nextAction": "BLOCKED package delivered (owner work-projection); re-claimed as impl.r15w35.staff"
       },
       {
         "goalId": "G4",
@@ -495990,6 +496041,136 @@
           "impl:r15w34"
         ],
         "nextAction": "Implement production BetaHttpBackend (meta/suggestions/agent-replies) in manage-erpx; REPORT carries parity + pin/mount/deletion package. Lead integrates"
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r15w35",
+          "claimedAt": "2026-12-15T09:31:00.922Z",
+          "heartbeatAt": "2026-12-15T09:31:00.922Z",
+          "expiresAt": "2026-12-15T10:01:00.922Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r15w35.staff",
+        "owner": "work-projection",
+        "kind": "migration",
+        "title": "Deletion-bound impl: impl.r15w35.staff",
+        "allowedPaths": [
+          "modules/work-projection/server/src/adapters/native_r3_staff.rs",
+          "modules/work-projection/server/src/domain/native_r3_staff.rs",
+          ".scratch/dev/lanes/r15w35/**"
+        ],
+        "resources": [
+          "impl:r15w35"
+        ],
+        "nextAction": "Implement owner-local Rust route for the named register handler; REPORT.md carries gateway pins, TS files to delete, route-gone test. Lead integrates mount+pin+deletion+register"
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r15w36.operations",
+        "owner": "operations",
+        "kind": "migration",
+        "title": "Deletion-bound impl: impl.r15w36.operations",
+        "allowedPaths": [
+          "modules/operations/server/src/adapters/native_r3_operations.rs",
+          "modules/operations/server/src/domain/native_r3_operations.rs",
+          ".scratch/dev/lanes/r15w36/**"
+        ],
+        "resources": [
+          "impl:r15w36"
+        ],
+        "nextAction": "Implement owner-local Rust route for the named register handler; REPORT.md carries gateway pins, TS files to delete, route-gone test. Lead integrates mount+pin+deletion+register"
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r15w37",
+          "claimedAt": "2026-12-15T09:31:04.417Z",
+          "heartbeatAt": "2026-12-15T09:31:04.417Z",
+          "expiresAt": "2026-12-15T10:01:04.417Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r15w37.collaboration",
+        "owner": "collaboration",
+        "kind": "migration",
+        "title": "Deletion-bound impl: impl.r15w37.collaboration",
+        "allowedPaths": [
+          "modules/collaboration/server/src/adapters/native_r3_collaboration.rs",
+          "modules/collaboration/server/src/domain/native_r3_collaboration.rs",
+          ".scratch/dev/lanes/r15w37/**"
+        ],
+        "resources": [
+          "impl:r15w37"
+        ],
+        "nextAction": "Implement owner-local Rust route for the named register handler; REPORT.md carries gateway pins, TS files to delete, route-gone test. Lead integrates mount+pin+deletion+register"
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r15w38.legal-quick-access",
+        "owner": "legal",
+        "kind": "migration",
+        "title": "Deletion-bound impl: impl.r15w38.legal-quick-access",
+        "allowedPaths": [
+          "modules/legal/server/src/adapters/native_r3_legal_quick_access.rs",
+          "modules/legal/server/src/domain/native_r3_legal_quick_access.rs",
+          ".scratch/dev/lanes/r15w38/**"
+        ],
+        "resources": [
+          "impl:r15w38"
+        ],
+        "nextAction": "Implement owner-local Rust route for /api/legal-portal/{holdingSlug}/quick-access; REPORT.md carries pins, TS files to delete, route-gone test. Lead integrates"
       }
     ],
     "migrationProgress": {
@@ -495998,21 +496179,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3872,
-      "migratedPackets": 3668,
+      "totalPackets": 3876,
+      "migratedPackets": 3669,
       "statusCounts": {
-        "pending": 9,
+        "pending": 11,
         "in_progress": 26,
-        "ready_for_integration": 22,
+        "ready_for_integration": 23,
         "integrating": 0,
-        "migrated": 3668,
+        "migrated": 3669,
         "blocked": 147,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 359,
-    "updatedAt": "2026-12-15T09:29:16.246Z",
+    "updatedAt": "2026-12-15T09:35:55.500Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
