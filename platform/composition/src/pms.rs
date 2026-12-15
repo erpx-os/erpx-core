@@ -5,6 +5,12 @@ use crate::business_http::BusinessScopeSlugs;
 use crate::pms_night_audit_guard::precompute_night_guard;
 use crate::pms_workspace_facts::precompute_workspace_cross_owner;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use erpx_commercial_server::public::capability_decision::{
+    PgCapabilityDecisionReader, PurchasedAccess, purchased_accesses,
+};
+use erpx_commercial_server::public::purchases::{
+    PackageEnforcementMode, current_package_catalogue,
+};
 use erpx_finance_server::public::money_snapshot::{
     MoneySnapshotInput, lock_money_snapshot_sources,
 };
@@ -1994,6 +2000,87 @@ fn pms_actor(current: &AuthorizedWorkContext) -> Result<PmsBoardActor, BusinessE
     })
 }
 
+/// in TS order. The Rust result is a `BTreeMap`, so wire key order is
+/// alphabetical on both sides after JSON serialization.
+const PMS_PURCHASE_CAPABILITIES: [&str; 10] = [
+    "pms.reservations",
+    "pms.front-desk",
+    "pms.rooms",
+    "pms.housekeeping",
+    "pms.guest-accounts",
+    "pms.night-audit",
+    "pms.minibar",
+    "pms.linen",
+    "inventory.stock-core",
+    "finance.hotel-posting",
+];
+
+/// TS mode source (`pmsPackageEnforcementMode`, commercial
+/// adapters/development-package-enforcement.ts): the PMS env key only.
+/// Unset means disabled; invalid values and non-local enforcement fail
+/// closed with the same codes/messages as TS. Semantics copied verbatim
+/// from collaboration_social_home.rs:407-430 `enforcement()`.
+fn pms_package_mode() -> Result<PackageEnforcementMode, BusinessError> {
+    let mode = match std::env::var("ERPX_PMS_PACKAGE_ENFORCEMENT").as_deref() {
+        Ok("shadow") => PackageEnforcementMode::Shadow,
+        Ok("enforced") => PackageEnforcementMode::Enforced,
+        Ok("disabled") | Err(std::env::VarError::NotPresent) => {
+            PackageEnforcementMode::Disabled
+        }
+        _ => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ));
+        }
+    };
+    if mode != PackageEnforcementMode::Disabled
+        && std::env::var("ERPX_ENVIRONMENT").ok().as_deref() != Some("local")
+    {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+            "Package enforcement is unavailable in this environment.",
+        ));
+    }
+    Ok(mode)
+}
+
+/// TS `PurchasedAccess` wire shape (commercial
+/// public/purchase-boundary-client.ts: `newWork`/`settleExisting`/
+/// `history`/`revision` plus `codes` keyed by the kebab-case purpose
+/// names `new-work`/`settle-existing`/`history`). Hand-mapped because the
+/// Rust `PurchasedAccessCodes` serde names are camelCase (`newWork`,
+/// application/capability_decision.rs:64-70); naive `to_value` would
+/// rename two codes keys. Decision-code values serialize
+/// SCREAMING_SNAKE_CASE (`GRANTED`, domain/packages.rs:404-412), matching
+/// the TS strings.
+fn pms_purchases_value(accesses: &BTreeMap<String, PurchasedAccess>) -> Value {
+    Value::Object(
+        accesses
+            .iter()
+            .map(|(capability, access)| {
+                (
+                    capability.clone(),
+                    serde_json::json!({
+                        "newWork": access.new_work,
+                        "settleExisting": access.settle_existing,
+                        "history": access.history,
+                        "revision": access.revision,
+                        "codes": {
+                            "new-work": access.codes.new_work,
+                            "settle-existing": access.codes.settle_existing,
+                            "history": access.codes.history,
+                        },
+                    }),
+                )
+            })
+            .collect(),
+    )
+}
+
+
 fn context(current: &AuthorizedWorkContext) -> Value {
     let selected = current.selection();
     let workspace = selected.workspace();
@@ -3804,6 +3891,43 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         let actor = pms_actor(current)?;
                         let now = clock.now().get();
                         actor.require_action("pms.read", now)?;
+                        // purchases and fire the history gate before the
+                        // owner call. Disabled mode reads no facts and
+                        // attaches nothing; the owner entitlement stub
+                        // stays inert behind this gate.
+                        let mode = pms_package_mode()?;
+                        let purchases =
+                            if mode == PackageEnforcementMode::Disabled {
+                                None
+                            } else {
+                                let catalogue = current_package_catalogue()?;
+                                let facts = PgCapabilityDecisionReader::new(
+                                    company.clone(),
+                                    connection,
+                                    &catalogue,
+                                )
+                                .facts()
+                                .await?;
+                                Some(purchased_accesses(
+                                    &catalogue,
+                                    &facts,
+                                    company.as_str(),
+                                    &PMS_PURCHASE_CAPABILITIES.map(str::to_owned),
+                                    mode,
+                                    TimestampMillis::new(now),
+                                )?)
+                            };
+                        if purchases
+                            .as_ref()
+                            .is_some_and(|accesses| !accesses["pms.front-desk"].history)
+                        {
+                            return Err(BusinessError::new(
+                                FailureKind::Forbidden,
+                                "PACKAGE_REQUIRED",
+                                "This package does not permit the requested Hotel workspace.",
+                            )
+                            .into());
+                        }
                         // Beta and history gates run inside the owner use
                         // case (beta_required / entitlement.require_history);
                         // `current.beta()` is passed through below.
@@ -3854,11 +3978,20 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         // already rides on snapshot and its
                         // transfer_bank_evidence clone already rides on
                         // workspace (domain/room_board.rs:461,503-505), so
-                        // only workspace.value() is served. The TS wrapper's
-                        // `purchases` attachment has no binding here yet
-                        // (register [38] S2; port verified in REPORT.md).
+                        // only workspace.value() is served, plus the TS
+                        // wrapper's `purchases` sibling key when
+                        // enforcement is not disabled (adapters/pms.ts:638).
+                        let mut data = data.workspace.value();
+                        if let Some(accesses) = purchases.as_ref() {
+                            if let Some(object) = data.as_object_mut() {
+                                object.insert(
+                                    "purchases".into(),
+                                    pms_purchases_value(accesses),
+                                );
+                            }
+                        }
                         Ok(PmsHttpResponse {
-                            data: data.workspace.value(),
+                            data,
                             context: context(current),
                         })
                     })
