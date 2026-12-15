@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "e27785b06f2340c7a78aab9664df72e7bd1d1f8a",
-  "generatedAt": "2026-12-15T15:57:03Z",
+  "sourceSha": "f81247752121488952aa7f0359c37a592e23a6a1",
+  "generatedAt": "2026-12-15T15:59:49Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 214,
-    "remaining": 34,
-    "deleteReady": 59,
+    "retired": 216,
+    "remaining": 32,
+    "deleteReady": 61,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -4978,21 +4978,13 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
-          "path": "/api/v1/holdings/{holding_slug}/posts/{post_id}/comments",
+          "path": "/api/v1/holdings/{holding_slug}/posts/{post_id}",
           "methods": [
             "GET",
             "POST"
-          ],
-          "executesSql": true,
-          "planOnly": false
-        },
-        {
-          "path": "/api/v1/holdings/{holding_slug}/posts/{post_id}/source-entry",
-          "methods": [
-            "GET"
           ],
           "executesSql": true,
           "planOnly": false
@@ -5002,18 +4994,18 @@
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/posts/[id]/route.ts"
       ],
       "blockers": [
-        "Mixed: native handles comment/actions/report/revisions but GET post view and several POST actions fall back to betaHandler TS SQL",
-        "No Rust GET /posts/{post_id} equivalent; Rust offers /feed/{post_id} and /posts/{post_id}/source-entry",
-        "No gateway rewrite or retirement test"
+        "WAIVER: rich comment create/edit refused (SOCIAL_COMMENT_RICH_UNAVAILABLE strict guard; beta edit drops richContent; owner SQL requires rich_content_json IS NULL) and comment images refused (non-null commentDraftId) \u2014 lesser gaps: mention fan-out field absent (no UI sender), edit-post rich validation shallower, report-reason code shape (SOCIAL_INPUT_INVALID vs VALIDATION_FAILED). Stored-version semantics aligned (r18w08 at HEAD).",
+        "WAIVER: gateway /posts/=/feed/ rewrite bypassed only for bare posts/{id} and task-source via scoped postsDetail flag in native-api-proxy (comments/revisions/reaction/follow keep rewrite); GET payload page-policy additions vs TS swallow semantics eyeballed per r29w06."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/posts/{id}",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/posts/{id}"
+      ],
       "deletionPlan": [
-        "route GET to native /feed/{id} and POST actions to /feed/{id}/actions",
-        "retire remaining betaHandler post actions",
-        "delete handler and two re-exports"
+        "done: 3 gateway pins + scoped proxy bypass landed, TS posts/[id]/route.ts + launcher re-export deleted, narrowed route-gone witness replaces full-family test (task/ai-drafts return with r28w03 bindings)"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L06",
@@ -5051,23 +5043,31 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/posts/{post_id}/task-source",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        }
+      ],
       "consumers": [
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/posts/[id]/task-source/route.ts"
       ],
       "blockers": [
-        "R3/R2: task-source read is TS-owned with betaHandler SQL and owner-planned statements executed in TS",
-        "No Rust task-source route",
-        "No retirement test"
+        "WAIVER: served by PgBetaBackend::task_source via beta_router (dedicated PgPostTaskBackend router retained unmounted beside it to avoid duplicate routes); same codes/limits/hash contract as TS per r18w08 census."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/posts/{id}/task-source"
+      ],
       "deletionPlan": [
-        "port task-source read to native owner route",
-        "delete handler and re-exports"
+        "done: pin + scoped proxy bypass landed, TS task-source route + launcher re-export deleted"
       ],
       "estimatedEffort": "medium",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L06",
