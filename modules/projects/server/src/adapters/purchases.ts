@@ -11,7 +11,7 @@ import {StaffPolicyIdentityAccessFacts} from "@erpx/identity-access-server/publi
 import {projectWorkerReferenceSourceReadLocks,projectWorkerReferenceWitness} from "@erpx/people-payroll-server/public/project-worker-references";
 import {projectTaskSourceReadLocks} from "@erpx/operations-server/public/project-source-locks";
 import {workContextGuards,financialConstraintError} from '@erpx/workflow-server/public/command-guards';
-import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandBoundary, purchaseCommandFailure, runPurchaseBoundary} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks, primePurchaseBoundary, purchaseCommandFailure, runPurchaseBoundary} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {projectsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
@@ -112,7 +112,7 @@ export async function withProjectPurchasedCommand<Result>(owner:SqlDatabase,acto
   const childBefore=command.target?await targetImage(database,actor,command.projectId,command.target):null;
   const capability=command.capability??"projects.wbs",key=`project-purchase:${randomUUID()}`,permission=command.permission??"records.write";
   const scopes=[...new Set<ProjectCapability>(["projects.wbs",capability])].map(code=>({companyId:actor.companyId,capability:code,purpose}));
-  const boundaries=scopes.map((scope,index)=>({key:`${key}:${index}`,boundary:purchaseCommandBoundary(database,mode,`${key}:${index}`,scope)!}));
+  const boundaries=await Promise.all(scopes.map(async(scope,index)=>({key:`${key}:${index}`,boundary:(await primePurchaseBoundary(database,mode,`${key}:${index}`,scope))!})));
   for(const scope of scopes)await checkPurchasedCapability(database,mode,scope);
   await current(database,actor,key,permission);await runPurchaseBoundary(database,boundaries.flatMap(item=>item.boundary.before));
   const workerImage=workers?await workerReferences(database,actor.companyId,workers):null,
