@@ -8,7 +8,7 @@ import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/typ
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import type {AttachmentOperation,AttachmentPolicy} from '@erpx/files-server/public/attachments/types';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
-import {companyPurchaseReadLocks, checkPurchasedCapability, purchaseCommandBoundary, observePurchaseResults} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks, checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {commerceCompleteOwnerSourceReadLocks} from '@erpx/commerce-server/public/owner-source-locks';
@@ -36,7 +36,7 @@ export async function portalAttachmentSourceReadLocks(database:SqlDatabase,scope
 }
 export async function portalAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly PortalAttachmentPurchase[]){
  const mode=await commercePackageEnforcementMode();if(mode==='disabled'||!scopes.length)return undefined;
- const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.targetId}:${scope.purpose}:${scope.actor.userId}`,scope])).values()],boundaries=unique.map(scope=>{const key=`portal-file-purchase:${randomUUID()}`;return {key,companyId:scope.companyId,boundary:purchaseCommandBoundary(database,mode,key,scope)!};});
+ const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.targetId}:${scope.purpose}:${scope.actor.userId}`,scope])).values()],boundaries=await Promise.all(unique.map(async scope=>{const key=`portal-file-purchase:${randomUUID()}`;return {key,companyId:scope.companyId,boundary:(await primePurchaseBoundary(database,mode,key,scope))!};}));
  const guards=async (phase:string)=>(await Promise.all(unique.map(async scope=>{const key=`portal-file-${phase}:${randomUUID()}`;return [await nativeOwnerGuard(scope.external?'customer_authority_gd_portal_file_source_external':'customer_authority_gd_portal_file_source_staff',key,'portal-file-source',[...sourceArgs(scope),scope.witness],database,scope.actor.holdingSlug),...(scope.external?[]:[...workContextGuards(database,scope.actor,key),...iamMutationGuards(database,scope.actor,key),await nativeOwnerGuard('customer_authority_gd_portal_file_staff_authority',key,'portal-file-staff',staffAuthorityArgs(scope),database,scope.actor.holdingSlug)]),await nativeOwnerGuard('customer_authority_gd_portal_file_release',key,'portal-file-release',[scope.companyId],database,scope.actor.holdingSlug),await nativeClearCommandAssertions(database, scope.companyId, key)];}))).flat();
  return {before:[...boundaries.flatMap(item=>item.boundary.before),...await guards('before')],after:[...financeDeferredEffectStatements(database),...await guards('after'),...boundaries.flatMap(item=>item.boundary.after),...await Promise.all(boundaries.map(item=>nativeClearCommandAssertions(database, item.companyId, item.key)))],observe:mode==='shadow'?observePurchaseResults:undefined};
 }
