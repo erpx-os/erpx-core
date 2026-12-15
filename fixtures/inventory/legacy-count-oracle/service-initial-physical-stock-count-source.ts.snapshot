@@ -4,7 +4,7 @@ import type {WorkContext} from '@erpx/server-identity_access/public/authorizatio
 import {lockQueuedCommandAuthority,requireQueuedCommandAuthority} from '@erpx/server-identity_access/public/queued-command-authority';
 import {requirePermission} from '@erpx/server-identity_access/public/iam-permissions';
 import {lockPackageSettlementSources} from '@erpx/server-commercial/public/package-locks';
-import {companyPurchaseReadLocks,checkPurchasedCapability,purchaseCommandBoundary,purchaseCommandFailure} from '@erpx/server-commercial/public/purchase-command-boundary';
+import {companyPurchaseReadLocks,checkPurchasedCapability,primePurchaseBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
 import type {CapabilityPurpose} from '@erpx/server-commercial/public/rules/packages';
 import {serviceInitialPhysicalStockCommerceLocks} from '@erpx/server-commerce/public/service-initial-physical-stock-sources';
 import {initialPhysicalStockCountFinanceLeases} from '@erpx/server-finance/public/initial-physical-stock-count-sources';
@@ -52,13 +52,13 @@ export async function withServiceInitialPhysicalStockCountUnit<Result>(owner:Sql
   const flowNewWork=!!command.flowStep&&(command.saveDefault||command.flowStep==='draft'||['draft','rejected'].includes(flow?.status??''));
   const purpose=replay?'history':flowNewWork?'new-work':command.purpose,key=`service-initial-stock:${randomUUID()}`;
   for(const capability of serviceInitialPhysicalStockCapabilities)await checkPurchasedCapability(database,'enforced',{companyId:actor.companyId,capability,purpose});
-  const boundaries=serviceInitialPhysicalStockCapabilities.map((capability,index)=>({key:`${key}:${index}`,boundary:purchaseCommandBoundary(database,'enforced',`${key}:${index}`,{companyId:actor.companyId,capability,purpose})!}));
-  if(!command.readOnly)await database.batch(boundaries.flatMap(item=>item.boundary.before));
+  const boundaries=await Promise.all(serviceInitialPhysicalStockCapabilities.map(async (capability,index)=>({key:`${key}:${index}`,boundary:(await primePurchaseBoundary(database,'enforced',`${key}:${index}`,{companyId:actor.companyId,capability,purpose}))!})));
+  if(!command.readOnly)await runPurchaseBoundary(database,boundaries.flatMap(item=>item.boundary.before));
   const finalGuards:Array<()=>Promise<void>>=[],register=(guard:()=>Promise<void>)=>{finalGuards.push(guard);};
   serviceInitialUnits.set(database,{binding:binding(actor,command),source:before,replay,current,register});
   let result:Result;try{result=await run(database,before,replay,current,register);}finally{serviceInitialUnits.delete(database);}
   const completedImage=command.id&&!command.readOnly?await serviceInitialPhysicalStockCountImage(database,actor,command.id):readImage;
-  if(!command.readOnly)await database.batch(boundaries.flatMap(item=>[...item.boundary.after,database.prepare('DELETE FROM command_assertions WHERE command_id=?').bind(item.key)]));
+  if(!command.readOnly)await runPurchaseBoundary(database,boundaries.flatMap(item=>[...item.boundary.after,database.prepare('DELETE FROM command_assertions WHERE command_id=?').bind(item.key)]));
   if(!command.readOnly)await flushFinanceDeferredEffects(database);
   for(const guard of finalGuards)await guard();
   if(command.id&&completedImage!==await serviceInitialPhysicalStockCountImage(database,actor,command.id))throw new ApiError(409,'SERVICE_INITIAL_PHYSICAL_STOCK_SOURCE_CHANGED','The original Count image changed before completion.');
