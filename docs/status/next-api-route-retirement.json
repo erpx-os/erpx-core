@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "47378b2717f76ebee3341b4ca5fa4228d61e9961",
-  "generatedAt": "2026-12-15T18:23:37Z",
+  "sourceSha": "3766a97d2e4106a2a62db005f2af9dc6928d248f",
+  "generatedAt": "2026-12-15T18:25:34Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 228,
-    "remaining": 20,
+    "retired": 229,
+    "remaining": 19,
     "deleteReady": 75,
     "catchAlls": 31,
     "R3-ts-read": 62,
@@ -8313,12 +8313,21 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/pms/stripe-payments",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [],
       "blockers": [
-        "GET is native (nativePaymentStatus -> Rust payment_status_http.rs), but POST createPmsStripePayment still executes TS SQL with Stripe provider",
-        "R5 Stripe provider semantics on POST; no gateway entry and no retirement test"
+        "waiver W-S01-1 (R5 provider-create): counter provider-create fail-closed \u2014 PmsCounterStripeProviderImpl::create_promptpay (platform/composition/src/pms.rs:488) / intent (:495) / cancel_intent (:502) return PMS_REFUND_UNAVAILABLE (doc :445 not-yet-wired counter create/process/drain legs); live keys missing by name POS_STRIPE_LIVE_SECRET_KEY + PMS_STRIPE_LIVE_ENABLED (r10w09 REPORT; POS_STRIPE_TEST_SECRET_KEY present in that proof, target-env presence unproven) \u2014 POST PromptPay creation 503s until provider-create wired over StripeApiClient (POS_STRIPE_TEST/LIVE_SECRET_KEY pair, stripe_clients_from_env pms.rs:1618,1623); GET payment-status and refunds unaffected (r50w09 REPORT)",
+        "waiver W-S01-2 (composition leg): POST has no bound backend on the mounted path \u2014 Leg A pms_http_router mounted (platform/composition/src/private_development_api.rs:14720) but PmsBackend (impl PmsHttpBackend platform/composition/src/pms.rs:5622) does not override create_stripe_payment, so trait default PMS_STRIPE_PAYMENT_UNAVAILABLE 503 (modules/pms/server/src/adapters/pms_http.rs:670,677); Leg B pms_stripe_payment_create_router (modules/pms/server/src/adapters/stripe_payment_create_http.rs:174, exported modules/pms/server/src/public/stripe_payment.rs:11) unmounted in private_development_api.rs; owner application/SQL (PgPmsCounterPaymentRepository, modules/pms/server/src/adapters/stripe_payment_postgres.rs) real but unreachable via mounted POST today (r50w09 REPORT)",
+        "waiver W-S01-3 (strict-test): retired without a composed native-payload/route-gone suite proving POST parity (origin gate, Idempotency-Key 422 IDEMPOTENCY_KEY_REQUIRED, key-reuse 409 PMS_PAYMENT_KEY_REUSED, {data} camelCase payload incl. payerEmailProvided, Cache-Control private/no-store); relies on owner unit tests + flipped cutover suites \u2014 deleteReady stays false, retired-with-waiver not deleteReady (r50w09 REPORT)"
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pms/stripe-payments",
@@ -8329,7 +8338,7 @@
         "Rewire browser clients, remove mixed GET/POST handler and both app re-exports"
       ],
       "estimatedEffort": "medium",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L10",
