@@ -101,6 +101,8 @@ pub mod billing;
 pub mod billing_stripe;
 #[cfg(feature = "existing-business")]
 pub mod beta_webhook;
+#[cfg(feature = "existing-business")]
+pub mod beta_binding;
 #[cfg(feature = "private-field-api")]
 pub mod billing_r3;
 #[cfg(feature = "private-field-api")]

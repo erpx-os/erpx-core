@@ -224,7 +224,7 @@ fn query_pairs(request: &Request) -> Vec<(String, String)> {
         .collect()
 }
 
-pub fn beta_http_router(targets: Vec<BetaHttpTarget>) -> Result<Router, BusinessError> {
+fn beta_http_state(targets: Vec<BetaHttpTarget>) -> Result<Arc<BetaHttpState>, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -237,6 +237,10 @@ pub fn beta_http_router(targets: Vec<BetaHttpTarget>) -> Result<Router, Business
             return Err(configuration_invalid());
         }
     }
+    Ok(Arc::new(BetaHttpState { targets: configured }))
+}
+
+pub fn beta_http_router(targets: Vec<BetaHttpTarget>) -> Result<Router, BusinessError> {
     Ok(Router::new()
         .route("/api/v1/holdings/{holding_slug}/beta/home", get(read_home))
         .route("/api/v1/holdings/{holding_slug}/beta/meta", get(read_meta))
@@ -248,9 +252,26 @@ pub fn beta_http_router(targets: Vec<BetaHttpTarget>) -> Result<Router, Business
             "/api/v1/holdings/{holding_slug}/beta/agent-replies/{id}",
             post(command_agent_reply),
         )
-        .with_state(Arc::new(BetaHttpState {
-            targets: configured,
-        })))
+        .with_state(beta_http_state(targets)?))
+}
+
+/// Option A: same targets and validation as [`beta_http_router`],
+/// WITHOUT the `GET beta/home` route. Composition mounts this
+/// variant so collaboration `beta_router` remains the sole owner of
+/// `beta/home`; mounting both full routers panics on the duplicate
+/// path.
+pub fn beta_http_router_no_home(targets: Vec<BetaHttpTarget>) -> Result<Router, BusinessError> {
+    Ok(Router::new()
+        .route("/api/v1/holdings/{holding_slug}/beta/meta", get(read_meta))
+        .route(
+            "/api/v1/holdings/{holding_slug}/beta/suggestions",
+            get(read_suggestions),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/beta/agent-replies/{id}",
+            post(command_agent_reply),
+        )
+        .with_state(beta_http_state(targets)?))
 }
 
 async fn execute(

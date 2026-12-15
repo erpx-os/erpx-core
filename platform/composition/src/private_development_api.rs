@@ -7370,6 +7370,12 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut beta_drafts_targets: Vec<erpx_collaboration_server::public::beta_drafts_http::BetaDraftsTarget> = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut manage_beta_targets: Vec<erpx_manage_erpx_server::public::beta_http::BetaHttpTarget> = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut manage_uploads_targets: Vec<erpx_manage_erpx_server::public::beta_uploads::BetaUploadsTarget> = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut manage_catchall_targets: Vec<erpx_manage_erpx_server::public::beta_catchall::BetaCatchallTarget> = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut messaging_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut collaboration_inbox_targets = Vec::new();
@@ -9451,6 +9457,49 @@ async fn assemble_checked(
                         format!("https://{}", holding.host),
                         social_backend.clone(),
                     ));
+                    let manage_record_inspector =
+                        erpx_identity_access_server::public::work_context::HoldingWorkContextInspector::new(
+                            pools[0].clone(),
+                            pools[i + 1].clone(),
+                            holding.registration.holding_id.clone(),
+                            (*config.policy).clone(),
+                            clock.clone(),
+                            config.holdings_registry.clone(),
+                        )
+                        .map_err(|_| "PRIVATE_API_MANAGE_BETA_CONFIGURATION_INVALID")?;
+                    let manage_record_search: Arc<
+                        dyn erpx_records_server::public::record_search_http::RecordSearchBackend,
+                    > = Arc::new(crate::records_search::RecordsSearchBackend::new(
+                        config.policy.clone(),
+                        manage_record_inspector,
+                        clock.clone(),
+                    ));
+                    manage_beta_targets.push(crate::beta_binding::beta_http_target(
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                        pools[i + 1].clone(),
+                        pools[0].clone(),
+                        manage_record_search,
+                    ));
+                    manage_uploads_targets.push(crate::beta_binding::beta_uploads_target(
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                        holding.registration.holding_id.as_str().to_owned(),
+                        social_backend.clone(),
+                    ));
+                    manage_catchall_targets.push(
+                        erpx_manage_erpx_server::public::beta_catchall::BetaCatchallTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            holding_id: holding.registration.holding_id.as_str().to_owned(),
+                            origin: format!("https://{}", holding.host),
+                            backend: Arc::new(
+                                erpx_manage_erpx_server::public::beta_catchall::PgBetaCatchallBackend::new(
+                                    pools[i + 1].clone(),
+                                ),
+                            ),
+                        },
+                    );
                     beta_drafts_targets.push(
                         erpx_collaboration_server::public::beta_drafts_http::BetaDraftsTarget {
                             host: holding.host.clone(),
@@ -14525,6 +14574,33 @@ async fn assemble_checked(
             router = router.merge(
                 erpx_collaboration_server::public::beta_drafts_http::beta_drafts_router(beta_drafts_targets)
                     .map_err(|_| "PRIVATE_API_COLLABORATION_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !manage_beta_targets.is_empty() {
+            router = router.merge(
+                erpx_manage_erpx_server::public::beta_http::beta_http_router_no_home(
+                    manage_beta_targets,
+                )
+                .map_err(|_| "PRIVATE_API_MANAGE_BETA_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !manage_uploads_targets.is_empty() {
+            router = router.merge(
+                erpx_manage_erpx_server::public::beta_uploads::beta_uploads_router(
+                    manage_uploads_targets,
+                )
+                .map_err(|_| "PRIVATE_API_MANAGE_BETA_UPLOADS_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !manage_catchall_targets.is_empty() {
+            router = router.merge(
+                erpx_manage_erpx_server::public::beta_catchall::beta_catchall_router(
+                    manage_catchall_targets,
+                )
+                .map_err(|_| "PRIVATE_API_MANAGE_BETA_CATCHALL_CONFIGURATION_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]
