@@ -56,8 +56,8 @@ describe('technology directory: TS catch-all narrowed to fields (route stays)', 
       'applyProvisioning(',
       'retryProvisioning(',
       'nativePositionGpoCommand(',
-      'readAdminOrganization(',
     ]) {
+
       expect(route).toContain(retained);
     }
     // Pinned ops that slip past the gateway hit the loud final 404.
@@ -178,7 +178,8 @@ describe('technology directory: gateway pins are exactly the seven POSTs', () =>
 });
 
 describe('technology directory: register flip (routes[75], still present)', () => {
-  it('records 12 rust entries + 22 gateway entries and five blockers', () => {
+  it('records 13 rust entries + 23 gateway entries and four blockers', () => {
+
     const register = JSON.parse(read(REGISTER)) as {
       routes: Array<Record<string, unknown>>;
     };
@@ -187,7 +188,8 @@ describe('technology directory: register flip (routes[75], still present)', () =
     );
     expect(route).toBeDefined();
     const rust = route!['rust'] as Array<{ path: string; methods: string[]; executesSql: boolean; planOnly: boolean }>;
-    expect(rust).toHaveLength(12);
+    expect(rust).toHaveLength(13);
+
     expect(rust.slice(3, 10)).toEqual(
       OPS.map((op) => ({
         path: `/api/v1/holdings/{holding_slug}/technology/directory/${op}`,
@@ -208,6 +210,13 @@ describe('technology directory: register flip (routes[75], still present)', () =
       executesSql: true,
       planOnly: false,
     });
+    expect(rust[12]).toEqual({
+      path: '/api/v1/holdings/{holding_slug}/technology/organization',
+      methods: ['GET'],
+      executesSql: true,
+      planOnly: false,
+    });
+
     const GPO = [
       'GET|/api/v1/holdings/{holdingSlug}/technology/position-gpo',
       'POST|/api/v1/holdings/{holdingSlug}/technology/position-gpo/preview',
@@ -234,11 +243,14 @@ describe('technology directory: register flip (routes[75], still present)', () =
         const [method, path] = entry.split('|');
         return `acme.jesadakorn.com|${method}|${path}`;
       }),
+      'acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/technology/organization',
     ]);
+
     const blockers = route!['blockers'] as string[];
     expect(blockers[0]).toBe(
-      'Catch-all still serves TS technologyData, provisioning preview/apply/retry, directory/fields preview/sync, organization and provisioning evidence paths',
+      'Catch-all still serves TS technologyData, provisioning preview/apply/retry, directory/fields preview/sync and provisioning evidence paths',
     );
+
     expect(blockers[1]).toBe('R3: TS executes SQL on the retained paths');
     expect(blockers[2]).toBe(
       'Overview/provisioning/fields Rust ingress is fail-closed in composition; owner executors not implemented',
@@ -246,10 +258,8 @@ describe('technology directory: register flip (routes[75], still present)', () =
     expect(blockers[3]).toBe(
       'Provisioning evidence router unmounted in composition; files-prepare port unwired',
     );
-    expect(blockers[4]).toBe(
-      'GET technology/organization has no Rust alias (payload native at GET people/access)',
-    );
     // Partial pin: the catch-all itself is neither retired nor delete-ready.
+
     expect(route!['status']).toBe('present');
     expect(route!['deleteReady']).toBe(false);
     expect(route!['catchAll']).toBe(true);

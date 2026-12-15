@@ -18,7 +18,7 @@ import {
   nativePositionGpoCommand,
   nativePositionGpoOverview,
 } from "@erpx/identity-access-server/public/native-position-gpo";
-import { readAdminOrganization } from "@erpx/platform-workplace/lib/native-admin-organization";
+
 import {bindProvisioningEvidence} from "@erpx/platform-administration-server/public/system-evidence";
 type Context = { params: Promise<{ holdingSlug: string; path?: string[] }> };
 export const dynamic = "force-dynamic";
@@ -27,12 +27,9 @@ export async function GET(request: Request, context: Context) {
     const { holdingSlug,path=[] } = await context.params,
       actor = await requireWorkContext(holdingSlug),
       { write } = await holdingResources(actor.holdingId);
-    const organization = () =>
-      readAdminOrganization(actor, holdingSlug, request.headers);
     return Response.json(
       canonicalDestinationLinks({
-        data: path[0] === "organization" ? await organization()
-          : path[0]==="position-gpo" ? await nativePositionGpoOverview(request, holdingSlug) : await technologyData(
+        data: path[0]==="position-gpo" ? await nativePositionGpoOverview(request, holdingSlug) : await technologyData(
           write as PostgresDatabase,
           iamActorFromWork(actor),
         ),

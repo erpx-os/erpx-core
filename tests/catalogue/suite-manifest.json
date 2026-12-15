@@ -65636,6 +65636,32 @@
       ]
     },
     {
+      "id": "identity_access.technology-organization-route-retirement.unit",
+      "lane": "unit",
+      "owner": "identity-access",
+      "modules": [
+        "identity-access"
+      ],
+      "files": [
+        "tests/unit/identity_access/technology-organization-route-retirement.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Technology organization read is native-owned in Rust; the TS branch must never return."
+      },
+      "apps": [
+        "admin"
+      ],
+      "packages": [
+        "@erpx/identity-access-server"
+      ]
+    },
+    {
       "id": "identity_access.throttle.integration",
       "lane": "integration",
       "owner": "identity_access",
@@ -97949,8 +97975,10 @@
         "organization"
       ],
       "files": [
-        "tests/unit/organization/rust-organization-access.test.rs"
+        "tests/unit/organization/rust-organization-access.test.rs",
+        "tests/unit/organization/rust-organization-access-http.test.rs"
       ],
+
       "fixture": "none",
       "requires": {
         "jobs": false,
@@ -97967,7 +97995,8 @@
       "cargo": {
         "package": "erpx-organization-server",
         "targets": [
-          "organization_access"
+          "organization_access",
+          "organization_access_http"
         ]
       },
       "verificationInputs": [

@@ -4733,17 +4733,27 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/technology/organization",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
+
         "apps/admin/src/app/api/v1/holdings/[holdingSlug]/technology/[[...path]]/route.ts"
       ],
       "blockers": [
-        "Catch-all still serves TS technologyData, provisioning preview/apply/retry, directory/fields preview/sync, organization and provisioning evidence paths",
+        "Catch-all still serves TS technologyData, provisioning preview/apply/retry, directory/fields preview/sync and provisioning evidence paths",
+
         "R3: TS executes SQL on the retained paths",
         "Overview/provisioning/fields Rust ingress is fail-closed in composition; owner executors not implemented",
-        "Provisioning evidence router unmounted in composition; files-prepare port unwired",
-        "GET technology/organization has no Rust alias (payload native at GET people/access)"
+        "Provisioning evidence router unmounted in composition; files-prepare port unwired"
+
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/directory/refresh",
@@ -4767,7 +4777,8 @@
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/gpo-rules/remove-preview",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/gpo-rules/remove",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/gpo-rules/not-required",
-        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/gpo-rules/retry-config"
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/gpo-rules/retry-config",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/technology/organization"
       ],
       "deletionPlan": [
         "Port all remaining technology subpaths to native routes before deleting catch-all"

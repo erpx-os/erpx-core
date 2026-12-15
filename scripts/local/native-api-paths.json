@@ -2061,6 +2061,10 @@
     },
     {
       "method": "GET",
+      "path": "technology/organization"
+    },
+    {
+      "method": "GET",
       "path": "attachment-sets"
     },
     {
