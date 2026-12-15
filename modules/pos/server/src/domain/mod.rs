@@ -1,5 +1,6 @@
 pub mod cash_movement;
 pub mod commands;
+pub mod initial_physical_stock;
 pub mod pos_work;
 pub mod read;
 

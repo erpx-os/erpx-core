@@ -2,6 +2,7 @@ pub(crate) mod cash_movement;
 pub(crate) mod cash_movement_http;
 pub(crate) mod commands;
 pub(crate) mod commands_http;
+pub(crate) mod initial_physical_stock_http;
 pub(crate) mod day_close;
 pub(crate) mod day_close_http;
 pub(crate) mod day_control_reads;

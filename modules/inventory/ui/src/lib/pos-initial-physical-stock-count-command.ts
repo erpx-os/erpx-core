@@ -36,7 +36,7 @@ export function createPosInitialPhysicalStockCountCommands(current:()=>PosInitia
   const before={...source},wasUncertain=captured.uncertain;let sent=false;busy=true;
   try{
    const assertWork=captureWorkCommandContext(),assertCurrent=()=>{assertWork();const live=current();if(!live||owner(live)!==owner(before)||live.contextKey!==before.contextKey||live.recordVersion!==before.recordVersion||live.flowVersion!==before.flowVersion||countCommandContext()!==captured.work)throw Object.assign(Error('Your physical-count context changed. The original body, key and draft are retained.'),{code:'WORK_CONTEXT_CHANGED'});};
-   assertCurrent();const request=captured.request,resource=`stock-counts/initial-physical${request.kind==='prepare'?'':`/${encodeURIComponent(request.id)}/${request.kind}`}`;
+   assertCurrent();const request=captured.request,resource=`pos/initial-physical-stock${request.kind==='prepare'?'':`/${encodeURIComponent(request.id)}/${request.kind}`}`;
    sent=true;const response=await send(`/api/v1${captured.source.base}/${resource}`,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':captured.key},body:captured.body},captured.completion(),'caller'),body=await response.json() as {data?:unknown;error?:{code?:string;message?:string}};
    assertCurrent();
    if(!response.ok){if(!wasUncertain&&response.status<500&&body.error?.code!=='WORK_CONTEXT_CHANGED')attempt=null;throw Object.assign(Error(body.error?.message??'The physical-count result is uncertain. Retry its original request.'),{code:body.error?.code});}

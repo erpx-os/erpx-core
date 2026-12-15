@@ -36,8 +36,6 @@
 //! context keys only through this native workspace so key images
 //! stay consistent (see `postgres`).
 
-use super::CAPABILITIES;
-use crate::adapters::native_command_sql::RD_INITIAL_COUNT_SOURCE_PROOF;
 use crate::adapters::flow_purchase_guard::{
     InventoryEnforcementMode, InventoryFlowActor, InventoryPurchaseAccessPort,
     InventoryPurchasedAccess, statement_sql,
@@ -499,7 +497,7 @@ fn shape_record_kind(
         })
         .collect::<Result<Vec<Value>, BusinessError>>()?;
     Ok(serde_json::json!({
-        "sourceKind": "initial-physical-stock-count",
+        "sourceKind": source_kind,
         "id": text(count, "id")?,
         "number": text(count, "number")?,
         "status": status,
@@ -1098,7 +1096,7 @@ async fn require_unit(
     let proof = match id {
         Some(id) => {
             let proof: Option<String> = sqlx::query_scalar(AssertSqlSafe(
-                statement_sql(RD_INITIAL_COUNT_SOURCE_PROOF).as_str(),
+                statement_sql(kind.proof_kind()).as_str(),
             ))
             .bind(id)
             .bind(&actor.company_id)
@@ -1110,11 +1108,12 @@ async fn require_unit(
         }
         None => None,
     };
+    let capabilities = kind.capabilities();
     let accesses = facts
         .purchased_accesses(
             connection,
             &actor.company_id,
-            &CAPABILITIES,
+            capabilities,
             InventoryEnforcementMode::Enforced,
             now,
         )
@@ -1125,7 +1124,7 @@ async fn require_unit(
         history: false,
     };
     let pick = |capability: &str| accesses.get(capability).copied().unwrap_or(denied);
-    if CAPABILITIES
+    if capabilities
         .iter()
         .any(|capability| !pick(capability).history)
     {
@@ -1133,8 +1132,8 @@ async fn require_unit(
     }
     Ok((
         InventoryPurchasedAccess {
-            new_work: CAPABILITIES.iter().all(|c| pick(c).new_work),
-            settle_existing: CAPABILITIES.iter().all(|c| pick(c).settle_existing),
+            new_work: capabilities.iter().all(|c| pick(c).new_work),
+            settle_existing: capabilities.iter().all(|c| pick(c).settle_existing),
             history: true,
         },
         proof,

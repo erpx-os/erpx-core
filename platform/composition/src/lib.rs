@@ -330,6 +330,8 @@ pub mod pms_owner_write;
 pub mod portal_enrollment;
 pub mod pos;
 #[cfg(feature = "existing-business")]
+pub mod pos_initial_stock;
+#[cfg(feature = "existing-business")]
 pub mod pos_startup_session;
 #[cfg(feature = "existing-business")]
 pub mod pos_day_close_http;

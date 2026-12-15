@@ -192554,6 +192554,32 @@
       ]
     },
     {
+      "id": "pos.native-pos-initial-stock-route-gone.unit",
+      "lane": "unit",
+      "owner": "pos",
+      "modules": [
+        "pos"
+      ],
+      "files": [
+        "tests/unit/pos/native-pos-initial-stock-route-gone.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "POS initial physical stock is native-owned in Rust; the TS handler must never return."
+      },
+      "apps": [
+        "pos"
+      ],
+      "packages": [
+        "@erpx/pos-ui"
+      ]
+    },
+    {
       "id": "people.native-people-hr-settings-route-gone.unit",
       "lane": "unit",
       "owner": "people",

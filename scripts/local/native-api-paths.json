@@ -1020,6 +1020,30 @@
       "path": "stock-counts/initial-physical/{id}/{action}"
     },
     {
+      "method": "GET",
+      "path": "pos/initial-physical-stock"
+    },
+    {
+      "method": "GET",
+      "path": "pos/initial-physical-stock/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "pos/initial-physical-stock/{id}/flow"
+    },
+    {
+      "method": "POST",
+      "path": "pos/initial-physical-stock"
+    },
+    {
+      "method": "POST",
+      "path": "pos/initial-physical-stock/{id}/flow"
+    },
+    {
+      "method": "POST",
+      "path": "pos/initial-physical-stock/{id}/{action}"
+    },
+    {
       "method": "POST",
       "path": "landed-costs"
     },

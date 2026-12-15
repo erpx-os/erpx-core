@@ -7487,6 +7487,8 @@ async fn assemble_checked(
         let mut pos_startup_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut pos_startup_command_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut pos_initial_stock_targets = Vec::new();
         let mut release_acceptance_targets = Vec::new();
         let mut feature_catalogue_targets = Vec::new();
         let mut pos_stripe_webhook_targets = Vec::new();
@@ -8211,6 +8213,39 @@ async fn assemble_checked(
                                     ),
                                 ),
                             ),
+                        },
+                    );
+                }
+                #[cfg(feature = "existing-business")]
+                {
+                    let catalogue = Arc::new(
+                        current_package_catalogue()
+                            .map_err(|_| "PRIVATE_API_POS_INITIAL_STOCK_CONFIGURATION_INVALID")?,
+                    );
+                    let pos_initial_command = Arc::new(crate::inventory_count_commands::InventoryCountCommand {
+                        authorizer: authorizer.clone(),
+                        holding: holding.registration.holding_id.clone(),
+                        company: company.clone(),
+                        catalogue: catalogue.clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        environment: None,
+                        files_features: None,
+                    });
+                    pos_initial_stock_targets.push(
+                        erpx_pos_server::public::initial_physical_stock_http::PosInitialStockHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            backend: Arc::new(crate::pos_initial_stock::PosInitialStockBackend {
+                                policy: config.policy.clone(),
+                                scopes: Arc::new(FinanceJournalReadScopeHeaders),
+                                authorizer: authorizer.clone(),
+                                holding: holding.registration.holding_id.clone(),
+                                company: company.clone(),
+                                catalogue,
+                                clock: Arc::new(SharedClock(clock.clone())),
+                                commands: pos_initial_command,
+                            }),
                         },
                     );
                 }
@@ -13841,6 +13876,15 @@ Arc::new(crate::legal::LegalService::new(
                     pos_startup_command_targets,
                 )
                 .map_err(|_| "PRIVATE_API_POS_STARTUP_COMMAND_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !pos_initial_stock_targets.is_empty() {
+            router = router.merge(
+                erpx_pos_server::public::initial_physical_stock_http::pos_initial_stock_router(
+                    pos_initial_stock_targets,
+                )
+                .map_err(|_| "PRIVATE_API_POS_INITIAL_STOCK_CONFIGURATION_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]

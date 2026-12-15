@@ -36,7 +36,9 @@ use erpx_identity_access_server::public::{
 use erpx_inventory_server::public::flow_purchase_guard::{
     InventoryEnforcementMode, InventoryPurchaseAccessPort, InventoryPurchasedAccess,
 };
-use erpx_inventory_server::public::marked_count_authority::PgMarkedCountAuthorityPort;
+use erpx_inventory_server::public::marked_count_authority::{
+    MarkedCountKind, PgMarkedCountAuthorityPort,
+};
 use erpx_inventory_server::public::native_initial_physical_commands::{
     chain_seed_capture, require_seed_receipt, seed_proof_invalid,
 };
@@ -762,7 +764,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
         let captured = self
             .execute(host, headers, InitialOp::SeedCapture(input, key.to_owned()))
             .await?;
-        let chained = chain_seed_capture(&captured, key)?;
+        let chained = chain_seed_capture(MarkedCountKind::Initial, &captured, key)?;
         let seed_value = captured
             .get("seed")
             .cloned()

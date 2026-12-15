@@ -153,6 +153,27 @@ impl MarkedCountKind {
             MarkedCountKind::Initial => RD_INITIAL_COUNT_SOURCE_PROOF,
         }
     }
+
+    /// Wire `seed.kind` the generic Count create accepts for this
+    /// kind (inverse of `CountSeedKind::parse` in `counts.rs`).
+    pub fn seed_kind(self) -> &'static str {
+        match self {
+            MarkedCountKind::Service => "service",
+            MarkedCountKind::Pos => "pos",
+            MarkedCountKind::Manufacturing => "manufacturing",
+            MarkedCountKind::Initial => "initial",
+        }
+    }
+
+    /// Retained record `sourceKind` / seed-proof `kind` for this kind.
+    pub fn source_kind(self) -> &'static str {
+        match self {
+            MarkedCountKind::Service => "service-initial-physical-stock-count",
+            MarkedCountKind::Pos => "pos-initial-physical-stock-count",
+            MarkedCountKind::Manufacturing => "manufacturing-initial-physical-stock-count",
+            MarkedCountKind::Initial => "initial-physical-stock-count",
+        }
+    }
 }
 
 /// Queued-command authority revalidation and production-module checks for
@@ -651,6 +672,24 @@ mod tests {
                 MarkedCountKind::Initial
             ]
         );
+    }
+
+    #[test]
+    fn kind_seed_and_source_tables_match_count_seed_kind() {
+        let cases = [
+            (MarkedCountKind::Service, "service", "service-initial-physical-stock-count"),
+            (MarkedCountKind::Pos, "pos", "pos-initial-physical-stock-count"),
+            (
+                MarkedCountKind::Manufacturing,
+                "manufacturing",
+                "manufacturing-initial-physical-stock-count",
+            ),
+            (MarkedCountKind::Initial, "initial", "initial-physical-stock-count"),
+        ];
+        for (kind, seed_kind, source_kind) in cases {
+            assert_eq!(kind.seed_kind(), seed_kind);
+            assert_eq!(kind.source_kind(), source_kind);
+        }
     }
 
     #[tokio::test]
