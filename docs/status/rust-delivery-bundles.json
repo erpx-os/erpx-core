@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43947,
+    "revision": 43969,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:43:06.673Z",
-      "expiresAt": "2026-12-15T03:13:06.673Z",
+      "heartbeatAt": "2026-12-15T02:44:10.733Z",
+      "expiresAt": "2026-12-15T03:14:10.733Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -446390,8 +446390,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w50",
           "claimedAt": "2026-12-15T02:23:11.340Z",
-          "heartbeatAt": "2026-12-15T02:43:06.673Z",
-          "expiresAt": "2026-12-15T03:13:06.673Z",
+          "heartbeatAt": "2026-12-15T02:44:10.733Z",
+          "expiresAt": "2026-12-15T03:14:10.733Z",
           "generation": 358
         },
         "baseSha": null,
@@ -447936,22 +447936,64 @@
         "resources": [
           "owner:identity-access"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w78",
-          "claimedAt": "2026-12-15T02:38:53.466Z",
-          "heartbeatAt": "2026-12-15T02:43:06.673Z",
-          "expiresAt": "2026-12-15T03:13:06.673Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "c4a1eaa3a419372aae530f4e5ca02e543137a5ab",
+        "lastPushedSha": "c4a1eaa3a419372aae530f4e5ca02e543137a5ab",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "c4a1eaa3a419372aae530f4e5ca02e543137a5ab",
+            "sourceKind": "committed",
+            "note": "r10w78 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope identity-access",
+            "result": "passed",
+            "before": 5,
+            "after": 0,
+            "sourceSha": "c4a1eaa3a419372aae530f4e5ca02e543137a5ab",
+            "sourceKind": "committed",
+            "note": "legacy importer files in identity-access scope before=5 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "c4a1eaa3a419372aae530f4e5ca02e543137a5ab",
+            "sourceKind": "committed",
+            "note": "r10w78 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope identity-access",
+            "result": "passed",
+            "before": 5,
+            "after": 0,
+            "sourceSha": "c4a1eaa3a419372aae530f4e5ca02e543137a5ab",
+            "sourceKind": "committed",
+            "note": "legacy importer files in identity-access scope before=5 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "c4a1eaa3a419372aae530f4e5ca02e543137a5ab",
+            "sourceKind": "committed",
+            "note": "r10w78 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope identity-access",
+            "result": "passed",
+            "before": 5,
+            "after": 0,
+            "sourceSha": "c4a1eaa3a419372aae530f4e5ca02e543137a5ab",
+            "sourceKind": "committed",
+            "note": "legacy importer files in identity-access scope before=5 after=0 grep-verified"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Switch test importers and source-pins of @erpx/commercial-server/public/purchase-command-boundary in tests/integration/identity_access/** to @erpx/commercial-server/public/purchase-boundary-client; mirror landed production primed shapes (primePurchaseBoundary) in pin regexes. Zero legacy specifier mentions in scope. Targeted vitest on touched files + tsc. Report to .scratch/dev/lanes/r10w78/REPORT.md with census before/after.",
+        "nextAction": "r10w78 stamp migrated c4a1eaa3a419372aae530f4e5ca02e543137a5ab",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -447970,22 +448012,64 @@
         "resources": [
           "owner:learning"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w79",
-          "claimedAt": "2026-12-15T02:38:54.897Z",
-          "heartbeatAt": "2026-12-15T02:43:06.673Z",
-          "expiresAt": "2026-12-15T03:13:06.673Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "80a682e72525d1cb6e2baa7559220d075cf340ad",
+        "lastPushedSha": "80a682e72525d1cb6e2baa7559220d075cf340ad",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "80a682e72525d1cb6e2baa7559220d075cf340ad",
+            "sourceKind": "committed",
+            "note": "r10w79 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope learning",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "80a682e72525d1cb6e2baa7559220d075cf340ad",
+            "sourceKind": "committed",
+            "note": "legacy importer files in learning scope before=1 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "80a682e72525d1cb6e2baa7559220d075cf340ad",
+            "sourceKind": "committed",
+            "note": "r10w79 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope learning",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "80a682e72525d1cb6e2baa7559220d075cf340ad",
+            "sourceKind": "committed",
+            "note": "legacy importer files in learning scope before=1 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "80a682e72525d1cb6e2baa7559220d075cf340ad",
+            "sourceKind": "committed",
+            "note": "r10w79 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope learning",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "80a682e72525d1cb6e2baa7559220d075cf340ad",
+            "sourceKind": "committed",
+            "note": "legacy importer files in learning scope before=1 after=0 grep-verified"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Switch test importers and source-pins of @erpx/commercial-server/public/purchase-command-boundary in tests/integration/learning/** to @erpx/commercial-server/public/purchase-boundary-client; mirror landed production primed shapes in pin regexes. Zero legacy specifier mentions in scope. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w79/REPORT.md with census before/after.",
+        "nextAction": "r10w79 stamp migrated 80a682e72525d1cb6e2baa7559220d075cf340ad",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -448009,8 +448093,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w80",
           "claimedAt": "2026-12-15T02:38:56.377Z",
-          "heartbeatAt": "2026-12-15T02:43:06.673Z",
-          "expiresAt": "2026-12-15T03:13:06.673Z",
+          "heartbeatAt": "2026-12-15T02:44:10.733Z",
+          "expiresAt": "2026-12-15T03:14:10.733Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448038,22 +448122,64 @@
         "resources": [
           "owner:operations"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w81",
-          "claimedAt": "2026-12-15T02:38:57.819Z",
-          "heartbeatAt": "2026-12-15T02:43:06.673Z",
-          "expiresAt": "2026-12-15T03:13:06.673Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "8c8bef049cc6c2430968403f8e3c005664927159",
+        "lastPushedSha": "8c8bef049cc6c2430968403f8e3c005664927159",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "8c8bef049cc6c2430968403f8e3c005664927159",
+            "sourceKind": "committed",
+            "note": "r10w81 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope operations",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "8c8bef049cc6c2430968403f8e3c005664927159",
+            "sourceKind": "committed",
+            "note": "legacy importer files in operations scope before=1 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "8c8bef049cc6c2430968403f8e3c005664927159",
+            "sourceKind": "committed",
+            "note": "r10w81 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope operations",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "8c8bef049cc6c2430968403f8e3c005664927159",
+            "sourceKind": "committed",
+            "note": "legacy importer files in operations scope before=1 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "8c8bef049cc6c2430968403f8e3c005664927159",
+            "sourceKind": "committed",
+            "note": "r10w81 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope operations",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "8c8bef049cc6c2430968403f8e3c005664927159",
+            "sourceKind": "committed",
+            "note": "legacy importer files in operations scope before=1 after=0 grep-verified"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Switch test importers and source-pins of @erpx/commercial-server/public/purchase-command-boundary in tests/integration/operations/** to @erpx/commercial-server/public/purchase-boundary-client; mirror landed production primed shapes in pin regexes. Zero legacy specifier mentions in scope. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w81/REPORT.md with census before/after.",
+        "nextAction": "r10w81 stamp migrated 8c8bef049cc6c2430968403f8e3c005664927159",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -448073,22 +448199,64 @@
         "resources": [
           "owner:manufacturing"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w82",
-          "claimedAt": "2026-12-15T02:38:59.269Z",
-          "heartbeatAt": "2026-12-15T02:43:06.673Z",
-          "expiresAt": "2026-12-15T03:13:06.673Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "cba200da7b95ca99b1ea512e664870681777a955",
+        "lastPushedSha": "cba200da7b95ca99b1ea512e664870681777a955",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "cba200da7b95ca99b1ea512e664870681777a955",
+            "sourceKind": "committed",
+            "note": "r10w82 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope manufacturing",
+            "result": "passed",
+            "before": 3,
+            "after": 0,
+            "sourceSha": "cba200da7b95ca99b1ea512e664870681777a955",
+            "sourceKind": "committed",
+            "note": "legacy importer files in manufacturing scope before=3 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "cba200da7b95ca99b1ea512e664870681777a955",
+            "sourceKind": "committed",
+            "note": "r10w82 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope manufacturing",
+            "result": "passed",
+            "before": 3,
+            "after": 0,
+            "sourceSha": "cba200da7b95ca99b1ea512e664870681777a955",
+            "sourceKind": "committed",
+            "note": "legacy importer files in manufacturing scope before=3 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "cba200da7b95ca99b1ea512e664870681777a955",
+            "sourceKind": "committed",
+            "note": "r10w82 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope manufacturing",
+            "result": "passed",
+            "before": 3,
+            "after": 0,
+            "sourceSha": "cba200da7b95ca99b1ea512e664870681777a955",
+            "sourceKind": "committed",
+            "note": "legacy importer files in manufacturing scope before=3 after=0 grep-verified"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Switch test/support importers and source-pins of @erpx/commercial-server/public/purchase-command-boundary in tests/integration/manufacturing/** and tests/support/manufacturing/** to @erpx/commercial-server/public/purchase-boundary-client; mirror landed production primed shapes in pin regexes. Zero legacy specifier mentions in scope. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w82/REPORT.md with census before/after.",
+        "nextAction": "r10w82 stamp migrated cba200da7b95ca99b1ea512e664870681777a955",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -448109,22 +448277,64 @@
         "resources": [
           "owner:commercial"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w83",
-          "claimedAt": "2026-12-15T02:39:00.728Z",
-          "heartbeatAt": "2026-12-15T02:43:06.673Z",
-          "expiresAt": "2026-12-15T03:13:06.673Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "f2bbee04e41814b987b24f3c0dfd69d737d9d9aa",
+        "lastPushedSha": "f2bbee04e41814b987b24f3c0dfd69d737d9d9aa",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "f2bbee04e41814b987b24f3c0dfd69d737d9d9aa",
+            "sourceKind": "committed",
+            "note": "r10w83 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope commercial",
+            "result": "passed",
+            "before": 4,
+            "after": 0,
+            "sourceSha": "f2bbee04e41814b987b24f3c0dfd69d737d9d9aa",
+            "sourceKind": "committed",
+            "note": "legacy importer files in commercial scope before=4 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "f2bbee04e41814b987b24f3c0dfd69d737d9d9aa",
+            "sourceKind": "committed",
+            "note": "r10w83 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope commercial",
+            "result": "passed",
+            "before": 4,
+            "after": 0,
+            "sourceSha": "f2bbee04e41814b987b24f3c0dfd69d737d9d9aa",
+            "sourceKind": "committed",
+            "note": "legacy importer files in commercial scope before=4 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "f2bbee04e41814b987b24f3c0dfd69d737d9d9aa",
+            "sourceKind": "committed",
+            "note": "r10w83 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope commercial",
+            "result": "passed",
+            "before": 4,
+            "after": 0,
+            "sourceSha": "f2bbee04e41814b987b24f3c0dfd69d737d9d9aa",
+            "sourceKind": "committed",
+            "note": "legacy importer files in commercial scope before=4 after=0 grep-verified"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Switch test importers and source-pins of @erpx/commercial-server/public/purchase-command-boundary in tests/integration/commercial/**, tests/unit/commercial/**, tests/unit/shared.commerce/** to @erpx/commercial-server/public/purchase-boundary-client; mirror landed production primed shapes in pin regexes. NOTE purchase-command-boundary.ts itself is Wave D removal target, do not edit commercial crate. Zero legacy specifier mentions in scope. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w83/REPORT.md with census before/after.",
+        "nextAction": "r10w83 stamp migrated f2bbee04e41814b987b24f3c0dfd69d737d9d9aa",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -448143,22 +448353,64 @@
         "resources": [
           "owner:pos"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w84",
-          "claimedAt": "2026-12-15T02:39:02.176Z",
-          "heartbeatAt": "2026-12-15T02:43:06.673Z",
-          "expiresAt": "2026-12-15T03:13:06.673Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "bd3b5b9e0eb8f637dd301a233799788f43970898",
+        "lastPushedSha": "bd3b5b9e0eb8f637dd301a233799788f43970898",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "bd3b5b9e0eb8f637dd301a233799788f43970898",
+            "sourceKind": "committed",
+            "note": "r10w84 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope pos",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "bd3b5b9e0eb8f637dd301a233799788f43970898",
+            "sourceKind": "committed",
+            "note": "legacy importer files in pos scope before=1 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "bd3b5b9e0eb8f637dd301a233799788f43970898",
+            "sourceKind": "committed",
+            "note": "r10w84 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope pos",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "bd3b5b9e0eb8f637dd301a233799788f43970898",
+            "sourceKind": "committed",
+            "note": "legacy importer files in pos scope before=1 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "bd3b5b9e0eb8f637dd301a233799788f43970898",
+            "sourceKind": "committed",
+            "note": "r10w84 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope pos",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "bd3b5b9e0eb8f637dd301a233799788f43970898",
+            "sourceKind": "committed",
+            "note": "legacy importer files in pos scope before=1 after=0 grep-verified"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Switch test importers and source-pins of @erpx/commercial-server/public/purchase-command-boundary in tests/integration/pos/** to @erpx/commercial-server/public/purchase-boundary-client; mirror landed production primed shapes in pin regexes. Zero legacy specifier mentions in scope. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w84/REPORT.md with census before/after.",
+        "nextAction": "r10w84 stamp migrated bd3b5b9e0eb8f637dd301a233799788f43970898",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -448178,22 +448430,64 @@
         "resources": [
           "owner:runtime"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w85",
-          "claimedAt": "2026-12-15T02:39:03.625Z",
-          "heartbeatAt": "2026-12-15T02:43:06.673Z",
-          "expiresAt": "2026-12-15T03:13:06.673Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "a37bdf870beeef9c42f41edcb83764d783ae8326",
+        "lastPushedSha": "a37bdf870beeef9c42f41edcb83764d783ae8326",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "a37bdf870beeef9c42f41edcb83764d783ae8326",
+            "sourceKind": "committed",
+            "note": "r10w85 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope runtime",
+            "result": "passed",
+            "before": 13,
+            "after": 0,
+            "sourceSha": "a37bdf870beeef9c42f41edcb83764d783ae8326",
+            "sourceKind": "committed",
+            "note": "legacy importer files in runtime scope before=13 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "a37bdf870beeef9c42f41edcb83764d783ae8326",
+            "sourceKind": "committed",
+            "note": "r10w85 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope runtime",
+            "result": "passed",
+            "before": 13,
+            "after": 0,
+            "sourceSha": "a37bdf870beeef9c42f41edcb83764d783ae8326",
+            "sourceKind": "committed",
+            "note": "legacy importer files in runtime scope before=13 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "a37bdf870beeef9c42f41edcb83764d783ae8326",
+            "sourceKind": "committed",
+            "note": "r10w85 Done zero legacy"
+          },
+          {
+            "command": "retirement:ts-writes purchase-command-boundary scope runtime",
+            "result": "passed",
+            "before": 13,
+            "after": 0,
+            "sourceSha": "a37bdf870beeef9c42f41edcb83764d783ae8326",
+            "sourceKind": "committed",
+            "note": "legacy importer files in runtime scope before=13 after=0 grep-verified"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Switch remaining runtime adopters of @erpx/commercial-server/public/purchase-command-boundary (adapters/executive/talent-evidence.ts, adapters/executive/metrics.ts and any others found by grep) to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only specifier-only, preserve locks/steps/keys/semantics. Zero legacy specifier mentions in platform/runtime/server/src. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w85/REPORT.md with census before/after.",
+        "nextAction": "r10w85 stamp migrated a37bdf870beeef9c42f41edcb83764d783ae8326",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -448217,8 +448511,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w86",
           "claimedAt": "2026-12-15T02:41:16.975Z",
-          "heartbeatAt": "2026-12-15T02:43:06.673Z",
-          "expiresAt": "2026-12-15T03:13:06.673Z",
+          "heartbeatAt": "2026-12-15T02:44:10.733Z",
+          "expiresAt": "2026-12-15T03:14:10.733Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448251,8 +448545,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w87",
           "claimedAt": "2026-12-15T02:41:18.512Z",
-          "heartbeatAt": "2026-12-15T02:43:06.673Z",
-          "expiresAt": "2026-12-15T03:13:06.673Z",
+          "heartbeatAt": "2026-12-15T02:44:10.733Z",
+          "expiresAt": "2026-12-15T03:14:10.733Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448285,8 +448579,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w88",
           "claimedAt": "2026-12-15T02:41:20.079Z",
-          "heartbeatAt": "2026-12-15T02:43:06.673Z",
-          "expiresAt": "2026-12-15T03:13:06.673Z",
+          "heartbeatAt": "2026-12-15T02:44:10.733Z",
+          "expiresAt": "2026-12-15T03:14:10.733Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448319,8 +448613,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w89",
           "claimedAt": "2026-12-15T02:41:21.686Z",
-          "heartbeatAt": "2026-12-15T02:43:06.673Z",
-          "expiresAt": "2026-12-15T03:13:06.673Z",
+          "heartbeatAt": "2026-12-15T02:44:10.733Z",
+          "expiresAt": "2026-12-15T03:14:10.733Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448353,8 +448647,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w90",
           "claimedAt": "2026-12-15T02:41:23.263Z",
-          "heartbeatAt": "2026-12-15T02:43:06.673Z",
-          "expiresAt": "2026-12-15T03:13:06.673Z",
+          "heartbeatAt": "2026-12-15T02:44:10.733Z",
+          "expiresAt": "2026-12-15T03:14:10.733Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448387,8 +448681,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w91",
           "claimedAt": "2026-12-15T02:41:24.803Z",
-          "heartbeatAt": "2026-12-15T02:43:06.673Z",
-          "expiresAt": "2026-12-15T03:13:06.673Z",
+          "heartbeatAt": "2026-12-15T02:44:10.733Z",
+          "expiresAt": "2026-12-15T03:14:10.733Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448422,8 +448716,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w92",
           "claimedAt": "2026-12-15T02:43:09.512Z",
-          "heartbeatAt": "2026-12-15T02:43:09.512Z",
-          "expiresAt": "2026-12-15T03:13:09.512Z",
+          "heartbeatAt": "2026-12-15T02:44:10.733Z",
+          "expiresAt": "2026-12-15T03:14:10.733Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448456,8 +448750,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w93",
           "claimedAt": "2026-12-15T02:43:11.073Z",
-          "heartbeatAt": "2026-12-15T02:43:11.073Z",
-          "expiresAt": "2026-12-15T03:13:11.073Z",
+          "heartbeatAt": "2026-12-15T02:44:10.733Z",
+          "expiresAt": "2026-12-15T03:14:10.733Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448493,8 +448787,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w94",
           "claimedAt": "2026-12-15T02:43:12.667Z",
-          "heartbeatAt": "2026-12-15T02:43:12.667Z",
-          "expiresAt": "2026-12-15T03:13:12.667Z",
+          "heartbeatAt": "2026-12-15T02:44:10.733Z",
+          "expiresAt": "2026-12-15T03:14:10.733Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448530,8 +448824,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w95",
           "claimedAt": "2026-12-15T02:43:14.219Z",
-          "heartbeatAt": "2026-12-15T02:43:14.219Z",
-          "expiresAt": "2026-12-15T03:13:14.219Z",
+          "heartbeatAt": "2026-12-15T02:44:10.733Z",
+          "expiresAt": "2026-12-15T03:14:10.733Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448552,20 +448846,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3729,
-      "migratedPackets": 3602,
+      "migratedPackets": 3609,
       "statusCounts": {
         "pending": 1,
-        "in_progress": 19,
+        "in_progress": 12,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3602,
+        "migrated": 3609,
         "blocked": 107,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:43:14.231Z",
+    "updatedAt": "2026-12-15T02:44:32.036Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
