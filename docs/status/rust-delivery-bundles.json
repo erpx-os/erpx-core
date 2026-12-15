@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44344,
+    "revision": 44350,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T04:42:16.728Z",
-      "expiresAt": "2026-12-15T05:12:16.728Z",
+      "heartbeatAt": "2026-12-15T04:44:48.575Z",
+      "expiresAt": "2026-12-15T05:14:48.575Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -452303,19 +452303,30 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r11w09",
-          "claimedAt": "2026-12-15T04:17:39.473Z",
-          "heartbeatAt": "2026-12-15T04:42:16.728Z",
-          "expiresAt": "2026-12-15T05:12:16.728Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "dba018c25b22b7e115f1d2f25398e0ebda8b8b05",
+        "lastPushedSha": "dba018c25b22b7e115f1d2f25398e0ebda8b8b05",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-people-payroll-server --lib work_review_detail",
+            "result": "passed",
+            "sourceSha": "dba018c25b22b7e115f1d2f25398e0ebda8b8b05",
+            "sourceKind": "committed",
+            "note": "5 passed (lead re-run; DB test leased-PG per lane); leave_approval 4 passed per lane"
+          },
+          {
+            "command": "retirement:ts-writes -- ':(glob)modules/people-payroll/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "dba018c25b22b7e115f1d2f25398e0ebda8b8b05",
+            "sourceKind": "committed",
+            "owner": "people-payroll",
+            "before": 0,
+            "after": 0,
+            "note": "Slice deletes 0 TS writes. flat-zero via migrated same-owner siblings after=0."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -452330,7 +452341,7 @@
         "resources": [
           "owner:people-payroll-review-details"
         ],
-        "nextAction": "Per r10w140 section2 + WorkIntakeReviewBackend trait (work_intake_review_http.rs:75-105): implement expense_detail/leave_detail/leave_evidence standalone Pg reads in people-payroll mirroring trait fact shapes + TS getWorkReview branches (headers/cookie carried in trait request); tests; REPORT composition adapter. No composition/work-projection edits."
+        "nextAction": "Composition: WorkIntakeReviewBackend expense/leave/evidence adapters over work_review_detail (gaps G1-G6 in r11w09 REPORT: permissions/aliases/expiry sourcing is lead-owned)."
       },
       {
         "goalId": "G4",
@@ -452487,8 +452498,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w13",
           "claimedAt": "2026-12-15T04:31:13.989Z",
-          "heartbeatAt": "2026-12-15T04:42:16.728Z",
-          "expiresAt": "2026-12-15T05:12:16.728Z",
+          "heartbeatAt": "2026-12-15T04:44:48.575Z",
+          "expiresAt": "2026-12-15T05:14:48.575Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452636,8 +452647,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w17",
           "claimedAt": "2026-12-15T04:38:56.065Z",
-          "heartbeatAt": "2026-12-15T04:42:16.728Z",
-          "expiresAt": "2026-12-15T05:12:16.728Z",
+          "heartbeatAt": "2026-12-15T04:44:48.575Z",
+          "expiresAt": "2026-12-15T05:14:48.575Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452660,8 +452671,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w18",
           "claimedAt": "2026-12-15T04:43:28.337Z",
-          "heartbeatAt": "2026-12-15T04:43:28.337Z",
-          "expiresAt": "2026-12-15T05:13:28.337Z",
+          "heartbeatAt": "2026-12-15T04:44:48.575Z",
+          "expiresAt": "2026-12-15T05:14:48.575Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452694,8 +452705,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w19",
           "claimedAt": "2026-12-15T04:43:30.080Z",
-          "heartbeatAt": "2026-12-15T04:43:30.080Z",
-          "expiresAt": "2026-12-15T05:13:30.080Z",
+          "heartbeatAt": "2026-12-15T04:44:48.575Z",
+          "expiresAt": "2026-12-15T05:14:48.575Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452717,6 +452728,42 @@
           "owner:pos-catchall-proof"
         ],
         "nextAction": "Read-only: register pos/{...path} + pos/startup/{...path} + pos/initial-physical-stock/{...path}: TS branch families vs landed Rust pos routes, per-branch verdict + implementation lane breakdown (r11w17 owns startup exact). REPORT only."
+      },
+      {
+        "id": "cutover.people_payroll.trait_widening",
+        "goalId": "G4",
+        "owner": "people-payroll",
+        "kind": "migration",
+        "title": "Execute trait widening S1+S2 (PeopleCoreActor) per r11w15 design",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/people-payroll/server/src/**",
+          "modules/identity-access/server/src/adapters/iam_overview_pg.rs",
+          "modules/identity-access/server/src/public/iam_overview_pg.rs"
+        ],
+        "resources": [
+          "owner:people-payroll-trait-widening"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w20",
+          "claimedAt": "2026-12-15T04:45:44.600Z",
+          "heartbeatAt": "2026-12-15T04:45:44.600Z",
+          "expiresAt": "2026-12-15T05:15:44.600Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Execute r11w15 REPORT S1+S2 (+S4a PgTemplates if design-scoped): PeopleCoreActor struct, widen 9 traits, update in-crate callers/fakes/tests + PgIamOverview signature (identity files listed). Lifecycle GPO stays None fail-closed. Operations mirror deletion is follow-up lane.",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -452725,21 +452772,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3793,
-      "migratedPackets": 3652,
+      "totalPackets": 3794,
+      "migratedPackets": 3653,
       "statusCounts": {
         "pending": 3,
         "in_progress": 3,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3652,
+        "migrated": 3653,
         "blocked": 135,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T04:43:45.120Z",
+    "updatedAt": "2026-12-15T04:45:44.609Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
