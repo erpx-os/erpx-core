@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44179,
+    "revision": 44188,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T03:07:29.054Z",
-      "expiresAt": "2026-12-15T03:37:29.054Z",
+      "heartbeatAt": "2026-12-15T03:09:03.929Z",
+      "expiresAt": "2026-12-15T03:39:03.929Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -451275,6 +451275,142 @@
         "nextAction": "r10w139 stamp migrated",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.work_projection.mount-prep",
+        "goalId": "G4",
+        "owner": "work-projection",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Mount-readiness prep (r10w140)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/work-projection/server/src/**"
+        ],
+        "resources": [
+          "owner:work-projection"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w140",
+          "claimedAt": "2026-12-15T03:09:10.727Z",
+          "heartbeatAt": "2026-12-15T03:09:10.727Z",
+          "expiresAt": "2026-12-15T03:39:10.727Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Routers: native_r3_page_layouts_read (page-layouts GET+POST, register executesSql:false — verify actual SQL), work_intake_review_router (work/intake GET, work/review GET), work_summary_router (work/summary GET), work_reports_router (work/reports GET; note /work/native-report POST is a different path). Mount-readiness prep (composition mount is lead-owned; do NOT edit composition): for each router named in the task, verify it executes real SQL on the happy path (no fail-closed Unavailable stubs, no plan-only), run targeted cargo tests for those modules (default target/), and report per router: executesSql verdict, backend/port requirements, exact PDA mount lines proposed (router fn + path prefix), gateway entries needed, and any TS-branch gaps vs the TS handler named in r10w96 REPORT. Fix owner-crate defects you find inside allowedPaths only if small and test-covered; otherwise report. Report to .scratch/dev/lanes/r10w140/REPORT.md with per-router verdict table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.records.mount-prep",
+        "goalId": "G4",
+        "owner": "records",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Mount-readiness prep (r10w141)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/records/server/src/**"
+        ],
+        "resources": [
+          "owner:records"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w141",
+          "claimedAt": "2026-12-15T03:09:12.229Z",
+          "heartbeatAt": "2026-12-15T03:09:12.229Z",
+          "expiresAt": "2026-12-15T03:39:12.229Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Routers: self_service_http_router (self-service/summary GET; TS derives X-ERPX-Work-Count header — verify Rust parity), request_page_http_router (work/intake branch). Mount-readiness prep (composition mount is lead-owned; do NOT edit composition): for each router named in the task, verify it executes real SQL on the happy path (no fail-closed Unavailable stubs, no plan-only), run targeted cargo tests for those modules (default target/), and report per router: executesSql verdict, backend/port requirements, exact PDA mount lines proposed (router fn + path prefix), gateway entries needed, and any TS-branch gaps vs the TS handler named in r10w96 REPORT. Fix owner-crate defects you find inside allowedPaths only if small and test-covered; otherwise report. Report to .scratch/dev/lanes/r10w141/REPORT.md with per-router verdict table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.people_payroll.mount-prep",
+        "goalId": "G4",
+        "owner": "people-payroll",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Mount-readiness prep (r10w142)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/people-payroll/server/src/**"
+        ],
+        "resources": [
+          "owner:people-payroll"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w142",
+          "claimedAt": "2026-12-15T03:09:13.729Z",
+          "heartbeatAt": "2026-12-15T03:09:13.729Z",
+          "expiresAt": "2026-12-15T03:39:13.729Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Routers: native_r3_people_core PAY_GROUPS_PATH (people/hire-handoffs/{id}/pay-groups GET), native_r3_hire_handoff_pay_group router_with_ports (POST), native_r3_self_service (self-service next-shift fact), overtime_r3 mount (GET reads real Pg; POST/PATCH preview+command fail-closed Unavailable — assess what implementation the command ports need, implement only if fully owned by this crate with tests, else report exact port surface for lead). Mount-readiness prep (composition mount is lead-owned; do NOT edit composition): for each router named in the task, verify it executes real SQL on the happy path (no fail-closed Unavailable stubs, no plan-only), run targeted cargo tests for those modules (default target/), and report per router: executesSql verdict, backend/port requirements, exact PDA mount lines proposed (router fn + path prefix), gateway entries needed, and any TS-branch gaps vs the TS handler named in r10w96 REPORT. Fix owner-crate defects you find inside allowedPaths only if small and test-covered; otherwise report. Report to .scratch/dev/lanes/r10w142/REPORT.md with per-router verdict table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.workflow.mount-prep",
+        "goalId": "G4",
+        "owner": "workflow",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Mount-readiness prep (r10w143)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/workflow/server/src/**"
+        ],
+        "resources": [
+          "owner:workflow"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w143",
+          "claimedAt": "2026-12-15T03:09:15.201Z",
+          "heartbeatAt": "2026-12-15T03:09:15.201Z",
+          "expiresAt": "2026-12-15T03:39:15.201Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Routers: routing_attention_http_router (routing-attention GET, Pg adapter exists per r10w96). Mount-readiness prep (composition mount is lead-owned; do NOT edit composition): for each router named in the task, verify it executes real SQL on the happy path (no fail-closed Unavailable stubs, no plan-only), run targeted cargo tests for those modules (default target/), and report per router: executesSql verdict, backend/port requirements, exact PDA mount lines proposed (router fn + path prefix), gateway entries needed, and any TS-branch gaps vs the TS handler named in r10w96 REPORT. Fix owner-crate defects you find inside allowedPaths only if small and test-covered; otherwise report. Report to .scratch/dev/lanes/r10w143/REPORT.md with per-router verdict table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -451283,11 +451419,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3767,
+      "totalPackets": 3771,
       "migratedPackets": 3634,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 0,
+        "in_progress": 4,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3634,
@@ -451297,7 +451433,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T03:07:42.685Z",
+    "updatedAt": "2026-12-15T03:09:15.209Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
