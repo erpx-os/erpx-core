@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44050,
+    "revision": 44067,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:51:03.460Z",
-      "expiresAt": "2026-12-15T03:21:03.460Z",
+      "heartbeatAt": "2026-12-15T02:52:08.122Z",
+      "expiresAt": "2026-12-15T03:22:08.122Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -446385,22 +446385,64 @@
         "resources": [
           "owner:finance"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w50",
-          "claimedAt": "2026-12-15T02:23:11.340Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "8e2aecb5a5037de1cb06f14d82c41899213bab46",
+        "lastPushedSha": "8e2aecb5a5037de1cb06f14d82c41899213bab46",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "8e2aecb5a5037de1cb06f14d82c41899213bab46",
+            "sourceKind": "committed",
+            "note": "r10w50 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope finance",
+            "result": "passed",
+            "before": 29,
+            "after": 0,
+            "sourceSha": "8e2aecb5a5037de1cb06f14d82c41899213bab46",
+            "sourceKind": "committed",
+            "note": "finance scope route files before=29 after=0"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "8e2aecb5a5037de1cb06f14d82c41899213bab46",
+            "sourceKind": "committed",
+            "note": "r10w50 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope finance",
+            "result": "passed",
+            "before": 29,
+            "after": 0,
+            "sourceSha": "8e2aecb5a5037de1cb06f14d82c41899213bab46",
+            "sourceKind": "committed",
+            "note": "finance scope route files before=29 after=0"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "8e2aecb5a5037de1cb06f14d82c41899213bab46",
+            "sourceKind": "committed",
+            "note": "r10w50 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope finance",
+            "result": "passed",
+            "before": 29,
+            "after": 0,
+            "sourceSha": "8e2aecb5a5037de1cb06f14d82c41899213bab46",
+            "sourceKind": "committed",
+            "note": "finance scope route files before=29 after=0"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md + census-files.txt (finance ~29 importer files) and .scratch/dev/lanes/r10w44/REPORT.md (landed commerce C2 recipe). Switch finance adopters from legacy purchase-command-boundary to @erpx/commercial-server/public/purchase-boundary-client: sync users await primePurchaseBoundary at existing assembly points, read-only users specifier-only. Preserve locks/steps/keys/semantics. Final state: zero legacy specifier imports in finance crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w50/REPORT.md with census delta.",
+        "nextAction": "r10w50 stamp migrated 8e2aecb5a5037de1cb06f14d82c41899213bab46",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -449005,15 +449047,64 @@
         "resources": [
           "owner:platform-administration"
         ],
-        "status": "blocked",
+        "status": "migrated",
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "fdd24eda1d0e1dce041ba57b15e1e797c221b9e6",
+        "lastPushedSha": "fdd24eda1d0e1dce041ba57b15e1e797c221b9e6",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "fdd24eda1d0e1dce041ba57b15e1e797c221b9e6",
+            "sourceKind": "committed",
+            "note": "r10w92 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope platform-administration",
+            "result": "passed",
+            "before": 3,
+            "after": 0,
+            "sourceSha": "fdd24eda1d0e1dce041ba57b15e1e797c221b9e6",
+            "sourceKind": "committed",
+            "note": "platform-administration scope route files before=3 after=0"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "fdd24eda1d0e1dce041ba57b15e1e797c221b9e6",
+            "sourceKind": "committed",
+            "note": "r10w92 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope platform-administration",
+            "result": "passed",
+            "before": 3,
+            "after": 0,
+            "sourceSha": "fdd24eda1d0e1dce041ba57b15e1e797c221b9e6",
+            "sourceKind": "committed",
+            "note": "platform-administration scope route files before=3 after=0"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "fdd24eda1d0e1dce041ba57b15e1e797c221b9e6",
+            "sourceKind": "committed",
+            "note": "r10w92 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope platform-administration",
+            "result": "passed",
+            "before": 3,
+            "after": 0,
+            "sourceSha": "fdd24eda1d0e1dce041ba57b15e1e797c221b9e6",
+            "sourceKind": "committed",
+            "note": "platform-administration scope route files before=3 after=0"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
-        "nextAction": "r10w92 proof BLOCKED (fail-closed, no deletions). Gaps and proof table in .scratch/dev/lanes/r10w92/REPORT.md; implement missing Rust coverage then re-claim deletion.",
+        "blocker": null,
+        "nextAction": "r10w92 stamp migrated fdd24eda1d0e1dce041ba57b15e1e797c221b9e6",
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w92",
@@ -449179,8 +449270,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w97",
           "claimedAt": "2026-12-15T02:45:59.192Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
+          "heartbeatAt": "2026-12-15T02:52:08.122Z",
+          "expiresAt": "2026-12-15T03:22:08.122Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449208,23 +449299,23 @@
         "resources": [
           "owner:products-people-ui-src-routes-api-v1-holding"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w98",
-          "claimedAt": "2026-12-15T02:46:00.694Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/people/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/people/access/{...path};/api/v1/holdings/{holdingSlug}/people/roster;/api/v1/holdings/{holdingSlug}/people/explorer-detail;/api/v1/holdings/{holdingSlug}/people/hr-settings;/api/v1/holdings/{holdingSlug}/people/evaluation/{...path}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w98/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w98 fail-closed BLOCKED no deletions; proof/gaps in .scratch/dev/lanes/r10w98/REPORT.md; implement missing Rust coverage then re-claim deletion.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w98",
+          "at": "2026-12-15T02:52:16.573Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w98 fail-closed BLOCKED no deletions; proof/gaps in .scratch/dev/lanes/r10w98/REPORT.md; implement missing Rust coverage then re-claim deletion."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449269,23 +449360,23 @@
         "resources": [
           "owner:modules-pos-ui-src-routes-api-v1-holdings-ho"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w100",
-          "claimedAt": "2026-12-15T02:46:03.200Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for register-present TS routes in modules/pos/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/pos/initial-physical-stock/{...path};/api/v1/holdings/{holdingSlug}/pos/{...path};/api/v1/holdings/{holdingSlug}/pos/startup/{...path};/api/v1/holdings/{holdingSlug}/pos/startup. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w100/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w100 fail-closed BLOCKED no deletions; proof/gaps in .scratch/dev/lanes/r10w100/REPORT.md; implement missing Rust coverage then re-claim deletion.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w100",
+          "at": "2026-12-15T02:52:17.382Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w100 fail-closed BLOCKED no deletions; proof/gaps in .scratch/dev/lanes/r10w100/REPORT.md; implement missing Rust coverage then re-claim deletion."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449303,23 +449394,23 @@
         "resources": [
           "owner:modules-manufacturing-ui-src-routes-api-v1-h"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w101",
-          "claimedAt": "2026-12-15T02:46:04.724Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for register-present TS routes in modules/manufacturing/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/production/initial-physical-stock/{...path};/api/v1/holdings/{holdingSlug}/production/posting-setup/{...path};/api/v1/holdings/{holdingSlug}/production. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w101/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w101 fail-closed BLOCKED no deletions; proof/gaps in .scratch/dev/lanes/r10w101/REPORT.md; implement missing Rust coverage then re-claim deletion.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w101",
+          "at": "2026-12-15T02:52:18.183Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w101 fail-closed BLOCKED no deletions; proof/gaps in .scratch/dev/lanes/r10w101/REPORT.md; implement missing Rust coverage then re-claim deletion."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449369,8 +449460,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w103",
           "claimedAt": "2026-12-15T02:46:07.212Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
+          "heartbeatAt": "2026-12-15T02:52:08.122Z",
+          "expiresAt": "2026-12-15T03:22:08.122Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449398,23 +449489,23 @@
         "resources": [
           "owner:modules-projects-ui-src-routes-api-v1-holdin"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w104",
-          "claimedAt": "2026-12-15T02:46:08.890Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for register-present TS routes in modules/projects/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/projects/{...path};/api/v1/holdings/{holdingSlug}/people/project-worker-startup/{...path}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w104/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w104 neither BLOCKED nor deletions at train; inspect .scratch/dev/lanes/r10w104/REPORT.md",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w104",
+          "at": "2026-12-15T02:52:19.078Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w104 neither BLOCKED nor deletions at train; inspect .scratch/dev/lanes/r10w104/REPORT.md"
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449437,8 +449528,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w105",
           "claimedAt": "2026-12-15T02:46:10.505Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
+          "heartbeatAt": "2026-12-15T02:52:08.122Z",
+          "expiresAt": "2026-12-15T03:22:08.122Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449471,8 +449562,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w106",
           "claimedAt": "2026-12-15T02:46:12.041Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
+          "heartbeatAt": "2026-12-15T02:52:08.122Z",
+          "expiresAt": "2026-12-15T03:22:08.122Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449500,23 +449591,23 @@
         "resources": [
           "owner:platform-workplace-src-routes-api-v1-front"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w107",
-          "claimedAt": "2026-12-15T02:46:13.609Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for register-present TS routes in platform/workplace/src/routes/api/v1/front: /api/v1/front/{holdingSlug}/{companySlug}/{app}/{...path}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w107/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w107 fail-closed BLOCKED no deletions; proof/gaps in .scratch/dev/lanes/r10w107/REPORT.md; implement missing Rust coverage then re-claim deletion.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w107",
+          "at": "2026-12-15T02:52:19.866Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w107 fail-closed BLOCKED no deletions; proof/gaps in .scratch/dev/lanes/r10w107/REPORT.md; implement missing Rust coverage then re-claim deletion."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449561,23 +449652,23 @@
         "resources": [
           "owner:modules-sales-ui-src-routes-api-v1-holdings-"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w109",
-          "claimedAt": "2026-12-15T02:46:16.107Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for register-present TS routes in modules/sales/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/marketing. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w109/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w109 neither BLOCKED nor deletions at train; inspect .scratch/dev/lanes/r10w109/REPORT.md",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w109",
+          "at": "2026-12-15T02:52:20.671Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w109 neither BLOCKED nor deletions at train; inspect .scratch/dev/lanes/r10w109/REPORT.md"
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449600,8 +449691,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w110",
           "claimedAt": "2026-12-15T02:46:17.673Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
+          "heartbeatAt": "2026-12-15T02:52:08.122Z",
+          "expiresAt": "2026-12-15T03:22:08.122Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449656,23 +449747,23 @@
         "resources": [
           "owner:modules-pms-ui-src-routes-api-v1-holdings-ho"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w112",
-          "claimedAt": "2026-12-15T02:46:20.186Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for register-present TS routes in modules/pms/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/pms/stripe-payments. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w112/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w112 fail-closed BLOCKED no deletions; proof/gaps in .scratch/dev/lanes/r10w112/REPORT.md; implement missing Rust coverage then re-claim deletion.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w112",
+          "at": "2026-12-15T02:52:21.473Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w112 fail-closed BLOCKED no deletions; proof/gaps in .scratch/dev/lanes/r10w112/REPORT.md; implement missing Rust coverage then re-claim deletion."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449695,8 +449786,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w113",
           "claimedAt": "2026-12-15T02:46:21.811Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
+          "heartbeatAt": "2026-12-15T02:52:08.122Z",
+          "expiresAt": "2026-12-15T03:22:08.122Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449729,8 +449820,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w114",
           "claimedAt": "2026-12-15T02:46:23.409Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
+          "heartbeatAt": "2026-12-15T02:52:08.122Z",
+          "expiresAt": "2026-12-15T03:22:08.122Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449758,23 +449849,23 @@
         "resources": [
           "owner:platform-workplace-src-routes-api-v1-me"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w115",
-          "claimedAt": "2026-12-15T02:46:24.949Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for register-present TS routes in platform/workplace/src/routes/api/v1/me: /api/v1/me/page-layouts/{pageKey}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w115/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w115 neither BLOCKED nor deletions at train; inspect .scratch/dev/lanes/r10w115/REPORT.md",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w115",
+          "at": "2026-12-15T02:52:22.244Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w115 neither BLOCKED nor deletions at train; inspect .scratch/dev/lanes/r10w115/REPORT.md"
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449797,8 +449888,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w116",
           "claimedAt": "2026-12-15T02:46:26.499Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
+          "heartbeatAt": "2026-12-15T02:52:08.122Z",
+          "expiresAt": "2026-12-15T03:22:08.122Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449831,8 +449922,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w117",
           "claimedAt": "2026-12-15T02:46:28.090Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
+          "heartbeatAt": "2026-12-15T02:52:08.122Z",
+          "expiresAt": "2026-12-15T03:22:08.122Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449892,8 +449983,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w119",
           "claimedAt": "2026-12-15T02:46:30.577Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
+          "heartbeatAt": "2026-12-15T02:52:08.122Z",
+          "expiresAt": "2026-12-15T03:22:08.122Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449926,8 +450017,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w120",
           "claimedAt": "2026-12-15T02:47:00.711Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
+          "heartbeatAt": "2026-12-15T02:52:08.122Z",
+          "expiresAt": "2026-12-15T03:22:08.122Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449960,8 +450051,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w121",
           "claimedAt": "2026-12-15T02:47:02.222Z",
-          "heartbeatAt": "2026-12-15T02:51:03.460Z",
-          "expiresAt": "2026-12-15T03:21:03.460Z",
+          "heartbeatAt": "2026-12-15T02:52:08.122Z",
+          "expiresAt": "2026-12-15T03:22:08.122Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450061,20 +450152,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3756,
-      "migratedPackets": 3617,
+      "migratedPackets": 3619,
       "statusCounts": {
         "pending": 7,
-        "in_progress": 21,
+        "in_progress": 12,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3617,
-        "blocked": 111,
+        "migrated": 3619,
+        "blocked": 118,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:51:11.554Z",
+    "updatedAt": "2026-12-15T02:52:22.254Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
