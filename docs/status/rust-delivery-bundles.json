@@ -10000,17 +10000,17 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44845,
+    "revision": 44890,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
-      "runId": "run-20261215-muse-lead-r10",
+      "runId": "run-20261215-muse-lead-r11",
       "agentId": "muse-lead",
-      "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T05:29:51.111Z",
-      "expiresAt": "2026-12-15T05:59:51.111Z",
-      "generation": 358,
-      "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
+      "startedAt": "2026-12-15T06:09:51.257Z",
+      "heartbeatAt": "2026-12-15T06:09:51.257Z",
+      "expiresAt": "2026-12-15T06:39:51.257Z",
+      "generation": 359,
+      "tokenHash": "860b0f768eff4782e12335413699f3fb8f1335b2521aff6b2709a279d231f1b6"
     },
     "coordinationPolicy": {
       "updatedAt": "2026-12-12T18:01:06.328Z",
@@ -454905,22 +454905,37 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "claim": {
-          "runId": "run-20261215-muse-lead-r10",
+          "runId": "run-20261215-muse-lead-r11",
           "agentId": "r12i06",
-          "claimedAt": "2026-12-15T05:30:24.974Z",
-          "heartbeatAt": "2026-12-15T05:30:24.974Z",
-          "expiresAt": "2026-12-15T06:00:24.974Z",
-          "generation": 358
+          "claimedAt": "2026-12-15T06:10:08.583Z",
+          "heartbeatAt": "2026-12-15T06:10:08.583Z",
+          "expiresAt": "2026-12-15T06:40:08.583Z",
+          "generation": 359
         },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "cargo test -p erpx-people-payroll-server overtime passed (2 new tests)",
+            "result": "passed",
+            "sourceSha": "05262402586ea21d64a6a26ca177d8285d571764",
+            "sourceKind": "committed",
+            "note": "worker verified, lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "handoff": null,
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i06",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f42/REPORT.md piece A + lane f42a: implement OvertimePreviewPort (trait native_r3_overtime_commands/application.rs:22) over PgOvertimeFlowFacts::overtime_preview + overtime_setup_blockers with TS parity (application/overtime.ts:87-126, exclude-id 404). Owner-local tests incl blockers/404; cargo test people-payroll overtime. Composition wiring is lead follow-up. Write .scratch/dev/lanes/r12i06/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i06.overtime-preview",
         "owner": "people-payroll",
@@ -454933,29 +454948,29 @@
         "resources": [
           "owner:peoplepayroll-overtime-preview"
         ],
-        "nextAction": "Per .scratch/dev/lanes/f42/REPORT.md piece A + lane f42a: implement OvertimePreviewPort (trait native_r3_overtime_commands/application.rs:22) over PgOvertimeFlowFacts::overtime_preview + overtime_setup_blockers with TS parity (application/overtime.ts:87-126, exclude-id 404). Owner-local tests incl blockers/404; cargo test people-payroll overtime. Composition wiring is lead follow-up. Write .scratch/dev/lanes/r12i06/REPORT.md."
+        "nextAction": "impl delivered, worker tests passed"
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i07",
-          "claimedAt": "2026-12-15T05:30:25.700Z",
-          "heartbeatAt": "2026-12-15T05:30:25.700Z",
-          "expiresAt": "2026-12-15T06:00:25.700Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i07",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f41/REPORT.md lane A: port acceptMember transaction (TS application/team.ts:137-223) to Rust in identity-access, executing real SQL in one unit, matching TS guards/replay semantics. Tests + cargo test identity-access join/account_entry. Composition backend/mount is lead follow-up. Write .scratch/dev/lanes/r12i07/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i07.join-accept",
         "owner": "identity-access",
@@ -454974,22 +454989,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i08",
-          "claimedAt": "2026-12-15T05:30:26.422Z",
-          "heartbeatAt": "2026-12-15T05:30:26.422Z",
-          "expiresAt": "2026-12-15T06:00:26.422Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i08",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f44/REPORT.md lane A: implement production RoutingAttentionPorts binding (rows/company_authority/per-owner document-page SQL/power pairing per report pieces) in workflow crate so routing_attention_http router can serve with real ports (currently test-fake only). Tests + cargo test workflow routing_attention. PDA mount/pin is lead follow-up. Write .scratch/dev/lanes/r12i08/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i08.routing-ports",
         "owner": "workflow",
@@ -455008,22 +455023,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i09",
-          "claimedAt": "2026-12-15T05:30:27.159Z",
-          "heartbeatAt": "2026-12-15T05:30:27.159Z",
-          "expiresAt": "2026-12-15T06:00:27.159Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i09",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f45/REPORT.md: implement Rust frontCompanyChoices catalogue port in work-projection (TS map in report) with tests; cargo test work-projection front/quick-access filter. Composition FrontQuickAccessBackend + mount is lead follow-up. Write .scratch/dev/lanes/r12i09/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i09.front-catalogue",
         "owner": "work-projection",
@@ -455042,22 +455057,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i10",
-          "claimedAt": "2026-12-15T05:31:21.135Z",
-          "heartbeatAt": "2026-12-15T05:31:21.135Z",
-          "expiresAt": "2026-12-15T06:01:21.135Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i10",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f34/REPORT.md L1: implement evidence search/read HTTP route in runtime crate (only POST evidence-access audit exists; live canvas calls report-scoped evidence shape). Tests + cargo test runtime executive filter. Mount/pins lead follow-up. Write .scratch/dev/lanes/r12i10/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i10.executive-evidence",
         "owner": "executive",
@@ -455076,22 +455091,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i11",
-          "claimedAt": "2026-12-15T05:31:21.857Z",
-          "heartbeatAt": "2026-12-15T05:31:21.857Z",
-          "expiresAt": "2026-12-15T06:01:21.857Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i11",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f36/REPORT.md: implement MarketingWorkspaceHttpBackend production impl over existing GET/POST routers (bare GET workspace has no native backend; link_campaign_cost/handoff_candidate fail-closed pieces per report). Tests + cargo test marketing. Composition mount lead follow-up. Write .scratch/dev/lanes/r12i11/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i11.marketing-backend",
         "owner": "marketing",
@@ -455110,22 +455125,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i12",
-          "claimedAt": "2026-12-15T05:31:22.645Z",
-          "heartbeatAt": "2026-12-15T05:31:22.645Z",
-          "expiresAt": "2026-12-15T06:01:22.645Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i12",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f08/REPORT.md follow-up B: implement customer.create and settings.bootstrap command ops in pos crate mirroring TS (parse/domain/application/adapters + tests, images precedent r11w22). Preserve other WIP in commands files (unique-context edits). Write .scratch/dev/lanes/r12i12/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i12.pos-customer",
         "owner": "pos",
@@ -455144,22 +455159,37 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "claim": {
-          "runId": "run-20261215-muse-lead-r10",
+          "runId": "run-20261215-muse-lead-r11",
           "agentId": "r12i13",
-          "claimedAt": "2026-12-15T05:31:23.396Z",
-          "heartbeatAt": "2026-12-15T05:31:23.396Z",
-          "expiresAt": "2026-12-15T06:01:23.396Z",
-          "generation": 358
+          "claimedAt": "2026-12-15T06:10:10.335Z",
+          "heartbeatAt": "2026-12-15T06:10:10.335Z",
+          "expiresAt": "2026-12-15T06:40:10.335Z",
+          "generation": 359
         },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "cargo test -p erpx-commerce-server commerce 15 passed",
+            "result": "passed",
+            "sourceSha": "05262402586ea21d64a6a26ca177d8285d571764",
+            "sourceKind": "committed",
+            "note": "worker verified, lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "handoff": null,
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i13",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f21/REPORT.md NEEDS-IMPL pieces: implement overview+pricing GET subpaths in commerce crate executing real SQL (TS still executes today). Tests + cargo test commerce filter. Pins/deletion lead follow-ups. Write .scratch/dev/lanes/r12i13/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i13.commerce-pricing",
         "owner": "commerce",
@@ -455171,29 +455201,29 @@
         "resources": [
           "owner:commerce-pricing-overview"
         ],
-        "nextAction": "Per .scratch/dev/lanes/f21/REPORT.md NEEDS-IMPL pieces: implement overview+pricing GET subpaths in commerce crate executing real SQL (TS still executes today). Tests + cargo test commerce filter. Pins/deletion lead follow-ups. Write .scratch/dev/lanes/r12i13/REPORT.md."
+        "nextAction": "impl delivered, worker tests passed"
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i15",
-          "claimedAt": "2026-12-15T05:31:24.228Z",
-          "heartbeatAt": "2026-12-15T05:31:24.228Z",
-          "expiresAt": "2026-12-15T06:01:24.228Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i15",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f03/REPORT.md f03-A: implement production HirePayGroupEnginePort (authority/locks/replay from TS hire-handoff-pay-group.ts + people-payroll.ts per report) with tx-scoped staging. Tests + cargo test hire filter. Mount/pins lead follow-up. Write .scratch/dev/lanes/r12i15/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i15.hire-engine",
         "owner": "people-payroll",
@@ -455352,28 +455382,21 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i14b",
-          "claimedAt": "2026-12-15T05:33:26.320Z",
-          "heartbeatAt": "2026-12-15T05:33:26.320Z",
-          "expiresAt": "2026-12-15T06:03:26.320Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r12i14b",
-          "at": "2026-12-15T05:33:24.703Z",
+          "at": "2026-12-15T06:09:51.256Z",
           "previousStatus": "in_progress",
-          "reason": "released with work preserved",
-          "nextAction": "Per .scratch/dev/lanes/f02/REPORT.md roster lane: enrich roster GET (native_lane_8 application/postgres) — real departments/people/conflicts/coverage SQL + scope/purchase gate parity vs TS map in report. Tests incl gates. Write .scratch/dev/lanes/r12i14/REPORT.md."
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f02/REPORT.md roster lane + corrected paths from r12i14 blocked report: enrich roster GET in native_r3_roster (http/application/postgres/domain) with real SQL + scope/purchase gate parity. Tests incl gates. Write .scratch/dev/lanes/r12i14/REPORT.md."
         },
         "scopeRefinementRequired": false,
         "id": "impl.r12i14.roster-get",
@@ -455394,22 +455417,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i16",
-          "claimedAt": "2026-12-15T05:32:35.876Z",
-          "heartbeatAt": "2026-12-15T05:32:35.876Z",
-          "expiresAt": "2026-12-15T06:02:35.876Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i16",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f37/REPORT.md lanes legal-post-lawcorpus-signing: implement law-corpus + signing POST families mirroring TS with real SQL (retention/governance pattern from r12i04). Tests + cargo test legal. Write .scratch/dev/lanes/r12i16/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i16.legal-lawcorpus",
         "owner": "legal",
@@ -455440,22 +455463,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i17",
-          "claimedAt": "2026-12-15T05:32:36.617Z",
-          "heartbeatAt": "2026-12-15T05:32:36.617Z",
-          "expiresAt": "2026-12-15T06:02:36.617Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i17",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f19/REPORT.md lane B: implement GET workspace/export owner routers in finance crate executing real SQL (TS map in report). Tests + cargo test finance filter. Composition mount/pins lead follow-up. Write .scratch/dev/lanes/r12i17/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i17.finance-workspaces",
         "owner": "finance",
@@ -455474,22 +455497,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i18",
-          "claimedAt": "2026-12-15T05:32:37.496Z",
-          "heartbeatAt": "2026-12-15T05:32:37.496Z",
-          "expiresAt": "2026-12-15T06:02:37.496Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i18",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f15/REPORT.md /pms entry: implement remaining GET views in pms crate (composition currently serves only Setup/Report GET + reservation.create) with real SQL parity per TS map. Tests + cargo test pms filter. Write .scratch/dev/lanes/r12i18/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i18.pms-views",
         "owner": "pms",
@@ -455508,22 +455531,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i19",
-          "claimedAt": "2026-12-15T05:32:38.419Z",
-          "heartbeatAt": "2026-12-15T05:32:38.419Z",
-          "expiresAt": "2026-12-15T06:02:38.419Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i19",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f29/REPORT.md lane f29-facts: implement handover facts port (snapshot/planned/people/PMS versions) in collaboration crate so read_handover_view stops 503ing by default. Tests + cargo test collaboration handover filter. Backend override/mount lead follow-up. Write .scratch/dev/lanes/r12i19/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i19.handover-facts",
         "owner": "collaboration",
@@ -455543,22 +455566,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i20",
-          "claimedAt": "2026-12-15T05:32:39.351Z",
-          "heartbeatAt": "2026-12-15T05:32:39.351Z",
-          "expiresAt": "2026-12-15T06:02:39.351Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i20",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f07/REPORT.md L4: dispose of the unmounted duplicated narrowed-SQL native_r3_posts router in operations (do NOT mount; path collision with collaboration beta router). Execute report-prescribed disposal (remove/quarantine) owner-locally with tests green. Write .scratch/dev/lanes/r12i20/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i20.ops-posts-disposal",
         "owner": "operations",
@@ -455577,22 +455600,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i21",
-          "claimedAt": "2026-12-15T05:32:40.148Z",
-          "heartbeatAt": "2026-12-15T05:32:40.148Z",
-          "expiresAt": "2026-12-15T06:02:40.148Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i21",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f01/REPORT.md lane A: implement production PeopleAccessDataPort (visibility assembly) in native_r3_people_access. Tests + cargo test people-access filter. Mount/pin lead follow-up. Write .scratch/dev/lanes/r12i21/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i21.people-access-port",
         "owner": "people-payroll",
@@ -455611,22 +455634,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i22",
-          "claimedAt": "2026-12-15T05:33:57.234Z",
-          "heartbeatAt": "2026-12-15T05:33:57.234Z",
-          "expiresAt": "2026-12-15T06:03:57.234Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i22",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f03/REPORT.md f03-B: implement shared 6-op worker-startup engine (state reads, directory/lifecycle writers, replay/commit) for learn consumer, reusable by project twin; TS map worker-startup.ts:23-109 per report. Tests + cargo test worker-startup filter. Write .scratch/dev/lanes/r12i22/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i22.worker-startup-engine",
         "owner": "people-payroll",
@@ -455646,22 +455669,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i23",
-          "claimedAt": "2026-12-15T05:33:58.082Z",
-          "heartbeatAt": "2026-12-15T05:33:58.082Z",
-          "expiresAt": "2026-12-15T06:03:58.082Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i23",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f08/REPORT.md piece E: fix initial-physical-stock GET shape mismatches vs mounted inventory routes (4 mismatches in report) in inventory crate. Tests + cargo test inventory initial filter. Write .scratch/dev/lanes/r12i23/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i23.inventory-initial-get",
         "owner": "inventory",
@@ -455680,22 +455703,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i24",
-          "claimedAt": "2026-12-15T05:33:58.891Z",
-          "heartbeatAt": "2026-12-15T05:33:58.891Z",
-          "expiresAt": "2026-12-15T06:03:58.891Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i24",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f12/REPORT.md posting-setup entry: implement missing profiles view/confirm + chart/account/period/rate family in manufacturing crate (writer cores exist for supply/sales per report). Tests + cargo test manufacturing posting filter. Write .scratch/dev/lanes/r12i24/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i24.manufacturing-posting",
         "owner": "manufacturing",
@@ -455714,22 +455737,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r12i25",
-          "claimedAt": "2026-12-15T05:33:59.739Z",
-          "heartbeatAt": "2026-12-15T05:33:59.739Z",
-          "expiresAt": "2026-12-15T06:03:59.739Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i25",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/f06/REPORT.md f06-C: implement BetaAiDraftPort production binding in agent crate over existing Rust provider transport (collaboration orchestration already done). Tests + cargo test agent ai-draft filter. Composition mount lead follow-up. Write .scratch/dev/lanes/r12i25/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "impl.r12i25.agent-ai-drafts",
         "owner": "agent",
@@ -455818,22 +455841,30 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r07",
-          "claimedAt": "2026-12-15T05:34:35.810Z",
-          "heartbeatAt": "2026-12-15T05:34:35.810Z",
-          "expiresAt": "2026-12-15T06:04:35.810Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r07/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "05262402586ea21d64a6a26ca177d8285d571764",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "handoff": null,
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r07",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "READ-ONLY: byte-exact spec for PosStartupHttpBackend production impl (f09: finance/commerce ports binding) + PDA mount/boundary/pin. Write REPORT.md only."
+        },
         "scopeRefinementRequired": false,
         "id": "proof.r13r07.pos-startup",
         "owner": "pos",
@@ -455845,29 +455876,37 @@
         "resources": [
           "owner:reproof-r07"
         ],
-        "nextAction": "READ-ONLY: byte-exact spec for PosStartupHttpBackend production impl (f09: finance/commerce ports binding) + PDA mount/boundary/pin. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r08",
-          "claimedAt": "2026-12-15T05:34:36.599Z",
-          "heartbeatAt": "2026-12-15T05:34:36.599Z",
-          "expiresAt": "2026-12-15T06:04:36.599Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r08/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "05262402586ea21d64a6a26ca177d8285d571764",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "handoff": null,
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r08",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "READ-ONLY: byte-exact spec for CompositionStripePayment port + PDA mount + 4 pins (f26 L1, f13 billing entry): provider trait, fail-closed posture, test plan. Write REPORT.md only."
+        },
         "scopeRefinementRequired": false,
         "id": "proof.r13r08.billing-stripe",
         "owner": "billing",
@@ -455879,29 +455918,29 @@
         "resources": [
           "owner:reproof-r08"
         ],
-        "nextAction": "READ-ONLY: byte-exact spec for CompositionStripePayment port + PDA mount + 4 pins (f26 L1, f13 billing entry): provider trait, fail-closed posture, test plan. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r09",
-          "claimedAt": "2026-12-15T05:34:37.394Z",
-          "heartbeatAt": "2026-12-15T05:34:37.394Z",
-          "expiresAt": "2026-12-15T06:04:37.394Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r09",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "READ-ONLY: byte-exact spec for f39 L1-L3 (ProjectTasksPort adapter, PDA merge precedence probe, 8 gateway templates). Write REPORT.md only."
+        },
         "scopeRefinementRequired": false,
         "id": "proof.r13r09.projects-mount",
         "owner": "projects",
@@ -455920,22 +455959,30 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r10",
-          "claimedAt": "2026-12-15T05:34:38.166Z",
-          "heartbeatAt": "2026-12-15T05:34:38.166Z",
-          "expiresAt": "2026-12-15T06:04:38.166Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r10/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "05262402586ea21d64a6a26ca177d8285d571764",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "handoff": null,
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r10",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "READ-ONLY: byte-exact spec for f47 SetupActorResolver + PDA merge + pin beside hospitality/setup/properties, parity test spec. Write REPORT.md only."
+        },
         "scopeRefinementRequired": false,
         "id": "proof.r13r10.pms-setup",
         "owner": "pms",
@@ -455947,29 +455994,37 @@
         "resources": [
           "owner:reproof-r10"
         ],
-        "nextAction": "READ-ONLY: byte-exact spec for f47 SetupActorResolver + PDA merge + pin beside hospitality/setup/properties, parity test spec. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r11",
-          "claimedAt": "2026-12-15T05:34:38.971Z",
-          "heartbeatAt": "2026-12-15T05:34:38.971Z",
-          "expiresAt": "2026-12-15T06:04:38.971Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r11/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "05262402586ea21d64a6a26ca177d8285d571764",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "handoff": null,
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r11",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "READ-ONLY: byte-exact spec for f43 composition backend + native_lane_mounts mount + pin + pin-test steps. Write REPORT.md only."
+        },
         "scopeRefinementRequired": false,
         "id": "proof.r13r11.tax-docs",
         "owner": "hospitality",
@@ -455981,29 +456036,37 @@
         "resources": [
           "owner:reproof-r11"
         ],
-        "nextAction": "READ-ONLY: byte-exact spec for f43 composition backend + native_lane_mounts mount + pin + pin-test steps. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r12",
-          "claimedAt": "2026-12-15T05:34:39.854Z",
-          "heartbeatAt": "2026-12-15T05:34:39.854Z",
-          "expiresAt": "2026-12-15T06:04:39.854Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r12/REPORT.md at HEAD",
+            "result": "passed",
+            "sourceSha": "05262402586ea21d64a6a26ca177d8285d571764",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "handoff": null,
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r12",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "READ-ONLY: decision spec for f33 canonical crate (work-projection vs collaboration) with byte-exact mount steps for chosen + rejected path costs. Write REPORT.md only."
+        },
         "scopeRefinementRequired": false,
         "id": "proof.r13r12.daily-plan",
         "owner": "work",
@@ -456015,29 +456078,29 @@
         "resources": [
           "owner:reproof-r12"
         ],
-        "nextAction": "READ-ONLY: decision spec for f33 canonical crate (work-projection vs collaboration) with byte-exact mount steps for chosen + rejected path costs. Write REPORT.md only."
+        "nextAction": "stamped r11"
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-15T05:36:09.097Z",
-          "heartbeatAt": "2026-12-15T05:36:09.097Z",
-          "expiresAt": "2026-12-15T06:06:09.097Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "muse-lead",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "Per .scratch/dev/lanes/r13r04/REPORT.md byte-exact spec: PgWorkIntakeReviewBackend targets beside work_home_unread_targets (PDA ~15655) with intake_authorizer clone after ~15683, push ~15784, merge ~15860; boundary work_intake let after work_home_unread let (~20986) + single || work_intake in allowed (~21154); GET work/intake pin after native-api-paths.json:401. Rebuild, restart PDA, smoke, cargo tests, stamp. Review paths stay unpinned (6 details fail-closed)."
+        },
         "scopeRefinementRequired": false,
         "id": "cutover.lead.work_intake_mount",
         "owner": "work",
@@ -456786,22 +456849,22 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r33",
-          "claimedAt": "2026-12-15T05:59:12.169Z",
-          "heartbeatAt": "2026-12-15T05:59:12.169Z",
-          "expiresAt": "2026-12-15T06:29:12.169Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r33",
+          "at": "2026-12-15T06:09:51.256Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
+          "nextAction": "READ-ONLY byte-exact spec for f16 PUT /uploads/{id}/content composition leg: GenericUpload* port impls, compat-bind outcome wiring, PDA merge, pin, fence lifts; provider gates (ClamAV daemon, quarantine roots) named with owners. Use .scratch/dev/lanes/f16/REPORT.md + r13r06 sequencing. Write REPORT.md only."
+        },
         "scopeRefinementRequired": false,
         "id": "proof.r13r33.uploads-put",
         "owner": "files",
@@ -456814,6 +456877,346 @@
           "owner:reproof-r33"
         ],
         "nextAction": "READ-ONLY byte-exact spec for f16 PUT /uploads/{id}/content composition leg: GenericUpload* port impls, compat-bind outcome wiring, PDA merge, pin, fence lifts; provider gates (ClamAV daemon, quarantine roots) named with owners. Use .scratch/dev/lanes/f16/REPORT.md + r13r06 sequencing. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r13r34",
+          "claimedAt": "2026-12-15T06:10:19.637Z",
+          "heartbeatAt": "2026-12-15T06:10:19.637Z",
+          "expiresAt": "2026-12-15T06:40:19.637Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r34.billing-stripe-impl",
+        "owner": "billing",
+        "kind": "inventory",
+        "title": "Spec: proof.r13r34.billing-stripe-impl",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r34/**"
+        ],
+        "resources": [
+          "owner:reproof-r34"
+        ],
+        "nextAction": "READ-ONLY byte-exact impl skeleton for CompositionStripePayment (r13r08 provider table): type, 5 methods, Transport reuse, secret gate, tests. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r13r35",
+          "claimedAt": "2026-12-15T06:10:20.388Z",
+          "heartbeatAt": "2026-12-15T06:10:20.388Z",
+          "expiresAt": "2026-12-15T06:40:20.388Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r35.pos-startup-bindings",
+        "owner": "pos",
+        "kind": "inventory",
+        "title": "Spec: proof.r13r35.pos-startup-bindings",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r35/**"
+        ],
+        "resources": [
+          "owner:reproof-r35"
+        ],
+        "nextAction": "READ-ONLY byte-exact skeleton: pos startup finance (&mut PgConnection wrapper) + commerce (shared-connection wrapper) bindings from r13r07 — structs, method bodies outline, PDA anchors. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r36",
+          "claimedAt": "2026-12-15T06:10:21.130Z",
+          "heartbeatAt": "2026-12-15T06:10:21.130Z",
+          "expiresAt": "2026-12-15T06:40:21.130Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r36.files-upload-skeleton",
+        "owner": "files",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r36.files-upload-skeleton",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r36/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r36"
+        ],
+        "nextAction": "READ-ONLY byte-exact skeleton from r13r33: FilesBackend mutation_context override + 3 GenericUpload ports + PDA merge + pin. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r37",
+          "claimedAt": "2026-12-15T06:10:21.867Z",
+          "heartbeatAt": "2026-12-15T06:10:21.867Z",
+          "expiresAt": "2026-12-15T06:40:21.867Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r37.projects-tasks-skeleton",
+        "owner": "collaboration",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r37.projects-tasks-skeleton",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r37/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r37"
+        ],
+        "nextAction": "READ-ONLY byte-exact skeleton from r13r09: ProjectTasksPort impl via StaffWorkService::read Workspace arm + PDA anchors re-derived. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r38",
+          "claimedAt": "2026-12-15T06:10:22.610Z",
+          "heartbeatAt": "2026-12-15T06:10:22.610Z",
+          "expiresAt": "2026-12-15T06:40:22.610Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r38.taxdocs-rollout-port",
+        "owner": "finance",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r38.taxdocs-rollout-port",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r38/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r38"
+        ],
+        "nextAction": "READ-ONLY byte-exact skeleton from r13r11: pool-backed rollout port D4 + composition backend file + pin steps. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r39",
+          "claimedAt": "2026-12-15T06:10:23.349Z",
+          "heartbeatAt": "2026-12-15T06:10:23.349Z",
+          "expiresAt": "2026-12-15T06:40:23.349Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r39.dailyplan-land-b",
+        "owner": "work-projection",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r39.dailyplan-land-b",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r39/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r39"
+        ],
+        "nextAction": "READ-ONLY spec from r13r12 decision B: land B 3 untracked files + 3 transport ports from A + trait threading steps. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r40",
+          "claimedAt": "2026-12-15T06:10:24.107Z",
+          "heartbeatAt": "2026-12-15T06:10:24.107Z",
+          "expiresAt": "2026-12-15T06:40:24.107Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r40.overtime-next",
+        "owner": "people-payroll",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r40.overtime-next",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r40/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r40"
+        ],
+        "nextAction": "READ-ONLY map next overtime slice after i06 preview: byte-exact file-by-file spec from existing domain/application + r-reports. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r41",
+          "claimedAt": "2026-12-15T06:10:24.840Z",
+          "heartbeatAt": "2026-12-15T06:10:24.840Z",
+          "expiresAt": "2026-12-15T06:40:24.840Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r41.commerce-mount-skeleton",
+        "owner": "commerce",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r41.commerce-mount-skeleton",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r41/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r41"
+        ],
+        "nextAction": "READ-ONLY byte-exact skeleton from r12i13 report: composition mount + session/purchase port binding + pins. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r42",
+          "claimedAt": "2026-12-15T06:10:25.563Z",
+          "heartbeatAt": "2026-12-15T06:10:25.563Z",
+          "expiresAt": "2026-12-15T06:40:25.563Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r42.join-backend-skeleton",
+        "owner": "identity-access",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r42.join-backend-skeleton",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r42/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r42"
+        ],
+        "nextAction": "READ-ONLY byte-exact skeleton from r12i07: AccountJoinBackend session/Holding resolution (f41 lane C) + composition mount steps. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r11",
+          "agentId": "r14r43",
+          "claimedAt": "2026-12-15T06:10:26.295Z",
+          "heartbeatAt": "2026-12-15T06:10:26.295Z",
+          "expiresAt": "2026-12-15T06:40:26.295Z",
+          "generation": 359
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r14r43.pms-setup-decisions",
+        "owner": "hospitality",
+        "kind": "inventory",
+        "title": "Spec: proof.r14r43.pms-setup-decisions",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r14r43/**"
+        ],
+        "resources": [
+          "owner:reproof-r14r43"
+        ],
+        "nextAction": "READ-ONLY from r13r10: 21 PDA parity cases enumerated + D1/D6/D7 decision matrix byte-exact. Write REPORT.md only."
       }
     ],
     "migrationProgress": {
@@ -456826,17 +457229,17 @@
       "migratedPackets": 3665,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 21,
-        "ready_for_integration": 0,
+        "in_progress": 0,
+        "ready_for_integration": 2,
         "integrating": 0,
         "migrated": 3665,
-        "blocked": 135,
+        "blocked": 154,
         "deferred": 0,
         "done": 0
       }
     },
-    "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T05:59:12.177Z",
+    "lastCoordinatorGeneration": 359,
+    "updatedAt": "2026-12-15T06:10:26.305Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
@@ -456872,10 +457275,10 @@
       }
     },
     "lastRecovery": {
-      "previousRunId": "run-20261214-muse-lead-r9",
-      "runId": "run-20261215-muse-lead-r10",
-      "at": "2026-12-15T01:29:57.842Z",
-      "reason": "Operator-directed takeover: resumed goal session feather-coma (G2-G5 excluding acceptance/verified) replaces r9. WIP reviewed: HEAD be69fa613f synced with origin, 539 dirty entries preserved untouched (owner modules, tests, composition WIP plus generated css/turbo noise; register and ledger local edits). Previous run stopped: lease expired 2026-12-15T01:27:17Z, heartbeat ceased 00:57:17Z. Its 2 claims left via recovery for reviewed re-claim.",
+      "previousRunId": "run-20261215-muse-lead-r10",
+      "runId": "run-20261215-muse-lead-r11",
+      "at": "2026-12-15T06:09:51.257Z",
+      "reason": "r10 lease expired 2026-12-15T05:59Z during long cargo builds; same lead session resumes as r11; dirty WIP reviewed, selective staging preserved; running workers keep scopes, lead reclaims for stamps",
       "wipReviewed": true,
       "previousRunStopped": true
     },
