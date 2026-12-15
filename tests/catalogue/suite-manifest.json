@@ -192580,6 +192580,58 @@
       ]
     },
     {
+      "id": "manufacturing.production-posting-setup-subtree-route-gone.unit",
+      "lane": "unit",
+      "owner": "manufacturing",
+      "modules": [
+        "manufacturing"
+      ],
+      "files": [
+        "tests/unit/manufacturing/production-posting-setup-subtree-route-gone.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Production posting-setup subtree is native-owned in Rust; the TS catch-all must never return."
+      },
+      "apps": [
+        "manufacturing"
+      ],
+      "packages": [
+        "@erpx/manufacturing-ui"
+      ]
+    },
+    {
+      "id": "manufacturing.native-production-initial-stock-route-gone.unit",
+      "lane": "unit",
+      "owner": "manufacturing",
+      "modules": [
+        "manufacturing"
+      ],
+      "files": [
+        "tests/unit/manufacturing/native-production-initial-stock-route-gone.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Production initial physical stock is native-owned in Rust; the TS handler must never return."
+      },
+      "apps": [
+        "manufacturing"
+      ],
+      "packages": [
+        "@erpx/manufacturing-ui"
+      ]
+    },
+    {
       "id": "people.native-people-hr-settings-route-gone.unit",
       "lane": "unit",
       "owner": "people",

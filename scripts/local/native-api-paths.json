@@ -1164,6 +1164,38 @@
       "path": "production/posting-setup/profiles/{id}/decide"
     },
     {
+      "method": "GET",
+      "path": "production/initial-physical-stock"
+    },
+    {
+      "method": "GET",
+      "path": "production/initial-physical-stock/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "production/initial-physical-stock/{id}/flow"
+    },
+    {
+      "method": "POST",
+      "path": "production/initial-physical-stock"
+    },
+    {
+      "method": "POST",
+      "path": "production/initial-physical-stock/masters/products"
+    },
+    {
+      "method": "POST",
+      "path": "production/initial-physical-stock/masters/warehouses"
+    },
+    {
+      "method": "POST",
+      "path": "production/initial-physical-stock/{id}/flow"
+    },
+    {
+      "method": "POST",
+      "path": "production/initial-physical-stock/{id}/{action}"
+    },
+    {
       "method": "POST",
       "path": "commerce/posting-setup/charts"
     },

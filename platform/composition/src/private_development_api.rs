@@ -16114,6 +16114,31 @@ Arc::new(crate::legal::LegalService::new(
         }
         #[cfg(feature = "existing-business")]
         if !config.holdings.is_empty() {
+            let catalogue = Arc::new(
+                current_package_catalogue()
+                    .map_err(|_| "PRIVATE_API_MANUFACTURING_INITIAL_STOCK_CONFIGURATION_INVALID")?,
+            );
+            let mut manufacturing_initial_stock_targets = Vec::new();
+            for (i, holding) in config.holdings.iter().enumerate() {
+                let Some(companies) = config
+                    .inventory_availability_reads
+                    .get(&holding.registration.holding_id)
+                else {
+                    continue;
+                };
+                let authorizer = Arc::new(HoldingWorkAuthorizer::new(pools[0].clone(), pools[i + 1].clone(), holding.registration.holding_id.clone(), (*config.policy).clone(), clock.clone(), config.holdings_registry.clone()).map_err(|_| "PRIVATE_API_MANUFACTURING_CONFIGURATION_INVALID")?);
+                let mut commands = Vec::new();
+                for company in companies {
+                    commands.push((company.clone(), Arc::new(crate::inventory_count_commands::InventoryCountCommand { authorizer: authorizer.clone(), holding: holding.registration.holding_id.clone(), company: company.clone(), catalogue: catalogue.clone(), clock: Arc::new(SharedClock(clock.clone())), environment: None, files_features: None })));
+                }
+                manufacturing_initial_stock_targets.push(erpx_manufacturing_server::public::production_subtrees::InitialStockTarget { host: holding.host.clone(), holding_slug: holding.registration.slug.clone(), origin: format!("https://{}", holding.host), backend: Arc::new(crate::manufacturing_initial_stock::ManufacturingInitialStockBackend { policy: config.policy.clone(), scopes: Arc::new(FinanceJournalReadScopeHeaders), authorizer, holding: holding.registration.holding_id.clone(), companies: companies.iter().cloned().collect(), catalogue: catalogue.clone(), clock: Arc::new(SharedClock(clock.clone())), commands }) });
+            }
+            if !manufacturing_initial_stock_targets.is_empty() {
+                router = router.merge(erpx_manufacturing_server::public::production_subtrees::initial_stock_router(manufacturing_initial_stock_targets).map_err(|_| "PRIVATE_API_MANUFACTURING_INITIAL_STOCK_CONFIGURATION_INVALID")?);
+            }
+        }
+        #[cfg(feature = "existing-business")]
+        if !config.holdings.is_empty() {
             let push_seal: Option<
                 Arc<dyn erpx_collaboration_server::public::push_session_backend::PushSealPort>,
             > = match std::env::var("ERPX_PUSH_DATA_KEY") {
