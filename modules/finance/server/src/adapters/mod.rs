@@ -40,6 +40,8 @@ pub(crate) mod finance_chart_accounts_backend;
 pub(crate) mod finance_chart_accounts_http;
 pub(crate) mod finance_collection_command;
 pub(crate) mod finance_collection_command_http;
+pub(crate) mod finance_bank_match_command;
+pub(crate) mod finance_bank_match_command_http;
 pub(crate) mod expense_settlement;
 pub(crate) mod money_snapshot;
 pub(crate) mod postgres_journal;

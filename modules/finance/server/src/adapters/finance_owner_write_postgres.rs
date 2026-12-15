@@ -17,6 +17,9 @@ use erpx_collaboration_server::public::notification_statement::{
     asset_disposal_insert_statement, asset_disposal_retire_statement, asset_event_insert_statement,
     asset_insert_statement, asset_retire_statement, asset_update_statement,
     bank_csv_mapping_insert_statement, bank_import_file_insert_statement,
+    bank_match_allocation_insert_statement, bank_match_group_decision_statement,
+    bank_match_group_insert_statement, bank_match_target_delete_statement,
+    bank_match_target_insert_statement, bank_txn_match_statement, bank_txn_unmatch_statement,
     billing_correction_insert_statement, billing_correction_post_statement,
     billing_correction_reject_statement, billing_invoice_paid_statement,
     billing_refund_obligation_statement,
@@ -123,6 +126,65 @@ fn interpolate(sql: &str, values: Vec<Value>) -> Result<String, BusinessError> {
         return Err(unavailable());
     }
     Ok(rendered)
+}
+
+/// Allocation count of a `collab_bank_match_group_propose` layout: the
+/// 8 retained group binds, one count bind, then 6 binds per allocation
+/// (`bank_match_allocation_insert`). Any other shape fails closed.
+fn bank_match_propose_count(values: &[Value]) -> Result<usize, BusinessError> {
+    if values.len() < 9 {
+        return Err(unavailable());
+    }
+    let count = values[8].as_u64().ok_or_else(unavailable)? as usize;
+    if count > 10_000 || values.len() != 9 + count * 6 {
+        return Err(unavailable());
+    }
+    Ok(count)
+}
+
+/// Parsed `collab_bank_match_group_decide` layout: action, bank count
+/// and ids, line count and ids, then the 7 retained decision binds
+/// (the group id is the last bind). `reject` carries no ids.
+struct BankMatchDecideLayout {
+    action: String,
+    bank_ids: Vec<Value>,
+    line_ids: Vec<Value>,
+    decision: Vec<Value>,
+}
+
+fn bank_match_decide_layout(values: &[Value]) -> Result<BankMatchDecideLayout, BusinessError> {
+    let action = values
+        .first()
+        .and_then(Value::as_str)
+        .ok_or_else(unavailable)?
+        .to_owned();
+    if !matches!(action.as_str(), "confirm" | "reverse" | "reject") || values.len() < 11 {
+        return Err(unavailable());
+    }
+    let banks = values[1].as_u64().ok_or_else(unavailable)? as usize;
+    let lines_at = 2 + banks;
+    if banks > 100 || values.len() < lines_at + 8 {
+        return Err(unavailable());
+    }
+    let lines = values[lines_at].as_u64().ok_or_else(unavailable)? as usize;
+    let decision_at = lines_at + 1 + lines;
+    if lines > 100 || values.len() != decision_at + 7 {
+        return Err(unavailable());
+    }
+    let valid = match action.as_str() {
+        "confirm" => banks >= 1 && lines >= 1,
+        "reverse" => banks >= 1 && lines == 0,
+        _ => banks == 0 && lines == 0,
+    };
+    if !valid {
+        return Err(unavailable());
+    }
+    Ok(BankMatchDecideLayout {
+        action,
+        bank_ids: values[2..lines_at].to_vec(),
+        line_ids: values[lines_at + 1..decision_at].to_vec(),
+        decision: values[decision_at..].to_vec(),
+    })
 }
 
 /// Collaboration-owned Finance statements executed in-process on the caller's
@@ -1091,6 +1153,83 @@ async fn collaboration_statements(
             bank_import_file_insert_statement(connection, company, &statement(values, None, None)?)
                 .await,
         ),
+        "collab_bank_match_group_propose" => {
+            let allocations = bank_match_propose_count(values)?;
+            built.push(
+                bank_match_group_insert_statement(
+                    connection,
+                    company,
+                    &statement(&values[..8], None, None)?,
+                )
+                .await,
+            );
+            for index in 0..allocations {
+                let start = 9 + index * 6;
+                built.push(
+                    bank_match_allocation_insert_statement(
+                        connection,
+                        company,
+                        &statement(&values[start..start + 6], None, None)?,
+                    )
+                    .await,
+                );
+            }
+        }
+        "collab_bank_match_group_decide" => {
+            let layout = bank_match_decide_layout(values)?;
+            let group_id = layout.decision.last().cloned().ok_or_else(unavailable)?;
+            if layout.action == "confirm" {
+                for bank_id in &layout.bank_ids {
+                    let pair = vec![group_id.clone(), bank_id.clone()];
+                    built.push(
+                        bank_txn_match_statement(
+                            connection,
+                            company,
+                            &statement(&pair, None, None)?,
+                        )
+                        .await,
+                    );
+                }
+                for line_id in &layout.line_ids {
+                    let pair = vec![line_id.clone(), group_id.clone()];
+                    built.push(
+                        bank_match_target_insert_statement(
+                            connection,
+                            company,
+                            &statement(&pair, None, None)?,
+                        )
+                        .await,
+                    );
+                }
+            } else if layout.action == "reverse" {
+                for bank_id in &layout.bank_ids {
+                    built.push(
+                        bank_txn_unmatch_statement(
+                            connection,
+                            company,
+                            &statement(std::slice::from_ref(bank_id), None, None)?,
+                        )
+                        .await,
+                    );
+                }
+                built.push(
+                    bank_match_target_delete_statement(
+                        connection,
+                        company,
+                        &statement(std::slice::from_ref(&group_id), None, None)?,
+                    )
+                    .await,
+                );
+            }
+            built.push(
+                bank_match_group_decision_statement(
+                    connection,
+                    company,
+                    &statement(&layout.decision, None, None)?,
+                )
+                .await,
+            );
+        }
         "collab_thai_doc_change_insert" => built.push(
             thai_doc_change_insert_statement(connection, company, &statement(values, None, None)?)
                 .await,
@@ -1475,5 +1614,80 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
 
             Ok(rows)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bank_match_propose_layout_counts_allocations() {
+        let group: Vec<Value> = (0..8).map(|index| json!(index)).collect();
+        assert_eq!(
+            bank_match_propose_count(&group).unwrap_err().code,
+            "FINANCE_OWNER_WRITE_UNAVAILABLE"
+        );
+        let mut values = group.clone();
+        values.push(json!(0));
+        assert_eq!(bank_match_propose_count(&values).unwrap(), 0);
+        values[8] = json!(2);
+        values.extend((0..12).map(|index| json!(index)));
+        assert_eq!(bank_match_propose_count(&values).unwrap(), 2);
+        values.pop();
+        assert!(bank_match_propose_count(&values).is_err());
+    }
+
+    #[test]
+    fn bank_match_decide_layout_splits_each_action() {
+        let decision = || {
+            vec![
+                json!("matched"),
+                json!("matched"),
+                json!("user-1"),
+                json!("matched"),
+                json!("user-1"),
+                json!(99),
+                json!("group-1"),
+            ]
+        };
+        let mut confirm = vec![
+            json!("confirm"),
+            json!(2),
+            json!("b2"),
+            json!("b1"),
+            json!(1),
+            json!("l1"),
+        ];
+        confirm.extend(decision());
+        let layout = bank_match_decide_layout(&confirm).unwrap();
+        assert_eq!(layout.action, "confirm");
+        assert_eq!(layout.bank_ids, vec![json!("b2"), json!("b1")]);
+        assert_eq!(layout.line_ids, vec![json!("l1")]);
+        assert_eq!(layout.decision.last(), Some(&json!("group-1")));
+
+        let mut reverse = vec![json!("reverse"), json!(1), json!("b1"), json!(0)];
+        reverse.extend(decision());
+        let layout = bank_match_decide_layout(&reverse).unwrap();
+        assert_eq!(layout.action, "reverse");
+        assert!(layout.line_ids.is_empty());
+
+        let mut reject = vec![json!("reject"), json!(0), json!(0)];
+        reject.extend(decision());
+        assert_eq!(bank_match_decide_layout(&reject).unwrap().action, "reject");
+
+        // Wrong shapes fail closed: reject with ids, confirm without
+        // lines, unknown action, truncated decision.
+        let mut bad = vec![json!("reject"), json!(1), json!("b1"), json!(0)];
+        bad.extend(decision());
+        assert!(bank_match_decide_layout(&bad).is_err());
+        let mut bad = vec![json!("confirm"), json!(1), json!("b1"), json!(0)];
+        bad.extend(decision());
+        assert!(bank_match_decide_layout(&bad).is_err());
+        let mut bad = vec![json!("bogus"), json!(0), json!(0)];
+        bad.extend(decision());
+        assert!(bank_match_decide_layout(&bad).is_err());
+        assert!(bank_match_decide_layout(&confirm[..confirm.len() - 1]).is_err());
     }
 }

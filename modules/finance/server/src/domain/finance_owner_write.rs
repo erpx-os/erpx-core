@@ -152,6 +152,8 @@ pub const SUPPORTED_KINDS: &[&str] = &[
     "collab_bank_csv_mapping_insert",
     "collab_bank_import",
     "collab_bank_import_file_insert",
+    "collab_bank_match_group_decide",
+    "collab_bank_match_group_propose",
     "collab_billing_correction_post",
     "collab_billing_correction_post_refund",
     "collab_billing_correction_prepare",

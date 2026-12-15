@@ -129,6 +129,10 @@ pub mod finance_collection_command;
 
 pub mod finance_collection_command_http;
 
+pub mod finance_bank_match_command;
+
+pub mod finance_bank_match_command_http;
+
 pub mod finance_report_http;
 
 pub mod finance_money_http;
