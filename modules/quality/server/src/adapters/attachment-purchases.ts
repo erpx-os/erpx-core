@@ -3,7 +3,7 @@ import {randomUUID} from "node:crypto";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
-import {checkPurchasedCapability, purchaseCommandBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {financeDeferredEffectStatements} from "@erpx/finance-server/public/finance-transactions";
@@ -38,7 +38,7 @@ export async function qualityAttachmentSourceReadLocks(database:SqlDatabase,scop
 export async function qualityAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly QualityAttachmentPurchase[]){
  const mode=await commercePackageEnforcementMode();if(mode==="disabled"||!scopes.length)return;
  const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.kind}:${scope.targetId}:${scope.permission}:${scope.purpose}`,scope])).values()];
- const boundaries=unique.flatMap(scope=>scope.capabilities.map(capability=>{const key=`quality-file-purchase:${randomUUID()}`;return {key,boundary:purchaseCommandBoundary(database,mode,key,{companyId:scope.companyId,capability,purpose:scope.purpose})!};}));
+ const boundaries=await Promise.all(unique.flatMap(scope=>scope.capabilities.map(async capability=>{const key=`quality-file-purchase:${randomUUID()}`;return {key,boundary:(await primePurchaseBoundary(database,mode,key,{companyId:scope.companyId,capability,purpose:scope.purpose}))!};})));
  const guards=(phase:string)=>unique.flatMap(scope=>{const actor=scope.actor,key=`quality-file-${phase}:${randomUUID()}`;
  return [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),nativeQualityGuardAssertion(database,key,"quality-file-source",scope.kind==="spec"?"quality_rd_attachment_purchase_guard_spec_release":scope.permission==="quality.inspect"?"quality_rd_attachment_purchase_guard_hold_inspect":scope.permission==="quality.release"?"quality_rd_attachment_purchase_guard_hold_release":"quality_rd_attachment_purchase_guard_hold_hold",[scope.targetId,scope.companyId,scope.witness,actor.branchId,actor.branchId,actor.departmentId,actor.assignmentId,actor.userId,actor.role,actor.assignmentId,actor.userId,actor.role]),clearWorkflowCommandAssertions(database, key)];});
  return {before:[...boundaries.flatMap(item=>item.boundary.before),...guards("before")],after:[...financeDeferredEffectStatements(database),...guards("after"),...boundaries.flatMap(item=>item.boundary.after),...boundaries.map(item=>clearWorkflowCommandAssertions(database, item.key))],observe:mode==="shadow"?observePurchaseResults:undefined};

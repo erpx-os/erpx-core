@@ -6,7 +6,7 @@ import {qualitySourceAccess} from "@erpx/quality-server/adapters/purchases";
 import {countSourceAccess} from "@erpx/inventory-server/public/count-purchases";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import type {QualitySourceEntry,QualityProductEntryScope,QualityProductPresentationOptions} from "@erpx/quality-server/domain/product-entry";
-import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {salesQualityCountProductEntry} from "@erpx/inventory-server/public/quality-product-entry";
 import {workContextGuards,financialConstraintError} from '@erpx/workflow-server/public/command-guards';
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
