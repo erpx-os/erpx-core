@@ -2906,6 +2906,31 @@ pub fn mount(
         .map_err(|_| "PRIVATE_API_PEOPLE_ROSTER_CONFIGURATION_INVALID")?,
     );
 
+    // People & Payroll: hire-handoffs pay-groups GET|POST consolidated
+    // owner routes (r15w17; people-core duplicate GET removed).
+    router = router.merge(
+        erpx_people_payroll_server::public::native_r3_hire_pay_groups::router(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_people_payroll_server::public::native_r3_hire_pay_groups::Target {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                        },
+                        erpx_people_payroll_server::public::native_r3_hire_pay_groups::HirePayGroupsPorts::with_production_pg(
+                            pools[i + 1].clone(),
+                        ),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_HIRE_PAY_GROUPS_CONFIGURATION_INVALID")?,
+    );
+
     // Files R3: sanitization attestation (authority-hardened per attestation-w25.md §6).
     router = crate::attestation_r3::mount(router, config, pools)?;
 

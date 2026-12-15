@@ -311,7 +311,6 @@ pub fn router(targets: Vec<PeopleCoreTarget>) -> Result<Router, BusinessError> {
     }
     Ok(Router::new()
         .route(HR_SETTINGS_PATH, get(hr_settings))
-        .route(PAY_GROUPS_PATH, get(pay_groups))
         .with_state(Arc::new(CoreState {
             targets: registered,
         })))

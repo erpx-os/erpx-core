@@ -493,6 +493,14 @@
     },
     {
       "method": "GET",
+      "path": "hire-handoffs/{id}/pay-groups"
+    },
+    {
+      "method": "POST",
+      "path": "hire-handoffs/{id}/pay-groups"
+    },
+    {
+      "method": "GET",
       "path": "expenses"
     },
     {

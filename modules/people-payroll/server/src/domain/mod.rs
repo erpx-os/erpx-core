@@ -7,6 +7,8 @@ pub(crate) mod leave;
 // caller yet, so dead-code lints stay scoped to this module.
 #[allow(dead_code)]
 pub(crate) mod leave_gate;
+#[allow(dead_code)]
+pub(crate) mod native_r3_hire_pay_groups;
 pub(crate) mod native_command;
 pub(crate) mod roster_position_exit;
 pub(crate) mod workforce;

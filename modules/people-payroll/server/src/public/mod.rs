@@ -124,6 +124,7 @@ pub mod native_r3_leave_summary;
 pub mod native_r3_expenses;
 pub mod native_r3_self_service;
 pub mod native_r3_people_core;
+pub mod native_r3_hire_pay_groups;
 pub mod native_r3_leave_requests;
 pub mod native_r3_overtime_requests;
 pub mod native_r3_overtime_commands;
