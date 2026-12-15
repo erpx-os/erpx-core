@@ -5,18 +5,25 @@
 //! `{"data": ...}` envelope and `Cache-Control: private, no-store` — plus the
 //! bounded subpath/header contract shared by the authority catch-all.
 //!
-//! The POST commands (`appointments`, `flows`, `decisions`) are NOT ported
-//! here: their decisions depend on identity-access assignments,
-//! people-payroll projections, operations staff facts and workflow command
-//! execution owned outside this crate. See the R3 L05 worker report for the
-//! exact blocker and TS authority paths. The read-only
-//! `/authority/flows/preview` simulation lives in
-//! [`crate::adapters::authority_flow_preview`].
+//! The POST commands delegate to the landed owner handlers
+//! ([`super::authority_writes`] for `appointments`/`flows`); `decisions`
+//! runs through the application port with its cross-owner branch writers
+//! bound by composition. The read-only `/authority/flows/preview`
+//! simulation lives in [`crate::adapters::authority_flow_preview`] and is
+//! a dedicated handler, not a catch-all operation.
 //!
 //! Cross-owner *read* facts needed by the overview projection (Current Power
 //! and publish eligibility) are supplied through [`OverviewActor`], which
 //! composition implements. No SQL text, session or actor is inferred from
 //! caller-controlled input.
+//!
+//! The catch-all dispatch below ([`PgAuthorityCatchAll`]) completes this
+//! slice: appointment and flow writes delegate to the landed
+//! [`super::authority_writes`] handlers and the overview to
+//! [`super::authority_overview`]; override decisions run through the
+//! application port ([`crate::application::native_r3_authority`]) over the
+//! two Organization-executable reads here (receipt operation, overtime
+//! state) plus a composition-bound branch executor.
 
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -499,5 +506,239 @@ mod tests {
         assert!(SEATS_SQL.contains("position_title"));
         assert!(SEATS_SQL.contains("department_name"));
         assert!(HISTORY_SQL.contains("LIMIT 200"));
+    }
+}
+
+// -- catch-all dispatch adapters ----------------------------------------------
+
+use crate::adapters::authority_overview::{
+    AuthorityOverviewActorInput, PgAuthorityOverviewActorRead, handle_authority_overview,
+};
+use crate::adapters::authority_writes::{
+    AuthorityWriteActor, PgAuthorityWrites, handle_change_appointment, handle_publish_flow,
+};
+use crate::application::native_r3_authority::{
+    AuthorityCatchAllPorts, CatchAllFuture, DepartmentOverridePorts, OverrideFuture,
+    decide_department_override,
+};
+use crate::domain::native_r3_authority::DepartmentOverrideInput;
+use std::sync::Arc;
+
+/// Workflow `COMMAND_RECEIPT_OPERATION_SQL`, transcribed to `$1` (the
+/// retained read binds only the command key).
+pub const SQL_RECEIPT_OPERATION: &str =
+    "SELECT operation FROM command_receipts WHERE command_id=$1";
+/// People-payroll `SQL_RD_DEPARTMENT_OVERRIDE_OVERTIME_STATE`, transcribed
+/// to `$1`/`$2` bind order `[id, companyId]`.
+pub const SQL_OVERRIDE_OVERTIME_STATE: &str =
+    "SELECT state FROM overtime_requests WHERE id=$1 AND company_id=$2";
+
+/// The two department-override reads executable from this crate. Both are
+/// plain reads on one unit; no lock or command is taken.
+pub struct PgDepartmentOverrideFacts {
+    pool: DatabasePool,
+    company_id: String,
+}
+
+impl PgDepartmentOverrideFacts {
+    pub fn new(pool: DatabasePool, company_id: &str) -> Self {
+        Self {
+            pool,
+            company_id: company_id.to_owned(),
+        }
+    }
+
+    fn read_one<'a>(
+        &'a self,
+        sql: &'static str,
+        binds: Vec<String>,
+        column: &'static str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>, BusinessError>> + Send + 'a>> {
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let binds = binds.clone();
+                Box::pin(async move {
+                    let mut query = sqlx::query(sql);
+                    for bind in &binds {
+                        query = query.bind(bind.as_str());
+                    }
+                    let row = query
+                        .fetch_optional(&mut *connection)
+                        .await
+                        .map_err(|_| unavailable())?;
+                    match row {
+                        Some(row) => Ok(Some(
+                            row.try_get::<String, _>(column).map_err(|_| unavailable())?,
+                        )),
+                        None => Ok(None),
+                    }
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })
+        })
+    }
+}
+
+/// Cross-owner branch execution of an override decision (the Records
+/// request act, the expense/leave/overtime writers) plus the retained
+/// `detail()` gate. Composition binds the owning writers; this crate
+/// executes none of them.
+pub trait OverrideBranchExecutor: Send + Sync {
+    fn detail_gate<'a>(&'a self, kind: &'a str, id: &'a str) -> Pin<Box<dyn Future<Output = Result<(), BusinessError>> + Send + 'a>>;
+    fn request_act<'a>(&'a self, id: &'a str, action: &'a str, expected_version: i64, note: &'a str, key: &'a str, cookie: Option<&'a str>) -> OverrideFuture<'a>;
+    fn decide_expense<'a>(&'a self, input: &'a DepartmentOverrideInput, key: &'a str) -> OverrideFuture<'a>;
+    fn decide_leave<'a>(&'a self, input: &'a DepartmentOverrideInput, key: &'a str, cookie: Option<&'a str>) -> OverrideFuture<'a>;
+    fn decide_overtime<'a>(&'a self, input: &'a DepartmentOverrideInput, action: &'a str, key: &'a str) -> OverrideFuture<'a>;
+}
+
+/// [`DepartmentOverridePorts`] over the Organization-executable facts and
+/// a composition-bound branch executor.
+pub struct PgDepartmentOverridePorts {
+    facts: PgDepartmentOverrideFacts,
+    branch: Arc<dyn OverrideBranchExecutor>,
+}
+
+impl PgDepartmentOverridePorts {
+    pub fn new(pool: DatabasePool, company_id: &str, branch: Arc<dyn OverrideBranchExecutor>) -> Self {
+        Self {
+            facts: PgDepartmentOverrideFacts::new(pool, company_id),
+            branch,
+        }
+    }
+}
+
+impl DepartmentOverridePorts for PgDepartmentOverridePorts {
+    fn receipt_operation<'a>(&'a self, key: &'a str) -> Pin<Box<dyn Future<Output = Result<Option<String>, BusinessError>> + Send + 'a>> {
+        self.facts.read_one(SQL_RECEIPT_OPERATION, vec![key.to_owned()], "operation")
+    }
+
+    fn overtime_state<'a>(&'a self, id: &'a str) -> Pin<Box<dyn Future<Output = Result<Option<String>, BusinessError>> + Send + 'a>> {
+        self.facts.read_one(
+            SQL_OVERRIDE_OVERTIME_STATE,
+            vec![id.to_owned(), self.facts.company_id.clone()],
+            "state",
+        )
+    }
+
+    fn detail_gate<'a>(&'a self, kind: &'a str, id: &'a str) -> Pin<Box<dyn Future<Output = Result<(), BusinessError>> + Send + 'a>> {
+        self.branch.detail_gate(kind, id)
+    }
+
+    fn request_act<'a>(&'a self, id: &'a str, action: &'a str, expected_version: i64, note: &'a str, key: &'a str, cookie: Option<&'a str>) -> OverrideFuture<'a> {
+        self.branch.request_act(id, action, expected_version, note, key, cookie)
+    }
+
+    fn decide_expense<'a>(&'a self, input: &'a DepartmentOverrideInput, key: &'a str) -> OverrideFuture<'a> {
+        self.branch.decide_expense(input, key)
+    }
+
+    fn decide_leave<'a>(&'a self, input: &'a DepartmentOverrideInput, key: &'a str, cookie: Option<&'a str>) -> OverrideFuture<'a> {
+        self.branch.decide_leave(input, key, cookie)
+    }
+
+    fn decide_overtime<'a>(&'a self, input: &'a DepartmentOverrideInput, action: &'a str, key: &'a str) -> OverrideFuture<'a> {
+        self.branch.decide_overtime(input, action, key)
+    }
+}
+
+fn unwrap_data(enveloped: Value) -> Value {
+    enveloped
+        .get("data")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// Per-request catch-all ports: composition builds one from the verified
+/// work context (company, user, owner short-circuit, write actor, now)
+/// and the Organization pool plus its bound override ports. Overview and
+/// writes delegate to the landed owner handlers; only the envelope is
+/// unwrapped here because the application dispatch re-wraps it.
+pub struct PgAuthorityCatchAll {
+    overview_read: PgAuthorityOverviewRead,
+    actor_read: PgAuthorityOverviewActorRead,
+    writes: PgAuthorityWrites,
+    decisions: Arc<dyn DepartmentOverridePorts>,
+    overview_input: AuthorityOverviewActorInput,
+    write_actor: AuthorityWriteActor,
+    now: i64,
+}
+
+impl PgAuthorityCatchAll {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        pool: DatabasePool,
+        overview_input: AuthorityOverviewActorInput,
+        write_actor: AuthorityWriteActor,
+        now: i64,
+        decisions: Arc<dyn DepartmentOverridePorts>,
+    ) -> Self {
+        Self {
+            overview_read: PgAuthorityOverviewRead::new(pool.clone()),
+            actor_read: PgAuthorityOverviewActorRead::new(pool.clone()),
+            writes: PgAuthorityWrites::new(pool),
+            decisions,
+            overview_input,
+            write_actor,
+            now,
+        }
+    }
+}
+
+impl AuthorityCatchAllPorts for PgAuthorityCatchAll {
+    fn overview<'a>(&'a self) -> CatchAllFuture<'a> {
+        Box::pin(async move {
+            let value = handle_authority_overview(
+                &self.overview_read,
+                &self.actor_read,
+                &self.overview_input,
+                self.now,
+            )
+            .await?;
+            Ok(unwrap_data(value))
+        })
+    }
+
+    fn change_appointment<'a>(&'a self, raw: &'a Value, key: &'a str) -> CatchAllFuture<'a> {
+        Box::pin(async move {
+            let value = handle_change_appointment(
+                &self.writes,
+                &self.write_actor,
+                raw,
+                key,
+                self.now,
+            )
+            .await?;
+            Ok(unwrap_data(value))
+        })
+    }
+
+    fn publish_flow<'a>(&'a self, raw: &'a Value, key: &'a str) -> CatchAllFuture<'a> {
+        Box::pin(async move {
+            let value = handle_publish_flow(&self.writes, &self.write_actor, raw, key, self.now)
+                .await?;
+            Ok(unwrap_data(value))
+        })
+    }
+
+    fn decide_override<'a>(
+        &'a self,
+        raw: &'a Value,
+        key: &'a str,
+        cookie: Option<&'a str>,
+    ) -> CatchAllFuture<'a> {
+        Box::pin(async move {
+            decide_department_override(
+                self.decisions.as_ref(),
+                raw,
+                key,
+                Some(crate::application::native_r3_authority::OverrideCallContext { cookie }),
+            )
+            .await
+        })
     }
 }
