@@ -13,13 +13,11 @@
 //! The Pg functions below mirror the TS inputs/outputs field-for-field; a
 //! composition adapter supplies them behind those traits later.
 //!
-//! Trait-shape gap (fail closed, never faked): both TS facts are bound to
-//! the actor's selected assignment (`actor.assignmentId`), while the
-//! people-payroll traits receive only `(company, user)`. The TS-exact
-//! entry points here therefore take `assignment_id`; the `(company, user)`
-//! mirrors (`*_for_user`) fail closed with `Unavailable` until composition
-//! either widens the traits or resolves the selected assignment. See
-//! `.scratch/dev/lanes/r11w06/REPORT.md`.
+//! Both TS facts are bound to the actor's selected assignment
+//! (`actor.assignmentId`), so every entry point here takes
+//! `assignment_id`. There is deliberately no `(company, user)` surface:
+//! that shape cannot carry the assignment (r11w06/r11w15 S3), and a
+//! fail-closed mirror would still invite wiring the wrong shape.
 
 use erpx_identity_access_server::public::control_read_plan::SQL_STAFF_COMPANY_AUTHORITY;
 use erpx_identity_access_server::public::permission_catalog::permission_for_roles;
@@ -140,17 +138,6 @@ pub fn company_authority_required() -> BusinessError {
         FailureKind::Forbidden,
         "COMPANY_AUTHORITY_REQUIRED",
         "A company-authorized HR administrator or owner is required.",
-    )
-}
-
-/// The `(company, user)` trait shape cannot carry the selected assignment
-/// both TS facts bind to, so the mirrors fail closed (503), never a
-/// synthesized user-keyed success.
-pub fn assignment_bound_port_required() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "OPERATIONS_PEOPLE_CORE_ASSIGNMENT_PORT_REQUIRED",
-        "The people-core port requires the selected assignment, which the company/user trait shape does not carry.",
     )
 }
 
@@ -371,25 +358,6 @@ pub fn staff_settings_object(
     })
 }
 
-/// Trait-shaped mirror of people-payroll `CompanyAuthorityPort`
-/// (`company`, `user`): fail closed. The TS fact binds the selected
-/// assignment, which this shape does not carry; a user-keyed `EXISTS`
-/// would widen the gate beyond retained semantics.
-pub async fn require_company_authority_for_user(
-    _company: &str,
-    _user: &str,
-) -> Result<(), BusinessError> {
-    Err(assignment_bound_port_required())
-}
-
-/// Trait-shaped mirror of people-payroll `StaffSettingsPort`
-/// (`company`, `user`): fail closed for the same assignment reason —
-/// `canManage` cannot be computed from `(company, user)` alone, and a
-/// partial `{levels, people, departments}` object would fake success.
-pub async fn staff_settings_for_user(_company: &str, _user: &str) -> Result<Value, BusinessError> {
-    Err(assignment_bound_port_required())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,24 +474,5 @@ mod tests {
         );
         assert_eq!(value["canManage"], json!(true));
         assert_eq!(value.as_object().expect("object").len(), 4);
-    }
-
-    #[tokio::test]
-    async fn user_shaped_mirrors_fail_closed() {
-        let error = require_company_authority_for_user("co-1", "user-1")
-            .await
-            .unwrap_err();
-        assert_eq!(error.kind, FailureKind::Unavailable);
-        assert_eq!(
-            error.code,
-            "OPERATIONS_PEOPLE_CORE_ASSIGNMENT_PORT_REQUIRED"
-        );
-
-        let error = staff_settings_for_user("co-1", "user-1").await.unwrap_err();
-        assert_eq!(error.kind, FailureKind::Unavailable);
-        assert_eq!(
-            error.code,
-            "OPERATIONS_PEOPLE_CORE_ASSIGNMENT_PORT_REQUIRED"
-        );
     }
 }
