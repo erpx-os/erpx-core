@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43744,
+    "revision": 43746,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:16:10.645Z",
-      "expiresAt": "2026-12-15T02:46:10.645Z",
+      "heartbeatAt": "2026-12-15T02:18:15.577Z",
+      "expiresAt": "2026-12-15T02:48:15.577Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -47153,8 +47153,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-15T01:31:17.203Z",
-          "heartbeatAt": "2026-12-15T02:16:10.645Z",
-          "expiresAt": "2026-12-15T02:46:10.645Z",
+          "heartbeatAt": "2026-12-15T02:18:15.577Z",
+          "expiresAt": "2026-12-15T02:48:15.577Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446058,23 +446058,23 @@
         "resources": [
           "owner:collaboration"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w42",
-          "claimedAt": "2026-12-15T02:13:31.925Z",
-          "heartbeatAt": "2026-12-15T02:16:10.645Z",
-          "expiresAt": "2026-12-15T02:46:10.645Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w26/REPORT.md Patch B + .scratch/dev/lanes/r10w38/REPORT.md (production writers migrated; 23 test files still call publishInboxEvent/markStaffNotificationRead from collaboration public/inbox). Migrate test writer calls in tests/unit/collaboration/** + tests/integration/collaboration/** to native seeding (direct INSERTs mirroring seedAck/inbox_parity patterns) or native clients, preserving assertions. Final state: zero test imports of collaboration inbox writer surface; lead then applies Patch B whole-file deletion of TS reader (adapters/inbox.ts, application/inbox.ts, public/inbox.ts). Targeted vitest + cargo collaboration tests. Report to .scratch/dev/lanes/r10w42/REPORT.md.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w42 complete in-path (.scratch/dev/lanes/r10w42/REPORT.md): collaboration test paths had ZERO publishInboxEvent/markStaffNotificationRead via public/inbox (23-file census is repo-wide; 22 files in other owners test folders). Migrated application/inbox factory tests in 2 files (collaboration-services fake-port block removed citing native owners; inbox-failed-metrics-scope rewritten onto native statements). Suites 128->125 pass (3 retired fake-port tests). Lead: commit WT 2 files (train r10-7) + open per-owner test-writer tasks for the 22 files listed in report; Patch B whole-file deletion after.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w42",
+          "at": "2026-12-15T02:18:16.300Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w42 complete in-path (.scratch/dev/lanes/r10w42/REPORT.md): collaboration test paths had ZERO publishInboxEvent/markStaffNotificationRead via public/inbox (23-file census is repo-wide; 22 files in other owners test folders). Migrated application/inbox factory tests in 2 files (collaboration-services fake-port block removed citing native owners; inbox-failed-metrics-scope rewritten onto native statements). Suites 128->125 pass (3 retired fake-port tests). Lead: commit WT 2 files (train r10-7) + open per-owner test-writer tasks for the 22 files listed in report; Patch B whole-file deletion after."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -446135,8 +446135,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w44",
           "claimedAt": "2026-12-15T02:16:15.122Z",
-          "heartbeatAt": "2026-12-15T02:16:15.122Z",
-          "expiresAt": "2026-12-15T02:46:15.122Z",
+          "heartbeatAt": "2026-12-15T02:18:15.577Z",
+          "expiresAt": "2026-12-15T02:48:15.577Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446160,17 +446160,17 @@
       "migratedPackets": 3578,
       "statusCounts": {
         "pending": 1,
-        "in_progress": 3,
+        "in_progress": 2,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3578,
-        "blocked": 97,
+        "blocked": 98,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:16:15.130Z",
+    "updatedAt": "2026-12-15T02:18:16.309Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
