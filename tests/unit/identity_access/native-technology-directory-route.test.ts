@@ -119,10 +119,44 @@ describe('technology directory: gateway pins are exactly the seven POSTs', () =>
       expect(nativeApiPath(env, `${base}/refresh`, 'unregistered.example.test', 'POST')).toBe(false);
     }
   });
+  it('pins the fifteen GPO routes and nothing else technology-side', () => {
+    const cfg = loadNativeApiPaths(resolve(root, GATEWAY));
+    const gpo = (cfg.holdingPaths ?? []).filter((entry) =>
+      entry.path.startsWith('technology/position-gpo') ||
+      entry.path.startsWith('technology/gpo-rules'),
+    );
+    expect(gpo).toEqual([
+      { method: 'GET', path: 'technology/position-gpo' },
+      { method: 'POST', path: 'technology/position-gpo/preview' },
+      { method: 'POST', path: 'technology/position-gpo/publish' },
+      { method: 'POST', path: 'technology/position-gpo/unmap-preview' },
+      { method: 'POST', path: 'technology/position-gpo/unmap' },
+      { method: 'POST', path: 'technology/position-gpo/not-required' },
+      { method: 'POST', path: 'technology/position-gpo/retry' },
+      { method: 'POST', path: 'technology/position-gpo/retry-config' },
+      { method: 'GET', path: 'technology/gpo-rules' },
+      { method: 'POST', path: 'technology/gpo-rules/preview' },
+      { method: 'POST', path: 'technology/gpo-rules/publish' },
+      { method: 'POST', path: 'technology/gpo-rules/remove-preview' },
+      { method: 'POST', path: 'technology/gpo-rules/remove' },
+      { method: 'POST', path: 'technology/gpo-rules/not-required' },
+      { method: 'POST', path: 'technology/gpo-rules/retry-config' },
+    ]);
+    const env = { ERPX_DEV_NATIVE_PATHS: expandNativeApiPaths(cfg, holdingHosts).paths };
+    for (const { hostname, holdingSlug } of holdingHosts) {
+      const base = `/api/v1/holdings/${holdingSlug}/technology`;
+      expect(nativeApiPath(env, `${base}/position-gpo`, hostname, 'GET')).toBe(true);
+      expect(nativeApiPath(env, `${base}/gpo-rules`, hostname, 'GET')).toBe(true);
+      expect(nativeApiPath(env, `${base}/position-gpo/retry`, hostname, 'POST')).toBe(true);
+      expect(nativeApiPath(env, `${base}/provisioning/preview`, hostname, 'POST')).toBe(false);
+      expect(nativeApiPath(env, `${base}/provisioning/apply`, hostname, 'POST')).toBe(false);
+      expect(nativeApiPath(env, base, hostname, 'GET')).toBe(false);
+    }
+  });
 });
 
 describe('technology directory: register flip (routes[75], still present)', () => {
-  it('records 7 rust entries + 7 gateway entries and the trimmed blocker', () => {
+  it('records 12 rust entries + 22 gateway entries and five blockers', () => {
     const register = JSON.parse(read(REGISTER)) as {
       routes: Array<Record<string, unknown>>;
     };
@@ -131,8 +165,8 @@ describe('technology directory: register flip (routes[75], still present)', () =
     );
     expect(route).toBeDefined();
     const rust = route!['rust'] as Array<{ path: string; methods: string[]; executesSql: boolean; planOnly: boolean }>;
-    expect(rust).toHaveLength(10);
-    expect(rust.slice(3)).toEqual(
+    expect(rust).toHaveLength(12);
+    expect(rust.slice(3, 10)).toEqual(
       OPS.map((op) => ({
         path: `/api/v1/holdings/{holding_slug}/technology/directory/${op}`,
         methods: ['POST'],
@@ -140,18 +174,59 @@ describe('technology directory: register flip (routes[75], still present)', () =
         planOnly: false,
       })),
     );
-    expect(route!['gatewayEntries']).toEqual(
-      OPS.map(
+    expect(rust[10]).toEqual({
+      path: '/api/v1/holdings/{holding_slug}/technology/gpo-rules',
+      methods: ['GET'],
+      executesSql: true,
+      planOnly: false,
+    });
+    expect(rust[11]).toEqual({
+      path: '/api/v1/holdings/{holding_slug}/technology/gpo-rules/{preview,publish,remove-preview,remove,not-required,retry-config}',
+      methods: ['POST'],
+      executesSql: true,
+      planOnly: false,
+    });
+    const GPO = [
+      'GET|/api/v1/holdings/{holdingSlug}/technology/position-gpo',
+      'POST|/api/v1/holdings/{holdingSlug}/technology/position-gpo/preview',
+      'POST|/api/v1/holdings/{holdingSlug}/technology/position-gpo/publish',
+      'POST|/api/v1/holdings/{holdingSlug}/technology/position-gpo/unmap-preview',
+      'POST|/api/v1/holdings/{holdingSlug}/technology/position-gpo/unmap',
+      'POST|/api/v1/holdings/{holdingSlug}/technology/position-gpo/not-required',
+      'POST|/api/v1/holdings/{holdingSlug}/technology/position-gpo/retry',
+      'POST|/api/v1/holdings/{holdingSlug}/technology/position-gpo/retry-config',
+      'GET|/api/v1/holdings/{holdingSlug}/technology/gpo-rules',
+      'POST|/api/v1/holdings/{holdingSlug}/technology/gpo-rules/preview',
+      'POST|/api/v1/holdings/{holdingSlug}/technology/gpo-rules/publish',
+      'POST|/api/v1/holdings/{holdingSlug}/technology/gpo-rules/remove-preview',
+      'POST|/api/v1/holdings/{holdingSlug}/technology/gpo-rules/remove',
+      'POST|/api/v1/holdings/{holdingSlug}/technology/gpo-rules/not-required',
+      'POST|/api/v1/holdings/{holdingSlug}/technology/gpo-rules/retry-config',
+    ];
+    expect(route!['gatewayEntries']).toEqual([
+      ...OPS.map(
         (op) =>
           `acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/technology/directory/${op}`,
       ),
-    );
+      ...GPO.map((entry) => {
+        const [method, path] = entry.split('|');
+        return `acme.jesadakorn.com|${method}|${path}`;
+      }),
+    ]);
     const blockers = route!['blockers'] as string[];
     expect(blockers[0]).toBe(
-      'Catch-all still serves TS technologyData, provisioning preview/apply/retry, organization, evidence paths',
+      'Catch-all still serves TS technologyData, provisioning preview/apply/retry, directory/fields preview/sync, organization and provisioning evidence paths',
     );
     expect(blockers[1]).toBe('R3: TS executes SQL on the retained paths');
-    expect(blockers[2]).toBe('Only GPO subpaths are native-tunnelled');
+    expect(blockers[2]).toBe(
+      'Overview/provisioning/fields Rust ingress is fail-closed in composition; owner executors not implemented',
+    );
+    expect(blockers[3]).toBe(
+      'Provisioning evidence router unmounted in composition; files-prepare port unwired',
+    );
+    expect(blockers[4]).toBe(
+      'GET technology/organization has no Rust alias (payload native at GET people/access)',
+    );
     // Partial pin: the catch-all itself is neither retired nor delete-ready.
     expect(route!['status']).toBe('present');
     expect(route!['deleteReady']).toBe(false);
