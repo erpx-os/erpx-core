@@ -7514,7 +7514,10 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut commerce_receipt_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut commerce_fulfill_receipt_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut commerce_returns_targets = Vec::new();
+
         #[cfg(feature = "existing-business")]
         let mut commerce_invoicing_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -14217,6 +14220,14 @@ Arc::new(crate::legal::LegalService::new(
                         backend: commerce_backend.clone(),
                     },
                 );
+                commerce_fulfill_receipt_targets.push(
+                    erpx_commerce_server::public::order_http::CommercePurchaseReceiptHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: commerce_backend.clone(),
+                    },
+                );
                 commerce_receipt_targets.push(
                     erpx_commerce_server::public::receipt_http::CommerceReceiptHttpTarget {
                         host: holding.host.clone(),
@@ -14290,10 +14301,11 @@ Arc::new(crate::legal::LegalService::new(
                 erpx_commerce_server::public::order_http::CommerceOriginPolicy::Production
             };
             router = router.merge(
-                erpx_commerce_server::public::order_http::commerce_order_http_router_with_origin_policy_and_sales_delivery(
+                erpx_commerce_server::public::order_http::commerce_order_http_router_with_origin_policy_and_sales_delivery_and_receipt(
                     commerce_targets,
                     origin_policy,
                     commerce_delivery_targets,
+                    commerce_fulfill_receipt_targets,
                 )
                 .map_err(|_| "PRIVATE_API_COMMERCE_CONFIGURATION_INVALID")?,
             );
@@ -23475,6 +23487,20 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 "orders",
                 order_id,
                 "reservations",
+            ],
+        ) if !slug.is_empty() && !order_id.is_empty() => state.policy.audience(host).is_some(),
+        (
+            &axum::http::Method::POST,
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "commerce",
+                "orders",
+                order_id,
+                "fulfill",
             ],
         ) if !slug.is_empty() && !order_id.is_empty() => state.policy.audience(host).is_some(),
         (

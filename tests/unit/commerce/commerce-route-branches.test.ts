@@ -205,9 +205,9 @@ describe('commerce catch-all route branch ownership', () => {
     expect(orderHttp).toContain('get(detail_handler)');
   });
 
-  it('keeps fulfilment in TS because the gate has no fulfill arm', () => {
+  it('opens the PDA fulfill gate arm while the TS fulfill branch stays until bind', () => {
     expect(route).toContain('p[2]==="fulfill"');
-    expect(gate).not.toContain('"fulfill"');
+    expect(gate).toMatch(/"commerce",\s+"orders",\s+order_id,\s+"fulfill",/);
   });
 
   it('leaves pending-quotations to the native handler and gateway cutover', () => {

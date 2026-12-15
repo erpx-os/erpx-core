@@ -16,13 +16,16 @@ use erpx_commerce_server::public::order::{
 };
 use erpx_commerce_server::public::order_http::ServiceCompletionInput;
 use erpx_commerce_server::public::order_http::{
-    CommerceOrderHttpBackend, CommerceOrderHttpCommand, CommerceOrderHttpFuture,
-    CommerceOrderHttpRequest, CommerceOrderHttpResponse, CommerceOrderHttpTarget,
-    CommerceOrderReservationHttpRequest, CommerceSalesDeliveryHttpBackend,
+    CommerceFulfillFacts, CommerceOrderHttpBackend, CommerceOrderHttpCommand,
+    CommerceOrderHttpFuture, CommerceOrderHttpRequest, CommerceOrderHttpResponse,
+    CommerceOrderHttpTarget, CommerceOrderReservationHttpRequest,
+    CommercePurchaseReceiptHttpBackend, CommercePurchaseReceiptHttpRequest,
+    CommercePurchaseReceiptHttpTarget, CommerceSalesDeliveryHttpBackend,
     CommerceSalesDeliveryHttpRequest,
 };
 use erpx_commerce_server::public::receipt::{
-    PgCommerceReceipt, ReceiptCommand, receive_purchase_order_with_goods_valuation,
+    CommerceReceipt, PgCommerceReceipt, ReceiptCommand,
+    receive_purchase_order_with_goods_valuation,
 };
 use erpx_commerce_server::public::receipt_http::{
     CommerceReceiptHttpBackend, CommerceReceiptHttpFuture, CommerceReceiptHttpRequest,
@@ -898,6 +901,59 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
             .await
     }
 
+    /// Routing-only kind/state read for fulfill dispatch [C-3: READ pair —
+    /// input(false) here, resolve_rendered_read() in the backend arm].
+    /// Writes nothing; each branch backend re-validates under its own lock.
+    /// Missing order returns not_found() (404 NOT_FOUND); order_http maps
+    /// NotFound to the 503 TS unavailable code.
+    pub async fn fulfill_facts<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        order_id: String,
+    ) -> Result<CommerceFulfillFacts, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let companies = self.configuration.companies.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input, false),
+                Self::access(),
+                CommerceSources { money: false },
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let companies = companies.clone();
+                    let order_id = order_id.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || !companies.contains(&current.selection().workspace().company_id)
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("commerce.read")?;
+                        let actor = commerce_actor(current)?;
+                        let row = sqlx::query_as::<_, (String, String)>(
+                            "SELECT kind, state FROM commerce_orders \
+                             WHERE id=$1 AND company_id=$2",
+                        )
+                        .bind(&order_id)
+                        .bind(actor.company_id.as_str())
+                        .fetch_optional(connection)
+                        .await?;
+                        let (kind, state) =
+                            row.ok_or_else(|| PgTransactionError::Business(not_found()))?;
+                        Ok(CommerceFulfillFacts { kind, state })
+                    })
+                },
+            )
+            .await
+    }
+
     async fn pending_quotation_count<Input>(
         &self,
         host: &str,
@@ -1323,13 +1379,16 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
             .await
     }
 
-    pub async fn receive_goods<Input>(
+    /// Shared purchase-receipt unit for the standalone receipt route and the
+    /// folded fulfill branch. Returns (receipt, rendered context); callers
+    /// own wire mapping so the standalone shape stays byte-identical.
+    async fn receive_goods_unit<Input>(
         &self,
         host: &str,
         proof: DeviceProof,
         input: Input,
         command: ReceiptCommand,
-    ) -> Result<CommerceReceiptHttpResponse, Error>
+    ) -> Result<(CommerceReceipt, Value), Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
@@ -1370,21 +1429,62 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
                             now,
                         )
                         .await?;
-                        let data = receipt
-                            .to_result_json()
-                            .map_err(PgTransactionError::Business)
-                            .and_then(|json| {
-                                serde_json::from_str::<Value>(&json)
-                                    .map_err(|_| PgTransactionError::Business(unavailable()))
-                            })?;
-                        Ok(CommerceReceiptHttpResponse {
-                            data,
-                            context: context(current),
-                        })
+                        Ok((receipt, context(current)))
                     })
                 },
             )
             .await
+    }
+
+    pub async fn receive_goods<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        command: ReceiptCommand,
+    ) -> Result<CommerceReceiptHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let (receipt, rendered) =
+            self.receive_goods_unit(host, proof, input, command).await?;
+        let data = receipt
+            .to_result_json()
+            .map_err(PgTransactionError::Business)
+            .and_then(|json| {
+                serde_json::from_str::<Value>(&json)
+                    .map_err(|_| PgTransactionError::Business(unavailable()))
+            })?;
+        Ok(CommerceReceiptHttpResponse {
+            data,
+            context: rendered,
+        })
+    }
+
+    /// Folded fulfill purchase branch [WRITE pair: input(true) in the unit,
+    /// resolve() in the backend arm]. Exact-4 wire for
+    /// valid_fulfillment_receipt; standalone route keeps {orderId,...}.
+    pub async fn receive_purchase_fulfill<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        command: ReceiptCommand,
+    ) -> Result<CommerceOrderHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let (receipt, rendered) =
+            self.receive_goods_unit(host, proof, input, command).await?;
+        Ok(CommerceOrderHttpResponse {
+            data: serde_json::json!({
+                "id": receipt.order_id,
+                "fulfillmentId": receipt.fulfillment_id,
+                "version": receipt.version,
+                "state": receipt.state,
+            }),
+            context: rendered,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2026,6 +2126,26 @@ impl<C: Clock + Send + Sync + 'static> CommerceOrderHttpBackend for CommerceBack
                 .map_err(business)
         })
     }
+
+    fn fulfill_facts<'a>(
+        &'a self,
+        host: &'a str,
+        headers: &'a HeaderMap,
+        order_id: &'a str,
+    ) -> CommerceOrderHttpFuture<'a, CommerceFulfillFacts> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(headers)?;
+            self.service
+                .fulfill_facts(
+                    host,
+                    proof,
+                    move || selection?.resolve_rendered_read(),
+                    order_id.to_owned(),
+                )
+                .await
+                .map_err(business)
+        })
+    }
 }
 
 impl<C: Clock + Send + Sync + 'static> CommerceSalesDeliveryHttpBackend for CommerceBackend<C> {
@@ -2059,6 +2179,28 @@ impl<C: Clock + Send + Sync + 'static> CommerceReceiptHttpBackend for CommerceBa
             let (proof, selection) = self.context(request.headers)?;
             self.service
                 .receive_goods(
+                    request.host,
+                    proof,
+                    move || selection?.resolve(),
+                    request.command,
+                )
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> CommercePurchaseReceiptHttpBackend
+    for CommerceBackend<C>
+{
+    fn receive_purchase<'a>(
+        &'a self,
+        request: CommercePurchaseReceiptHttpRequest<'a>,
+    ) -> CommerceOrderHttpFuture<'a, CommerceOrderHttpResponse> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .receive_purchase_fulfill(
                     request.host,
                     proof,
                     move || selection?.resolve(),
