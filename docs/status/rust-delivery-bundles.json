@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43985,
+    "revision": 44034,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:45:01.124Z",
-      "expiresAt": "2026-12-15T03:15:01.124Z",
+      "heartbeatAt": "2026-12-15T02:45:49.562Z",
+      "expiresAt": "2026-12-15T03:15:49.562Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -446390,8 +446390,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w50",
           "claimedAt": "2026-12-15T02:23:11.340Z",
-          "heartbeatAt": "2026-12-15T02:45:01.124Z",
-          "expiresAt": "2026-12-15T03:15:01.124Z",
+          "heartbeatAt": "2026-12-15T02:45:49.562Z",
+          "expiresAt": "2026-12-15T03:15:49.562Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448700,22 +448700,64 @@
         "resources": [
           "owner:assets"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w88",
-          "claimedAt": "2026-12-15T02:41:20.079Z",
-          "heartbeatAt": "2026-12-15T02:45:01.124Z",
-          "expiresAt": "2026-12-15T03:15:01.124Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "7fe65882e178b703abddc88a11b6b674f228c0db",
+        "lastPushedSha": "7fe65882e178b703abddc88a11b6b674f228c0db",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "7fe65882e178b703abddc88a11b6b674f228c0db",
+            "sourceKind": "committed",
+            "note": "r10w88 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope assets",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "7fe65882e178b703abddc88a11b6b674f228c0db",
+            "sourceKind": "committed",
+            "note": "legacy files in assets scope before=1 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "7fe65882e178b703abddc88a11b6b674f228c0db",
+            "sourceKind": "committed",
+            "note": "r10w88 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope assets",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "7fe65882e178b703abddc88a11b6b674f228c0db",
+            "sourceKind": "committed",
+            "note": "legacy files in assets scope before=1 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "7fe65882e178b703abddc88a11b6b674f228c0db",
+            "sourceKind": "committed",
+            "note": "r10w88 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope assets",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "7fe65882e178b703abddc88a11b6b674f228c0db",
+            "sourceKind": "committed",
+            "note": "legacy files in assets scope before=1 after=0 grep-verified"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Switch test importers and source-pins of @erpx/commercial-server/public/purchase-command-boundary to @erpx/commercial-server/public/purchase-boundary-client; mirror landed production primed shapes (primePurchaseBoundary) in pin regexes. Zero legacy specifier mentions in scope. Targeted vitest on touched files + tsc. Report to .scratch/dev/lanes/r10w88/REPORT.md with census before/after.",
+        "nextAction": "r10w88 stamp migrated 7fe65882e178b703abddc88a11b6b674f228c0db",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -448886,22 +448928,64 @@
         "resources": [
           "owner:collaboration"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w91",
-          "claimedAt": "2026-12-15T02:41:24.803Z",
-          "heartbeatAt": "2026-12-15T02:45:01.124Z",
-          "expiresAt": "2026-12-15T03:15:01.124Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "7bcea19787d2575a7b36732300a4471e087dcb5d",
+        "lastPushedSha": "7bcea19787d2575a7b36732300a4471e087dcb5d",
+        "checks": [
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "7bcea19787d2575a7b36732300a4471e087dcb5d",
+            "sourceKind": "committed",
+            "note": "r10w91 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope collaboration",
+            "result": "passed",
+            "before": 3,
+            "after": 0,
+            "sourceSha": "7bcea19787d2575a7b36732300a4471e087dcb5d",
+            "sourceKind": "committed",
+            "note": "legacy files in collaboration scope before=3 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "7bcea19787d2575a7b36732300a4471e087dcb5d",
+            "sourceKind": "committed",
+            "note": "r10w91 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope collaboration",
+            "result": "passed",
+            "before": 3,
+            "after": 0,
+            "sourceSha": "7bcea19787d2575a7b36732300a4471e087dcb5d",
+            "sourceKind": "committed",
+            "note": "legacy files in collaboration scope before=3 after=0 grep-verified"
+          },
+          {
+            "command": "targeted vitest + tsc (worker report)",
+            "result": "passed",
+            "sourceSha": "7bcea19787d2575a7b36732300a4471e087dcb5d",
+            "sourceKind": "committed",
+            "note": "r10w91 Done"
+          },
+          {
+            "command": "retirement:ts-writes scope collaboration",
+            "result": "passed",
+            "before": 3,
+            "after": 0,
+            "sourceSha": "7bcea19787d2575a7b36732300a4471e087dcb5d",
+            "sourceKind": "committed",
+            "note": "legacy files in collaboration scope before=3 after=0 grep-verified"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Patch B final step: delete TS inbox reader files adapters/inbox.ts, application/inbox.ts, public/inbox.ts (production writers migrated w38; test writers groups A-D done). FIRST census every importer of @erpx/collaboration-server/public/inbox and relative inbox imports repo-wide excluding the 3 files. If ANY importer outside the 3 files remains: STOP, do not delete, report the importer list as BLOCKED. If zero: delete the 3 files, verify zero dangling references by grep, tsc on collaboration crate, targeted vitest. List any source-pins outside allowedPaths in the report for the lead sweep (do not edit them). Report to .scratch/dev/lanes/r10w91/REPORT.md with census before/after.",
+        "nextAction": "r10w91 stamp migrated 7bcea19787d2575a7b36732300a4471e087dcb5d",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -448926,8 +449010,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w92",
           "claimedAt": "2026-12-15T02:43:09.512Z",
-          "heartbeatAt": "2026-12-15T02:45:01.124Z",
-          "expiresAt": "2026-12-15T03:15:01.124Z",
+          "heartbeatAt": "2026-12-15T02:45:49.562Z",
+          "expiresAt": "2026-12-15T03:15:49.562Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448960,8 +449044,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w93",
           "claimedAt": "2026-12-15T02:43:11.073Z",
-          "heartbeatAt": "2026-12-15T02:45:01.124Z",
-          "expiresAt": "2026-12-15T03:15:01.124Z",
+          "heartbeatAt": "2026-12-15T02:45:49.562Z",
+          "expiresAt": "2026-12-15T03:15:49.562Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448997,8 +449081,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w94",
           "claimedAt": "2026-12-15T02:43:12.667Z",
-          "heartbeatAt": "2026-12-15T02:45:01.124Z",
-          "expiresAt": "2026-12-15T03:15:01.124Z",
+          "heartbeatAt": "2026-12-15T02:45:49.562Z",
+          "expiresAt": "2026-12-15T03:15:49.562Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449034,8 +449118,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w95",
           "claimedAt": "2026-12-15T02:43:14.219Z",
-          "heartbeatAt": "2026-12-15T02:45:01.124Z",
-          "expiresAt": "2026-12-15T03:15:01.124Z",
+          "heartbeatAt": "2026-12-15T02:45:49.562Z",
+          "expiresAt": "2026-12-15T03:15:49.562Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449047,6 +449131,780 @@
         "nextAction": "Fail-closed retirement proof for L01/L02/L04 workplace TS routes finance/sales catch-all, expenses/preview, attachment-sets routes, attachment-links/status. Read register entries and PDA mounts (read-only). ONLY if every method/subpath has executesSql Rust coverage (catch-all requires exhaustive subpath proof): delete the route.ts files in scope, targeted vitest + tsc. If ANY gap: STOP, delete nothing, report BLOCKED with gap table. Report to .scratch/dev/lanes/r10w95/REPORT.md with proof table.",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w96.routes",
+        "goalId": "G4",
+        "owner": "workplace",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w96)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/**"
+        ],
+        "resources": [
+          "owner:platform-workplace-src-routes-api-v1-holding"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in platform/workplace/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/finance/{...path};/api/v1/holdings/{holdingSlug}/self-service/summary;/api/v1/holdings/{holdingSlug}/people/{...path};/api/v1/holdings/{holdingSlug}/people/hire-handoffs/{id}/pay-groups;/api/v1/holdings/{holdingSlug}/commerce/{...path};/api/v1/holdings/{holdingSlug}/pms;/api/v1/holdings/{holdingSlug}/uploads;/api/v1/holdings/{holdingSlug}/uploads/{id}/content;/api/v1/holdings/{holdingSlug}/page-layouts/{pageKey};/api/v1/holdings/{holdingSlug}/overtime-requests/{...path};/api/v1/holdings/{holdingSlug}/work/intake;/api/v1/holdings/{holdingSlug}/work/review;/api/v1/holdings/{holdingSlug}/work/summary;/api/v1/holdings/{holdingSlug}/work/reports;/api/v1/holdings/{holdingSlug}/hospitality-tax-documents;/api/v1/holdings/{holdingSlug}/routing-attention;/api/v1/holdings/{holdingSlug}/hospitality/setup;/api/v1/holdings/{holdingSlug}/flows/{kind}/{id}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w96/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w97.routes",
+        "goalId": "G4",
+        "owner": "apps",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w97)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/**"
+        ],
+        "resources": [
+          "owner:products-apps-ui-src-routes-api-v1-holdings-"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w97",
+          "claimedAt": "2026-12-15T02:45:59.192Z",
+          "heartbeatAt": "2026-12-15T02:45:59.192Z",
+          "expiresAt": "2026-12-15T03:15:59.192Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/beta/{...path};/api/v1/holdings/{holdingSlug}/collaboration;/api/v1/holdings/{holdingSlug}/posts/{id}/ai-drafts;/api/v1/holdings/{holdingSlug}/posts/{id};/api/v1/holdings/{holdingSlug}/posts/{id}/task;/api/v1/holdings/{holdingSlug}/posts/{id}/task-source;/api/v1/holdings/{holdingSlug}/handover;/api/v1/holdings/{holdingSlug}/operations;/api/v1/holdings/{holdingSlug}/stories;/api/v1/holdings/{holdingSlug}/staff/{...path};/api/v1/holdings/{holdingSlug}/approvals/{...path};/api/v1/holdings/{holdingSlug}/daily-plan;/api/v1/holdings/{holdingSlug}/executive/{...path}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w97/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w98.routes",
+        "goalId": "G4",
+        "owner": "people",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w98)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/people/ui/src/routes/api/v1/holdings/[holdingSlug]/**"
+        ],
+        "resources": [
+          "owner:products-people-ui-src-routes-api-v1-holding"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w98",
+          "claimedAt": "2026-12-15T02:46:00.694Z",
+          "heartbeatAt": "2026-12-15T02:46:00.694Z",
+          "expiresAt": "2026-12-15T03:16:00.694Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/people/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/people/access/{...path};/api/v1/holdings/{holdingSlug}/people/roster;/api/v1/holdings/{holdingSlug}/people/explorer-detail;/api/v1/holdings/{holdingSlug}/people/hr-settings;/api/v1/holdings/{holdingSlug}/people/evaluation/{...path}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w98/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w99.routes",
+        "goalId": "G4",
+        "owner": "admin",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w99)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/**"
+        ],
+        "resources": [
+          "owner:products-admin-ui-src-routes-api-v1-holdings"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/beta/{...path};/api/v1/holdings/{holdingSlug}/technology/{...path};/api/v1/holdings/{holdingSlug}/authority/{...path};/api/v1/holdings/{holdingSlug}/billing/{...path};/api/v1/holdings/{holdingSlug}/business-readiness. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w99/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w100.routes",
+        "goalId": "G4",
+        "owner": "pos",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w100)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/pos/ui/src/routes/api/v1/holdings/[holdingSlug]/**"
+        ],
+        "resources": [
+          "owner:modules-pos-ui-src-routes-api-v1-holdings-ho"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w100",
+          "claimedAt": "2026-12-15T02:46:03.200Z",
+          "heartbeatAt": "2026-12-15T02:46:03.200Z",
+          "expiresAt": "2026-12-15T03:16:03.200Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in modules/pos/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/pos/initial-physical-stock/{...path};/api/v1/holdings/{holdingSlug}/pos/{...path};/api/v1/holdings/{holdingSlug}/pos/startup/{...path};/api/v1/holdings/{holdingSlug}/pos/startup. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w100/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w101.routes",
+        "goalId": "G4",
+        "owner": "manufacturing",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w101)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/manufacturing/ui/src/routes/api/v1/holdings/[holdingSlug]/**"
+        ],
+        "resources": [
+          "owner:modules-manufacturing-ui-src-routes-api-v1-h"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w101",
+          "claimedAt": "2026-12-15T02:46:04.724Z",
+          "heartbeatAt": "2026-12-15T02:46:04.724Z",
+          "expiresAt": "2026-12-15T03:16:04.724Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in modules/manufacturing/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/production/initial-physical-stock/{...path};/api/v1/holdings/{holdingSlug}/production/posting-setup/{...path};/api/v1/holdings/{holdingSlug}/production. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w101/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w102.routes",
+        "goalId": "G4",
+        "owner": "admin",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w102)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/admin/ui/src/routes/api/v1/platform/**"
+        ],
+        "resources": [
+          "owner:products-admin-ui-src-routes-api-v1-platform"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/admin/ui/src/routes/api/v1/platform: /api/v1/platform/page-layouts/{pageKey};/api/v1/platform/commercial/{...path};/api/v1/platform/iam/{...path}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w102/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w103.routes",
+        "goalId": "G4",
+        "owner": "legal-portal",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w103)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/legal-portal/ui/**"
+        ],
+        "resources": [
+          "owner:products-legal-portal-ui"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w103",
+          "claimedAt": "2026-12-15T02:46:07.212Z",
+          "heartbeatAt": "2026-12-15T02:46:07.212Z",
+          "expiresAt": "2026-12-15T03:16:07.212Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/legal-portal/ui: /api/legal-portal/{holdingSlug}/{...path};/api/legal-portal/{holdingSlug}/quick-access. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w103/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w104.routes",
+        "goalId": "G4",
+        "owner": "projects",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w104)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/projects/ui/src/routes/api/v1/holdings/[holdingSlug]/**"
+        ],
+        "resources": [
+          "owner:modules-projects-ui-src-routes-api-v1-holdin"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w104",
+          "claimedAt": "2026-12-15T02:46:08.890Z",
+          "heartbeatAt": "2026-12-15T02:46:08.890Z",
+          "expiresAt": "2026-12-15T03:16:08.890Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in modules/projects/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/projects/{...path};/api/v1/holdings/{holdingSlug}/people/project-worker-startup/{...path}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w104/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w105.routes",
+        "goalId": "G4",
+        "owner": "account",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w105)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/account/ui/src/routes/api/v1/account/**"
+        ],
+        "resources": [
+          "owner:products-account-ui-src-routes-api-v1-accoun"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w105",
+          "claimedAt": "2026-12-15T02:46:10.505Z",
+          "heartbeatAt": "2026-12-15T02:46:10.505Z",
+          "expiresAt": "2026-12-15T03:16:10.505Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/account/ui/src/routes/api/v1/account: /api/v1/account/quick-access/{area};/api/v1/account/iam/{...path}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w105/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w106.routes",
+        "goalId": "G4",
+        "owner": "learn",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w106)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/learn/ui/src/routes/api/v1/holdings/[holdingSlug]/**"
+        ],
+        "resources": [
+          "owner:products-learn-ui-src-routes-api-v1-holdings"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w106",
+          "claimedAt": "2026-12-15T02:46:12.041Z",
+          "heartbeatAt": "2026-12-15T02:46:12.041Z",
+          "expiresAt": "2026-12-15T03:16:12.041Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/learn/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/people/learning-worker-startup/{...path}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w106/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w107.routes",
+        "goalId": "G4",
+        "owner": "workplace",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w107)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "platform/workplace/src/routes/api/v1/front/**"
+        ],
+        "resources": [
+          "owner:platform-workplace-src-routes-api-v1-front"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w107",
+          "claimedAt": "2026-12-15T02:46:13.609Z",
+          "heartbeatAt": "2026-12-15T02:46:13.609Z",
+          "expiresAt": "2026-12-15T03:16:13.609Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in platform/workplace/src/routes/api/v1/front: /api/v1/front/{holdingSlug}/{companySlug}/{app}/{...path}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w107/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w108.routes",
+        "goalId": "G4",
+        "owner": "apps",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w108)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/apps/ui/**"
+        ],
+        "resources": [
+          "owner:products-apps-ui"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/apps/ui: /api/mcp/executive. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w108/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w109.routes",
+        "goalId": "G4",
+        "owner": "sales",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w109)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/sales/ui/src/routes/api/v1/holdings/[holdingSlug]/**"
+        ],
+        "resources": [
+          "owner:modules-sales-ui-src-routes-api-v1-holdings-"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w109",
+          "claimedAt": "2026-12-15T02:46:16.107Z",
+          "heartbeatAt": "2026-12-15T02:46:16.107Z",
+          "expiresAt": "2026-12-15T03:16:16.107Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in modules/sales/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/marketing. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w109/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w110.routes",
+        "goalId": "G4",
+        "owner": "legal",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w110)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/legal/ui/src/routes/api/v1/holdings/[holdingSlug]/**"
+        ],
+        "resources": [
+          "owner:modules-legal-ui-src-routes-api-v1-holdings-"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w110",
+          "claimedAt": "2026-12-15T02:46:17.673Z",
+          "heartbeatAt": "2026-12-15T02:46:17.673Z",
+          "expiresAt": "2026-12-15T03:16:17.673Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in modules/legal/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/legal/{...path}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w110/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w111.routes",
+        "goalId": "G4",
+        "owner": "pos",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w111)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/pos/ui/**"
+        ],
+        "resources": [
+          "owner:modules-pos-ui"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in modules/pos/ui: /api/pos/stripe/webhook. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w111/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w112.routes",
+        "goalId": "G4",
+        "owner": "pms",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w112)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/pms/ui/src/routes/api/v1/holdings/[holdingSlug]/**"
+        ],
+        "resources": [
+          "owner:modules-pms-ui-src-routes-api-v1-holdings-ho"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w112",
+          "claimedAt": "2026-12-15T02:46:20.186Z",
+          "heartbeatAt": "2026-12-15T02:46:20.186Z",
+          "expiresAt": "2026-12-15T03:16:20.186Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in modules/pms/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/pms/stripe-payments. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w112/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w113.routes",
+        "goalId": "G4",
+        "owner": "forms",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w113)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/forms/ui/**"
+        ],
+        "resources": [
+          "owner:products-forms-ui"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w113",
+          "claimedAt": "2026-12-15T02:46:21.811Z",
+          "heartbeatAt": "2026-12-15T02:46:21.811Z",
+          "expiresAt": "2026-12-15T03:16:21.811Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/forms/ui: /api/public/marketing/{holdingSlug}/{formId}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w113/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w114.routes",
+        "goalId": "G4",
+        "owner": "account",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w114)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/account/ui/src/routes/api/v1/join/**"
+        ],
+        "resources": [
+          "owner:products-account-ui-src-routes-api-v1-join"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w114",
+          "claimedAt": "2026-12-15T02:46:23.409Z",
+          "heartbeatAt": "2026-12-15T02:46:23.409Z",
+          "expiresAt": "2026-12-15T03:16:23.409Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/account/ui/src/routes/api/v1/join: /api/v1/join. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w114/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w115.routes",
+        "goalId": "G4",
+        "owner": "workplace",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w115)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "platform/workplace/src/routes/api/v1/me/**"
+        ],
+        "resources": [
+          "owner:platform-workplace-src-routes-api-v1-me"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w115",
+          "claimedAt": "2026-12-15T02:46:24.949Z",
+          "heartbeatAt": "2026-12-15T02:46:24.949Z",
+          "expiresAt": "2026-12-15T03:16:24.949Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in platform/workplace/src/routes/api/v1/me: /api/v1/me/page-layouts/{pageKey}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w115/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w116.routes",
+        "goalId": "G4",
+        "owner": "workplace",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w116)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "platform/workplace/src/routes/api/v1/front-access/**"
+        ],
+        "resources": [
+          "owner:platform-workplace-src-routes-api-v1-front-a"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w116",
+          "claimedAt": "2026-12-15T02:46:26.499Z",
+          "heartbeatAt": "2026-12-15T02:46:26.499Z",
+          "expiresAt": "2026-12-15T03:16:26.499Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in platform/workplace/src/routes/api/v1/front-access: /api/v1/front-access/quick-access. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w116/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w117.routes",
+        "goalId": "G4",
+        "owner": "workplace",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w117)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "platform/workplace/src/routes/api/v1/account/**"
+        ],
+        "resources": [
+          "owner:platform-workplace-src-routes-api-v1-account"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w117",
+          "claimedAt": "2026-12-15T02:46:28.090Z",
+          "heartbeatAt": "2026-12-15T02:46:28.090Z",
+          "expiresAt": "2026-12-15T03:16:28.090Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in platform/workplace/src/routes/api/v1/account: /api/v1/account/work-context. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w117/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.r10w118.routes",
+        "goalId": "G4",
+        "owner": "workplace",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w118)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "platform/workplace/src/**"
+        ],
+        "resources": [
+          "owner:platform-workplace-src"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for register-present TS routes in platform/workplace/src: /api/auth/{...all}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w118/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.commercial.wave-d-census",
+        "goalId": "G4",
+        "owner": "commercial",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (r10w119)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/commercial/server/src/**"
+        ],
+        "resources": [
+          "owner:commercial"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w119",
+          "claimedAt": "2026-12-15T02:46:30.577Z",
+          "heartbeatAt": "2026-12-15T02:46:30.577Z",
+          "expiresAt": "2026-12-15T03:16:30.577Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "READ-ONLY Wave D census (no code edits): enumerate every remaining importer of @erpx/commercial-server/public/purchase-command-boundary repo-wide (modules, tests, platform, products, apps), classify by owner/dir, verify each can switch to purchase-boundary-client (symbol parity check against public/purchase-boundary-client.ts exports), and write the Wave D deletion checklist (adapter fold + legacy export removal order) to the report. Edit NOTHING outside .scratch/dev/lanes/r10w119/. Report to .scratch/dev/lanes/r10w119/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -449055,21 +449913,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3729,
-      "migratedPackets": 3614,
+      "totalPackets": 3753,
+      "migratedPackets": 3616,
       "statusCounts": {
-        "pending": 1,
-        "in_progress": 7,
+        "pending": 7,
+        "in_progress": 23,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3614,
+        "migrated": 3616,
         "blocked": 107,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:45:15.985Z",
+    "updatedAt": "2026-12-15T02:46:30.587Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
