@@ -661,7 +661,6 @@
 @source "../../../../modules/manage-erpx/server/src/adapters/attachments-finance-facts.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/attachments-service-facts.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/beta-email.ts";
-@source "../../../../modules/manage-erpx/server/src/adapters/beta-http.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/company-provisioning-attachment-read-sources.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/company-provisioning-attachment-read.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/legal-portal-storage-allowance.ts";
@@ -677,7 +676,6 @@
 @source "../../../../modules/manage-erpx/server/src/public/attachments-finance-facts.ts";
 @source "../../../../modules/manage-erpx/server/src/public/attachments-service-facts.ts";
 @source "../../../../modules/manage-erpx/server/src/public/beta-email.ts";
-@source "../../../../modules/manage-erpx/server/src/public/beta-http.ts";
 @source "../../../../modules/manage-erpx/server/src/public/company-provisioning-attachment-read.ts";
 @source "../../../../modules/manage-erpx/server/src/public/legal-portal-storage-allowance.ts";
 @source "../../../../modules/manage-erpx/server/src/public/public-origin.ts";
@@ -1431,7 +1429,6 @@
 @source "../../../../products/account/ui/src/routes/activate/page.tsx";
 @source "../../../../products/account/ui/src/routes/api/v1/account/iam/[[...path]]/route.ts";
 @source "../../../../products/account/ui/src/routes/api/v1/account/quick-access/[area]/route.ts";
-@source "../../../../products/account/ui/src/routes/api/v1/join/route.ts";
 @source "../../../../products/account/ui/src/routes/forgot-password/page.tsx";
 @source "../../../../products/account/ui/src/routes/join/page.tsx";
 @source "../../../../products/account/ui/src/routes/legal-portal/continue/route.ts";

@@ -12,3 +12,4 @@ pub use crate::adapters::account_entry_http::{
     account_iam_router, account_join_router, account_quick_access_router,
     account_work_context_router, front_quick_access_router,
 };
+pub use crate::adapters::account_join_postgres::PgAccountJoinBackend;

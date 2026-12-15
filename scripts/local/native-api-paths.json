@@ -405,6 +405,10 @@
     },
     {
       "method": "GET",
+      "path": "work/review"
+    },
+    {
+      "method": "GET",
       "path": "page-layouts/{pageKey}"
     },
     {
@@ -1797,6 +1801,10 @@
     },
     {
       "method": "GET",
+      "path": "business-readiness"
+    },
+    {
+      "method": "GET",
       "path": "business-readiness/releases"
     },
     {
@@ -2052,6 +2060,11 @@
       "host": "account-dev-erpx.jesadakorn.com",
       "method": "PATCH",
       "path": "/api/v1/account/profile"
+    },
+    {
+      "host": "account-dev-erpx.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/join"
     },
     {
       "host": "account-dev-erpx.jesadakorn.com",

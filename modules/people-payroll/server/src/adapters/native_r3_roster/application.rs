@@ -10,10 +10,13 @@ use std::{future::Future, pin::Pin};
 
 pub type RosterFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
-/// People-owned roster data read (`people_payroll_rd_roster_data_*` plans):
-/// weeks in the ±35-day window, their shifts/assignments, templates,
-/// requests and history for one department. A missing `week_start` defaults
-/// to the current Bangkok Monday, as the retained route did.
+/// Roster data read: scoped departments, the selected week's shifts/
+/// assignments, templates, requests, history, plus the manager-only
+/// staff/coverage enrichment and the selected-week conflicts. The
+/// `department_id` argument is the explicit query department only; the
+/// reader applies the retained selection (explicit must be scoped in,
+/// else staff department, else first scoped department). A missing
+/// `week_start` defaults to the current Bangkok Monday.
 pub trait RosterRead: Send + Sync {
     fn data<'a>(
         &'a self,

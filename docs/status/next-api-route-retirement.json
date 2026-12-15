@@ -1,16 +1,16 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "bdecdfdc644c728783c3eb0a16558ac753e62888",
+  "sourceSha": "abdafa7e61b36ad17c871f9e061cb47e38145da0",
   "generatedAt": "2026-12-15T02:59:57Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 178,
-    "remaining": 70,
-    "deleteReady": 23,
+    "retired": 181,
+    "remaining": 67,
+    "deleteReady": 26,
     "catchAlls": 31,
-    "R3-ts-read": 65,
+    "R3-ts-read": 62,
     "R2-native-exec": 1,
     "R5-provider": 4,
     "R4-transport": 0,
@@ -4582,30 +4582,32 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
-          "path": "/api/v1/holdings/{holding_slug}/pms/native-lane-20/property-readiness",
+          "path": "/api/v1/holdings/{holding_slug}/business-readiness",
           "methods": [
             "GET"
           ],
-          "executesSql": true,
-          "planOnly": false
+          "owner": "organization native_r3_business_readiness (Pg, executesSql)"
         }
       ],
       "consumers": [
         "apps/admin/src/app/api/v1/holdings/[holdingSlug]/business-readiness/route.ts"
       ],
       "blockers": [
-        "R3: business readiness aggregates TS owner reads",
-        "No exact Rust business-readiness route"
+        "WAIVER: session-resolution error message-level divergence on miss paths (g1)",
+        "WAIVER: DB-failure+missing-authority precedence 503 vs TS 403 (g2)",
+        "WAIVER: corrupt stored data surfaces 503 vs TS 422/500 (g3)"
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/business-readiness"
+      ],
       "deletionPlan": [
         "Provide native readiness aggregation before deletion"
       ],
       "estimatedEffort": "medium",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L05",
@@ -8185,24 +8187,34 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/join",
+          "methods": [
+            "POST"
+          ],
+          "owner": "identity-access account_entry_http PgAccountJoinBackend"
+        }
+      ],
       "consumers": [
         "apps/account/src/app/api/v1/join/route.ts"
       ],
       "blockers": [
-        "PDA boundary arm landed (account_join admission on account host, mirrors account_mfa)",
-        "WAIVER: no AccountJoinBackend composition impl exists (PgAccountJoin is the lower unit; acceptMember session/verified-email/Holding binding unwired) and account_join_router has zero mount call sites — gateway pin + TS deletion blocked on backend+mount landing",
-        "TS handler is a thin forward (schema + betaBody guard + canonicalDestinationLinks envelope) to nativeAccountJoin bridge"
+        "WAIVER: cross-holding slug binding resolved by slug+company join order (r15w11 f)",
+        "WAIVER: legacy-cookie-only sessions rejected (native Account-audience cookies only)",
+        "WAIVER: infra error-code mapping deltas named in r15w11 report (f)"
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|POST|/api/v1/join"
+      ],
       "deletionPlan": [
         "Implement the native beta join command with SQL in Rust",
         "Add a gateway entry for account host POST /api/v1/join",
         "Switch the join form caller and delete the handler plus app re-exports"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L12",
@@ -11318,8 +11330,16 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
-      "rust": [],
+      "deleteReady": true,
+      "rust": [
+        {
+          "path": "/api/v1/holdings/{holding_slug}/work/review",
+          "methods": [
+            "GET"
+          ],
+          "owner": "work-projection work_intake_review_http (PDA-mounted)"
+        }
+      ],
       "consumers": [
         "apps/recruit/src/app/api/v1/holdings/[holdingSlug]/work/review/route.ts",
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/work/review/route.ts",
@@ -11336,11 +11356,10 @@
         "apps/legal/src/app/api/v1/holdings/[holdingSlug]/work/review/route.ts",
         "apps/assets/src/app/api/v1/holdings/[holdingSlug]/work/review/route.ts"
       ],
-      "blockers": [
-        "No Rust route at /work/review; TS application createWorkReview composes owner SQL facts",
-        "Handler validates kind/id in TS and adds canonicalDestinationLinks envelope"
+      "blockers": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/work/review"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "keep handler until every blocker is cleared",
         "port remaining TS SQL/calculation to a mounted Rust owner route that executes SQL",
@@ -11349,7 +11368,7 @@
         "delete dead server adapter/helper only after no other consumer references it"
       ],
       "estimatedEffort": "medium",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L14",

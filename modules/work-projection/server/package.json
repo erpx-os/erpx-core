@@ -78,7 +78,6 @@
     "./public/work-capabilities": "./src/public/work-capabilities.ts",
     "./public/work-items": "./src/public/work-items.ts",
     "./public/work-reports": "./src/public/work-reports.ts",
-    "./public/work-review": "./src/public/work-review.ts",
     "./public/work-role-options": "./src/public/work-role-options.ts",
     "./public/work-role-store": "./src/public/work-role-store.ts",
     "./public/work-summary": "./src/public/work-summary.ts",

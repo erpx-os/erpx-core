@@ -1,4 +1,6 @@
 pub(crate) mod access;
+pub(crate) mod native_r3_business_readiness;
+pub(crate) mod native_r3_authority;
 pub(crate) mod hierarchy;
 pub(crate) mod member_profile;
 pub(crate) mod member_profile_view;

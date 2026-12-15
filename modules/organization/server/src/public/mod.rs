@@ -19,6 +19,7 @@ pub use crate::domain::hierarchy::{
 };
 
 pub mod journal_flow_department;
+pub mod native_r3_business_readiness;
 
 pub mod field_service_agreement;
 

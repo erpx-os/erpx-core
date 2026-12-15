@@ -3,7 +3,6 @@ export {
   nativeAccountIamMfa,
   nativeAccountIamPost,
   nativeAccountIamRead,
-  nativeAccountJoin,
   nativeAccountQuickAccess,
   nativeAccountWorkContext,
   nativeFrontQuickAccess,

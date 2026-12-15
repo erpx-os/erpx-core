@@ -19,16 +19,28 @@
 //! `people_beta_employee`, `people_beta_engagement` and
 //! `workflow_command_assertion_clear`; identity writes `w_784b5464460c`
 //! and `w_ca99a9314958`; workflow `wf_native_beta_invitation_sources_2`.
-//! Session resolution and Holding binding stay with the composition
-//! `AccountJoinBackend` (lead lane); this unit takes the already-resolved
-//! user, mirroring `acceptMember(db, user, token)`.
+//! [`PgAccountJoin::accept_member`] takes the already-resolved user,
+//! mirroring `acceptMember(db, user, token)`; [`PgAccountJoinBackend`]
+//! below is the composition `AccountJoinBackend` that resolves that user
+//! from the request headers, applies the verified gate and the Holding
+//! binding by slug, then delegates to this unit.
 
+use crate::adapters::account_entry_http::{
+    AccountEntryFuture, AccountJoinBackend, AccountJoinRequest,
+};
+use crate::adapters::account_holding_bindings::ConfiguredHoldingRegistry;
+use crate::adapters::account_inbound_http::parse_inbound_account_request;
+use crate::adapters::account_sessions::verify_session_in_transaction;
+use crate::application::account_ports::DeviceProof;
+use crate::domain::account_auth::{AccountPolicy, AccountSession, RequestAudience};
+use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, Row};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Mirrors TypeScript `BetaUser` (`domain/onboarding.ts:8-13`).
@@ -521,6 +533,146 @@ impl PgAccountJoin {
     }
 }
 
+/// Byte-identical to the retired `holdingBindingBySlug` statement
+/// (native lane 33 `BY_SLUG_SQL`, `$n` form).
+const SQL_HOLDING_BY_SLUG: &str =
+    "SELECT holding_id, slug, display_name FROM holding_bindings WHERE slug=$1 AND status='active'";
+
+/// TS `holdingBindingBySlug` threw `HOLDING_NOT_FOUND`, which
+/// `errorResponse` maps to this exact envelope.
+fn workspace_not_found() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Workspace not found.")
+}
+
+fn not_found() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+/// Scope projection mirroring native lane 33 `select_one`: in-scope rows
+/// only, smallest `(holding_id, slug)` wins.
+fn slug_holding_id(rows: &[(String, String, String)], scope: &[String]) -> Option<String> {
+    rows.iter()
+        .filter(|(id, _, _)| scope.iter().any(|candidate| candidate == id))
+        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+        .map(|(id, _, _)| id.clone())
+}
+
+fn join_user(session: &AccountSession) -> JoinUser {
+    JoinUser {
+        id: session.user.id.clone(),
+        name: session.user.name.clone(),
+        email: session.user.email.clone(),
+        email_verified: session.user.email_verified,
+    }
+}
+
+/// Composition `AccountJoinBackend` over the Control pool: header
+/// session resolution, verified gate, Holding binding by slug, then the
+/// [`PgAccountJoin`] acceptance transaction. Mirrors the retired TS
+/// route order (`sessionFromRequest` → `requireVerified` →
+/// `holdingBindingBySlug` → `acceptMember`) and the cookie-verifying
+/// Account ports (Account-audience session proof in its own Control
+/// unit, persistence faults as `ACCOUNT_JOIN_UNAVAILABLE`).
+pub struct PgAccountJoinBackend {
+    control: DatabasePool,
+    policy: Arc<AccountPolicy>,
+    holdings: Arc<ConfiguredHoldingRegistry>,
+    clock: Arc<dyn Clock + Send + Sync>,
+    join: PgAccountJoin,
+}
+
+impl PgAccountJoinBackend {
+    pub fn new(
+        control: DatabasePool,
+        policy: Arc<AccountPolicy>,
+        holdings: Arc<ConfiguredHoldingRegistry>,
+        clock: Arc<dyn Clock + Send + Sync>,
+    ) -> Self {
+        Self {
+            join: PgAccountJoin::new(control.clone()),
+            control,
+            policy,
+            holdings,
+            clock,
+        }
+    }
+
+    async fn resolve_user(&self, headers: &HeaderMap) -> Result<Option<JoinUser>, BusinessError> {
+        let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Account) {
+            return Err(not_found());
+        }
+        let proof: DeviceProof = inbound.into_proof();
+        let now = self.clock.now().get();
+        let environment = self.policy.environment.clone();
+        let holdings = self.holdings.clone();
+        let session = PgUnitOfWork::new(self.control.clone())
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                Box::pin(async move {
+                    verify_session_in_transaction(
+                        &mut *connection,
+                        &proof,
+                        &RequestAudience::Account,
+                        &environment,
+                        now,
+                        &holdings,
+                    )
+                    .await
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })?;
+        Ok(session.as_ref().map(join_user))
+    }
+
+    async fn require_holding(&self, slug: &str) -> Result<String, BusinessError> {
+        let scope: Vec<String> = self
+            .holdings
+            .configured()
+            .map(|entry| entry.holding_id.as_str().to_owned())
+            .collect();
+        let slug = slug.to_owned();
+        let rows: Vec<(String, String, String)> = PgUnitOfWork::new(self.control.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let slug = slug.clone();
+                Box::pin(async move {
+                    let rows: Vec<(String, String, String)> = sqlx::query_as(SQL_HOLDING_BY_SLUG)
+                        .bind(&slug)
+                        .fetch_all(&mut *connection)
+                        .await
+                        .map_err(|_| unavailable())?;
+                    Ok(rows)
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })?;
+        slug_holding_id(&rows, &scope).ok_or_else(workspace_not_found)
+    }
+}
+
+impl AccountJoinBackend for PgAccountJoinBackend {
+    fn execute<'a>(
+        &'a self,
+        request: AccountJoinRequest<'a>,
+    ) -> AccountEntryFuture<'a, serde_json::Value> {
+        Box::pin(async move {
+            let user = self.resolve_user(request.headers).await?;
+            require_verified(user.as_ref())?;
+            // TS used the binding id to select the Holding write pool;
+            // the Rust acceptance unit runs on the Control pool, so the
+            // id is resolved for parity and discarded.
+            let _holding_id = self.require_holding(&request.holding).await?;
+            self.join.accept_member(user, &request.token).await
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -742,5 +894,71 @@ mod tests {
             None
         );
         assert_eq!(reviewed_payload(&serde_json::json!(null)), None);
+    }
+
+    #[test]
+    fn join_backend_slug_scope_matches_lane33_select_one() {
+        assert_eq!(
+            SQL_HOLDING_BY_SLUG,
+            "SELECT holding_id, slug, display_name FROM holding_bindings WHERE slug=$1 AND status='active'"
+        );
+        let rows: Vec<(String, String, String)> = vec![
+            ("h003".into(), "c".into(), "C".into()),
+            ("h002".into(), "b".into(), "B".into()),
+            ("h001".into(), "a".into(), "A".into()),
+        ];
+        assert_eq!(
+            slug_holding_id(&rows, &["h001".into(), "h002".into()]).as_deref(),
+            Some("h001")
+        );
+        assert_eq!(
+            slug_holding_id(&rows, &["h003".into()]).as_deref(),
+            Some("h003")
+        );
+        assert_eq!(slug_holding_id(&rows, &[]), None);
+        assert_eq!(slug_holding_id(&[], &["h001".into()]), None);
+    }
+
+    #[test]
+    fn join_backend_slug_miss_is_workspace_not_found() {
+        let error = workspace_not_found();
+        assert_eq!(error.kind, FailureKind::NotFound);
+        assert_eq!(error.code, "NOT_FOUND");
+        assert_eq!(error.message, "Workspace not found.");
+        let missing = not_found();
+        assert_eq!(missing.kind, FailureKind::NotFound);
+        assert_eq!(missing.code, "NOT_FOUND");
+        assert_eq!(missing.message, "Not found.");
+    }
+
+    #[test]
+    fn join_backend_user_mapping_preserves_verified_flag() {
+        use crate::domain::account_auth::AccountUser;
+        let session = AccountSession {
+            id: "s1".into(),
+            user: AccountUser {
+                id: "user-1".into(),
+                name: "Ada".into(),
+                email: "Ada@Example.test".into(),
+                email_verified: true,
+                image: None,
+            },
+            authenticated_at: 1,
+            expires_at: 2,
+        };
+        let mapped = join_user(&session);
+        assert_eq!(
+            mapped,
+            JoinUser {
+                id: "user-1".into(),
+                name: "Ada".into(),
+                email: "Ada@Example.test".into(),
+                email_verified: true,
+            }
+        );
+        assert_eq!(
+            require_verified(Some(&mapped)).map(|user| user.id.as_str()),
+            Ok("user-1")
+        );
     }
 }

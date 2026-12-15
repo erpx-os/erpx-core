@@ -180,8 +180,7 @@
     "./routes/api/v1/holdings/[holdingSlug]/usage/route": "./src/routes/api/v1/holdings/[holdingSlug]/usage/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/authority/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/authority/[[...path]]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/billing/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/billing/[[...path]]/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/business-readiness/releases/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/business-readiness/releases/[[...path]]/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/business-readiness/route": "./src/routes/api/v1/holdings/[holdingSlug]/business-readiness/route.ts"
+    "./routes/api/v1/holdings/[holdingSlug]/business-readiness/releases/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/business-readiness/releases/[[...path]]/route.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

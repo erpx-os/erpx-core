@@ -1077,6 +1077,7 @@ async fn require_unit(
     now: TimestampMillis,
     facts: &dyn InventoryPurchaseAccessPort,
     authority: &dyn MarkedCountAuthorityPort,
+    kind: MarkedCountKind,
 ) -> TxResult<(InventoryPurchasedAccess, Option<String>)> {
     if actor.department_id.is_some() {
         return Err(scope_required().into());
@@ -1088,7 +1089,7 @@ async fn require_unit(
         .require_marked_authority(
             connection,
             &flow_actor(actor),
-            MarkedCountKind::Initial,
+            kind,
             now,
         )
         .await?;

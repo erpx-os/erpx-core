@@ -1,4 +1,5 @@
 pub(crate) mod expense;
+pub(crate) mod native_r3_roster;
 pub(crate) mod identity_facts;
 pub(crate) mod invitation_person_link;
 pub(crate) mod leave;

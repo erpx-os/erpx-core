@@ -2626,6 +2626,19 @@ pub fn mount(
         ).map_err(|_| "PRIVATE_API_ORGANIZATION_ACCEPTANCE_INVALID")?,
     );
 
+    // Organization: business-readiness read.
+    router = router.merge(
+        erpx_organization_server::public::native_r3_business_readiness::router_for_holdings(
+            config.holdings.iter().enumerate().map(|(i, holding)| (
+                erpx_organization_server::public::native_r3_business_readiness::LaneTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                },
+                pools[i + 1].clone(),
+            )).collect(),
+        ).map_err(|_| "PRIVATE_API_ORGANIZATION_BUSINESS_READINESS_INVALID")?,
+    );
+
     // People & Payroll: project worker-startup people options.
     router = router.merge(
         erpx_people_payroll_server::public::native_r3_worker_people_options::router(

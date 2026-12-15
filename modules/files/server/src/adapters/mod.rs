@@ -29,8 +29,6 @@ pub mod attachment_link_set_use_cases;
 pub mod attachment_link_use_cases;
 pub mod attachment_read_postgres;
 pub mod attachment_read_use_cases;
-pub mod attachment_reserve_postgres;
-pub mod attachment_reserve_use_cases;
 pub mod document_derivative_actor;
 pub mod document_derivative_authority;
 pub mod document_derivative_authority_sql;

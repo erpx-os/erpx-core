@@ -16,12 +16,17 @@
 //! `x-erpx-context-person` header remains only a fallback self identity
 //! when no unique active staff row resolves. The POST command engine
 //! (`command::apply_roster_command_on`) is owner-local and runs on the
-//! caller's serializable connection; receipt replay/commit and the
-//! purchase-cast transaction stay with the composition
-//! `RosterCommandPort` wrapper, which this slice does not supply. No
-//! TypeScript SQL or fallback is added, and the retained Next route is
-//! left in place for the lead to delete after composition mounts this
-//! router and supplies the purchase port and command wrapper.
+//! caller's serializable connection; production purchase, receipt
+//! replay/commit and guard ports live in
+//! `crate::application::native_r3_roster` (`PgRosterPurchasePort`,
+//! `PgRosterCommandPort`) with composition-supplied receipt/guard
+//! traits. No TypeScript SQL or fallback is added, and the retained
+//! Next route is left in place for the lead to delete after
+//! composition mounts this router and supplies those ports.
+//!
+//! This file is the module root for the `native_r3_roster/`
+//! submodules (replacing the former directory `mod.rs`); lead wiring
+//! deletes that `mod.rs` in the same commit (see lane report).
 
 mod application;
 mod command;
@@ -62,6 +67,32 @@ pub use postgres::{
     SQL_ROSTER_TEMPLATES, SQL_ROSTER_TODAY, SQL_ROSTER_WEEKS,
 };
 
+/// Exact native route (TS register path, axum form).
+pub const ROSTER_ROUTE: &str = "/api/v1/holdings/{holding_slug}/people/roster";
+
+/// Production ports for one Holding target: Pg reader, the
+/// production command port (receipt replay/commit via composition
+/// ports around the owner engine) and the production GET purchase
+/// gate. Composition must supply the receipt and guard ports;
+/// there is no engine-only shortcut.
+pub fn pg_roster_ports(
+    pool: erpx_platform_runtime_server::public::postgres::DatabasePool,
+    receipts: std::sync::Arc<dyn crate::application::native_r3_roster::RosterReceiptPort>,
+    guards: std::sync::Arc<dyn crate::application::native_r3_roster::RosterGuardPort>,
+) -> std::sync::Arc<RosterPorts> {
+    RosterPorts::with_pg_and_purchase(
+        pool.clone(),
+        std::sync::Arc::new(crate::application::native_r3_roster::PgRosterCommandPort::new(
+            pool.clone(),
+            receipts,
+            guards.clone(),
+        )),
+        std::sync::Arc::new(
+            crate::application::native_r3_roster::PgRosterPurchasePort::new(pool, guards),
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::domain::valid_id;
@@ -70,5 +101,10 @@ mod tests {
     fn owner_slice_exports_pure_contracts() {
         assert!(valid_id("acme-co"));
         assert!(!valid_id("bad id"));
+    }
+
+    #[test]
+    fn route_path_matches_register() {
+        assert_eq!(super::ROSTER_ROUTE, "/api/v1/holdings/{holding_slug}/people/roster");
     }
 }

@@ -11756,6 +11756,25 @@ async fn assemble_checked(
             )
             .map_err(|_| "PRIVATE_API_ACCOUNT_PROFILE_PUBLIC_CONFIGURATION_INVALID")?,
         );
+        if config.policy.account_origin == format!("https://{}", config.account_host()) {
+            router = router.merge(
+                erpx_identity_access_server::public::account_entry_http::account_join_router(vec![
+                    erpx_identity_access_server::public::account_entry_http::AccountJoinTarget {
+                        host: config.account_host().to_owned(),
+                        origin: format!("https://{}", config.account_host()),
+                        backend: Arc::new(
+                            erpx_identity_access_server::public::account_entry_http::PgAccountJoinBackend::new(
+                                pools[0].clone(),
+                                config.policy.clone(),
+                                config.holdings_registry.clone(),
+                                Arc::new(SharedClock(clock.clone())),
+                            ),
+                        ),
+                    },
+                ])
+                .map_err(|_| "PRIVATE_API_ACCOUNT_JOIN_CONFIGURATION_INVALID")?,
+            );
+        }
         router = router.merge(
             crate::account_time_preference_http::identity_owner_write_router(
                 pools[0].clone(),

@@ -123,16 +123,6 @@ function preference(value: unknown, unique: boolean): Preference {
   return { pinnedIds: pins as string[], version: value.version };
 }
 
-/** Join (POST /api/v1/join): the route keeps the `betaBody` origin/body
- * guards and the exact holding/token schema; the native backend owns the
- * session, verified-email, Holding binding and acceptance. The reply is
- * the acceptance payload the retained route wrapped, pinned to an object. */
-export async function nativeAccountJoin(request: Request, input: { holding: string; token: string }) {
-  const data = await call(request, 'join', '/api/v1/join', 'POST', JSON.stringify(input));
-  if (!row(data)) throw invalidReply();
-  return data;
-}
-
 /** Account quick-access read or save. The route keeps the area, key and
  * strict body guards; the native backend owns the session, the
  * workspace/work-role scope for `from`, and the preference transaction. */

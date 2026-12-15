@@ -381,7 +381,7 @@ it('resolves marketing and account invitation entry on registry owners with scop
  expect(url.href).toBe('https://finance-dev-erpx.jesadakorn.com/holdings/acme/branches/bangkok/departments/payables/finance/accounting/journals?q=open&record=original');
  expect(applicationUrl('//foreign.example/path','?token=original').origin).toBe('https://apps-dev-erpx.jesadakorn.com');
  const response=proxy(new NextRequest('http://127.0.0.1:3100/book/acme?arrival=2026-10-01',{headers:{host:'dev-erpx.jesadakorn.com'}}));expect(response.headers.get('location')).toBe('https://booking-dev-erpx.jesadakorn.com/book/acme?arrival=2026-10-01');
- for(const path of ['/activate','/join','/api/v1/account-invitations','/api/v1/join'])expect(proxy(new NextRequest('http://127.0.0.1:3100'+path,{headers:{host:'account-dev-erpx.jesadakorn.com'}})).status).toBe(200);
+ for(const path of ['/activate','/join','/api/v1/account-invitations'])expect(proxy(new NextRequest('http://127.0.0.1:3100'+path,{headers:{host:'account-dev-erpx.jesadakorn.com'}})).status).toBe(200);
  vi.stubEnv('ERPX_PRODUCT_ROUTING','disabled');expect(applicationUrl('/book/acme').href).toBe('https://console-dev-erpx.jesadakorn.com/book/acme');
 });
 it('replaces only known pending Console recovery destinations while retaining original single-use tokens',()=>{
