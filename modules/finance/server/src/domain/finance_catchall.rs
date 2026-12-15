@@ -1135,7 +1135,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
         }
     }
     if s0 == "asset-policies" && n == 1 {
-        return Ok(classified(Action::AssetPolicyPrepare, DUE));
+        return Ok(classified(Action::AssetPolicyPrepare, PINNED));
     }
     if s0 == "asset-policies" && n == 3 {
         if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
@@ -1144,7 +1144,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                PINNED,
             ));
         }
         if segments[2] == "runs" {
@@ -1152,7 +1152,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 Action::AssetPolicyRunPrepare {
                     id: id(segments, 1),
                 },
-                DUE,
+                PINNED,
             ));
         }
     }
@@ -1163,7 +1163,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                     id: id(segments, 1),
                     action: a,
                 },
-                DUE,
+                PINNED,
             ));
         }
         if segments[2] == "reverse" {
@@ -1171,7 +1171,7 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 Action::AssetPolicyRunReverse {
                     id: id(segments, 1),
                 },
-                DUE,
+                PINNED,
             ));
         }
     }
@@ -2905,6 +2905,73 @@ mod tests {
         assert_eq!(post(&["instruments", "instrument-1"]).unwrap_err(), not_found());
         assert_eq!(
             post(&["instrument-runs", "run-1", "approve"]).unwrap_err(),
+            not_found()
+        );
+    }
+
+    #[test]
+    fn asset_policy_posts_are_native_pinned() {
+        let c = post(&["asset-policies"]).unwrap();
+        assert_eq!(c.action, Action::AssetPolicyPrepare);
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareAssetPolicy");
+        for action in ["approve", "reject"] {
+            let c = post(&["asset-policies", "policy-1", action]).unwrap();
+            assert_eq!(
+                c.action,
+                Action::AssetPolicyDecide {
+                    id: "policy-1".to_owned(),
+                    action,
+                }
+            );
+            assert_eq!(c.disposition, Disposition::NativePinned);
+            assert_eq!(c.action.success_status(), 200);
+            assert_eq!(c.action.service(), "decideAssetPolicy");
+        }
+        let c = post(&["asset-policies", "policy-1", "runs"]).unwrap();
+        assert_eq!(
+            c.action,
+            Action::AssetPolicyRunPrepare {
+                id: "policy-1".to_owned(),
+            }
+        );
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 201);
+        assert_eq!(c.action.service(), "prepareAssetPolicyRun");
+        for action in ["post", "reject"] {
+            let c = post(&["asset-policy-runs", "run-1", action]).unwrap();
+            assert_eq!(
+                c.action,
+                Action::AssetPolicyRunDecide {
+                    id: "run-1".to_owned(),
+                    action,
+                }
+            );
+            assert_eq!(c.disposition, Disposition::NativePinned);
+            assert_eq!(c.action.success_status(), 200);
+            assert_eq!(c.action.service(), "decideAssetPolicyRun");
+        }
+        let c = post(&["asset-policy-runs", "run-1", "reverse"]).unwrap();
+        assert_eq!(
+            c.action,
+            Action::AssetPolicyRunReverse {
+                id: "run-1".to_owned(),
+            }
+        );
+        assert_eq!(c.disposition, Disposition::NativePinned);
+        assert_eq!(c.action.success_status(), 200);
+        assert_eq!(c.action.service(), "reverseAssetPolicyRun");
+        assert_eq!(
+            post(&["asset-policies", "policy-1", "bogus"]).unwrap_err(),
+            not_found()
+        );
+        assert_eq!(
+            post(&["asset-policies", "policy-1"]).unwrap_err(),
+            not_found()
+        );
+        assert_eq!(
+            post(&["asset-policy-runs", "run-1", "approve"]).unwrap_err(),
             not_found()
         );
     }

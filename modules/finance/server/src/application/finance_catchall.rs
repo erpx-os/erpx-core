@@ -276,7 +276,7 @@ mod tests {
         }
         let rust = classify_get(&["planning"], GetQuery::default()).unwrap();
         assert_eq!(unserved_error(&rust), None);
-        let ts = classify_post(&["asset-policies"]).unwrap();
+        let ts = classify_post(&["book-adjustments"]).unwrap();
         let e = unserved_error(&ts).expect("ts-only unserved");
         assert_eq!((e.status, e.code), (503, "NATIVE_FINANCE_UNAVAILABLE"));
         // C3: the instrument POSTs flipped TsOnly -> PINNED
@@ -315,6 +315,28 @@ mod tests {
             let pinned_c2 = classify_post(segments).unwrap();
             assert_eq!(unserved_error(&pinned_c2), Some(not_found()), "{segments:?}");
             let keyed = resolve_post(segments, false, true).expect("keyed C2 post");
+            assert!(keyed.requires_actor);
+            assert!(route_requires_key(&keyed.classification.action));
+            let e = resolve_post(segments, false, false).unwrap_err();
+            assert_eq!(e.code, "IDEMPOTENCY_KEY_REQUIRED");
+        }
+        // C4: the asset-policy POSTs flipped TsOnly -> PINNED
+        // (gateway-pinned, served by their PDA-mounted router, so
+        // the TS catch-all reports them unserved like any other
+        // pin). The route-level key gate and actor requirement
+        // are unchanged.
+        for segments in [
+            &["asset-policies"][..],
+            &["asset-policies", "policy-1", "approve"][..],
+            &["asset-policies", "policy-1", "reject"][..],
+            &["asset-policies", "policy-1", "runs"][..],
+            &["asset-policy-runs", "run-1", "post"][..],
+            &["asset-policy-runs", "run-1", "reject"][..],
+            &["asset-policy-runs", "run-1", "reverse"][..],
+        ] {
+            let pinned_c4 = classify_post(segments).unwrap();
+            assert_eq!(unserved_error(&pinned_c4), Some(not_found()), "{segments:?}");
+            let keyed = resolve_post(segments, false, true).expect("keyed C4 post");
             assert!(keyed.requires_actor);
             assert!(route_requires_key(&keyed.classification.action));
             let e = resolve_post(segments, false, false).unwrap_err();

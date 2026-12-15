@@ -171,6 +171,8 @@ pub mod finance_book_rule_command;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod finance_dimension_command;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod finance_asset_policy_command;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod finance_instrument_command;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod finance_company_tool_command;

@@ -52,6 +52,8 @@ pub(crate) mod finance_instrument_command;
 pub(crate) mod finance_instrument_command_http;
 pub(crate) mod finance_asset_policy_workspace;
 pub(crate) mod finance_asset_policy_workspace_http;
+pub(crate) mod finance_asset_policy_command;
+pub(crate) mod finance_asset_policy_command_http;
 pub(crate) mod finance_book_adjustment_workspace;
 pub(crate) mod finance_book_adjustment_workspace_http;
 pub(crate) mod finance_business_contract_workspace;
