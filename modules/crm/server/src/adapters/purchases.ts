@@ -5,7 +5,7 @@ import {hasPermission} from "@erpx/platform-contracts/permissions";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import {financialConstraintError} from '@erpx/workflow-server/public/command-guards';
 import {replayCommand} from '@erpx/workflow-server/public/commands';
-import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {commercePackageEnforcementMode, type PackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
@@ -106,7 +106,7 @@ export async function withCRMPurchasedCommand<Result>(actor:WorkContext,command:
   const purpose=receipt?"history" as const:retainedHandoff?"settle-existing" as const:command.purpose,before=command.existing||receipt?await source(database,actor,command.target):undefined,sources=await Promise.all((command.sources??[]).map(async target=>({target,source:await source(database,actor,target)})));
   const permissions=["commerce.read","commerce.sales",...(command.permissions??[])],capabilities=[...new Set(["sales.crm",...(command.capabilities??[])])];
   await requireCRMCurrentAuthority(database,actor,permissions,key,before);
-  const scopes=capabilities.map(capability=>({companyId:actor.companyId,capability,purpose})),boundaries=scopes.map((scope,index)=>({key:`${key}:${index}`,boundary:purchaseCommandBoundary(database,mode,`${key}:${index}`,scope)!}));
+  const scopes=capabilities.map(capability=>({companyId:actor.companyId,capability,purpose})),boundaries=await Promise.all(scopes.map(async (scope,index)=>({key:`${key}:${index}`,boundary:(await primePurchaseBoundary(database,mode,`${key}:${index}`,scope))!})));
   for(const scope of scopes)await checkPurchasedCapability(database,mode,scope);await runPurchaseBoundary(database,boundaries.flatMap(item=>item.boundary.before));const result=await run(database),after=await source(database,actor,command.target);
   if(before&&after.witness!==before.witness)throw new ApiError(409,"CRM_SOURCE_CHANGED","The original CRM source changed.");
   const opportunity=command.opportunity?await nativeCrmReadFirst<{witness:string}>('crm_rd_purchase_opportunity_witness',[command.target.id,actor.companyId],database):null;if(command.opportunity&&!opportunity)throw new ApiError(409,'CRM_SOURCE_CHANGED','The actual linked opportunity source is unavailable.');
@@ -137,7 +137,7 @@ export async function crmMarketingCandidateTransaction<Result>(actor:WorkContext
   if(!prior&&(candidate.status!=="pending"||candidate.created_by===actor.userId||Number(candidate.version)!==input.expectedVersion))throw new ApiError(409,"CONFLICT","Independent current candidate review is required.");
   const now=Date.now(),captured=prior?await nativeCrmReadFirst<{snapshot_json:string}>('crm_rd_case_event_create_snapshot',[`crm-event-${key}-crm-lead`,`lead-${key}-crm`,actor.userId],database):null;
   const capturedInput=captured?crmLeadSchema.parse(JSON.parse(captured.snapshot_json)):null,dueDate=input.dueDate??capturedInput?.dueDate??new Date(now+7*86400000).toISOString().slice(0,10),leadInput=crmLeadSchema.parse(marketingCandidateLeadInput(candidate,dueDate));composition.handoff={id,key,raw:input,input:leadInput};
-  const scopes=["sales.crm","sales.marketing"].map(capability=>({companyId:actor.companyId,capability,purpose})),boundaryKey=`marketing-handoff-purchase:${randomUUID()}`,boundaries=scopes.map((scope,index)=>({key:`${boundaryKey}:${index}`,boundary:purchaseCommandBoundary(database,mode,`${boundaryKey}:${index}`,scope)!}));
+  const scopes=["sales.crm","sales.marketing"].map(capability=>({companyId:actor.companyId,capability,purpose})),boundaryKey=`marketing-handoff-purchase:${randomUUID()}`,boundaries=await Promise.all(scopes.map(async (scope,index)=>({key:`${boundaryKey}:${index}`,boundary:(await primePurchaseBoundary(database,mode,`${boundaryKey}:${index}`,scope))!})));
   for(const scope of scopes)await checkPurchasedCapability(database,mode,scope);await runPurchaseBoundary(database,boundaries.flatMap(item=>item.boundary.before));
   const result=await run(database,now);
   composition.checks.push(async()=>{

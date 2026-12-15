@@ -3,7 +3,7 @@ import {hasPermission} from '@erpx/platform-contracts/permissions';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import type {WorkItem} from '@erpx/work-projection-ui/lib/work-item';
-import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import {nativeCrmReadAll,nativeCrmReadPlan} from './native-crm-read';
 /** Family-19: the enforced source-scope text is an owner-planned fragment

@@ -4,7 +4,7 @@ import type {CRMAnalyticsAccess} from '@erpx/crm-ui/lib/analytics-access';
 import {hasPermission} from '@erpx/platform-contracts/permissions';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
-import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {nativeCrmReadFirst} from './native-crm-read';
