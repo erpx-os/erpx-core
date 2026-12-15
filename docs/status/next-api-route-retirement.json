@@ -1311,7 +1311,8 @@
       "blockers": [
         "Catch-all serves dozens of payroll/organization/directory subpaths; only some have native subroutes",
         "TS branches still execute raw SQL and nativePpStatement bindings",
-        "Rust subroutes use different path templates (/people/payroll/..., /people/organization/...)"
+        "Rust subroutes use different path templates (/people/payroll/..., /people/organization/...)",
+        "Packet C closed: 17 GET + 3 POST already-pinned TS arms deleted (handler retained); org GET hybrid :116 + schedule POST :223 explicitly held (see Packet B/D)."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/people/country-packs",

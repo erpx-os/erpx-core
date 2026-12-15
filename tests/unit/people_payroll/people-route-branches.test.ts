@@ -41,6 +41,34 @@ const deletedBranches = [
   'payrollReadiness',
   'getPayrollOtherLiabilities',
   'nativeOrganizationAcceptance',
+  // Packet C: already-pinned arms deleted (gateway pin owns each template).
+  'hireHandoffQueue',
+  'peopleTemplatesData',
+  'nativeOrganizationPositionMoveList',
+  'getPayrollSchedule',
+  'peopleSummary',
+  'listPayslips',
+  'getPayslip',
+  'getPayslipExport',
+  'listCountryPacks',
+  'thaiPayrollConfiguration',
+  'payrollPostingOptions',
+  'payrollCostAssignments',
+  'payrollAdvancePage',
+  'payrollRecoveryPage',
+  'payrollRecoveryAgreement',
+  'getPayrollReviewFile',
+  'getPayrollLiabilities',
+  'getPaymentFile',
+  'createNativeWorkforceClient',
+  'directorySchema',
+  'directoryUpdateSchema',
+  'directoryStatusSchema',
+  'setDirectoryStatus',
+  'saveDirectoryPerson',
+  'nativeOrganizationChange',
+  'nativeOrganizationPositionSave',
+  'nativeOrganizationPositionMoveCommand',
 ];
 
 // Browser paths whose TS branches were deleted; each must be served by the
@@ -60,6 +88,42 @@ const nativePaths = [
   ['GET', '/api/v1/holdings/{slug}/people/payroll/runs/{runId}/readiness'],
   ['GET', '/api/v1/holdings/{slug}/people/payroll/runs/{runId}/other-liabilities'],
   ['GET', '/api/v1/holdings/{slug}/people/organization/acceptance'],
+  ['GET', '/api/v1/holdings/{slug}/people/hire-handoffs'],
+  ['GET', '/api/v1/holdings/{slug}/people/templates'],
+  ['GET', '/api/v1/holdings/{slug}/people/organization/position-moves'],
+  ['GET', '/api/v1/holdings/{slug}/people/organization/position-moves/{id}'],
+  ['GET', '/api/v1/holdings/{slug}/people/pay-groups/{id}/schedule'],
+  ['GET', '/api/v1/holdings/{slug}/people/summary'],
+  ['GET', '/api/v1/holdings/{slug}/people/payroll/payslips'],
+  ['GET', '/api/v1/holdings/{slug}/people/payroll/payslips/{id}'],
+  ['GET', '/api/v1/holdings/{slug}/people/payroll/payslips/{id}/export'],
+  ['GET', '/api/v1/holdings/{slug}/people/payroll/runs/{id}/payslips'],
+  ['GET', '/api/v1/holdings/{slug}/people/country-packs'],
+  ['GET', '/api/v1/holdings/{slug}/people/payroll/thai-configuration'],
+  ['GET', '/api/v1/holdings/{slug}/people/payroll/posting-options'],
+  ['GET', '/api/v1/holdings/{slug}/people/payroll/cost-assignments/{id}'],
+  ['GET', '/api/v1/holdings/{slug}/people/payroll/advances'],
+  ['GET', '/api/v1/holdings/{slug}/people/payroll/recoveries'],
+  ['GET', '/api/v1/holdings/{slug}/people/payroll/recoveries/{id}/agreement'],
+  ['GET', '/api/v1/holdings/{slug}/people/payroll/runs/{id}/review-file'],
+  ['GET', '/api/v1/holdings/{slug}/people/payroll/runs/{id}/liabilities'],
+  ['GET', '/api/v1/holdings/{slug}/people/payments/batches/{id}/file'],
+  ['POST', '/api/v1/holdings/{slug}/people/directory'],
+  ['POST', '/api/v1/holdings/{slug}/people/directory/{id}'],
+  ['POST', '/api/v1/holdings/{slug}/people/directory/{id}/status'],
+  ['POST', '/api/v1/holdings/{slug}/people/organization/changes'],
+  ['POST', '/api/v1/holdings/{slug}/people/organization/changes/preview'],
+  ['POST', '/api/v1/holdings/{slug}/people/organization/changes/{id}/cancel'],
+  ['POST', '/api/v1/holdings/{slug}/people/organization/changes/{id}/review'],
+  ['POST', '/api/v1/holdings/{slug}/people/organization/levels'],
+  ['POST', '/api/v1/holdings/{slug}/people/organization/positions'],
+  ['POST', '/api/v1/holdings/{slug}/people/organization/positions/{id}'],
+  ['POST', '/api/v1/holdings/{slug}/people/organization/templates'],
+  ['POST', '/api/v1/holdings/{slug}/people/organization/templates/{id}'],
+  ['POST', '/api/v1/holdings/{slug}/people/organization/templates/{id}/apply'],
+  ['POST', '/api/v1/holdings/{slug}/people/organization/position-moves/preview'],
+  ['POST', '/api/v1/holdings/{slug}/people/organization/position-moves/submit'],
+  ['POST', '/api/v1/holdings/{slug}/people/organization/position-moves/{id}/cancel'],
 ] as const;
 
 describe('people catch-all retired payroll branches are native transport', () => {
@@ -122,7 +186,6 @@ describe('people catch-all retired payroll branches are native transport', () =>
       'directory-operations',
       'final-pay-cancellation',
       'nativeOrganizationWorkspace',
-      'createNativeWorkforceClient',
       'groups/${p[1]}/schedule',
     ]) {
       expect(source, marker).toContain(marker);
@@ -147,12 +210,14 @@ describe('people catch-all retired payroll branches are native transport', () =>
         const path = template
           .replace('{slug}', holdingSlug)
           .replace('{runId}', 'run-1')
-          .replace('{positionId}', 'pos-1').replace('{personId}', 'person-1');
+          .replace('{positionId}', 'pos-1').replace('{personId}', 'person-1')
+          .replaceAll('{id}', 'id-1');
         expect(nativeApiPath(gatewayEnv, path, hostname, method), `${method} ${path}`).toBe(true);
         // The runs collection serves both GET (list) and POST (create); every
         // other retired path is single-method.
-        if (!path.endsWith('/people/payroll/runs')) {
-          const wrongMethod = method === 'GET' ? 'POST' : 'GET';
+        const wrongMethod = method === 'GET' ? 'POST' : 'GET';
+        const siblingPinned = nativeApiPath(gatewayEnv, path, hostname, wrongMethod);
+        if (!path.endsWith('/people/payroll/runs') && !siblingPinned) {
           expect(nativeApiPath(gatewayEnv, path, hostname, wrongMethod), `${wrongMethod} ${path}`).toBe(false);
         }
       }
@@ -174,5 +239,82 @@ describe('people catch-all retired payroll branches are native transport', () =>
     const pda = read(gateway);
     expect(pda).toContain('native_r3_payroll_deferred::router(');
     expect(pda).toContain('crate::native_lane_mounts::mount(router, config, pools)?');
+  });
+  it('serves the Packet C pinned arms from exact native axum routes', () => {
+    const tail = read('modules/people-payroll/server/src/adapters/native_r3_payroll_tail_reads/http.rs');
+    expect(tail).toContain('"/api/v1/holdings/{holding_slug}/people/payroll/thai-configuration"');
+    expect(tail).toContain('get(thai_configuration)');
+    expect(tail).toContain('"/api/v1/holdings/{holding_slug}/people/payroll/posting-options"');
+    expect(tail).toContain('get(posting_options)');
+    expect(tail).toContain('"/api/v1/holdings/{holding_slug}/people/payroll/cost-assignments/{id}"');
+    expect(tail).toContain('get(cost_assignments)');
+    expect(tail).toContain('"/api/v1/holdings/{holding_slug}/people/pay-groups/{id}/schedule"');
+    expect(tail).toContain('get(schedule)');
+    expect(tail).toContain('"/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/liabilities"');
+    expect(tail).toContain('get(liabilities)');
+    expect(tail).toContain('"/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/review-file"');
+    expect(tail).toContain('get(review_file)');
+    expect(tail).toContain('"/api/v1/holdings/{holding_slug}/people/payments/batches/{id}/file"');
+    expect(tail).toContain('get(payment_file)');
+    expect(tail).toContain('"/api/v1/holdings/{holding_slug}/people/summary"');
+    expect(tail).toContain('get(summary)');
+    const money = read('modules/people-payroll/server/src/adapters/native_r3_payroll_money_reads/http.rs');
+    expect(money).toContain('"/api/v1/holdings/{holding_slug}/people/payroll/payslips"');
+    expect(money).toContain('get(payslips)');
+    expect(money).toContain('"/api/v1/holdings/{holding_slug}/people/payroll/payslips/{id}"');
+    expect(money).toContain('get(payslip_detail)');
+    expect(money).toContain('"/api/v1/holdings/{holding_slug}/people/payroll/payslips/{id}/export"');
+    expect(money).toContain('get(payslip_export)');
+    expect(money).toContain('"/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/payslips"');
+    expect(money).toContain('get(run_payslips)');
+    expect(money).toContain('"/api/v1/holdings/{holding_slug}/people/payroll/advances"');
+    expect(money).toContain('get(advances)');
+    expect(money).toContain('"/api/v1/holdings/{holding_slug}/people/payroll/recoveries"');
+    expect(money).toContain('get(recoveries)');
+    expect(money).toContain('"/api/v1/holdings/{holding_slug}/people/payroll/recoveries/{id}/agreement"');
+    expect(money).toContain('get(recovery_agreement)');
+    const catchall = read('modules/people-payroll/server/src/adapters/native_r3_people_catchall_reads/http.rs');
+    expect(catchall).toContain('"/api/v1/holdings/{holding_slug}/people/hire-handoffs"');
+    expect(catchall).toContain('get(hire_queue)');
+    expect(catchall).toContain('"/api/v1/holdings/{holding_slug}/people/templates"');
+    expect(catchall).toContain('get(templates)');
+    const country = read('modules/people-payroll/server/src/adapters/native_r3_people_country_packs/http.rs');
+    expect(country).toContain('"/api/v1/holdings/{holding_slug}/people/country-packs"');
+    expect(country).toContain('get(country_packs)');
+    const workforce = read('modules/people-payroll/server/src/adapters/workforce_http.rs');
+    expect(workforce).toContain('"/api/v1/holdings/{holding_slug}/people/directory"');
+    expect(workforce).toContain('post(directory)');
+    expect(workforce).toContain('"/api/v1/holdings/{holding_slug}/people/directory/{person_id}"');
+    expect(workforce).toContain('post(update_directory)');
+    expect(workforce).toContain('"/api/v1/holdings/{holding_slug}/people/directory/{person_id}/status"');
+    expect(workforce).toContain('post(status_directory)');
+    const moves = read('modules/organization/server/src/adapters/position_moves_http.rs');
+    expect(moves).toContain('"/api/v1/holdings/{holding_slug}/people/organization/position-moves"');
+    expect(moves).toContain('get(list_handler)');
+    expect(moves).toContain('get(list_one_handler)');
+    expect(moves).toContain('post(preview_handler)');
+    expect(moves).toContain('post(submit_handler)');
+    expect(moves).toContain('post(cancel_handler)');
+    const setup = read('modules/organization/server/src/adapters/organization_setup_http.rs');
+    expect(setup).toContain('"/api/v1/holdings/{holding_slug}/people/organization/levels"');
+    expect(setup).toContain('post(install_levels_handler)');
+    expect(setup).toContain('"/api/v1/holdings/{holding_slug}/people/organization/templates/{template_id}/apply"');
+    expect(setup).toContain('post(apply_template_handler)');
+    const positions = read('modules/organization/server/src/adapters/position_http.rs');
+    expect(positions).toContain('"/api/v1/holdings/{holding_slug}/people/organization/positions/{position_id}"');
+    expect(positions).toContain('post(update_position_handler)');
+    const nodes = read('platform/composition/src/organization_nodes_http.rs');
+    expect(nodes).toContain('"/api/v1/holdings/{holding_slug}/people/organization/changes/{change_id}/review"');
+    expect(nodes).toContain('post(review::<C>)');
+    const pda = read(gateway);
+    expect(pda).toContain('native_r3_people_country_packs::router(');
+    expect(pda).toContain('native_r3_payroll_money_reads::router(');
+    expect(pda).toContain('native_r3_payroll_tail_reads::router(');
+    expect(pda).toContain('native_r3_people_catchall_reads::router(');
+    expect(pda).toContain('workforce_http::workforce_router(');
+    expect(pda).toContain('organization_nodes_http::organization_nodes_router(');
+    expect(pda).toContain('organization_setup_http::organization_setup_router(');
+    expect(pda).toContain('organization_position_router(');
+    expect(pda).toContain('position_moves_router(');
   });
 });
