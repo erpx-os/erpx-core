@@ -7,7 +7,7 @@
 //! gateway expands via `expandNativeApiPaths` and matches with
 //! `matchesNativeTemplate`. Order follows the pin file. Each
 //! `(method, path)` has exactly one family: `commerce/fulfillments/{id}/invoice`
-//! is invoicing, so commerce holds 38 exclusive templates and invoicing 13.
+//! is invoicing, so commerce holds 41 exclusive templates and invoicing 13.
 //! The TS mirror is `domain/gateway-native-templates.ts`; both are locked
 //! against the pin file by the registered runtime suites.
 
@@ -64,7 +64,7 @@ const fn t(family: GwFamily, method: &'static str, path: &'static str) -> GwTemp
     }
 }
 
-/// All 121 templates, in pin-file order.
+/// All 139 templates, in pin-file order.
 pub const GW_TEMPLATES: &[GwTemplate] = &[
     t(GwFamily::Executive, "GET", "executive/connections"),
     t(GwFamily::Executive, "POST", "executive/{id}/generate"),
@@ -145,9 +145,12 @@ pub const GW_TEMPLATES: &[GwTemplate] = &[
     t(GwFamily::Commerce, "GET", "commerce/pending-quotations"),
     t(GwFamily::Commerce, "GET", "commerce/editor-options"),
     t(GwFamily::Commerce, "GET", "commerce/quality-receipt-origin"),
+    t(GwFamily::Commerce, "POST", "commerce/orders"),
     t(GwFamily::Commerce, "GET", "commerce/orders/{id}"),
+    t(GwFamily::Commerce, "POST", "commerce/orders/{id}"),
     t(GwFamily::Commerce, "POST", "commerce/orders/{id}/transition"),
     t(GwFamily::Commerce, "POST", "commerce/orders/{id}/reservations"),
+    t(GwFamily::Commerce, "POST", "commerce/orders/{id}/fulfill"),
     t(GwFamily::Commerce, "POST", "commerce/command-plan"),
     t(GwFamily::Commerce, "POST", "commerce/lock-plan"),
     t(GwFamily::Commerce, "POST", "commerce/products"),

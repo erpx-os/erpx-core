@@ -1272,7 +1272,15 @@
       "path": "commerce/quality-receipt-origin"
     },
     {
+      "method": "POST",
+      "path": "commerce/orders"
+    },
+    {
       "method": "GET",
+      "path": "commerce/orders/{id}"
+    },
+    {
+      "method": "POST",
       "path": "commerce/orders/{id}"
     },
     {
@@ -1282,6 +1290,10 @@
     {
       "method": "POST",
       "path": "commerce/orders/{id}/reservations"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/orders/{id}/fulfill"
     },
     {
       "method": "POST",

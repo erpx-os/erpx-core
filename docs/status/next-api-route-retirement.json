@@ -2247,6 +2247,22 @@
           ],
           "executesSql": false,
           "planOnly": true
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/orders",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/orders/{order_id}/fulfill",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
@@ -2255,14 +2271,15 @@
         "apps/finance/src/app/api/v1/holdings/[holdingSlug]/commerce/[...path]/route.ts"
       ],
       "blockers": [
-        "Catch-all serves many non-native commerce subpaths (overview, products, parties, warehouses, posting setups, service products, pricing, reorder policies) and TS SQL/fallback remains throughout",
-        "Native order/pricing/reorder routes cover only a subset of subpaths and methods; Rust command-plan is plan-only (R2)",
-        "Four app re-exports depend on the catch-all",
-        "No gateway entry and no route-gone/native-payload test"
+        "Catch-all still serves remaining TS-owned subpaths (pricing writes, overview reads, notify, returns approve/complete); products/parties/warehouses/posting setups ride native pins but this file remains their fallback transport",
+        "Orders create/update/fulfill native-mounted, gated and gateway-pinned (commerce commit 3); authenticated browser parity probes P-E4/P-W (r63d01 probe-list) owed",
+        "WAIVER W-PARITY: authenticated handoff purchase + purchase-receipt replay and browser F2 checks not run at bind (no dev session at land time); unauthenticated PDA probe reached fulfill (422 vs 404 control) and cargo/vitest suites green"
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/editor-options",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/orders",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/orders/{}",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/orders/{}",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/pending-quotations",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/posting-setup",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/posting-setup/prerequisites",
@@ -2278,6 +2295,7 @@
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/returns/{}/reject",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/lock-plan",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/orders/{}/reservations",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/orders/{}/fulfill",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/orders/{}/transition",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/parties",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/parties/{}",

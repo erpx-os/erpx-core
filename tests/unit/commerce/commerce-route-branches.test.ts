@@ -25,11 +25,6 @@ const stillOwned = [
   // defaults prepare/decide moved to the native posting-prerequisites
   // router. The posting-setup / sales-goods-posting-setup initialize
   // writes moved to the native posting-setup router (Slice B).
-  // POST order writes. The orders save branch stays whole because the
-  // purchase kind still dispatches to the TS saveOrder in the same branch.
-  'saveOrder', 'nativeCommerceOrderSave',
-  'nativeCommerceOrderFulfill', 'nativeCommerceGoodsReceipt',
-  'nativeCommerceSalesDelivery',
   // POST fulfilment, invoice, settlement and return writes (TS functions).
   // Settlement, return-request and return-reject moved to the native
   // invoicing/returns routers (gateway + gate + cutover). Approve/complete
@@ -175,22 +170,21 @@ describe('commerce catch-all route branch ownership', () => {
     expect(route).toContain("if(path[0]==='orders'&&path[1])throw new ApiError(404,'NOT_FOUND','Workflow action not found.');");
   });
 
-  it('keeps POST orders whole: purchase dispatches to TS saveOrder before the native call', () => {
-    // Route dispatch order: the purchase-kind TS save precedes the native
-    // save delegate inside the same branch, so deleting the branch would
-    // also delete the only purchase path.
-    const purchaseDispatch = route.indexOf('if(order.kind==="purchase") data=await saveOrder');
-    const nativeSave = route.indexOf('data=await nativeCommerceOrderSave(actor,id');
-    expect(purchaseDispatch).toBeGreaterThan(-1);
-    expect(nativeSave).toBeGreaterThan(purchaseDispatch);
-    // Commit 1: parse_save accepts the requestId/rfqId handoff fields the
-    // TS orderSchema accepts (KEYS 14); gateway pin + TS dispatch removal
-    // land in commit 3.
+  it('retires the POST orders branch: native save owns create and update', () => {
+    expect(route).not.toContain('p[0]==="orders"&&p.length<=2');
+    expect(route).not.toContain('saveOrder');
+    expect(route).not.toContain('nativeCommerceOrderSave');
+    expect(route).not.toContain('orderSchema');
     expect(orderHttp).toContain('const KEYS: [&str; 14]');
     expect(orderHttp).toContain('"requestId"');
     expect(orderHttp).toContain('"rfqId"');
+    expect(orderHttp).toContain('post(save_create_handler)');
     expect(orderDomain).toContain('request_id');
     expect(orderDomain).toContain('rfq_id');
+    expect(gate).toMatch(/"commerce",\s+"orders",\s+order_id,\s*\]/);
+    expect(cutoverRoutes).toContain('"commerce-order-create"');
+    expect(cutoverRoutes).toContain('"commerce-order-update"');
+    expect(cutoverRoutes).toContain('tail.length === 1');
   });
 
   it('keeps the GET order-detail 404 guard: Rust missing-order code diverges', () => {
@@ -205,9 +199,18 @@ describe('commerce catch-all route branch ownership', () => {
     expect(orderHttp).toContain('get(detail_handler)');
   });
 
-  it('opens the PDA fulfill gate arm while the TS fulfill branch stays until bind', () => {
-    expect(route).toContain('p[2]==="fulfill"');
+  it('retires the fulfill branch: native dispatch owns all four completion modes', () => {
+    expect(route).not.toContain('p[2]==="fulfill"');
+    expect(route).not.toContain('nativeCommerceOrderFulfill');
+    expect(route).not.toContain('nativeCommerceGoodsReceipt');
+    expect(route).not.toContain('nativeCommerceSalesDelivery');
+    expect(route).not.toContain('fulfillmentSchema');
+    expect(orderHttp).toContain('"/api/v1/holdings/{holding_slug}/commerce/orders/{order_id}/fulfill"');
+    expect(orderHttp).toContain('receive_purchase');
+    expect(orderHttp).toContain('fulfill_facts');
     expect(gate).toMatch(/"commerce",\s+"orders",\s+order_id,\s+"fulfill",/);
+    expect(cutoverRoutes).toContain('"commerce-order-fulfill"');
+    expect(cutoverRoutes).toContain('tail[1] === "fulfill"');
   });
 
   it('leaves pending-quotations to the native handler and gateway cutover', () => {
@@ -228,6 +231,8 @@ describe('commerce catch-all route branch ownership', () => {
         planned('POST', s => `/api/v1/holdings/${s}/commerce/orders/{orderId}/transition`),
         planned('POST', s => `/api/v1/holdings/${s}/commerce/orders/{orderId}/reservations`),
         planned('POST', s => `/api/v1/holdings/${s}/commerce/orders`),
+        planned('POST', s => `/api/v1/holdings/${s}/commerce/orders/{orderId}`),
+        planned('POST', s => `/api/v1/holdings/${s}/commerce/orders/{orderId}/fulfill`),
         planned('GET', s => `/api/v1/holdings/${s}/commerce/orders/{orderId}`),
         planned('GET', s => `/api/v1/holdings/${s}/commerce/sales-service-products`),
         planned('POST', s => `/api/v1/holdings/${s}/commerce/sales-service-products`),
@@ -249,6 +254,10 @@ describe('commerce catch-all route branch ownership', () => {
       expect(nativeApiPath(gateway, `${base}/reservations`, hostname, 'GET'), hostname).toBe(false);
       expect(nativeApiPath(gateway, `${base}/reservations`, 'unregistered.example.test', 'POST'), hostname).toBe(false);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/orders`, hostname, 'POST'), hostname).toBe(true);
+      expect(nativeApiPath(gateway, base, hostname, 'POST'), hostname).toBe(true);
+      expect(nativeApiPath(gateway, `${base}/fulfill`, hostname, 'POST'), hostname).toBe(true);
+      expect(nativeApiPath(gateway, `${base}/fulfill`, hostname, 'GET'), hostname).toBe(false);
+      expect(nativeApiPath(gateway, `${base}/fulfill`, 'unregistered.example.test', 'POST'), hostname).toBe(false);
       expect(nativeApiPath(gateway, base, hostname, 'GET'), hostname).toBe(true);
       expect(nativeApiPath(gateway, `${base}/transition`, 'unregistered.example.test', 'POST'), hostname).toBe(false);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/sales-service-products`, hostname, 'GET'), hostname).toBe(true);

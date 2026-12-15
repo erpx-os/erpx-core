@@ -8,8 +8,7 @@ import { requestPublicOrigin } from "@erpx/manage-erpx-server/public/public-orig
 import { z } from "zod";
 import { requireWorkContext } from "@erpx/identity-access-server/public/authorization";
 import { ApiError,errorResponse } from "@erpx/platform-runtime-server/public/http";
-import {commerceOverview,saveOrder,decideCommerceReturn,completeCommerceReturn,orderSchema,fulfillmentSchema,returnDecisionSchema,returnCompleteSchema} from '@erpx/commerce-server/public/commerce';
-import {nativeCommerceOrderSave,nativeCommerceOrderFulfill,nativeCommerceGoodsReceipt,nativeCommerceSalesDelivery} from '@erpx/sales-ui/public/native-commerce-orders-page';
+import {commerceOverview,decideCommerceReturn,completeCommerceReturn,returnDecisionSchema,returnCompleteSchema} from '@erpx/commerce-server/public/commerce';
 import {nativeSalesPricingCommand} from '@erpx/sales-ui/public/native-sales-pricing';
 import {pricingWorkspace} from "@erpx/sales-server/public/sales-pricing";
 import {nativeQueueDeliveryNotification,nativeRetryCustomerNotification,nativeUpdateCustomerNotificationSettings} from "@erpx/sales-ui/public/native-sales-notification-commands";
@@ -31,9 +30,7 @@ async function assertPilotCommercePath(actor:Awaited<ReturnType<typeof requireWo
     return assertProductionModuleEnabled(db,actor.companyId,kind==='supplier'?'procurement':'sales');
   }
   let kind:string|undefined;
-  if(root==='orders'){
-    kind=path[1]&&path.length>2?(await commerceEntrypointFacts(db).orderKind(path[1],actor.companyId))?.kind:(input as {kind?:string})?.kind;
-  }else if(root==='fulfillments'){
+  if(root==='fulfillments'){
     kind=(await commerceEntrypointFacts(db).fulfillmentKind(path[1],actor.companyId))?.kind;
   }else if(root==='invoices'){
     kind=(await commerceEntrypointFacts(db).invoiceKind(path[1],actor.companyId))?.kind;
@@ -58,15 +55,6 @@ export async function POST(request:Request,context:Context) {
     if(p[0]==='pricing'&&p.length===1)data=await nativePricing(actor,'create',null,input,key,request.headers);
     else if(p[0]==='pricing'&&p.length===3&&p[2]==='edit')data=await nativePricing(actor,'update',p[1],input,key,request.headers);
     else if(p[0]==='pricing'&&p.length===2)data=await nativePricing(actor,'decide',p[1],input,key,request.headers);
-    else if(p[0]==="orders"&&p.length<=2){
-      const order=orderSchema.parse(input),id=p[1]??null;
-      if(order.kind==="purchase") data=await saveOrder(actor,id,order,key,undefined,request.headers.get("cookie"));
-      else {
-        data=await nativeCommerceOrderSave(actor,id,{...order,kind:order.kind},key);
-        if(!data)throw new ApiError(503,"NATIVE_COMMERCE_ORDER_UNAVAILABLE",order.kind==="quote"?"The native quotation service is unavailable.":"The native Commerce order service is unavailable.");
-      }
-    }
-    else if(p[0]==="orders"&&p[2]==="fulfill"){const f=fulfillmentSchema.parse(input);const lines=(line:any)=>line.allocations?.length?{allocations:line.allocations.map((a:any)=>({...(a.lotId?{lotId:a.lotId}:{}),...(a.lotCode?{lotCode:a.lotCode}:{}),...(a.serialNumber?{serialNumber:a.serialNumber}:{}),quantity:a.quantity,...(a.disposition?{disposition:a.disposition}:{}),...(a.quarantineReason?{quarantineReason:a.quarantineReason}:{}),...(a.quarantineDueDate?{quarantineDueDate:a.quarantineDueDate}:{})}))}:{};if(f.completionMode==="service"){const native={expectedVersion:f.expectedVersion,date:f.date,evidenceNote:f.evidenceNote,lines:f.lines.map(l=>({lineId:l.lineId,quantity:l.quantity}))};data=await nativeCommerceOrderFulfill(actor,p[1],native,key);if(!data)throw new ApiError(503,'NATIVE_COMMERCE_ORDER_UNAVAILABLE','The native Commerce service completion is unavailable.');}else{const deliveryLines=f.lines.map((l:any)=>({lineId:l.lineId,quantity:l.quantity,...lines(l)}));const purchaseLines=f.lines.map((l:any)=>({lineId:l.lineId,quantity:l.quantity,...(l.allocations.length?{allocations:l.allocations.map((a:any)=>({...(a.lotCode?{lotCode:a.lotCode}:{}),...(a.serialNumber?{serialNumber:a.serialNumber}:{}),quantity:a.quantity,...(a.manufacturedDate?{manufacturedDate:a.manufacturedDate}:{}),...(a.expiryDate?{expiryDate:a.expiryDate}:{}),...(a.disposition?{disposition:a.disposition}:{}),...(a.quarantineReason?{quarantineReason:a.quarantineReason}:{}),...(a.quarantineDueDate?{quarantineDueDate:a.quarantineDueDate}:{})}))}:{})}));const receipt=f.completionMode==="goods"?await nativeCommerceGoodsReceipt(actor,p[1],{expectedVersion:f.expectedVersion,date:f.date,lines:purchaseLines},key):undefined;data=receipt??await nativeCommerceSalesDelivery(actor,p[1],{completionMode:f.completionMode==="mixed"?"mixed":"goods",expectedVersion:f.expectedVersion,date:f.date,lines:deliveryLines},key);}}
     else if(p[0]==='fulfillments'&&p[2]==='notify')data=await nativeQueueDeliveryNotification(actor,p[1],input,key,request.headers);
     else if(p[0]==='customer-notifications'&&p[1]==='settings')data=await nativeUpdateCustomerNotificationSettings(actor,input,key,request.headers);
     else if(p[0]==='customer-notifications'&&p[2]==='reconcile')data=await nativeSalesNotificationReconcile(actor,p[1],salesNotificationReconciliationInput(input),key,request.headers);
