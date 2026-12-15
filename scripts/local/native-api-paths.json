@@ -1560,6 +1560,26 @@
       "path": "finance/revenue-obligations/{id}/recognize"
     },
     {
+      "method": "GET",
+      "path": "finance/due-drafts"
+    },
+    {
+      "method": "GET",
+      "path": "finance/instruments"
+    },
+    {
+      "method": "GET",
+      "path": "finance/asset-policies"
+    },
+    {
+      "method": "GET",
+      "path": "finance/book-adjustments"
+    },
+    {
+      "method": "GET",
+      "path": "finance/business-contracts"
+    },
+    {
       "method": "POST",
       "path": "billing/plans/change"
     },

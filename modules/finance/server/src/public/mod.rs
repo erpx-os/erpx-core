@@ -141,6 +141,17 @@ pub mod finance_statement_package;
 
 pub mod finance_statement_package_http;
 
+pub mod finance_due_workspace;
+pub mod finance_due_workspace_http;
+pub mod finance_instrument_workspace;
+pub mod finance_instrument_workspace_http;
+pub mod finance_asset_policy_workspace;
+pub mod finance_asset_policy_workspace_http;
+pub mod finance_book_adjustment_workspace;
+pub mod finance_book_adjustment_workspace_http;
+pub mod finance_business_contract_workspace;
+pub mod finance_business_contract_workspace_http;
+
 pub mod finance_chart_accounts_backend;
 pub mod finance_chart_accounts_http;
 pub mod native_r3_posting_prereq;

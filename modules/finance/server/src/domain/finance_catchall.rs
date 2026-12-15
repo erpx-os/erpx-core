@@ -661,7 +661,7 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
         return Ok(classified(Action::ExpenseSetupWorkspace, CROSS));
     }
     match s0 {
-        "due-drafts" if n == 1 => return Ok(classified(Action::DueDraftWorkspace, RUST)),
+        "due-drafts" if n == 1 => return Ok(classified(Action::DueDraftWorkspace, PINNED)),
         "group-editions" if n == 1 => return Ok(classified(Action::GroupEditionWorkspace, RUST)),
         "group-editions" if n == 3 && segments[2] == "export" => {
             return Ok(classified(
@@ -671,13 +671,13 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
                 PROVIDER,
             ));
         }
-        "instruments" if n == 1 => return Ok(classified(Action::InstrumentWorkspace, RUST)),
-        "asset-policies" if n == 1 => return Ok(classified(Action::AssetPolicyWorkspace, RUST)),
+        "instruments" if n == 1 => return Ok(classified(Action::InstrumentWorkspace, PINNED)),
+        "asset-policies" if n == 1 => return Ok(classified(Action::AssetPolicyWorkspace, PINNED)),
         "book-adjustments" if n == 1 => {
-            return Ok(classified(Action::BookAdjustmentWorkspace, RUST));
+            return Ok(classified(Action::BookAdjustmentWorkspace, PINNED));
         }
         "business-contracts" if n == 1 => {
-            return Ok(classified(Action::BusinessContractWorkspace, RUST));
+            return Ok(classified(Action::BusinessContractWorkspace, PINNED));
         }
         "company-tools" if n == 1 => return Ok(classified(Action::CompanyToolsList, RUST)),
         "bank-match-groups" if n == 1 => {

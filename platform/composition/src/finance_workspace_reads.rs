@@ -1,0 +1,444 @@
+//! Native Finance workspace-read composition backends (U30 batch A).
+//!
+//! Five GET workspace readers (due-drafts, instruments, asset-policies,
+//! book-adjustments, business-contracts) sharing the payments-list shape:
+//! Account session + Holding audience, Company from the gateway context
+//! header, `finance.read` plus the purchased-read gate rechecked inside
+//! the Holding unit, then the owner lock + read on that unit.
+use crate::http_scope::BusinessScopeSlugs;
+use erpx_commercial_server::public::purchases::{
+    CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
+    PurchaseRequest, lock_commercial_authority_sources,
+};
+use erpx_finance_server::public::downstream_reads::ReadFacts;
+use erpx_identity_access_server::public::{
+    AccountPolicy, RequestAudience,
+    account_inbound_http::{parse_inbound_account_request, unique_request_header},
+    effective_authority::{
+        AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
+        WorkAuthorizationRequest,
+    },
+    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
+};
+use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
+};
+use serde_json::Value;
+use sqlx::PgConnection;
+use std::sync::Arc;
+
+fn not_found() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn scope() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "COMPANY_FINANCE_REQUIRED",
+        "Use a current Company Finance assignment.",
+    )
+}
+
+fn business(
+    unavailable_code: &'static str,
+    error: PgTransactionError<BusinessError>,
+) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => BusinessError::new(
+            FailureKind::Unavailable,
+            unavailable_code,
+            "The Finance workspace read is unavailable.",
+        ),
+    }
+}
+
+fn holding_scope(current: &AuthorizedWorkContext) -> bool {
+    let workspace = current.selection().workspace();
+    workspace.branch_id.is_none()
+        && workspace.department_id.is_none()
+        && matches!(
+            current.selection().assignment().scope_kind,
+            WorkScopeKind::Holding
+        )
+}
+
+macro_rules! workspace_sources {
+    ($name:ident, $lock:path) => {
+        #[derive(Clone, Copy)]
+        struct $name;
+        impl HoldingWorkSourcePreparation for $name {
+            fn prepare<'c>(
+                &'c self,
+                c: &'c mut PgConnection,
+            ) -> PgWorkFuture<'c, (), BusinessError> {
+                Box::pin(async move {
+                    $lock(c).await?;
+                    lock_commercial_authority_sources(c).await
+                })
+            }
+        }
+    };
+}
+
+workspace_sources!(
+    DueWorkspaceSources,
+    erpx_finance_server::public::finance_due_workspace::lock_finance_due_workspace_sources
+);
+workspace_sources!(
+    InstrumentWorkspaceSources,
+    erpx_finance_server::public::finance_instrument_workspace::lock_finance_instrument_workspace_sources
+);
+workspace_sources!(
+    AssetPolicyWorkspaceSources,
+    erpx_finance_server::public::finance_asset_policy_workspace::lock_finance_asset_policy_workspace_sources
+);
+workspace_sources!(
+    BookAdjustmentWorkspaceSources,
+    erpx_finance_server::public::finance_book_adjustment_workspace::lock_finance_book_adjustment_workspace_sources
+);
+workspace_sources!(
+    BusinessContractWorkspaceSources,
+    erpx_finance_server::public::finance_business_contract_workspace::lock_finance_business_contract_workspace_sources
+);
+
+macro_rules! workspace_backend {
+    (
+        $backend:ident, $sources:ident, $trait:path, $request:ty, $future:ty,
+        $method:ident, $destination:literal, $capability:literal,
+        $lock:path, $read:path, $ret:ty, $unavailable:literal
+    ) => {
+        pub struct $backend {
+            pub policy: Arc<AccountPolicy>,
+            pub scopes: Arc<dyn BusinessScopeSlugs>,
+            pub authorizer: Arc<HoldingWorkAuthorizer>,
+            pub holding: HoldingId,
+            pub catalogue: Arc<CommercialCatalogue>,
+            pub clock: Arc<dyn Clock + Send + Sync>,
+            pub purchase_mode: PackageEnforcementMode,
+        }
+
+        impl $trait for $backend {
+            fn $method<'a>(&'a self, request: $request) -> $future {
+                Box::pin(async move {
+                    let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+                    if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                        return Err(not_found());
+                    }
+                    let (branch, department) = self.scopes.slugs(request.headers)?;
+                    let company = unique_request_header(request.headers, "x-erpx-context-company")?
+                        .filter(|value| !value.is_empty() && value.len() <= 200)
+                        .ok_or_else(scope)?;
+                    let company = CompanyId::new(company)?;
+                    let headers = request.headers.clone();
+                    let input_company = company.clone();
+                    let input_branch = branch.clone();
+                    let input_department = department.clone();
+                    let holding = self.holding.clone();
+                    let catalogue = self.catalogue.clone();
+                    let clock = self.clock.clone();
+                    let mode = self.purchase_mode;
+                    self.authorizer
+                        .execute_with_sources_deferred(
+                            request.host,
+                            inbound.into_proof(),
+                            move || {
+                                if unique_request_header(&headers, "x-erpx-context-company")?
+                                    .is_some_and(|value| value != input_company.as_str())
+                                {
+                                    return Err(scope());
+                                }
+                                Ok(HoldingWorkspaceRequest {
+                                    company_id: input_company.clone(),
+                                    branch_slug: input_branch.clone(),
+                                    department_slug: input_department.clone(),
+                                    expected: None,
+                                    mutation: false,
+                                })
+                            },
+                            WorkAuthorizationRequest {
+                                permission: "finance.read".into(),
+                                module: Some("finance".into()),
+                                destination: $destination.into(),
+                                api: true,
+                            },
+                            $sources,
+                            move |c, current| {
+                                let holding = holding.clone();
+                                let company = company.clone();
+                                let catalogue = catalogue.clone();
+                                let clock = clock.clone();
+                                Box::pin(async move {
+                                    if current.holding_id() != &holding
+                                        || current.selection().workspace().company_id != company
+                                    {
+                                        return Err(scope().into());
+                                    }
+                                    current.require_permission("finance.read")?;
+                                    let (facts, witness) = if mode
+                                        == PackageEnforcementMode::Disabled
+                                    {
+                                        (
+                                            ReadFacts {
+                                                has_permission: current
+                                                    .has_permission("finance.read"),
+                                                purchased: false,
+                                                enforcement_disabled: true,
+                                            },
+                                            None,
+                                        )
+                                    } else {
+                                        let inspection = PgCompanyPurchaseReader::new(
+                                            holding.clone(),
+                                            company.clone(),
+                                            &mut *c,
+                                            &catalogue,
+                                        )
+                                        .inspect(
+                                            &PurchaseRequest {
+                                                capabilities: vec![$capability.into()],
+                                                purpose: CapabilityPurpose::SettleExisting,
+                                                mode,
+                                            },
+                                            clock.now(),
+                                        )
+                                        .await?;
+                                        inspection.require_allowed()?;
+                                        let purchased =
+                                            inspection.access.iter().all(|a| a.allowed_by_mode);
+                                        let facts = ReadFacts {
+                                            has_permission: current.has_permission("finance.read"),
+                                            purchased,
+                                            enforcement_disabled: false,
+                                        };
+                                        (facts, Some(inspection.witness))
+                                    };
+                                    $lock(c).await?;
+                                    let rows = $read(c, company.as_str(), &facts).await?;
+                                    if let Some(witness) = &witness {
+                                        PgCompanyPurchaseReader::new(
+                                            holding.clone(),
+                                            company.clone(),
+                                            &mut *c,
+                                            &catalogue,
+                                        )
+                                        .revalidate(witness, clock.now())
+                                        .await?
+                                        .require_allowed()?;
+                                    }
+                                    Ok(rows)
+                                })
+                            },
+                        )
+                        .await
+                        .map_err(|e| business($unavailable, e))
+                })
+            }
+        }
+    };
+}
+
+workspace_backend!(
+    FinanceInstrumentWorkspaceBackend,
+    InstrumentWorkspaceSources,
+    erpx_finance_server::public::finance_instrument_workspace_http::FinanceInstrumentWorkspaceHttpBackend,
+    erpx_finance_server::public::finance_instrument_workspace_http::FinanceInstrumentWorkspaceHttpRequest<'a>,
+    erpx_finance_server::public::finance_instrument_workspace_http::FinanceInstrumentWorkspaceHttpFuture<'a, Value>,
+    instrument_workspace,
+    "finance/instruments",
+    "finance.advanced",
+    erpx_finance_server::public::finance_instrument_workspace::lock_finance_instrument_workspace_sources,
+    erpx_finance_server::public::finance_instrument_workspace::read_finance_instrument_workspace,
+    Value,
+    "FINANCE_INSTRUMENT_WORKSPACE_UNAVAILABLE"
+);
+
+workspace_backend!(
+    FinanceAssetPolicyWorkspaceBackend,
+    AssetPolicyWorkspaceSources,
+    erpx_finance_server::public::finance_asset_policy_workspace_http::FinanceAssetPolicyWorkspaceHttpBackend,
+    erpx_finance_server::public::finance_asset_policy_workspace_http::FinanceAssetPolicyWorkspaceHttpRequest<'a>,
+    erpx_finance_server::public::finance_asset_policy_workspace_http::FinanceAssetPolicyWorkspaceHttpFuture<'a, Value>,
+    asset_policy_workspace,
+    "finance/asset-policies",
+    "finance.accounting",
+    erpx_finance_server::public::finance_asset_policy_workspace::lock_finance_asset_policy_workspace_sources,
+    erpx_finance_server::public::finance_asset_policy_workspace::read_finance_asset_policy_workspace,
+    Value,
+    "FINANCE_ASSET_POLICY_WORKSPACE_UNAVAILABLE"
+);
+
+workspace_backend!(
+    FinanceBookAdjustmentWorkspaceBackend,
+    BookAdjustmentWorkspaceSources,
+    erpx_finance_server::public::finance_book_adjustment_workspace_http::FinanceBookAdjustmentWorkspaceHttpBackend,
+    erpx_finance_server::public::finance_book_adjustment_workspace_http::FinanceBookAdjustmentWorkspaceHttpRequest<'a>,
+    erpx_finance_server::public::finance_book_adjustment_workspace_http::FinanceBookAdjustmentWorkspaceHttpFuture<'a, Vec<Value>>,
+    book_adjustment_workspace,
+    "finance/book-adjustments",
+    "finance.advanced",
+    erpx_finance_server::public::finance_book_adjustment_workspace::lock_finance_book_adjustment_workspace_sources,
+    erpx_finance_server::public::finance_book_adjustment_workspace::read_finance_book_adjustment_workspace,
+    Vec<Value>,
+    "FINANCE_BOOK_ADJUSTMENT_WORKSPACE_UNAVAILABLE"
+);
+
+workspace_backend!(
+    FinanceBusinessContractWorkspaceBackend,
+    BusinessContractWorkspaceSources,
+    erpx_finance_server::public::finance_business_contract_workspace_http::FinanceBusinessContractWorkspaceHttpBackend,
+    erpx_finance_server::public::finance_business_contract_workspace_http::FinanceBusinessContractWorkspaceHttpRequest<'a>,
+    erpx_finance_server::public::finance_business_contract_workspace_http::FinanceBusinessContractWorkspaceHttpFuture<'a, Value>,
+    business_contract_workspace,
+    "finance/business-contracts",
+    "finance.accounting",
+    erpx_finance_server::public::finance_business_contract_workspace::lock_finance_business_contract_workspace_sources,
+    erpx_finance_server::public::finance_business_contract_workspace::read_finance_business_contract_workspace,
+    Value,
+    "FINANCE_BUSINESS_CONTRACT_WORKSPACE_UNAVAILABLE"
+);
+
+pub struct FinanceDueWorkspaceBackend {
+    pub policy: Arc<AccountPolicy>,
+    pub scopes: Arc<dyn BusinessScopeSlugs>,
+    pub authorizer: Arc<HoldingWorkAuthorizer>,
+    pub holding: HoldingId,
+    pub catalogue: Arc<CommercialCatalogue>,
+    pub clock: Arc<dyn Clock + Send + Sync>,
+    pub purchase_mode: PackageEnforcementMode,
+}
+
+impl erpx_finance_server::public::finance_due_workspace_http::FinanceDueWorkspaceHttpBackend
+    for FinanceDueWorkspaceBackend
+{
+    fn finance_due_workspace<'a>(
+        &'a self,
+        request: erpx_finance_server::public::finance_due_workspace_http::FinanceDueWorkspaceHttpRequest<'a>,
+    ) -> erpx_finance_server::public::finance_due_workspace_http::FinanceDueWorkspaceHttpFuture<
+        'a,
+        Vec<Value>,
+    > {
+        Box::pin(async move {
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(not_found());
+            }
+            let (branch, department) = self.scopes.slugs(request.headers)?;
+            let company = unique_request_header(request.headers, "x-erpx-context-company")?
+                .filter(|value| !value.is_empty() && value.len() <= 200)
+                .ok_or_else(scope)?;
+            let company = CompanyId::new(company)?;
+            let headers = request.headers.clone();
+            let input_company = company.clone();
+            let input_branch = branch.clone();
+            let input_department = department.clone();
+            let holding = self.holding.clone();
+            let catalogue = self.catalogue.clone();
+            let clock = self.clock.clone();
+            let mode = self.purchase_mode;
+            self.authorizer
+                .execute_with_sources_deferred(
+                    request.host,
+                    inbound.into_proof(),
+                    move || {
+                        if unique_request_header(&headers, "x-erpx-context-company")?
+                            .is_some_and(|value| value != input_company.as_str())
+                        {
+                            return Err(scope());
+                        }
+                        Ok(HoldingWorkspaceRequest {
+                            company_id: input_company.clone(),
+                            branch_slug: input_branch.clone(),
+                            department_slug: input_department.clone(),
+                            expected: None,
+                            mutation: false,
+                        })
+                    },
+                    WorkAuthorizationRequest {
+                        permission: "finance.read".into(),
+                        module: Some("finance".into()),
+                        destination: "finance/due-drafts".into(),
+                        api: true,
+                    },
+                    DueWorkspaceSources,
+                    move |c, current| {
+                        let holding = holding.clone();
+                        let company = company.clone();
+                        let catalogue = catalogue.clone();
+                        let clock = clock.clone();
+                        Box::pin(async move {
+                            if current.holding_id() != &holding
+                                || current.selection().workspace().company_id != company
+                            {
+                                return Err(scope().into());
+                            }
+                            current.require_permission("finance.read")?;
+                            let due_holding_scope = holding_scope(&current);
+                            let enforced = mode == PackageEnforcementMode::Enforced;
+                            let (facts, witness) = if mode == PackageEnforcementMode::Disabled {
+                                (
+                                    ReadFacts {
+                                        has_permission: current.has_permission("finance.read"),
+                                        purchased: false,
+                                        enforcement_disabled: true,
+                                    },
+                                    None,
+                                )
+                            } else {
+                                let inspection = PgCompanyPurchaseReader::new(
+                                    holding.clone(),
+                                    company.clone(),
+                                    &mut *c,
+                                    &catalogue,
+                                )
+                                .inspect(
+                                    &PurchaseRequest {
+                                        capabilities: vec!["finance.accounting".into()],
+                                        purpose: CapabilityPurpose::SettleExisting,
+                                        mode,
+                                    },
+                                    clock.now(),
+                                )
+                                .await?;
+                                inspection.require_allowed()?;
+                                let purchased =
+                                    inspection.access.iter().all(|a| a.allowed_by_mode);
+                                let facts = ReadFacts {
+                                    has_permission: current.has_permission("finance.read"),
+                                    purchased,
+                                    enforcement_disabled: false,
+                                };
+                                (facts, Some(inspection.witness))
+                            };
+                            erpx_finance_server::public::finance_due_workspace::lock_finance_due_workspace_sources(c)
+                                .await?;
+                            let rows =
+                                erpx_finance_server::public::finance_due_workspace::read_finance_due_workspace(
+                                    c,
+                                    company.as_str(),
+                                    &facts,
+                                    due_holding_scope,
+                                    enforced,
+                                )
+                                .await?;
+                            if let Some(witness) = &witness {
+                                PgCompanyPurchaseReader::new(
+                                    holding.clone(),
+                                    company.clone(),
+                                    &mut *c,
+                                    &catalogue,
+                                )
+                                .revalidate(witness, clock.now())
+                                .await?
+                                .require_allowed()?;
+                            }
+                            Ok(rows)
+                        })
+                    },
+                )
+                .await
+                .map_err(|e| business("FINANCE_DUE_WORKSPACE_UNAVAILABLE", e))
+        })
+    }
+}

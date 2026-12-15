@@ -234,7 +234,24 @@ mod tests {
     fn unserved_matrix() {
         let pinned = classify_get(&["invoices"], GetQuery::default()).unwrap();
         assert_eq!(unserved_error(&pinned), Some(not_found()));
-        let rust = classify_get(&["instruments"], GetQuery::default()).unwrap();
+        // U30 batch A: the five workspace GETs flipped RUST -> PINNED
+        // (gateway-pinned, served by their PDA-mounted routers, so the
+        // TS catch-all reports them unserved like any other pin).
+        for segments in [
+            &["due-drafts"][..],
+            &["instruments"][..],
+            &["asset-policies"][..],
+            &["book-adjustments"][..],
+            &["business-contracts"][..],
+        ] {
+            let pinned_a = classify_get(segments, GetQuery::default()).unwrap();
+            assert_eq!(
+                unserved_error(&pinned_a),
+                Some(not_found()),
+                "{segments:?}"
+            );
+        }
+        let rust = classify_get(&["company-tools"], GetQuery::default()).unwrap();
         assert_eq!(unserved_error(&rust), None);
         let ts = classify_post(&["instruments"]).unwrap();
         let e = unserved_error(&ts).expect("ts-only unserved");
