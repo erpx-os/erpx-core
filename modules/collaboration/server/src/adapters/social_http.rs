@@ -31,6 +31,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
+#[path = "social_handover_facts.rs"]
+pub(crate) mod social_handover_facts;
+
+pub use social_handover_facts::{
+    HandoverActor, PgSocialHandoverVersions, SocialHandoverBackend, SocialHandoverFactsSource,
+    SocialHandoverVersionsSource, handover_actor, handover_view_facts, planned_ids_from_plan,
+    read_planned_ids,
+};
+
 const DEFAULT_PAGE: usize = 50;
 
 pub type SocialHttpFuture<'a, T> =
@@ -308,7 +317,10 @@ pub trait SocialHttpBackend: Send + Sync {
     }
 
     /// Handover-view facts for `GET /feed/handovers`, with the same
-    /// fail-closed default as the other auxiliary reads.
+    /// fail-closed default as the other auxiliary reads. Bound
+    /// backends override through `social_handover_facts`:
+    /// `SocialHandoverBackend` wraps a bound backend and answers from
+    /// the facts port instead of this default.
     fn handover_view<'a>(
         &'a self,
         _request: SocialHttpHandoverViewRequest<'a>,
