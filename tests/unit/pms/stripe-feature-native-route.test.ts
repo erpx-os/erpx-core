@@ -13,13 +13,12 @@ const featureRoute =
   'products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/feature-catalogue/route.ts';
 
 describe('PMS stripe-payments POST and feature-catalogue native owner routes', () => {
-  it('retains only the stripe-payments Next route; feature-catalogue is already native', () => {
-    expect(exists(stripeRoute), stripeRoute).toBe(true);
-    expect(read(stripeRoute)).toContain('createPmsStripePayment');
+  it('retires the stripe-payments Next route; feature-catalogue is already native', () => {
+    expect(exists(stripeRoute), stripeRoute).toBe(false);
     expect(exists(featureRoute), featureRoute).toBe(false);
   });
 
-  it('keeps stripe-payments POST fail-closed until the composition create leg is wired', () => {
+  it('keeps stripe-payments POST fail-closed under waiver W-S01-1/2 (retired-with-waiver, deleteReady=false)', () => {
     expect(read('modules/pms/server/src/adapters/pms_http.rs')).toContain(
       'PMS_STRIPE_PAYMENT_UNAVAILABLE',
     );
