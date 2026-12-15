@@ -182,6 +182,18 @@ async function seedTalentTransition(actor:WorkContext,kind:"requisition"|"applic
   }
   return database.prepare("SELECT * FROM talent_offers WHERE id=?").bind(id).first();
 }
+/** Seed inbox event+delivery rows with the owner literals pinned in
+ * collaboration `adapters/inbox_write.rs` (event insert by key, read id
+ * back, one delivery per recipient), replacing the retired TS
+ * `publishInboxEvent` test writer. */
+async function seedInboxEvent(input:{key:string;companyId:string;sourceType:string;sourceId:string;sourceVersion:number;category:string;preview:string;recipientIds:string[];createdAt:number}){
+  const eventId=key();
+  await db.prepare("INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,actor_user_id,category,preview,created_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(company_id,event_key) DO NOTHING").bind(eventId,input.companyId,input.key,input.sourceType,input.sourceId,input.sourceVersion,null,input.category,input.preview,input.createdAt).run();
+  const event=await db.prepare("SELECT id FROM inbox_events WHERE company_id=? AND event_key=?").bind(input.companyId,input.key).first<{id:string}>();
+  if(!event)throw new Error("INBOX_EVENT_MISSING");
+  for(const userId of new Set(input.recipientIds))await db.prepare("INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES(?,?,?,?,?) ON CONFLICT(event_id,user_id) DO NOTHING").bind(key(),event.id,input.companyId,userId,input.createdAt).run();
+  return event.id;
+}
 async function application() {
   const req = await seedRequisition({
     jobTitle: "Service specialist",
@@ -483,10 +495,10 @@ it("filters actual Recruitment Records, search and both notification limits befo
  await db.prepare("INSERT INTO talent_requisitions SELECT ?,company_id,branch_id,NULL,job_title,openings,target_start_date,description,status,created_by,reviewed_by,version,created_at,updated_at FROM talent_requisitions WHERE id=?").bind(otherReq,req.id).run();
  await db.prepare("INSERT INTO talent_applications(id,company_id,requisition_id,requisition_version,candidate_id,owner_id,status,version,created_by,created_at,updated_at) SELECT ?,company_id,?,requisition_version,candidate_id,owner_id,status,version,created_by,created_at,updated_at FROM talent_applications WHERE id=?").bind(foreign,otherReq,app.id).run();
  for(const [id,section] of [[String(req.id),"requisitions"],[String(app.id),"applications"],[foreign,"applications"]])await db.prepare("INSERT INTO workspace_records(module_id,id,section_id,title,description,status,fields_json,company_id,branch_id,department_id,created_by,updated_by,created_at,updated_at) VALUES('talent',?,?,'Actual Recruitment source projected','','draft','[]',?,?,?,?,?,?,?)").bind(id,section,f.company,f.branch,f.department,actor.userId,actor.userId,now,now).run();
- const {listStaffNotifications}=await import("@erpx/collaboration-server/public/staff-notifications"),{publishInboxEvent}=await import("@erpx/collaboration-server/public/inbox"),{inboxPageNative}=await import("../../support/helpers/inbox-fixture");
- for(let index=0;index<106;index++){const missing=`missing-talent-${key()}`;await db.prepare("INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) VALUES(?,?,?,'talent_application',?,1,'Missing private source must not consume limit',?)").bind(key(),f.company,actor.userId,missing,now+1000+index).run();await publishInboxEvent(db,{key:key(),companyId:f.company,sourceType:"talent_application",sourceId:missing,sourceVersion:1,category:"work",preview:"Missing Recruitment source",recipientIds:[actor.userId],createdAt:now+1000+index});}
+ const {listStaffNotifications}=await import("@erpx/collaboration-server/public/staff-notifications"),{inboxPageNative}=await import("../../support/helpers/inbox-fixture");
+ for(let index=0;index<106;index++){const missing=`missing-talent-${key()}`;await db.prepare("INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) VALUES(?,?,?,'talent_application',?,1,'Missing private source must not consume limit',?)").bind(key(),f.company,actor.userId,missing,now+1000+index).run();await seedInboxEvent({key:key(),companyId:f.company,sourceType:"talent_application",sourceId:missing,sourceVersion:1,category:"work",preview:"Missing Recruitment source",recipientIds:[actor.userId],createdAt:now+1000+index});}
  await db.prepare("INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) VALUES(?,?,?,'talent_application',?,1,'Review actual private Recruitment source',?)").bind(key(),f.company,actor.userId,String(app.id),now).run();
- await publishInboxEvent(db,{key:key(),companyId:f.company,sourceType:"talent_application",sourceId:String(app.id),sourceVersion:1,category:"work",preview:"Review actual Recruitment application",recipientIds:[actor.userId],createdAt:now});
+ await seedInboxEvent({key:key(),companyId:f.company,sourceType:"talent_application",sourceId:String(app.id),sourceVersion:1,category:"work",preview:"Review actual Recruitment application",recipientIds:[actor.userId],createdAt:now});
  vi.stubEnv("ERPX_TALENT_PACKAGE_ENFORCEMENT","enforced");expect(await searchReferences(actor,"Actual Recruitment source",null)).toEqual([]);expect(await listStaffNotifications(db,actor)).toEqual([]);expect((await inboxPageNative(actor,{view:"all"})).items).toEqual([]);await expect(getRecordTitle(actor,"talent",String(app.id),null)).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});
  const {store,grant}=recruitmentPurchase();await store.apply({expectedVersion:0,idempotencyKey:key(),grant});await store.apply({expectedVersion:1,idempotencyKey:key(),grant:{...grant,state:"draining",version:2}});
  expect((await searchReferences(actor,"Actual Recruitment source",null)).map(row=>{if(!("id" in row)||typeof row.id!=="string")throw Error("Actual Recruitment reference ID is missing");return row.id;}).sort()).toEqual([req.id,app.id].sort());await expect(getRecordTitle(actor,"talent",foreign,null)).rejects.toMatchObject({code:"TALENT_SOURCE_NOT_FOUND"});expect((await listStaffNotifications(db,actor)).map(row=>row.record_id)).toContain(app.id);expect((await inboxPageNative(actor,{view:"all"})).items.map(row=>row.sourceId)).toEqual([app.id,app.id]);

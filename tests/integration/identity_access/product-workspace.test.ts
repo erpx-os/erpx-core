@@ -1,13 +1,12 @@
 import {notificationWorkspace} from "@erpx/collaboration-server/public/notification-presentation";
-import {sendNotice} from "@erpx/collaboration-server/public/inbox";
-import {changeInboxStateNative} from "../../support/helpers/inbox-fixture";
+import { fixtureNativeContext, fixtureNativeHttp } from "../../support/helpers/expense-fixture";
 import { beforeAll, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { applyMigrations, env } from "../../support/runtime-env";
 import { seedExpenseCompany } from "../../../fixtures/expenses/company";
 import { createProductWorkspace } from "@erpx/identity-access-server/application/product-workspace";
 import { productWorkspaceTarget } from "@erpx/identity-access-server/domain/product-workspace";
-import { workspaceGrantsForAccount, type AccountAccessContext } from "@erpx/identity-access-server/public/authorization";
+import { workspaceGrantsForAccount, type AccountAccessContext, type WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { accountWorkModuleAccess } from "@erpx/identity-access-server/public/work-module-access";
 import { initializeWorkSelection, readWorkSelection, selectWorkRole } from "@erpx/work-projection-server/public/work-role-store";
 import { packageGrantStore, readCompanyPackageGrants, readCompanyPurchaseFacts } from "@erpx/commercial-server/public/package-grants";
@@ -69,6 +68,36 @@ async function fixture(marketing = true, ownerModule = "marketing", initialPacka
   await selectWorkRole(db, { sessionId, userId, companyId: f.company, assignmentId: financeId, assignmentVersion: 1, revision: 0, expiresAt: Date.now() + 600_000 });
   return { ...f, nativeAccess:access,userId, sessionId, financeId, salesId, service, input, store, selections: () => selections,
     current: () => readWorkSelection(db, sessionId, userId, f.company) };
+}
+/** Seed a named notice with the owner literals pinned in collaboration
+ * `adapters/inbox_write.rs` (notice insert, notice event by key, one
+ * delivery per de-duplicated recipient, sender excluded), replacing the
+ * retired TS `sendNotice` test writer. */
+async function seedNotice(sender:WorkContext,title:string,body:string,recipientIds:string[]){
+ const id=`notice-${randomUUID()}`,now=Date.now(),recipients=[...new Set(recipientIds.filter(userId=>userId!==sender.userId))];
+ await db.prepare("INSERT INTO inbox_notices(id,company_id,sender_user_id,title,body,audience_json,recipient_count,created_at) VALUES(?,?,?,?,?,?::jsonb,?,?)").bind(id,sender.companyId,sender.userId,title,body,JSON.stringify({kind:"named",ids:recipients}),recipients.length,now).run();
+ const eventKey=`notice:${id}`;
+ await db.prepare("INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,actor_user_id,category,preview,created_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(company_id,event_key) DO NOTHING").bind(randomUUID(),sender.companyId,eventKey,"notice",id,1,sender.userId,"notice",`${title} — ${body}`,now).run();
+ const event=await db.prepare("SELECT id FROM inbox_events WHERE company_id=? AND event_key=?").bind(sender.companyId,eventKey).first<{id:string}>();
+ if(!event)throw new Error("INBOX_EVENT_MISSING");
+ for(const userId of recipients)await db.prepare("INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES(?,?,?,?,?) ON CONFLICT(event_id,user_id) DO NOTHING").bind(randomUUID(),event.id,sender.companyId,userId,now).run();
+ return {id};
+}
+/** Native Inbox state write over fixture HTTP (gateway pin
+ * `holdings/{slug}/inbox/notifications/{id}/state`), replacing the retired
+ * TS `changeInboxState` test writer; the native route runs the same
+ * candidate qualification (`notice_exists` for notice sources). Local
+ * mirror of the support helper deleted from
+ * `tests/support/helpers/inbox-fixture.ts` in the dirty tree; lead to
+ * dedupe when that WIP lands. */
+async function changeInboxStateNative(actor:WorkContext,id:string,state:{read?:boolean;archived?:boolean}){
+ const session=await fixtureNativeContext(actor),context={...session.context};
+ const authority=(actor as WorkContext&{authority?:{revision?:unknown;assignmentVersion?:unknown}}).authority;
+ if(authority){if(typeof authority.revision==="number")context["x-erpx-context-revision"]=String(authority.revision);if(typeof authority.assignmentVersion==="number")context["x-erpx-context-assignment-version"]=String(authority.assignmentVersion);}
+ const result=await fixtureNativeHttp(session.base,`/api/v1/holdings/${actor.holdingSlug}/inbox/notifications/${encodeURIComponent(id)}/state`,{method:"POST",host:session.host,origin:`https://${session.host}`,cookie:session.cookie,headers:{...context,"idempotency-key":randomUUID()},body:state});
+ const payload=result.json as {data?:{id:string;readAt:number|null;archivedAt:number|null};error?:{code?:unknown;message?:unknown}}|null,data=payload?.data;
+ if(result.status<200||result.status>=300||!data||typeof data.id!=="string")throw Object.assign(new Error(String(payload?.error?.message??"The Collaboration request failed.")),{status:result.status||503,code:String(payload?.error?.code??"NATIVE_COLLABORATION_FAILED")});
+ return data;
 }
 
 it('keeps native development module entry and explicit role CAS without Commercial grants, and refuses revoked authority',async()=>{
@@ -199,7 +228,7 @@ it('opens real POS and Hotel backoffice with the purchased Company and explicit 
 it('uses a real POS-only purchase for exact notification foundation entry while retaining current role and audited package history',async()=>{
  const f=await fixture(false,'pos',[]),grant={companyId:f.company,packageId:'pos',packageVersion:1,state:'active' as const,startsAt:Date.now()-1000,endsAt:null as number|null,version:1,reason:'Native notification foundation fixture',evidence:'test:product-notification-foundation'};await f.store.apply({expectedVersion:0,idempotencyKey:randomUUID(),grant});const before=(await db.prepare('SELECT id,version,role,modules_json FROM assignments WHERE company_id=? ORDER BY id').bind(f.company).all()).results;
  const input=productWorkspaceTarget('apps',f.company,'/holdings/test/inbox/notifications?view=all#delivery')!,state=await f.service.read('apps',input);expect(state.target).toBe(input.target);expect(state.sourceRecord).toBe(true);expect((await f.current())?.assignment_id).toBe(f.financeId);expect(f.selections()).toBe(0);expect(state.options.every(option=>option.purchasePurpose==='history')).toBe(true);
- const notice=await sendNotice(db,f.claimant,{title:'POS source update',body:'Review the actual delivered source.',recipients:[f.userId]},randomUUID()),currentActor={...f.owner,assignmentId:f.financeId,role:'finance_preparer'};
+ const notice=await seedNotice(f.claimant,'POS source update','Review the actual delivered source.',[f.userId]),currentActor={...f.owner,assignmentId:f.financeId,role:'finance_preparer'};
  const snapshot=await notificationWorkspace(currentActor,true);expect(snapshot.notificationsOnly).toBe(true);const item=snapshot.initial.items.find(row=>row.sourceId===notice.id)!;expect(item.message).toContain('POS source update');expect(snapshot.initial.unread).toBeGreaterThan(0);expect(item.readAt).toBeNull();await changeInboxStateNative(currentActor,item.id,{read:true});expect((await notificationWorkspace(currentActor,true)).initial.items.some(row=>row.id===item.id)).toBe(false);expect((await notificationWorkspace(currentActor,false)).notificationsOnly).toBe(false);
 
  for(const target of ['home','inbox','inbox/messages','inbox/teams','work/actions','calendar/mine'])await expect(f.service.read('apps',productWorkspaceTarget('apps',f.company,'/holdings/test/'+target)!)).rejects.toMatchObject({code:'PRODUCT_PACKAGE_REQUIRED'});
