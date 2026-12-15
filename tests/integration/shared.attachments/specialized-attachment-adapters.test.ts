@@ -53,6 +53,8 @@ import {
   expenseDb as db,
   expenseFixture,
   key,
+  postExpenseNative,
+  createExpensePaymentNative,
 } from "../../support/helpers/expense-fixture";
 import {
   attachmentBindingState,
@@ -257,11 +259,10 @@ describe("specialized canonical attachment adapters", () => {
     }else{
       sourceId=await fixture.claim();version=1;table='finance_expenses';
       if(kind==='expense_payment'){
-        const {postExpenseNative:postExpense}=await import('../../support/helpers/expense-fixture'),{createExpensePayment}=await import('@erpx/people-payroll-server/public/expense-payments');
         const receipt=await seedAttachmentSet(db,fixture.claimant,{targetType:'expense_claim',targetId:sourceId,componentKind:'record',purposeKey:'receipt',expectedTargetVersion:1});await bindRecordAttachmentSet(db,fixture.claimant,receipt.setId,1,key());
         await fixture.throughAccounts(sourceId);await fixture.action(fixture.manager,sourceId,'approve');const approved=await getExpense(fixture.manager,sourceId);
-        await postExpense(fixture.manager,sourceId,{expectedVersion:Number(approved.version),periodId:fixture.period,entryDate:'2026-09-02'},key());const posted=await getExpense(fixture.payer,sourceId);
-        const payment=await createExpensePayment(fixture.payer,sourceId,Number(posted.version),key());sourceId=String(payment.draftId);version=1;creator=fixture.payer;table='expense_payment_drafts';
+        await postExpenseNative(fixture.manager,sourceId,{expectedVersion:Number(approved.version),periodId:fixture.period,entryDate:'2026-09-02'},key());const posted=await getExpense(fixture.payer,sourceId);
+        const payment=await createExpensePaymentNative(fixture.payer,sourceId,Number(posted.version),key());sourceId=String(payment.draftId);version=1;creator=fixture.payer;table='expense_payment_drafts';
       }
     }
     const purposeKey=kind==='employee_request'?'request_evidence':kind==='leave_request'?'leave_supporting_photo':kind==='expense_claim'?'receipt':'payment_slip',componentKind=kind==='expense_claim'||kind==='leave_request'?'record':'action';
