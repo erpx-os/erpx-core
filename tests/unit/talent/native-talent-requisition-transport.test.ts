@@ -20,7 +20,7 @@ import {
 } from '../../../modules/talent/ui/src/public/native-talent-page';
 import {nativeTalentDetailPage} from '../../../modules/talent/server/src/public/native-talent-detail-page';
 import {nativeTalentPlan,nativeTalentReadAll,nativeTalentReadFirst,nativeTalentWriteStatement} from '../../../modules/talent/server/src/adapters/native-talent-read';
-import {talentOwnerSourceImage,talentOwnerSourceWitnessAssertion} from '../../../modules/talent/server/src/adapters/purchases';
+import {talentOwnerSourceImage,talentOwnerSourceWitnessAssertion,requireTalentCurrentAuthority} from '../../../modules/talent/server/src/adapters/purchases';
 
 const config=(overrides:Record<string,unknown>={})=>JSON.stringify({
   privateBaseUrl:'http://127.0.0.1:44993',
@@ -945,10 +945,17 @@ describe('talent offer/candidate native read port cutover', () => {
     process.env.ERPX_NATIVE_TALENT_READ_CONFIG = config();
     const kinds: string[] = [];
     nativeRequest.mockReset();
-    nativeRequest.mockImplementation(async (_url: unknown, init: { body?: string }) => {
+    nativeRequest.mockImplementation(async (url: unknown, init: { body?: string }) => {
       const body = JSON.parse(String(init.body)) as { kind: string; values: unknown[] };
       kinds.push(body.kind);
       expect(body.values).toEqual(['cand-1', 'h001']);
+      // W1 file witness executes on the mounted owner-read route (r10w40);
+      // the non-file image stays a caller-unit planned read.
+      if (String(url).includes('/talent/owner-read')) {
+        expect(String(url)).toContain('/api/v1/holdings/acme/talent/owner-read');
+        expect(body).toEqual({ kind: 'talent_rd_candidate_source_image_file', values: ['cand-1', 'h001'] });
+        return ok({ data: { rows: [{ image: 'image-json' }] } });
+      }
       const read = offerFamily.find((item) => item.kind === body.kind)!;
       return ok({ data: { statements: [{ sql: read.sql, values: body.values }] } });
     });
@@ -958,11 +965,40 @@ describe('talent offer/candidate native read port cutover', () => {
         const db = {
           prepare(sql: string) { seen.push(sql); return { bind() { return { first: async () => ({ image: 'image-json' }) }; } }; },
         } as never;
-        const actor = { companyId: 'h001' } as never;
+        const actor = { companyId: 'h001', holdingSlug: 'acme', holdingId: 'h001' } as never;
         expect(await talentOwnerSourceImage(db, actor, { kind: 'candidate', id: 'cand-1' }, file)).toBe('image-json');
-        expect(seen).toEqual([file ? offerFamily[1].sql : offerFamily[0].sql]);
+        // Owner-read file witness never prepares on the caller unit.
+        expect(seen).toEqual(file ? [] : [offerFamily[0].sql]);
       }
       expect(kinds).toEqual(['talent_rd_candidate_source_image', 'talent_rd_candidate_source_image_file']);
+    } finally {
+      if (previous === undefined) delete process.env.ERPX_NATIVE_TALENT_READ_CONFIG;
+      else process.env.ERPX_NATIVE_TALENT_READ_CONFIG = previous;
+    }
+  });
+
+  it('reads current authority from the mounted owner-read route (r10w40)', async () => {
+    const previous = process.env.ERPX_NATIVE_TALENT_READ_CONFIG;
+    const db = {} as never;
+    const actor = { holdingSlug: 'acme', holdingId: 'h001', companyId: 'company', branchId: 'branch', departmentId: null, assignmentId: 'assignment', userId: 'user', role: 'people_manager' } as never;
+    try {
+      // Unknown permission refuses before any owner call, exactly as retired.
+      process.env.ERPX_NATIVE_TALENT_READ_CONFIG = config();
+      nativeRequest.mockReset();
+      await expect(requireTalentCurrentAuthority(db, actor, ['unknown.permission'], 'key-1')).rejects.toMatchObject({ status: 422, code: 'TALENT_AUTHORITY_PERMISSION_REQUIRED' });
+      expect(nativeRequest).not.toHaveBeenCalled();
+      // Denied scope row maps to the retired 403 with exact kind and binds.
+      nativeRequest.mockImplementation(async (url: unknown, init: { body?: string }) => {
+        expect(String(url)).toContain('/api/v1/holdings/acme/talent/owner-read');
+        expect(JSON.parse(String(init.body))).toEqual({ kind: 'talent_rd_scope_talent_documents_read', values: ['assignment', 'user', 'people_manager', 'company', 'branch', null] });
+        return ok({ data: { rows: [{ allowed: false }] } });
+      });
+      await expect(requireTalentCurrentAuthority(db, actor, ['talent.documents.read'], 'key-2')).rejects.toMatchObject({ status: 403, code: 'TALENT_ACCESS_CHANGED' });
+      // Unconfigured owner access fails closed with the retired 503.
+      delete process.env.ERPX_NATIVE_TALENT_READ_CONFIG;
+      nativeRequest.mockReset();
+      await expect(requireTalentCurrentAuthority(db, actor, ['talent.documents.read'], 'key-3')).rejects.toMatchObject({ status: 503, code: 'NATIVE_TALENT_READ_UNAVAILABLE' });
+      expect(nativeRequest).not.toHaveBeenCalled();
     } finally {
       if (previous === undefined) delete process.env.ERPX_NATIVE_TALENT_READ_CONFIG;
       else process.env.ERPX_NATIVE_TALENT_READ_CONFIG = previous;
@@ -1061,13 +1097,20 @@ describe('talent offer/candidate native read port cutover', () => {
     const previous = process.env.ERPX_NATIVE_TALENT_READ_CONFIG;
     process.env.ERPX_NATIVE_TALENT_READ_CONFIG = config();
     const values = ['source-1', 'h001', 'b-1', 'b-1', null, null];
-    const actor = { companyId: 'h001', branchId: 'b-1', departmentId: null } as never;
+    const actor = { companyId: 'h001', branchId: 'b-1', departmentId: null, holdingSlug: 'acme', holdingId: 'h001' } as never;
     const calls: string[] = [];
     nativeRequest.mockReset();
-    nativeRequest.mockImplementation(async (_url: unknown, init: { body?: string }) => {
+    nativeRequest.mockImplementation(async (url: unknown, init: { body?: string }) => {
       const body = JSON.parse(String(init.body)) as { kind: string; values: unknown[] };
       calls.push(body.kind);
       expect(body.values).toEqual(values);
+      // Offer file witness executes on the mounted owner-read route
+      // (r10w40); every other image here stays a caller-unit planned read.
+      if (String(url).includes('/talent/owner-read')) {
+        expect(String(url)).toContain('/api/v1/holdings/acme/talent/owner-read');
+        expect(body.kind).toBe('talent_rd_offer_source_image_file');
+        return ok({ data: { rows: [{ image: 'composite' }] } });
+      }
       const read = offerFamily.find((item) => item.kind === body.kind)!;
       return ok({ data: { statements: [{ sql: read.sql, values: body.values }] } });
     });
@@ -1083,7 +1126,8 @@ describe('talent offer/candidate native read port cutover', () => {
             },
           } as never;
           expect(await talentOwnerSourceImage(db, actor, { kind, id: 'source-1' }, file)).toBe('composite');
-          expect(seen).toEqual([expected.sql]);
+          // Owner-read offer file witness never prepares on the caller unit.
+          expect(seen).toEqual(kind === 'offer' && file ? [] : [expected.sql]);
           const spyDb = { prepare: () => { throw new Error('witness must not author local SQL'); } } as never;
           const descriptor = talentOwnerSourceWitnessAssertion(
             spyDb, `key-${kind}-${file}`, 'talent-owner-source', actor, { kind, id: 'source-1' }, 'witness', file,
