@@ -2668,7 +2668,7 @@ pub fn mount(
                     control_pool: pools[0].clone(),
                     catalogue: erpx_commercial_server::public::purchases::current_package_catalogue()
                         .map_err(|_| "PRIVATE_API_PROJECTS_WORKER_STARTUP_INVALID")?,
-                    holding_id: holding.registration.holding_id.clone(),
+                    holding_id: holding.registration.holding_id.clone().into(),
                 },
             );
         }
