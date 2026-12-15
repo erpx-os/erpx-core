@@ -21,7 +21,11 @@ use crate::application::hospitality_tax_documents::{
     DecisionFacts, RecordFacts, TaxDocumentActor, TaxDocumentFuture, TaxDocumentPorts,
     TaxDocumentRepository,
 };
-use crate::domain::hospitality_tax_documents::{Document, Invoice, TaxDocumentCommand, TaxDocumentResult};
+use crate::domain::hospitality_tax_documents::{
+    Document, Invoice, TaxDocumentCommand, TaxDocumentResult,
+};
+use erpx_platform_administration_server::public::engineering_verification::engineering_verification_predicate;
+use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -155,15 +159,14 @@ impl<'a> PgTaxDocumentRepository<'a> {
         now: i64,
         result: &TaxDocumentResult,
     ) -> Result<TaxDocumentResult, BusinessError> {
-        let company =
-            CompanyId::new(facts_actor_company.to_owned()).map_err(|_| unavailable())?;
-        let mut repository =
-            PgFinanceOwnerWriteRepository::new(&mut *self.connection, company);
+        let company = CompanyId::new(facts_actor_company.to_owned()).map_err(|_| unavailable())?;
+        let mut repository = PgFinanceOwnerWriteRepository::new(&mut *self.connection, company);
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
         envelope.record_id = Some(record_id.to_owned());
-        envelope.request_hash =
-            Some(tax_document_receipt_hash(key, operation, record_id, command));
+        envelope.request_hash = Some(tax_document_receipt_hash(
+            key, operation, record_id, command,
+        ));
         envelope.result = serde_json::to_value(result).ok();
         execute_command(kind, values, key, now, &mut repository).await?;
         Ok(result.clone())
@@ -195,8 +198,8 @@ impl TaxDocumentRepository for PgTaxDocumentRepository<'_> {
         invoice_id: &'a str,
     ) -> TaxDocumentFuture<'a, Option<Invoice>> {
         Box::pin(async move {
-            let plan = read_statement(FINANCE_RD_HOSPITALITY_TAX_INVOICE_VIEW)
-                .ok_or_else(unavailable)?;
+            let plan =
+                read_statement(FINANCE_RD_HOSPITALITY_TAX_INVOICE_VIEW).ok_or_else(unavailable)?;
             let sql = renumber(plan.sql, 0);
             let row = sqlx::query(AssertSqlSafe(sql))
                 .bind(invoice_id)
@@ -214,8 +217,8 @@ impl TaxDocumentRepository for PgTaxDocumentRepository<'_> {
         document_id: &'a str,
     ) -> TaxDocumentFuture<'a, Option<Document>> {
         Box::pin(async move {
-            let plan = read_statement(FINANCE_RD_HOSPITALITY_TAX_DOCUMENT)
-                .ok_or_else(unavailable)?;
+            let plan =
+                read_statement(FINANCE_RD_HOSPITALITY_TAX_DOCUMENT).ok_or_else(unavailable)?;
             // `SELECT *` projected through to_jsonb so date/numeric columns
             // cross as JSON text with the row's exact field names.
             let sql = format!(
@@ -238,8 +241,8 @@ impl TaxDocumentRepository for PgTaxDocumentRepository<'_> {
         invoice_id: &'a str,
     ) -> TaxDocumentFuture<'a, Vec<Document>> {
         Box::pin(async move {
-            let plan = read_statement(FINANCE_RD_HOSPITALITY_TAX_DOCUMENTS)
-                .ok_or_else(unavailable)?;
+            let plan =
+                read_statement(FINANCE_RD_HOSPITALITY_TAX_DOCUMENTS).ok_or_else(unavailable)?;
             let sql = format!(
                 "SELECT to_jsonb(_t)::text FROM ({}) _t",
                 renumber(plan.sql, 0)
@@ -494,10 +497,7 @@ impl TaxDocumentPorts for PgTaxDocumentPorts<'_> {
         &mut self.repository
     }
 
-    fn ready<'a>(
-        &'a mut self,
-        _actor: &'a TaxDocumentActor,
-    ) -> TaxDocumentFuture<'a, ()> {
+    fn ready<'a>(&'a mut self, _actor: &'a TaxDocumentActor) -> TaxDocumentFuture<'a, ()> {
         Box::pin(async move { Ok(()) })
     }
 
@@ -508,7 +508,10 @@ impl TaxDocumentPorts for PgTaxDocumentPorts<'_> {
     ) -> TaxDocumentFuture<'a, ()> {
         Box::pin(async move {
             match &self.enabled {
-                Some(port) => port.assert_enabled(&actor.company_id.clone(), &source.to_owned()).await,
+                Some(port) => {
+                    port.assert_enabled(&actor.company_id.clone(), &source.to_owned())
+                        .await
+                }
                 None => Err(unavailable()),
             }
         })
@@ -544,9 +547,305 @@ impl TaxDocumentPorts for PgTaxDocumentPorts<'_> {
         bytes[8] = (bytes[8] & 0x3f) | 0x80;
         format!(
             "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+            bytes[0],
+            bytes[1],
+            bytes[2],
+            bytes[3],
+            bytes[4],
+            bytes[5],
+            bytes[6],
+            bytes[7],
+            bytes[8],
+            bytes[9],
+            bytes[10],
+            bytes[11],
+            bytes[12],
+            bytes[13],
+            bytes[14],
+            bytes[15]
         )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Production-module-enabled owner port (TS `assertProductionModuleEnabled`
+// in `adapters/hospitality-tax-documents.ts` over the retained
+// `createFeatureAvailability` order): outside production pass; engineering
+// bypass when it applies; non-release modules refused; otherwise the
+// registered rollout-active row decides. The trait carries no connection,
+// so this Pg binding reads the rollout/engineering rows on its own pooled
+// connection; committed rollout rows are the decision input either way.
+// The rollout-active predicate mirrors the PMS-owned dynamic plan
+// (`pms_rd_rollout_active`, built/unbuilt release substitution from the
+// same compiled release artifact); finance takes no PMS dependency.
+// ---------------------------------------------------------------------------
+
+/// Production pilot modules (`productionScope.modules`).
+const PILOT_MODULE_IDS: &[&str] = &[
+    "organization",
+    "identity_access",
+    "people_payroll",
+    "operations",
+    "procurement",
+    "inventory",
+    "finance",
+    "pos",
+    "pms",
+    "crm",
+    "marketing",
+    "collaboration",
+];
+
+/// Module registry ids (`module-registry.json`), in registry order.
+const MODULE_REGISTRY_IDS: &[&str] = &[
+    "brand",
+    "commercial",
+    "identity_access",
+    "organization",
+    "platform_administration",
+    "customer_360",
+    "customer_authority",
+    "support",
+    "finance",
+    "pos",
+    "sales",
+    "assets",
+    "inventory",
+    "maintenance",
+    "operations",
+    "procurement",
+    "quality",
+    "legal",
+    "people_payroll",
+    "crm",
+    "marketing",
+    "manufacturing",
+    "planning",
+    "projects",
+    "ecommerce",
+    "benefits",
+    "learning",
+    "talent",
+    "field_service",
+    "agent",
+    "collaboration",
+    "pms",
+    "manage_erpx",
+];
+
+fn is_pilot_module(module_id: &str) -> bool {
+    PILOT_MODULE_IDS.contains(&module_id)
+}
+
+fn is_release_module(module_id: &str) -> bool {
+    is_pilot_module(module_id) || module_id == "legal"
+}
+
+fn is_registered_module(module_id: &str) -> bool {
+    MODULE_REGISTRY_IDS.contains(&module_id)
+}
+
+/// Capability section ids from the same catalogue JSON the TS registry
+/// loads, parsed once.
+fn capability_section_ids() -> &'static [String] {
+    static IDS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| {
+        let value: Value = serde_json::from_str(include_str!(
+            "../../../../../platform/catalogue/src/module-registry.json"
+        ))
+        .expect("module registry JSON must be valid");
+        let mut ids = Vec::new();
+        if let Some(modules) = value.as_array() {
+            for module in modules {
+                if let Some(sections) = module.get("sections").and_then(Value::as_array) {
+                    for section in sections {
+                        if section.get("capability").and_then(Value::as_bool) == Some(true) {
+                            if let Some(id) = section.get("id").and_then(Value::as_str) {
+                                ids.push(id.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ids
+    })
+}
+
+fn is_registered_engineering_feature(module_id: &str) -> bool {
+    capability_section_ids()
+        .iter()
+        .any(|section| section == module_id)
+}
+
+/// Whether the engineering bypass may apply (registry module id or a
+/// registered capability section), as retained.
+fn engineering_applies(module_id: &str) -> bool {
+    is_registered_module(module_id) || is_registered_engineering_feature(module_id)
+}
+
+fn release_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            serde_json::from_str::<Value>(include_str!(
+                "../../../../../platform/catalogue/src/release-artifact.json"
+            ))
+            .ok()
+            .and_then(|value| value.get("softwareVersion")?.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "unbuilt".to_owned())
+        })
+        .as_str()
+}
+
+/// Built-artifact rollout-active predicate (PMS `ROLLOUT_ACTIVE` verbatim
+/// apart from the release token).
+const ROLLOUT_ACTIVE_BUILT: &str = r#"(CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND EXISTS(SELECT 1 FROM company_release_acceptances release
+    JOIN company_legal_release_revisions revision ON revision.company_id=release.company_id
+    JOIN (SELECT "company_id","status","version" FROM company_business_acceptance) setup ON setup.company_id=release.company_id
+    WHERE release.company_id=f.company_id AND release.revoked_at IS NULL
+    AND release.scope_version='legal-th-operations-v1' AND release.software_version='__RELEASE__'
+    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version
+    AND release.id=(SELECT latest.id FROM company_release_acceptances latest WHERE latest.company_id=release.company_id AND latest.scope_version=release.scope_version ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+    
+    AND NOT EXISTS(SELECT 1 FROM (VALUES ('legal_workflows','legal.manage'),('legal_content','legal.manage'),('legal_access','organization.manage'),('legal_documents','legal.manage'),('legal_ai','legal.manage'),('legal_release','organization.manage'),('legal_operations','organization.manage')) AS required(id,permission) WHERE NOT EXISTS(
+      SELECT 1 FROM company_release_gate_reviews gate JOIN (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) reviewer ON reviewer.id=gate.assignment_id
+      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id
+      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id
+      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'
+      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
+      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))) ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND EXISTS(SELECT 1 FROM company_release_acceptances release
+    JOIN company_release_revisions revision ON revision.company_id=release.company_id
+    JOIN (SELECT "company_id","status","version" FROM company_business_acceptance) setup ON setup.company_id=release.company_id
+    WHERE release.company_id=f.company_id AND release.revoked_at IS NULL
+    AND release.scope_version='thai-hotel-v1-crm-analytics' AND release.software_version='__RELEASE__'
+    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version
+    AND release.id=(SELECT latest.id FROM company_release_acceptances latest WHERE latest.company_id=release.company_id AND latest.scope_version=release.scope_version ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+    AND (SELECT count(*) FROM (SELECT "id","kind","slug","display_name","parent_id","company_id","branch_id","status","hierarchy_revision" FROM organization_nodes) branch WHERE branch.company_id=release.company_id AND branch.kind='branch' AND branch.status='active')=1 AND (SELECT NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","name","base_currency","accounting_basis","status","version","created_by","created_at","updated_at" FROM finance_charts) c WHERE c.company_id=scope_company.id AND c.base_currency<>'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "company_id","chart_id","currency","receivable_account_id","payable_account_id","revenue_account_id","inventory_account_id","clearing_account_id","cogs_account_id","input_tax_account_id","output_tax_account_id","cash_account_id" FROM commerce_settings) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "company_id","currency" FROM pos_settings) c WHERE c.company_id=scope_company.id AND c.currency<>'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","branch_id","name","business_date","state","config_json","version","created_by","updated_at" FROM pms_properties) c WHERE c.company_id=scope_company.id AND c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB')
+    AND NOT EXISTS(SELECT 1 FROM (SELECT "id","company_id","name","country_code","currency","frequency","timezone","calendar_json","status","created_by","created_at","updated_at","overtime_multiplier_bps","proration_method","schedule_enabled","pay_delay_days","schedule_anchor_date","schedule_version" FROM hr_pay_groups) c WHERE c.company_id=scope_company.id AND c.status='active' AND (c.country_code<>'TH' OR c.currency<>'THB'))
+    FROM (SELECT release.company_id::text AS id) scope_company)
+    AND NOT EXISTS(SELECT 1 FROM (VALUES ('documentation','organization.manage'),('hotel','pms.approve'),('crm_analytics','commerce.approve'),('marketing_analytics','records.write'),('restaurant','pos.approve'),('procurement','organization.manage'),('hr','people.manage'),('thai_payroll','payroll.approve'),('ai','organization.manage'),('money_access','finance.approve'),('release','organization.manage'),('operations','organization.manage'),('hotel_signoff','pms.approve'),('payroll_signoff','payroll.approve'),('finance_signoff','finance.approve')) AS required(id,permission) WHERE NOT EXISTS(
+      SELECT 1 FROM company_release_gate_reviews gate JOIN (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) reviewer ON reviewer.id=gate.assignment_id
+      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id
+      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id
+      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'
+      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
+      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))))) END)"#;
+
+const ROLLOUT_ACTIVE_UNBUILT: &str = r#"(CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END)"#;
+
+fn rollout_active_predicate() -> String {
+    let version = release_version();
+    if version == "unbuilt" || version.contains('\'') {
+        ROLLOUT_ACTIVE_UNBUILT.to_owned()
+    } else {
+        ROLLOUT_ACTIVE_BUILT.replace("__RELEASE__", version)
+    }
+}
+
+fn feature_coming_soon(message: &'static str) -> BusinessError {
+    BusinessError::new(FailureKind::Forbidden, "FEATURE_COMING_SOON", message)
+}
+
+/// Fail-closed enabled port: commands fail loud unavailable, exactly as
+/// an unbound `PgTaxDocumentPorts` rollout port does.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnavailableTaxDocumentEnabledPort;
+
+impl TaxDocumentEnabledPort for UnavailableTaxDocumentEnabledPort {
+    fn assert_enabled<'a>(
+        &'a self,
+        _company_id: &'a str,
+        _source: &'a str,
+    ) -> TaxDocumentEnabledFuture<'a> {
+        Box::pin(async move { Err(unavailable()) })
+    }
+}
+
+/// Production Pg `TaxDocumentEnabledPort`: the retained
+/// `assertProductionModuleEnabled` order on pooled reads. `production`
+/// mirrors `NODE_ENV=production` from composition; outside production
+/// every source passes with no read. The Oasis `sales` demo branch is
+/// unreachable here (the use case gates sources to `pos`/`pms`), so the
+/// standard env → engineering → release → active order runs for every
+/// source.
+pub struct PgTaxDocumentEnabledPort {
+    pool: DatabasePool,
+    production: bool,
+}
+
+impl PgTaxDocumentEnabledPort {
+    pub fn new(pool: DatabasePool, production: bool) -> Self {
+        Self { pool, production }
+    }
+
+    async fn engineering(&self, company_id: &str) -> Result<bool, BusinessError> {
+        let predicate = engineering_verification_predicate("?");
+        if predicate == "FALSE" {
+            return Ok(false);
+        }
+        let sql = renumber(&format!("SELECT 1 WHERE {predicate}"), 0);
+        let mut connection = self.pool.raw().acquire().await.map_err(|_| unavailable())?;
+        Ok(sqlx::query(AssertSqlSafe(sql))
+            .bind(company_id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| unavailable())?
+            .is_some())
+    }
+
+    async fn active(&self, company_id: &str, source: &str) -> Result<bool, BusinessError> {
+        let sql = renumber(
+            &format!(
+                "SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=? \
+                 AND f.module_id=? AND {}",
+                rollout_active_predicate()
+            ),
+            0,
+        );
+        let mut connection = self.pool.raw().acquire().await.map_err(|_| unavailable())?;
+        Ok(sqlx::query(AssertSqlSafe(sql))
+            .bind(company_id)
+            .bind(source)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| unavailable())?
+            .is_some())
+    }
+}
+
+impl TaxDocumentEnabledPort for PgTaxDocumentEnabledPort {
+    fn assert_enabled<'a>(
+        &'a self,
+        company_id: &'a str,
+        source: &'a str,
+    ) -> TaxDocumentEnabledFuture<'a> {
+        Box::pin(async move {
+            if !self.production {
+                return Ok(());
+            }
+            if engineering_applies(source) && self.engineering(company_id).await? {
+                return Ok(());
+            }
+            if !is_release_module(source) {
+                return Err(feature_coming_soon(
+                    "This feature is outside the approved release scopes",
+                ));
+            }
+            if !self.active(company_id, source).await? {
+                return Err(feature_coming_soon(
+                    "This company has not activated this workflow for the pilot",
+                ));
+            }
+            Ok(())
+        })
     }
 }
 
@@ -600,11 +899,57 @@ mod tests {
         assert_eq!(document.bind_count, 2);
         let documents = read_statement(FINANCE_RD_HOSPITALITY_TAX_DOCUMENTS).unwrap();
         assert_eq!(documents.bind_count, 2);
-        let invoice_guard =
-            guard_statement(FINANCE_GUARD_HOSPITALITY_TAX_INVOICE_CURRENT).unwrap();
+        let invoice_guard = guard_statement(FINANCE_GUARD_HOSPITALITY_TAX_INVOICE_CURRENT).unwrap();
         assert_eq!(invoice_guard.bind_count, 6);
         let document_guard =
             guard_statement(FINANCE_GUARD_HOSPITALITY_TAX_DOCUMENT_CURRENT).unwrap();
         assert_eq!(document_guard.bind_count, 8);
+    }
+
+    #[test]
+    fn release_and_registered_classification_matches_catalogue() {
+        for module in ["pos", "pms", "finance", "legal"] {
+            assert!(is_release_module(module), "{module} must be release");
+            assert!(engineering_applies(module), "{module} must be registered");
+        }
+        assert!(is_registered_module("sales"));
+        assert!(!is_release_module("sales"));
+        assert!(engineering_applies("feature-register-session"));
+        assert!(!engineering_applies("not-a-module"));
+        assert!(!is_release_module("not-a-module"));
+    }
+
+    #[test]
+    fn rollout_predicate_substitutes_release_token() {
+        let predicate = rollout_active_predicate();
+        assert!(!predicate.contains("__RELEASE__"));
+        if release_version() == "unbuilt" {
+            assert!(predicate.contains("AND FALSE"));
+        } else {
+            assert!(predicate.contains(release_version()));
+        }
+    }
+
+    #[tokio::test]
+    async fn unavailable_enabled_port_fails_loud() {
+        let error = UnavailableTaxDocumentEnabledPort
+            .assert_enabled("company", "pos")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FINANCE_HOSPITALITY_TAX_DOCUMENTS_UNAVAILABLE");
+    }
+
+    #[test]
+    fn get_read_plans_pin_ts_bind_order() {
+        // TS `nativeTaxDocuments` binds invoice [invoiceId, companyId]
+        // and documents [companyId, invoiceId]; the GET repository
+        // executes these registered plans in exactly that order.
+        let invoice = read_statement(FINANCE_RD_HOSPITALITY_TAX_INVOICE_VIEW).unwrap();
+        assert!(invoice.sql.contains("WHERE i.id=? AND i.company_id=?"));
+        let documents = read_statement(FINANCE_RD_HOSPITALITY_TAX_DOCUMENTS).unwrap();
+        assert_eq!(
+            documents.sql,
+            "SELECT * FROM hospitality_tax_documents WHERE company_id=? AND invoice_id=? ORDER BY created_at DESC,id DESC"
+        );
     }
 }
