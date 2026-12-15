@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import {samePerson} from '@erpx/platform-contracts/iam';
 import {requireQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
-import {checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
