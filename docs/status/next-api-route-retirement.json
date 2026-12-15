@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "73807f57df8909dc0db6caeedf058874a1f98648",
-  "generatedAt": "2026-12-15T15:52:16Z",
+  "sourceSha": "e27785b06f2340c7a78aab9664df72e7bd1d1f8a",
+  "generatedAt": "2026-12-15T15:57:03Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 212,
-    "remaining": 36,
-    "deleteReady": 57,
+    "retired": 214,
+    "remaining": 34,
+    "deleteReady": 59,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -3677,10 +3677,18 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/platform/commercial",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/platform/commercial/packages",
           "methods": [
             "GET"
           ],
@@ -3704,7 +3712,7 @@
           "planOnly": false
         },
         {
-          "path": "/api/v1/platform/commercial/package-grants/batches/preview",
+          "path": "/api/v1/platform/commercial/legacy-grants/preview",
           "methods": [
             "POST"
           ],
@@ -3712,7 +3720,7 @@
           "planOnly": false
         },
         {
-          "path": "/api/v1/platform/commercial/package-grants/batches/apply",
+          "path": "/api/v1/platform/commercial/legacy-grants/apply",
           "methods": [
             "POST"
           ],
@@ -3723,23 +3731,20 @@
       "consumers": [
         "apps/admin/src/app/api/v1/platform/commercial/[[...path]]/route.ts"
       ],
-      "blockers": [
-        "Catch-all retains providerCommercialApi for every GET and for packages/preview, packages/apply, legacy-grants/*",
-        "R3: retained TS Commercial business and SQL paths are still authoritative for those subpaths",
-        "Only packages/preview and packages/apply POST are native-tunnelled"
-      ],
+      "blockers": [],
       "gatewayEntries": [
         "admin.jesadakorn.com|GET|/api/v1/platform/commercial",
         "admin.jesadakorn.com|GET|/api/v1/platform/commercial/packages",
+        "admin.jesadakorn.com|POST|/api/v1/platform/commercial/packages/preview",
         "admin.jesadakorn.com|POST|/api/v1/platform/commercial/packages/apply",
-        "admin.jesadakorn.com|POST|/api/v1/platform/commercial/packages/preview"
+        "admin.jesadakorn.com|POST|/api/v1/platform/commercial/legacy-grants/preview",
+        "admin.jesadakorn.com|POST|/api/v1/platform/commercial/legacy-grants/apply"
       ],
       "deletionPlan": [
-        "Port remaining Commercial subpaths and GET to native routes",
-        "Only then delete the catch-all and re-exports"
+        "done: whole-file delete of products handler + admin re-export + package export (pins already live); retained provider-commercial.ts tunnel executes no SQL and stays for SSR overview exports pending follow-on slice"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L05",
@@ -12687,7 +12692,7 @@
       ],
       "class": "R5-provider",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/auth/get-session",
@@ -12721,6 +12726,22 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/auth/list-sessions",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/auth/update-user",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
@@ -12730,20 +12751,18 @@
         "apps/account/src/app/api/auth/[...all]/route.ts"
       ],
       "blockers": [
-        "R5 auth: catch-all cannot be deleted until every served subpath and method is native.",
-        "Two declared endpoints /api/auth/list-sessions and /api/auth/update-user still run the original Better Auth createAuth handler in TypeScript (route.ts:8-16); no Rust route for either was found.",
-        "No Rust catch-all {*path} route exists; Rust registers only individual /api/auth/* paths.",
-        "TS still owns cookie regex admission, origin derivation and fail-closed error mapping; no gateway entry maps the catch-all to native."
+        "WAIVER (C3 accept-break, lead decision on r27w05 census): zero installed in-repo callers of /api/auth/list-sessions and /api/auth/update-user (literal, dynamic-construction, and BA-client-method forms; r27w05 evidence.txt). Better Auth cookie names (better-auth.session_token, __Secure-better-auth.session_token, erpx-*.session_token) stop working at deletion; any out-of-repo browser still holding a BA-name cookie re-signs-in natively once. Fail-closed 401, no data exposure. Installed profile/session UI already runs on GET/PATCH /api/v1/account/profile and /api/v1/account/security + /api/v1/account/iam/*, so no cookie-name bridge and no redirect. Out-of-repo callers are unobserved in logs (r27w05 section 4 caveat rides with this waiver). account_self_router PDA mount (r29w02 step 1) lands before deletion in the same landing."
       ],
       "gatewayEntries": [],
       "deletionPlan": [
-        "Migrate list-sessions and update-user to native commands with exact Rust routes and cookie-parity tests.",
-        "Confirm complete Rust coverage of every /api/auth/* subpath and method currently served by the catch-all, including contributor-auth-response behavior.",
-        "Add a public gateway catch-all entry with identical host/origin/cookie policy and e2e login/logout/session tests.",
-        "Only then delete the package catch-all and its five app re-exports; do not delete individual gateway paths earlier."
+        "Mount account_self_router in PDA beside account_credentials_router (unconditional, auth.clone() before the bootstrap auth move) plus the update-user boundary pin in the positive allowed list only.",
+        "Retarget native-auth-self-owner.test.ts:66 pin off route.ts and product-sso-auth.test.ts:101/:587 imports to nativeAccountHttp (expectations :106/:601 stay 401).",
+        "Delete platform/workplace route.ts and the 4 app shims; remove the workplace package export for the route in the same commit.",
+        "Regenerate counts/gatewayEntries lead-side; flip status present to retired only after deletion lands.",
+        "done: account_self_router mounted in PDA (f46b6c3cf7, snap105 green), legacy route.ts + 4 app shims + package export deleted, pin tests retargeted to nativeAccountHttp/PDA strings."
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L15",
