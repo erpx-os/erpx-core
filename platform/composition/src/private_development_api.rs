@@ -5272,6 +5272,8 @@ async fn assemble_checked(
     clock: Arc<dyn Clock + Send + Sync>,
     secrets: Arc<dyn AuthenticationSecrets>,
 ) -> Result<CheckedAssembly, &'static str> {
+    #[cfg(feature = "existing-business")]
+    let mut project_catchall_targets = Vec::new();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
     let control_files = load_migrations(&root, MigrationTrack::Control)
         .await
@@ -7105,8 +7107,6 @@ async fn assemble_checked(
         let mut projects_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut project_read_targets = Vec::new();
-        #[cfg(feature = "existing-business")]
-        let mut project_catchall_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut project_graph_targets = Vec::new();
         #[cfg(feature = "existing-business")]
