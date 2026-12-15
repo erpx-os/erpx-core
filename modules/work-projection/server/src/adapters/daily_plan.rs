@@ -309,6 +309,43 @@ pub struct DailyPlanSnapshot {
     pub unavailable_sources: bool,
 }
 
+/// Map one in-process fact to daily-plan work via its `presentation`
+/// (the public snapshot JSON drops title/detail/status/dueAt/nextAction).
+/// A fact without presentation yields `None`: never fabricate blank
+/// presentation fields. `next_action` is kept verbatim, including `""`.
+pub fn snapshot_work_from_fact(fact: &WorkItemFact) -> Option<SnapshotWork> {
+    let presentation = fact.presentation.as_ref()?;
+    Some(SnapshotWork {
+        kind: fact.kind.clone(),
+        id: fact.id.clone(),
+        title: presentation.title.clone(),
+        detail: presentation.detail.clone(),
+        href: fact.href.clone(),
+        status: presentation.status.clone(),
+        queue: match fact.queue {
+            WorkQueue::Todo => "todo".into(),
+            WorkQueue::Waiting => "waiting".into(),
+            WorkQueue::Completed => "completed".into(),
+        },
+        due_at: presentation.due_at,
+        updated_at: fact.updated_at,
+        next_action: Some(presentation.next_action.clone()),
+        is_override: fact.action_kind.as_deref() == Some("override"),
+    })
+}
+
+/// Map native snapshot facts to a daily-plan snapshot, skipping facts
+/// without presentation. Unavailability is the non-empty check only.
+pub fn daily_plan_snapshot_from_facts(
+    items: &[WorkItemFact],
+    unavailable_sources: &[&str],
+) -> DailyPlanSnapshot {
+    DailyPlanSnapshot {
+        items: items.iter().filter_map(snapshot_work_from_fact).collect(),
+        unavailable_sources: !unavailable_sources.is_empty(),
+    }
+}
+
 /// TS `currentItems` Map semantics: a later duplicate overwrites the
 /// value but keeps first-insertion order (the `choices` order).
 fn current_items<'a>(
@@ -1016,6 +1053,87 @@ mod tests {
             company_id: "company-1".into(),
             user_id: "user-1".into(),
         }
+    }
+
+    fn fact(queue: WorkQueue, action_kind: Option<&str>, next_action: &str) -> WorkItemFact {
+        WorkItemFact {
+            id: "t1".into(),
+            kind: "task".into(),
+            queue,
+            can_act: Some(true),
+            action_kind: action_kind.map(str::to_owned),
+            category: None,
+            setup_reason: None,
+            relationships: Vec::new(),
+            updated_at: 10,
+            source_id: None,
+            presentation: Some(
+                crate::domain::work_card_availability::WorkItemPresentation {
+                    title: "Title".into(),
+                    detail: "Detail".into(),
+                    status: "open".into(),
+                    due_at: Some(99),
+                    responsible_queue: "team".into(),
+                    next_action: next_action.into(),
+                    blocker: None,
+                },
+            ),
+            href: "/work/t1".into(),
+        }
+    }
+
+    #[test]
+    fn fact_mapper_carries_presentation_verbatim() {
+        let mapped =
+            snapshot_work_from_fact(&fact(WorkQueue::Waiting, Some("override"), "")).unwrap();
+        assert_eq!(mapped.kind, "task");
+        assert_eq!(mapped.id, "t1");
+        assert_eq!(mapped.href, "/work/t1");
+        assert_eq!(mapped.title, "Title");
+        assert_eq!(mapped.detail, "Detail");
+        assert_eq!(mapped.status, "open");
+        assert_eq!(mapped.due_at, Some(99));
+        assert_eq!(mapped.updated_at, 10);
+        assert_eq!(mapped.queue, "waiting");
+        assert!(mapped.is_override);
+        assert_eq!(mapped.variant(), "override");
+        // Empty next_action stays present (`Some("")`), never filtered.
+        assert_eq!(mapped.next_action.as_deref(), Some(""));
+        assert_eq!(mapped.wire()["nextAction"], "");
+        assert_eq!(mapped.wire()["dueAt"], 99);
+        assert_eq!(mapped.wire()["title"], "Title");
+        assert_eq!(mapped.wire()["status"], "open");
+    }
+
+    #[test]
+    fn fact_mapper_names_every_queue_and_record_variant() {
+        for (queue, name) in [
+            (WorkQueue::Todo, "todo"),
+            (WorkQueue::Waiting, "waiting"),
+            (WorkQueue::Completed, "completed"),
+        ] {
+            let mapped = snapshot_work_from_fact(&fact(queue, Some("work"), "Go")).unwrap();
+            assert_eq!(mapped.queue, name);
+            assert!(!mapped.is_override);
+            assert_eq!(mapped.next_action.as_deref(), Some("Go"));
+        }
+    }
+
+    #[test]
+    fn fact_without_presentation_is_none_and_skipped() {
+        let mut bare = fact(WorkQueue::Todo, None, "Go");
+        bare.presentation = None;
+        assert_eq!(snapshot_work_from_fact(&bare), None);
+        let snapshot = daily_plan_snapshot_from_facts(
+            &[bare, fact(WorkQueue::Todo, None, "Go")],
+            &["otherFlowWork"],
+        );
+        assert_eq!(snapshot.items.len(), 1);
+        assert_eq!(snapshot.items[0].id, "t1");
+        assert!(snapshot.unavailable_sources);
+        let available = daily_plan_snapshot_from_facts(&[], &[]);
+        assert!(available.items.is_empty());
+        assert!(!available.unavailable_sources);
     }
 
     #[tokio::test]
