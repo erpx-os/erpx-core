@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43938,
+    "revision": 43947,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:41:15.420Z",
-      "expiresAt": "2026-12-15T03:11:15.420Z",
+      "heartbeatAt": "2026-12-15T02:43:06.673Z",
+      "expiresAt": "2026-12-15T03:13:06.673Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -446390,8 +446390,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w50",
           "claimedAt": "2026-12-15T02:23:11.340Z",
-          "heartbeatAt": "2026-12-15T02:41:15.420Z",
-          "expiresAt": "2026-12-15T03:11:15.420Z",
+          "heartbeatAt": "2026-12-15T02:43:06.673Z",
+          "expiresAt": "2026-12-15T03:13:06.673Z",
           "generation": 358
         },
         "baseSha": null,
@@ -447941,8 +447941,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w78",
           "claimedAt": "2026-12-15T02:38:53.466Z",
-          "heartbeatAt": "2026-12-15T02:41:15.420Z",
-          "expiresAt": "2026-12-15T03:11:15.420Z",
+          "heartbeatAt": "2026-12-15T02:43:06.673Z",
+          "expiresAt": "2026-12-15T03:13:06.673Z",
           "generation": 358
         },
         "baseSha": null,
@@ -447975,8 +447975,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w79",
           "claimedAt": "2026-12-15T02:38:54.897Z",
-          "heartbeatAt": "2026-12-15T02:41:15.420Z",
-          "expiresAt": "2026-12-15T03:11:15.420Z",
+          "heartbeatAt": "2026-12-15T02:43:06.673Z",
+          "expiresAt": "2026-12-15T03:13:06.673Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448009,8 +448009,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w80",
           "claimedAt": "2026-12-15T02:38:56.377Z",
-          "heartbeatAt": "2026-12-15T02:41:15.420Z",
-          "expiresAt": "2026-12-15T03:11:15.420Z",
+          "heartbeatAt": "2026-12-15T02:43:06.673Z",
+          "expiresAt": "2026-12-15T03:13:06.673Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448043,8 +448043,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w81",
           "claimedAt": "2026-12-15T02:38:57.819Z",
-          "heartbeatAt": "2026-12-15T02:41:15.420Z",
-          "expiresAt": "2026-12-15T03:11:15.420Z",
+          "heartbeatAt": "2026-12-15T02:43:06.673Z",
+          "expiresAt": "2026-12-15T03:13:06.673Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448078,8 +448078,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w82",
           "claimedAt": "2026-12-15T02:38:59.269Z",
-          "heartbeatAt": "2026-12-15T02:41:15.420Z",
-          "expiresAt": "2026-12-15T03:11:15.420Z",
+          "heartbeatAt": "2026-12-15T02:43:06.673Z",
+          "expiresAt": "2026-12-15T03:13:06.673Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448114,8 +448114,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w83",
           "claimedAt": "2026-12-15T02:39:00.728Z",
-          "heartbeatAt": "2026-12-15T02:41:15.420Z",
-          "expiresAt": "2026-12-15T03:11:15.420Z",
+          "heartbeatAt": "2026-12-15T02:43:06.673Z",
+          "expiresAt": "2026-12-15T03:13:06.673Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448148,8 +448148,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w84",
           "claimedAt": "2026-12-15T02:39:02.176Z",
-          "heartbeatAt": "2026-12-15T02:41:15.420Z",
-          "expiresAt": "2026-12-15T03:11:15.420Z",
+          "heartbeatAt": "2026-12-15T02:43:06.673Z",
+          "expiresAt": "2026-12-15T03:13:06.673Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448183,8 +448183,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w85",
           "claimedAt": "2026-12-15T02:39:03.625Z",
-          "heartbeatAt": "2026-12-15T02:41:15.420Z",
-          "expiresAt": "2026-12-15T03:11:15.420Z",
+          "heartbeatAt": "2026-12-15T02:43:06.673Z",
+          "expiresAt": "2026-12-15T03:13:06.673Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448217,8 +448217,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w86",
           "claimedAt": "2026-12-15T02:41:16.975Z",
-          "heartbeatAt": "2026-12-15T02:41:16.975Z",
-          "expiresAt": "2026-12-15T03:11:16.975Z",
+          "heartbeatAt": "2026-12-15T02:43:06.673Z",
+          "expiresAt": "2026-12-15T03:13:06.673Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448251,8 +448251,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w87",
           "claimedAt": "2026-12-15T02:41:18.512Z",
-          "heartbeatAt": "2026-12-15T02:41:18.512Z",
-          "expiresAt": "2026-12-15T03:11:18.512Z",
+          "heartbeatAt": "2026-12-15T02:43:06.673Z",
+          "expiresAt": "2026-12-15T03:13:06.673Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448285,8 +448285,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w88",
           "claimedAt": "2026-12-15T02:41:20.079Z",
-          "heartbeatAt": "2026-12-15T02:41:20.079Z",
-          "expiresAt": "2026-12-15T03:11:20.079Z",
+          "heartbeatAt": "2026-12-15T02:43:06.673Z",
+          "expiresAt": "2026-12-15T03:13:06.673Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448319,8 +448319,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w89",
           "claimedAt": "2026-12-15T02:41:21.686Z",
-          "heartbeatAt": "2026-12-15T02:41:21.686Z",
-          "expiresAt": "2026-12-15T03:11:21.686Z",
+          "heartbeatAt": "2026-12-15T02:43:06.673Z",
+          "expiresAt": "2026-12-15T03:13:06.673Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448353,8 +448353,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w90",
           "claimedAt": "2026-12-15T02:41:23.263Z",
-          "heartbeatAt": "2026-12-15T02:41:23.263Z",
-          "expiresAt": "2026-12-15T03:11:23.263Z",
+          "heartbeatAt": "2026-12-15T02:43:06.673Z",
+          "expiresAt": "2026-12-15T03:13:06.673Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448387,8 +448387,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w91",
           "claimedAt": "2026-12-15T02:41:24.803Z",
-          "heartbeatAt": "2026-12-15T02:41:24.803Z",
-          "expiresAt": "2026-12-15T03:11:24.803Z",
+          "heartbeatAt": "2026-12-15T02:43:06.673Z",
+          "expiresAt": "2026-12-15T03:13:06.673Z",
           "generation": 358
         },
         "baseSha": null,
@@ -448400,6 +448400,149 @@
         "nextAction": "Patch B final step: delete TS inbox reader files adapters/inbox.ts, application/inbox.ts, public/inbox.ts (production writers migrated w38; test writers groups A-D done). FIRST census every importer of @erpx/collaboration-server/public/inbox and relative inbox imports repo-wide excluding the 3 files. If ANY importer outside the 3 files remains: STOP, do not delete, report the importer list as BLOCKED. If zero: delete the 3 files, verify zero dangling references by grep, tsc on collaboration crate, targeted vitest. List any source-pins outside allowedPaths in the report for the lead sweep (do not edit them). Report to .scratch/dev/lanes/r10w91/REPORT.md with census before/after.",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.platform_administration.operations-routes",
+        "goalId": "G4",
+        "owner": "platform-administration",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (platform-administration)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/admin/ui/src/routes/api/v1/platform/operations/**",
+          "tests/unit/platform-administration/**"
+        ],
+        "resources": [
+          "owner:platform-administration"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w92",
+          "claimedAt": "2026-12-15T02:43:09.512Z",
+          "heartbeatAt": "2026-12-15T02:43:09.512Z",
+          "expiresAt": "2026-12-15T03:13:09.512Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for L05 platform operations TS routes (migrate, operations root, recover) in docs/status/next-api-route-retirement.json. Read the register entries (status/deleteReady/rust[]/blockers) and grep platform/composition/src/private_development_api.rs mounts (read-only). For EVERY method and subpath, prove an executesSql Rust route covers it. ONLY if coverage is complete for all three route files: delete the 3 route.ts files (and their app re-exports if any in scope), add a route-gone retirement test mirroring existing patterns found by grep, run targeted vitest + tsc. If ANY gap exists: STOP, delete nothing, report BLOCKED with the exact gap table. Report to .scratch/dev/lanes/r10w92/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.billing.admin-routes",
+        "goalId": "G4",
+        "owner": "billing",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (billing)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/admin/ui/src/routes/api/v1/platform/billing/**"
+        ],
+        "resources": [
+          "owner:billing"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w93",
+          "claimedAt": "2026-12-15T02:43:11.073Z",
+          "heartbeatAt": "2026-12-15T02:43:11.073Z",
+          "expiresAt": "2026-12-15T03:13:11.073Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for L05 billing TS routes (ai-gateway, target, usage). Read register entries and PDA mounts (read-only). ONLY if every method/subpath has executesSql Rust coverage: delete the route.ts files in scope and run targeted vitest + tsc; report test placement for the lead (do not add test files outside allowedPaths). If ANY gap: STOP, delete nothing, report BLOCKED with gap table. Note ai-gateway may be provider-blocked; prove or block explicitly. Report to .scratch/dev/lanes/r10w93/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.executive.admin-routes",
+        "goalId": "G4",
+        "owner": "executive",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (executive)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/admin/ui/src/routes/api/v1/platform/executive/**",
+          "products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/brand/**",
+          "products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/ai-providers/**",
+          "products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/billing/forecast/**"
+        ],
+        "resources": [
+          "owner:executive"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w94",
+          "claimedAt": "2026-12-15T02:43:12.667Z",
+          "heartbeatAt": "2026-12-15T02:43:12.667Z",
+          "expiresAt": "2026-12-15T03:13:12.667Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for L05 routes executive, brand, ai-providers catch-all, billing/forecast. Read register entries and PDA mounts (read-only). ONLY if every method/subpath has executesSql Rust coverage (catch-all requires exhaustive subpath proof): delete the route.ts files in scope, targeted vitest + tsc. If ANY gap: STOP, delete nothing, report BLOCKED with gap table. Report to .scratch/dev/lanes/r10w94/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.workplace.finance-routes",
+        "goalId": "G4",
+        "owner": "workplace",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire TS handlers with Rust coverage proof (workplace)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/sales/**",
+          "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/expenses/preview/**",
+          "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/**",
+          "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-links/**"
+        ],
+        "resources": [
+          "owner:workplace"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w95",
+          "claimedAt": "2026-12-15T02:43:14.219Z",
+          "heartbeatAt": "2026-12-15T02:43:14.219Z",
+          "expiresAt": "2026-12-15T03:13:14.219Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Fail-closed retirement proof for L01/L02/L04 workplace TS routes finance/sales catch-all, expenses/preview, attachment-sets routes, attachment-links/status. Read register entries and PDA mounts (read-only). ONLY if every method/subpath has executesSql Rust coverage (catch-all requires exhaustive subpath proof): delete the route.ts files in scope, targeted vitest + tsc. If ANY gap: STOP, delete nothing, report BLOCKED with gap table. Report to .scratch/dev/lanes/r10w95/REPORT.md with proof table.",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -448408,11 +448551,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3725,
+      "totalPackets": 3729,
       "migratedPackets": 3602,
       "statusCounts": {
         "pending": 1,
-        "in_progress": 15,
+        "in_progress": 19,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3602,
@@ -448422,7 +448565,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:41:24.813Z",
+    "updatedAt": "2026-12-15T02:43:14.231Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
