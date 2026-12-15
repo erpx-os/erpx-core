@@ -1776,6 +1776,26 @@
       "path": "finance/business-contracts"
     },
     {
+      "method": "POST",
+      "path": "finance/business-contracts"
+    },
+    {
+      "method": "POST",
+      "path": "finance/business-contracts/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/business-contracts/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/business-contracts/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "finance/business-contracts/{id}/bill"
+    },
+    {
       "method": "GET",
       "path": "finance/company-tools"
     },
