@@ -20,11 +20,11 @@ const PDA = "platform/composition/src/private_development_api.rs";
 const PINS = "scripts/local/native-api-paths.json";
 const REGISTER = "docs/status/next-api-route-retirement.json";
 const KEPT = [
-  // Shared tail: beta-api.ts stays until routes[93]+[95] retire.
+  // Shared tail: beta-api.ts stays for the surviving beta catch-all
+  // and beta/home?post= readers. ai-drafts route files deleted with
+  // Phase B (r55w15, re-anchored r58y06); task route files deleted with Phase A.
   "modules/manage-erpx/server/src/adapters/beta-api.ts",
   "platform/contracts/src/work-social-api.ts",
-  "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/posts/[id]/ai-drafts/route.ts",
-  "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/posts/[id]/ai-drafts/route.ts",
 ];
 const EXPECTED_PINS = [
   { method: "GET", path: "beta/home" },
@@ -71,7 +71,7 @@ describe("beta L06 route gone (native-owned)", () => {
     expect(pda).not.toContain("beta_http::beta_http_router(");
   });
 
-  it("retains beta-api.ts, contracts allowlist and sibling handlers", () => {
+  it("retains beta-api.ts and contracts allowlist", () => {
     for (const file of KEPT) expect(gone(file), file).toBe(true);
   });
 

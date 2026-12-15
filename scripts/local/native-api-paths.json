@@ -448,6 +448,10 @@
       "path": "posts/{id}/task"
     },
     {
+      "method": "POST",
+      "path": "posts/{id}/ai-drafts"
+    },
+    {
       "method": "GET",
       "path": "pms/imports"
     },

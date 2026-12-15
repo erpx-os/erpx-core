@@ -1,7 +1,7 @@
 // Posts detail + task-source + task route-gone witness (r29w06 scope,
 // landed with the scoped native-api-proxy postsDetail rewrite bypass +
-// pins; task assertions landed with the r51w09/r51w30 bindings).
-// ai-drafts assertions return when the Phase B env gate clears.
+// pins; task assertions landed with the r51w09/r51w30 bindings;
+// ai-drafts assertions landed with Phase B (r55w15)).
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -12,8 +12,6 @@ const suffix = 'api/v1/holdings/[holdingSlug]/posts/[id]';
 // In-scope deletion package: posts/[id] bare (GET+POST) and
 // posts/[id]/task-source product handlers plus launcher re-exports.
 // No compat re-exports exist for this family (verified at HEAD).
-// Excluded on purpose: ai-drafts/route.ts (product + launcher) stays
-// until the Phase B env gate clears.
 const routes = [
   `products/apps/ui/src/routes/${suffix}/route.ts`,
   `products/apps/ui/src/routes/${suffix}/task-source/route.ts`,
@@ -21,6 +19,8 @@ const routes = [
   `apps/launcher/src/app/${suffix}/task-source/route.ts`,
   `products/apps/ui/src/routes/${suffix}/task/route.ts`,
   `apps/launcher/src/app/${suffix}/task/route.ts`,
+  `products/apps/ui/src/routes/${suffix}/ai-drafts/route.ts`,
+  `apps/launcher/src/app/${suffix}/ai-drafts/route.ts`,
 ];
 const handler = 'modules/collaboration/server/src/adapters/social_http.rs';
 const betaHttp = 'modules/collaboration/server/src/adapters/beta_http.rs';
@@ -29,8 +29,8 @@ const postTask = 'modules/collaboration/server/src/adapters/native_r3_post_task.
 const gateway = 'platform/composition/src/private_development_api.rs';
 
 describe('posts detail + task-source routes are gone from TypeScript and native-owned (r29w06 scope)', () => {
-  it('deletes only the completed posts/{id}, task-source and task TS handlers', () => {
-    expect(routes).toHaveLength(6);
+  it('deletes only the completed posts/{id}, task-source, task and ai-drafts TS handlers', () => {
+    expect(routes).toHaveLength(8);
     for (const file of routes) expect(existsSync(resolve(root, file)), file).toBe(false);
   });
 
@@ -78,11 +78,10 @@ describe('posts detail + task-source routes are gone from TypeScript and native-
       { method: 'POST', path: 'posts/{id}' },
       { method: 'GET', path: 'posts/{id}/task-source' },
       { method: 'POST', path: 'posts/{id}/task' },
+      { method: 'POST', path: 'posts/{id}/ai-drafts' },
     ]) {
       expect(paths.holdingPaths).toContainEqual(entry);
     }
-    // No assertion on posts/{id}/ai-drafts pin here: it lands with
-    // the Phase B env gate, not with this package.
     expect(gate).toContain('posts_beta_bindings::beta_backend(');
   });
 
@@ -95,11 +94,11 @@ describe('posts detail + task-source routes are gone from TypeScript and native-
     ).toBe(true);
   });
 
-  it('bypasses the /posts/ to /feed/ rewrite only for detail, task-source and task', () => {
+  it('bypasses the /posts/ to /feed/ rewrite only for detail, task-source, task and ai-drafts', () => {
     const proxy = read('scripts/local/native-api-proxy.ts');
     expect(proxy).toContain('const postsDetail =');
     expect(proxy).toContain('postsDetail || contextGuard === "supplier-bill-policy"');
-    expect(proxy).toContain('(task-source|task)');
+    expect(proxy).toContain('(task-source|task|ai-drafts)');
     expect(proxy).toContain('"/posts/=/feed/"'.slice(0, 0) + 'nativeApiRewrite');
   });
 });

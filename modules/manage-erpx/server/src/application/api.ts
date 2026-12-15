@@ -6,7 +6,6 @@ import type {mentionsSchema,textSuggestions} from "@erpx/collaboration-server/pu
 import type {retryAgentReply} from "@erpx/collaboration-server/public/social-agent";
 import type {homePosts,postAction,postDraftSchema,postView,postContentSchema,publishPost,savePostDraft,socialAudienceOptions} from '@erpx/collaboration-server/public/social-home';
 import type {sourceSnapshot,readablePost} from '@erpx/collaboration-server/public/social-source';
-import type {aiRequestSchema} from "@erpx/collaboration-server/public/social-ai";
 import type {taskSourceSchema} from "@erpx/collaboration-server/public/social-task";
 import type {getTask} from '@erpx/operations-server/public/staff-task-read';
 import type {taskSchema,listTasks} from '@erpx/operations-server/public/staff-tasks';
@@ -27,7 +26,7 @@ recoverPostTask(id:string | undefined):Promise<{ task_id: string }|null>;
 prepareFeedback(key:string,companyId:string,userId:string,body:string,month:number):Promise<Effect>;
 prepareRevocations(month:number,user:string,companyId:string):Effect;
 prepareMembershipRemoval(user:string):Promise<Effect>;commit<Result>(actor:WorkContext,key:string,operation:string,input:unknown,id:string,version:number,result:Result,effects:Effect[]):Promise<Result>;authorityGuard(key:string,actor:WorkContext,roles:string[]):Effect;}
-interface BetaApiPorts<Effect>{repository:BetaApiRepository<Effect>;clock:Clock;schemas:{postDraftSchema:typeof postDraftSchema;postContentSchema:typeof postContentSchema;mentionsSchema:typeof mentionsSchema;taskSourceSchema:typeof taskSourceSchema;taskSchema:typeof taskSchema;aiRequest:typeof aiRequestSchema};services:{homePosts:WithoutDatabase<typeof homePosts>;
+interface BetaApiPorts<Effect>{repository:BetaApiRepository<Effect>;clock:Clock;schemas:{postDraftSchema:typeof postDraftSchema;postContentSchema:typeof postContentSchema;mentionsSchema:typeof mentionsSchema;taskSourceSchema:typeof taskSourceSchema;taskSchema:typeof taskSchema};services:{homePosts:WithoutDatabase<typeof homePosts>;
 postAction:WithoutDatabase<typeof postAction>;
 postView:WithoutDatabase<typeof postView>;
 publishPost:WithoutDatabase<typeof publishPost>;
@@ -41,7 +40,7 @@ getTask:WithoutDatabase<typeof getTask>;
 listTasks:WithoutDatabase<typeof listTasks>;
 staffPeople:WithoutDatabase<typeof staffPeople>;
 addBetaBranch:WithoutDatabase<typeof addBetaBranch>;
-inviteMember:WithoutDatabase<typeof inviteMember>;};workspaceBase(actor:WorkContext):string;action(name:string):void;requireCompanyAuthority(actor:WorkContext,roles:string[]):Promise<void>;invitationToken(actor:WorkContext,key:string):Promise<string>;invitationUrl(holdingSlug:string,token:string):string;email(to:string,subject:string,url:string,key:string):Promise<string|null>;billingLink(holdingId:string,slug:string,email:string,action:'checkout'|'portal'):Promise<unknown>;createAiDraft(actor:WorkContext,id:string,input:z.infer<typeof aiRequestSchema>,key:string):Promise<unknown>;}
+inviteMember:WithoutDatabase<typeof inviteMember>;};workspaceBase(actor:WorkContext):string;action(name:string):void;requireCompanyAuthority(actor:WorkContext,roles:string[]):Promise<void>;invitationToken(actor:WorkContext,key:string):Promise<string>;invitationUrl(holdingSlug:string,token:string):string;email(to:string,subject:string,url:string,key:string):Promise<string|null>;billingLink(holdingId:string,slug:string,email:string,action:'checkout'|'portal'):Promise<unknown>;}
 export function createBetaApiApplication<Effect>(ports:BetaApiPorts<Effect>){const r=ports.repository;return {async handle(actor:WorkContext,resource:string,path:string[],id:string|undefined,holdingSlug:string,method:string,query:URLSearchParams,input:Record<string,unknown>,key:string,cookie:string|null=null){let data: unknown;
 
       if (method === "GET") {
@@ -113,9 +112,7 @@ export function createBetaApiApplication<Effect>(ports:BetaApiPorts<Effect>){con
             "COMMAND_KEY_REQUIRED",
             "Provide an Idempotency-Key.",
           );
-        if (resource === "ai-drafts")
-          data = await ports.createAiDraft(actor,id!,ports.schemas.aiRequest.parse(input),key);
-        else if (resource === "post") {
+        if (resource === "post") {
           const command = z
               .object({
                 action: z.enum([
