@@ -4,9 +4,10 @@
 //! ids as `available_ids` to the quick-access save command.
 
 pub use crate::application::front_quick_access::{
-    FrontActiveCompany, FrontCataloguePorts, FrontCompanyAppFact, FrontLocationFact,
-    FrontWorkspaceChoice, FrontWorkspaceCompany, front_company_choices,
+    front_company_choices, front_company_locations, project_front_workspace, FrontActiveCompany,
+    FrontCataloguePorts, FrontCompanyAppFact, FrontLocationFact, FrontWorkspaceChoice,
+    FrontWorkspaceCompany,
 };
 pub use crate::domain::front_quick_access::{
-    FrontCompanyChoice, FrontCompanyItem, front_company_choice_ids, front_company_items,
+    front_company_choice_ids, front_company_items, FrontCompanyChoice, FrontCompanyItem,
 };
