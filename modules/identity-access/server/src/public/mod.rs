@@ -285,6 +285,7 @@ pub mod records_principal_search {
 }
 pub mod collaboration_mention_principals;
 pub mod erpx_manage_authority;
+pub mod iam_overview_pg;
 pub mod iam_overview_sources;
 pub mod member_directory;
 pub mod native_lane_10;

@@ -64,22 +64,28 @@ pub mod routine_editor_staff {
     };
 }
 
+/// Organization Pg facts mirrored for the People Core composition ports.
+pub mod people_core_facts {
+    pub use crate::adapters::people_core_facts::{leave_defaults, organization_overview};
+}
+
 /// Organization-owned placement port composed into native People commands.
 pub mod people_staff_placement {
     pub use crate::adapters::people_staff_placement::{
         StaffPlacementRequest, apply_staff_placement, into_business,
     };
 }
+pub mod native_acceptance_read;
+pub mod native_default_pay;
+pub mod native_draft_read;
 pub mod native_lane_23;
 pub mod native_lane_24;
-pub mod native_draft_read;
-pub mod native_acceptance_read;
 pub mod native_spending_template;
-pub mod native_default_pay;
 
 pub use crate::adapters::native_holding_address_http::{
     HoldingAddressTarget, holding_address_router,
 };
-pub mod native_r3_authority;
 pub mod authority_flow_preview;
+pub mod authority_overview;
 pub mod authority_writes;
+pub mod native_r3_authority;
