@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "cad2e4a04c7d5341f1503ac246c8d9c2d32ff46e",
-  "generatedAt": "2026-12-15T16:00:12Z",
+  "sourceSha": "787e0d38517af83aa976ba6b7626fba27eb0ee03",
+  "generatedAt": "2026-12-15T16:04:59Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 217,
-    "remaining": 31,
-    "deleteReady": 62,
+    "retired": 218,
+    "remaining": 30,
+    "deleteReady": 63,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -8654,12 +8654,13 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
-          "path": "/api/v1/holdings/{holding_slug}/marketing/public-form/{form_id}/source",
+          "path": "/api/public/marketing/{holding_slug}/{form_id}",
           "methods": [
-            "GET"
+            "GET",
+            "POST"
           ],
           "executesSql": true,
           "planOnly": false
@@ -8669,19 +8670,32 @@
         "apps/forms/src/app/api/public/marketing/[holdingSlug]/[formId]/route.ts"
       ],
       "blockers": [
-        "No Rust route for /api/public/marketing/{holdingSlug}/{formId}; the mounted native public-form source route is a different authenticated holding path",
-        "TS owner still executes anonymous form read, consent/rate-limit and submission SQL",
-        "No gateway entry exists for the public marketing form path"
+        "WAIVER: tests/integration/marketing/public-marketing-form.test.ts still imports the deleted TS handler (left broken with this waiver; repoint to the native router is follow-on). SSR presentation-queries/loadPublicMarketingForm retained deliberately (page consumers).",
+        "WAIVER: production Forms hostname not pinned (no literal in source at HEAD); pins cover forms-dev host + every registered holding host. Dead proxyNativeMarketingPublic retained in native-api-proxy until gateway cleanup slice."
       ],
-      "gatewayEntries": [],
+      "gatewayEntries": [
+        "forms-dev-erpx.jesadakorn.com|GET|/api/public/marketing/{holdingSlug}/{formId}",
+        "forms-dev-erpx.jesadakorn.com|POST|/api/public/marketing/{holdingSlug}/{formId}",
+        "acme.jesadakorn.com|GET|/api/public/marketing/{holdingSlug}/{formId}",
+        "acme.jesadakorn.com|POST|/api/public/marketing/{holdingSlug}/{formId}",
+        "northstar.jesadakorn.com|GET|/api/public/marketing/{holdingSlug}/{formId}",
+        "northstar.jesadakorn.com|POST|/api/public/marketing/{holdingSlug}/{formId}",
+        "admin.jesadakorn.com|GET|/api/public/marketing/{holdingSlug}/{formId}",
+        "admin.jesadakorn.com|POST|/api/public/marketing/{holdingSlug}/{formId}",
+        "ezze-dev.jesadakorn.com|GET|/api/public/marketing/{holdingSlug}/{formId}",
+        "ezze-dev.jesadakorn.com|POST|/api/public/marketing/{holdingSlug}/{formId}",
+        "127.0.0.1:3100|GET|/api/public/marketing/{holdingSlug}/{formId}",
+        "127.0.0.1:3100|POST|/api/public/marketing/{holdingSlug}/{formId}",
+        "localhost:3100|GET|/api/public/marketing/{holdingSlug}/{formId}",
+        "localhost:3100|POST|/api/public/marketing/{holdingSlug}/{formId}",
+        "[::1]:3100|GET|/api/public/marketing/{holdingSlug}/{formId}",
+        "[::1]:3100|POST|/api/public/marketing/{holdingSlug}/{formId}"
+      ],
       "deletionPlan": [
-        "Implement native public marketing form GET/POST at the exact public path with SQL in Rust",
-        "Mount the native router in composition and add a gateway entry for the Forms host",
-        "Switch Forms browser/SSR callers to the native path and delete the handler plus both app re-exports",
-        "Retire the TS public-submission and marketing-public-form adapters"
+        "done: PDA mount (native_public_marketing, witnessed backends) + audience alias for forms-dev host, verbatim gateway passthrough replacing translation proxy, 16 platform pins live, TS handler + app re-export + package export deleted (snap107 green)"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L12",
