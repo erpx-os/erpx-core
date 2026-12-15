@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44359,
+    "revision": 44365,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T04:46:13.250Z",
-      "expiresAt": "2026-12-15T05:16:13.250Z",
+      "heartbeatAt": "2026-12-15T04:48:21.157Z",
+      "expiresAt": "2026-12-15T05:18:21.157Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -452693,8 +452693,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w18",
           "claimedAt": "2026-12-15T04:43:28.337Z",
-          "heartbeatAt": "2026-12-15T04:46:13.250Z",
-          "expiresAt": "2026-12-15T05:16:13.250Z",
+          "heartbeatAt": "2026-12-15T04:48:21.157Z",
+          "expiresAt": "2026-12-15T05:18:21.157Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452722,19 +452722,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r11w19",
-          "claimedAt": "2026-12-15T04:43:30.080Z",
-          "heartbeatAt": "2026-12-15T04:46:13.250Z",
-          "expiresAt": "2026-12-15T05:16:13.250Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "273624f9697aa6d2cf39c0ddae09d89b95cd6323",
+        "lastPushedSha": "273624f9697aa6d2cf39c0ddae09d89b95cd6323",
+        "checks": [
+          {
+            "command": "report .scratch/dev/lanes/r11w19/REPORT.md (344 lines)",
+            "result": "passed",
+            "sourceSha": "273624f9697aa6d2cf39c0ddae09d89b95cd6323",
+            "sourceKind": "committed",
+            "note": "POS catch-all map complete: 51/55 ops READY-MOUNT already mounted; missing customer.create/settings.bootstrap/images (NEEDS-IMPL), oauth PROVIDER-BLOCKED; 8-lane breakdown"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -452749,7 +452750,7 @@
         "resources": [
           "owner:pos-catchall-proof"
         ],
-        "nextAction": "Read-only: register pos/{...path} + pos/startup/{...path} + pos/initial-physical-stock/{...path}: TS branch families vs landed Rust pos routes, per-branch verdict + implementation lane breakdown (r11w17 owns startup exact). REPORT only."
+        "nextAction": "Spawn follow-up lanes per r11w19 breakdown order (images, customer/bootstrap ops, initial-stock cutover); startup backend remains lead composition per r11w17."
       },
       {
         "id": "cutover.people_payroll.trait_widening",
@@ -452773,8 +452774,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w20",
           "claimedAt": "2026-12-15T04:45:44.600Z",
-          "heartbeatAt": "2026-12-15T04:46:13.250Z",
-          "expiresAt": "2026-12-15T05:16:13.250Z",
+          "heartbeatAt": "2026-12-15T04:48:21.157Z",
+          "expiresAt": "2026-12-15T05:18:21.157Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452807,8 +452808,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w21",
           "claimedAt": "2026-12-15T04:47:15.190Z",
-          "heartbeatAt": "2026-12-15T04:47:15.190Z",
-          "expiresAt": "2026-12-15T05:17:15.190Z",
+          "heartbeatAt": "2026-12-15T04:48:21.157Z",
+          "expiresAt": "2026-12-15T05:18:21.157Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452820,6 +452821,40 @@
         "nextAction": "Per r11w15 design S3: delete require_company_authority_for_user/staff_settings_for_user fail-closed mirrors (native_people_core_ports.rs:378-392) + public re-exports; assignment-bound fns unchanged; tests; REPORT (trap removal so composition cannot wire wrong shape).",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.pos.images_router",
+        "goalId": "G4",
+        "owner": "pos",
+        "kind": "migration",
+        "title": "Implement POS images Rust router (upload+GET+catalog.image)",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/pos/server/src/**"
+        ],
+        "resources": [
+          "owner:pos-images-router"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w22",
+          "claimedAt": "2026-12-15T04:48:38.936Z",
+          "heartbeatAt": "2026-12-15T04:48:38.936Z",
+          "expiresAt": "2026-12-15T05:18:38.936Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Per r11w19 lane2: new images http router (upload content-stream + GET byte serve) with file/attachment store port trait, add catalog.image to PosOperation::parse (domain/commands.rs:223-280) + application branch mirroring pos-core.ts:1276-1287; tests; REPORT composition mount+boundary+pins. Lane4 (customer/bootstrap parse edits) sequences after this lands.",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -452828,11 +452863,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3795,
+      "totalPackets": 3796,
       "migratedPackets": 3655,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 2,
+        "in_progress": 3,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3655,
@@ -452842,7 +452877,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T04:47:15.199Z",
+    "updatedAt": "2026-12-15T04:48:38.945Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
