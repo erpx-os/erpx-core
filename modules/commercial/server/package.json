@@ -30,7 +30,6 @@
     "./public/owner-package-obligations": "./src/public/owner-package-obligations.ts",
     "./public/purchased-capability-sql": "./src/public/purchased-capability-sql.ts",
     "./public/usage-contract": "./src/public/usage-contract.ts",
-    "./public/purchase-command-boundary": "./src/public/purchase-command-boundary.ts",
     "./public/purchase-boundary-client": "./src/public/purchase-boundary-client.ts",
     "./public/capability-decision": "./src/public/capability-decision.ts",
     "./public/provider-page-context": "./src/public/provider-page-context.ts",
