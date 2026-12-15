@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43739,
+    "revision": 43744,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:13:29.123Z",
-      "expiresAt": "2026-12-15T02:43:29.123Z",
+      "heartbeatAt": "2026-12-15T02:16:10.645Z",
+      "expiresAt": "2026-12-15T02:46:10.645Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -47153,8 +47153,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-15T01:31:17.203Z",
-          "heartbeatAt": "2026-12-15T02:13:29.123Z",
-          "expiresAt": "2026-12-15T02:43:29.123Z",
+          "heartbeatAt": "2026-12-15T02:16:10.645Z",
+          "expiresAt": "2026-12-15T02:46:10.645Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446063,8 +446063,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w42",
           "claimedAt": "2026-12-15T02:13:31.925Z",
-          "heartbeatAt": "2026-12-15T02:13:31.925Z",
-          "expiresAt": "2026-12-15T02:43:31.925Z",
+          "heartbeatAt": "2026-12-15T02:16:10.645Z",
+          "expiresAt": "2026-12-15T02:46:10.645Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446094,13 +446094,49 @@
         "resources": [
           "owner:commercial"
         ],
+        "status": "blocked",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": "handoff",
+        "nextAction": "r10w43 complete (.scratch/dev/lanes/r10w43/REPORT.md): commercial crate legacy specifier imports 4->0 via 2 public re-export rewires (+4 lines; tsc/eslint clean, vitest 31/31). Substantive C2 = commerce-owner 16 files -> new cutover.commerce.purchase-boundary-wave-c2 (r10w44). Wave D (lead) folds adapter + removes legacy exports after external waves C2/C3. Lead commits 2 files in train r10-6.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w43",
+          "at": "2026-12-15T02:16:11.409Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w43 complete (.scratch/dev/lanes/r10w43/REPORT.md): commercial crate legacy specifier imports 4->0 via 2 public re-export rewires (+4 lines; tsc/eslint clean, vitest 31/31). Substantive C2 = commerce-owner 16 files -> new cutover.commerce.purchase-boundary-wave-c2 (r10w44). Wave D (lead) folds adapter + removes legacy exports after external waves C2/C3. Lead commits 2 files in train r10-6."
+        },
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.commerce.purchase-boundary-wave-c2",
+        "goalId": "G4",
+        "owner": "commerce",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Wave C2 commerce adopters: 16 adapter files switch to primed purchase-boundary client",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/commerce/server/src/**",
+          "tests/unit/commerce/**",
+          "tests/integration/commerce/**"
+        ],
+        "resources": [
+          "owner:commerce"
+        ],
         "status": "in_progress",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w43",
-          "claimedAt": "2026-12-15T02:13:10.518Z",
-          "heartbeatAt": "2026-12-15T02:13:29.123Z",
-          "expiresAt": "2026-12-15T02:43:29.123Z",
+          "agentId": "r10w44",
+          "claimedAt": "2026-12-15T02:16:15.122Z",
+          "heartbeatAt": "2026-12-15T02:16:15.122Z",
+          "expiresAt": "2026-12-15T02:46:15.122Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446109,7 +446145,7 @@
         "checks": [],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md (W2 helper primePurchaseBoundary + client landed ed8054ee7a; census-files.txt; wave C2 = commerce 16 importer files). Inside modules/commercial/server/src/** switch boundary adopters to primePurchaseBoundary/public client preserving locks/guard steps/idempotency. Final state: zero legacy purchase-command-boundary adapter imports inside commercial crate (external owners tracked in later waves). Targeted vitest commercial + tsc. Report to .scratch/dev/lanes/r10w43/REPORT.md with census delta.",
+        "nextAction": "Read .scratch/dev/lanes/r10w43/REPORT.md Handoff 1 (exact 16-file list + per-class recipe). Switch modules/commerce/server/src/adapters/** from @erpx/commercial-server/public/purchase-command-boundary to @erpx/commercial-server/public/purchase-boundary-client: 11 sync users replace purchaseCommandBoundary(...) with awaited primePurchaseBoundary(...) at existing assembly points (preserve lock order, guard steps, idempotency keys); 5 read-only users specifier-only swap. Preserve dirty native_commerce_read_sql.rs WIP untouched. Final state: zero legacy specifier imports in commerce crate. Targeted vitest commerce + tsc. Report to .scratch/dev/lanes/r10w44/REPORT.md with census delta.",
         "handoff": null,
         "scopeRefinementRequired": false
       }
@@ -446120,7 +446156,7 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3678,
+      "totalPackets": 3679,
       "migratedPackets": 3578,
       "statusCounts": {
         "pending": 1,
@@ -446128,13 +446164,13 @@
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3578,
-        "blocked": 96,
+        "blocked": 97,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:13:31.933Z",
+    "updatedAt": "2026-12-15T02:16:15.130Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
