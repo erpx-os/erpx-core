@@ -26,16 +26,34 @@
 
 use crate::private_development_api::DevelopmentApiConfiguration;
 use axum::Router;
+use erpx_collaboration_server::public::notification_statement::{
+    NotificationStatementInput, plan_notification_statement,
+};
 use erpx_people_payroll_server::public::native_r3_overtime_commands::{
-    OvertimeActor as CommandActor, OvertimeCommandPort, OvertimeCommandPorts,
+    OvertimeActor as CommandActor, OvertimeAttachmentBindingPort, OvertimeBindingRequest, OvertimeBindingStep,
+    OvertimeCommandPort, OvertimeCommandPorts, OvertimeNotificationPort, OvertimePreparedBinding,
     OvertimeTarget as CommandTarget, PgOvertimeCreate, PgOvertimePreview,
     router as commands_router,
+};
+use erpx_people_payroll_server::public::overtime_flow_facts::{
+    OvertimeApprovalClosePort, OvertimeApprovalOpenPort, OvertimeApprovalPreparePort,
+    OvertimeCloseRequest, OvertimePrepareOutcome, OvertimePrepareRequest,
+    OvertimeSubmissionOpenRequest,
 };
 use erpx_people_payroll_server::public::native_r3_overtime_requests::{
     OvertimePorts, OvertimeTarget as ReadTarget, router as reads_router,
 };
-use erpx_platform_runtime_server::public::postgres::DatabasePool;
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgWorkFuture,
+};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
+use erpx_workflow_server::public::approval_planning::{
+    DecisionOverride, OpenOwnerApproval, StaffApprovalStep, close_owner_approvals,
+    open_owner_approval, prepare_owner_decision_override, prepare_owner_decision_with_evidence,
+};
+use sqlx::PgConnection;
 use std::{collections::BTreeSet, sync::Arc};
+use erpx_people_payroll_server::public::overtime_evidence::PgOvertimeEvidenceBinding;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct OvertimeMountTarget {
@@ -97,6 +115,226 @@ fn validate_targets(targets: &[OvertimeMountTarget]) -> Result<(), &'static str>
 /// `config.holdings[i]`. Root create is gateway-pinned; the
 /// preview/command/eligibility subpaths stay on the retained TypeScript
 /// catch-all until slices C/D land (see module docs).
+/// Composition binding of the owner narrow Workflow approval
+/// ports: each mirror request forwards 1:1 to the landed
+/// Workflow owner port (`kind` fixed `"overtime"`; the open arm
+/// passes `blocked_reason: None` — a blocked route already gated
+/// `409 OVERTIME_BLOCKED` owner-side before open, exactly as
+/// retained). The prepare outcome binds `next_stage: None`: the
+/// owner derives the retained `next?.stage` from the advanced
+/// instance after prepare (see owner REPORT (c.0) gap 3).
+#[derive(Clone, Copy, Debug, Default)]
+struct WorkflowOvertimeOpen;
+
+impl OvertimeApprovalOpenPort for WorkflowOvertimeOpen {
+    fn open_submission<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        request: &'a OvertimeSubmissionOpenRequest,
+    ) -> PgWorkFuture<'a, String, BusinessError> {
+        Box::pin(async move {
+            let steps: Vec<StaffApprovalStep> = request
+                .steps
+                .iter()
+                .map(|step| StaffApprovalStep {
+                    user_id: step.user_id.clone(),
+                    authority: step.authority.clone(),
+                    candidate_user_ids: step.candidate_user_ids.clone(),
+                    required_role: step.required_role.clone(),
+                    stage: step.stage.clone(),
+                    snapshot_json: step.snapshot_json.clone(),
+                })
+                .collect();
+            open_owner_approval(
+                connection,
+                OpenOwnerApproval {
+                    key: &request.key,
+                    company_id: &request.company_id,
+                    branch_id: request.branch_id.as_deref(),
+                    department_id: request.department_id.as_deref(),
+                    record_id: &request.record_id,
+                    phase: &request.phase,
+                    requester_user_id: &request.requester_user_id,
+                    assignee_user_id: request.assignee_user_id.as_deref(),
+                    record_version: request.record_version,
+                    steps: &steps,
+                    now: request.now,
+                    kind: "overtime",
+                    blocked_reason: None,
+                },
+            )
+            .await
+            .map_err(PgTransactionError::from)
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct WorkflowOvertimePrepare;
+
+impl OvertimeApprovalPreparePort for WorkflowOvertimePrepare {
+    fn prepare_decision<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        request: &'a OvertimePrepareRequest,
+    ) -> PgWorkFuture<'a, OvertimePrepareOutcome, BusinessError> {
+        Box::pin(async move {
+            let decision = if request.override_decision {
+                prepare_owner_decision_override(
+                    connection,
+                    &request.company_id,
+                    &request.user_id,
+                    &request.assignment_id,
+                    &request.role,
+                    &request.key,
+                    &request.record_id,
+                    request.approve,
+                    &request.note,
+                    request.expected_version,
+                    request.now,
+                    "overtime",
+                    DecisionOverride {
+                        can_override: request.can_override,
+                        evidence_json: &request.evidence_json,
+                    },
+                )
+                .await?
+            } else {
+                prepare_owner_decision_with_evidence(
+                    connection,
+                    &request.company_id,
+                    &request.user_id,
+                    &request.assignment_id,
+                    &request.role,
+                    &request.key,
+                    &request.record_id,
+                    request.approve,
+                    &request.note,
+                    request.expected_version,
+                    request.now,
+                    "overtime",
+                    &request.evidence_json,
+                )
+                .await?
+            };
+            Ok(OvertimePrepareOutcome {
+                final_decision: decision.final_decision,
+                next_stage: None,
+                phase: decision.phase,
+            })
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct WorkflowOvertimeClose;
+
+impl OvertimeApprovalClosePort for WorkflowOvertimeClose {
+    fn close_approvals<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        request: &'a OvertimeCloseRequest,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            close_owner_approvals(
+                connection,
+                &request.company_id,
+                &request.key,
+                &request.record_id,
+                &request.user_id,
+                &request.reason,
+                request.expected_version,
+                request.now,
+                "overtime",
+            )
+            .await
+            .map_err(PgTransactionError::from)
+        })
+    }
+}
+
+/// Execute one `$n` statement with ordered JSON binds on the
+/// caller's connection (the work_probe planned-statement
+/// pattern, restricted to the String/Number binds both planners
+/// here emit).
+async fn exec_bound(
+    connection: &mut PgConnection,
+    sql: &str,
+    binds: &[serde_json::Value],
+) -> Result<(), PgTransactionError<BusinessError>> {
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for value in binds {
+        query = match value {
+            serde_json::Value::String(text) => query.bind(text.clone()),
+            serde_json::Value::Number(number) => query.bind(number.as_i64().unwrap_or_default()),
+            serde_json::Value::Null => query.bind(Option::<String>::None),
+            serde_json::Value::Bool(flag) => query.bind(*flag),
+            _ => query.bind(Option::<String>::None),
+        };
+    }
+    query.execute(&mut *connection).await?;
+    Ok(())
+}
+
+/// `?` → `$n` renumbering for planner statements (the
+/// `work_probe.rs` `renumber` twin).
+fn renumber(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 16);
+    let mut index = 0usize;
+    for ch in sql.chars() {
+        if ch == '?' {
+            index += 1;
+            out.push('$');
+            out.push_str(&index.to_string());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Collaboration notification binding: the pure planner owns the
+/// INSERT + binds (id `ntf-overtime-{id}-{version}-{user}` from
+/// idempotency key `overtime-{id}-{version}`, the retained
+/// `nativeOvertimeNotification` shape); this adapter executes
+/// the planned statement verbatim on the caller's connection.
+#[derive(Clone, Copy, Debug, Default)]
+struct CollaborationOvertimeNotify;
+
+impl OvertimeNotificationPort for CollaborationOvertimeNotify {
+    #[allow(clippy::too_many_arguments)]
+    fn notify<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        user_id: &'a str,
+        record_type: &'a str,
+        record_id: &'a str,
+        record_version: i64,
+        message: &'a str,
+        now: i64,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            let company = CompanyId::new(company_id.to_owned())?;
+            let planned = plan_notification_statement(
+                &company,
+                &NotificationStatementInput {
+                    company_id: company_id.to_owned(),
+                    user_id: user_id.to_owned(),
+                    record_type: record_type.to_owned(),
+                    record_id: record_id.to_owned(),
+                    record_version,
+                    message: message.to_owned(),
+                    now,
+                    idempotency_key: format!("overtime-{record_id}-{record_version}"),
+                    ..Default::default()
+                },
+            )?;
+            exec_bound(connection, &renumber(&planned.sql), &planned.values).await
+        })
+    }
+}
+
 pub fn mount(
     router: Router,
     config: &DevelopmentApiConfiguration,
@@ -134,7 +372,14 @@ pub fn mount(
                     OvertimeCommandPorts::with_pg(
                         pools[index + 1].clone(),
                         Arc::new(PgOvertimePreview::new(pools[index + 1].clone())),
-                        Arc::new(PgOvertimeCreate::new(pools[index + 1].clone())),
+                        Arc::new(PgOvertimeCreate::with_ports(
+                            pools[index + 1].clone(),
+                            Arc::new(WorkflowOvertimeOpen),
+                            Arc::new(WorkflowOvertimePrepare),
+                            Arc::new(WorkflowOvertimeClose),
+                            Arc::new(PgOvertimeEvidenceBinding),
+                            Arc::new(CollaborationOvertimeNotify),
+                        )),
                     ),
                 )
             })
@@ -185,8 +430,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn pg_command_arms_stay_fail_closed_until_slices_land() {
+        #[test]
+    fn pg_command_parse_gates_and_eligibility_stays_fail_closed() {
         use std::str::FromStr;
         let (command, eligibility) = block_on(async {
             let options = sqlx::postgres::PgConnectOptions::from_str(
@@ -210,14 +455,18 @@ mod tests {
             let eligibility = port.eligibility(&who, &body, "k-1").await;
             (command, eligibility)
         });
-        let expect_unavailable = |error: erpx_platform_shared_server::public::BusinessError| {
-            assert_eq!(error.code, "PEOPLE_PAYROLL_OVERTIME_COMMAND_UNAVAILABLE");
-            assert_eq!(
-                error.kind,
-                erpx_platform_shared_server::public::FailureKind::Unavailable
-            );
-        };
-        expect_unavailable(command.unwrap_err());
-        expect_unavailable(eligibility.unwrap_err());
+        // Slice C landed: the command arm parses first (`{}`
+        // fails the schema gate before any port touch), it no
+        // longer returns the stub code. Eligibility remains the
+        // stub until slice D.
+        let command_error = command.unwrap_err();
+        assert_eq!(command_error.code, "VALIDATION_FAILED");
+        assert_eq!(command_error.kind, FailureKind::InvalidInput);
+        let eligibility_error = eligibility.unwrap_err();
+        assert_eq!(
+            eligibility_error.code,
+            "PEOPLE_PAYROLL_OVERTIME_COMMAND_UNAVAILABLE"
+        );
+        assert_eq!(eligibility_error.kind, FailureKind::Unavailable);
     }
 }
