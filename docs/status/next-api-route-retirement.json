@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "6ecdbdf1e7bc1f648303d4e08099e7e95104d05b",
-  "generatedAt": "2026-12-15T17:08:00Z",
+  "sourceSha": "82287a23c6e7822546a3da1be4ccfebab19b4fcb",
+  "generatedAt": "2026-12-15T17:38:11Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 223,
-    "remaining": 25,
-    "deleteReady": 68,
+    "retired": 224,
+    "remaining": 24,
+    "deleteReady": 69,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -13594,27 +13594,10 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
-          "path": "/api/v1/holdings/{holding_slug}/finance/journals/{id}/flow",
-          "methods": [
-            "GET",
-            "POST"
-          ],
-          "executesSql": true,
-          "planOnly": false
-        },
-        {
-          "path": "/api/v1/holdings/{holding_slug}/finance/invoices/{id}/flow",
-          "methods": [
-            "POST"
-          ],
-          "executesSql": true,
-          "planOnly": false
-        },
-        {
-          "path": "/api/v1/holdings/{holding_slug}/field-service/initial-physical-stock/{id}/flow",
+          "path": "/api/v1/holdings/{holding_slug}/flows/{kind}/{id}",
           "methods": [
             "GET",
             "POST"
@@ -13627,19 +13610,20 @@
         "apps/supply/src/app/api/v1/holdings/[holdingSlug]/flows/[kind]/[id]/route.ts",
         "apps/finance/src/app/api/v1/holdings/[holdingSlug]/flows/[kind]/[id]/route.ts"
       ],
-      "blockers": [
-        "No exact Rust route for /flows/{kind}/{id}; native flow routes live under /finance/journals/{id}/flow, /finance/invoices/{id}/flow and /field-service/initial-physical-stock/{id}/flow.",
-        "TS fallback still executes flow SQL for kinds outside the three native branches and when native configuration is absent.",
-        "3 app re-exports, live flow-panel caller, no gateway entry and no gone-route/native-payload test."
+      "blockers": [],
+      "gatewayEntries": [
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/flows/{kind}/{id}",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/flows/{kind}/{id}",
+        "northstar.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/flows/{kind}/{id}",
+        "northstar.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/flows/{kind}/{id}",
+        "erpx-internal.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/flows/{kind}/{id}",
+        "erpx-internal.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/flows/{kind}/{id}"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
-        "Implement an exact native /flows/{kind}/{id} GET+POST router that owns all kind routing, flow SQL and the envelope (or fully enumerate and mount each kind).",
-        "Eliminate the requireFlowAccess/resolveFlow/assignFlowPrimary TS fallback so native denials fail closed.",
-        "Add native parity tests across journal/invoice/stock_count and remaining kinds, gateway entries, then delete the TS handler and 3 app re-exports and update flow-panel.tsx."
+        "done: exact native GET+POST /flows/{kind}/{id} (workflow flow_http, mounted) owns all 11 kinds; TS handler + supply/finance re-exports + workplace package export deleted (S08 L16) with flow-route-gone parity test; TS fallback (requireFlowAccess/resolveFlow/assignFlowPrimary) removed so native denials fail closed; flow-panel.tsx unchanged (same URL/envelope); transport handler-source cases retired (r50w01)"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     }
   ],
   "routeFiles": {

@@ -491,7 +491,6 @@
     "./routes/api/v1/holdings/[holdingSlug]/pms/route": "./src/routes/api/v1/holdings/[holdingSlug]/pms/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/people/[...path]/route": "./src/routes/api/v1/holdings/[holdingSlug]/people/[...path]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route": "./src/routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/flows/[kind]/[id]/route": "./src/routes/api/v1/holdings/[holdingSlug]/flows/[kind]/[id]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/stock-counts/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/stock-counts/[[...path]]/route.ts",
     "./routes/api/v1/account/work-context/route": "./src/routes/api/v1/account/work-context/route.ts",
     "./routes/api/v1/front/[holdingSlug]/[companySlug]/[app]/[[...path]]/route": "./src/routes/api/v1/front/[holdingSlug]/[companySlug]/[app]/[[...path]]/route.ts",
