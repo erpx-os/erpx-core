@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44818,
+    "revision": 44822,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -456545,19 +456545,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r27",
-          "claimedAt": "2026-12-15T05:46:02.994Z",
-          "heartbeatAt": "2026-12-15T05:46:02.994Z",
-          "expiresAt": "2026-12-15T06:16:02.994Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r27/REPORT.md",
+            "result": "passed",
+            "sourceSha": "2d7b0931803babff91921195fb5c3e03ad768d56",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -456572,7 +456573,7 @@
         "resources": [
           "owner:reproof-r27"
         ],
-        "nextAction": "READ-ONLY byte-exact spec for f33 pieces: snapshot adapter (NativeWorkSnapshotService public JSON field loss), authority impl, replay-port impl with fingerprint-conflict parity — exact composition insertion points per r13r12 canonical decision. Write REPORT.md only."
+        "nextAction": "r27 stamped"
       },
       {
         "goalId": "G4",
@@ -456743,6 +456744,35 @@
           "owner:reproof-r32"
         ],
         "nextAction": "READ-ONLY: byte-exact staff_approvals.rs lane-A skeleton from r13r21 spec: imports, struct, Queue impl, retained reroute ledger wiring, test list. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i26.dailyplan-presentation",
+        "owner": "work-projection",
+        "kind": "migration",
+        "title": "f33/r27: daily-plan presentation facts producers (work-projection)",
+        "allowedPaths": [
+          "modules/work-projection/server/src/adapters/daily_plan.rs",
+          "modules/work-projection/server/src/adapters/daily_plan_http.rs",
+          "modules/work-projection/server/src/domain/daily_plan.rs"
+        ],
+        "resources": [
+          "owner:workprojection-dailyplan-presentation"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/r13r27/REPORT.md: producer families emit no presentation (title/detail/status/dueAt/nextAction dropped) — implement presentation facts in work-projection daily-plan slice so composition adapter can map in-process facts. File list may need sibling daily_plan_* files in same dir — stay in adapters/daily_plan* + domain/daily_plan*; report BLOCKED-paths if scope insufficient instead of editing outside. Tests + cargo test work-projection daily_plan filter. Write .scratch/dev/lanes/r12i26/REPORT.md."
       }
     ],
     "migrationProgress": {
@@ -456751,10 +456781,10 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3824,
+      "totalPackets": 3825,
       "migratedPackets": 3665,
       "statusCounts": {
-        "pending": 3,
+        "pending": 4,
         "in_progress": 21,
         "ready_for_integration": 0,
         "integrating": 0,
@@ -456765,7 +456795,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T05:51:18.200Z",
+    "updatedAt": "2026-12-15T05:53:17.428Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
