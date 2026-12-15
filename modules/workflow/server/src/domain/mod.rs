@@ -30,3 +30,4 @@ pub(crate) mod source_ordered_json;
 pub mod staff_override;
 pub mod work_review_flow;
 pub(crate) mod workflow_wave3;
+pub mod native_r3_routing_attention;
