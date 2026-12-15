@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "c16a43693bf7f2c7267af08a778fda588bf2f50c",
-  "generatedAt": "2026-12-15T02:59:57Z",
+  "sourceSha": "cc563094beb563216bc63a738b74c29ffa31c63a",
+  "generatedAt": "2026-12-15T13:03:07Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 189,
-    "remaining": 59,
-    "deleteReady": 34,
+    "retired": 190,
+    "remaining": 58,
+    "deleteReady": 35,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -8106,7 +8106,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holding_slug}/projects",
@@ -8141,15 +8141,8 @@
           "planOnly": false
         }
       ],
-      "consumers": [
-        "apps/projects/src/app/api/v1/holdings/[holdingSlug]/projects/[[...path]]/route.ts"
-      ],
-      "blockers": [
-        "R3: staffHandler binds a TS Holding write DB and executes purchase/authority/task SQL for most GET and POST subpaths",
-        "Catch-all serves list, detail, milestones, work-logs and save/transition/review subpaths; Rust candidates cover only some POST commands and a few GET read paths, not every subpath/method",
-        "lanes.json records methods [] because the catch-all surface is not fully enumerated",
-        "No tracked ERPX_DEV_NATIVE_PATHS entry can cover the whole catch-all and no route-absent/native-payload test exists"
-      ],
+      "consumers": [],
+      "blockers": [],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/projects",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/projects/{}",
@@ -8162,7 +8155,7 @@
         "Delete catch-all handler only after full coverage, then remove both app re-exports"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L11",
