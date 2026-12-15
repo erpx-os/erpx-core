@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43711,
+    "revision": 43714,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:02:37.314Z",
-      "expiresAt": "2026-12-15T02:32:37.314Z",
+      "heartbeatAt": "2026-12-15T02:03:13.896Z",
+      "expiresAt": "2026-12-15T02:33:13.896Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -47153,8 +47153,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-15T01:31:17.203Z",
-          "heartbeatAt": "2026-12-15T02:02:37.314Z",
-          "expiresAt": "2026-12-15T02:32:37.314Z",
+          "heartbeatAt": "2026-12-15T02:03:13.896Z",
+          "expiresAt": "2026-12-15T02:33:13.896Z",
           "generation": 358
         },
         "baseSha": null,
@@ -62061,8 +62061,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w37",
           "claimedAt": "2026-12-15T02:02:41.535Z",
-          "heartbeatAt": "2026-12-15T02:02:41.535Z",
-          "expiresAt": "2026-12-15T02:32:41.535Z",
+          "heartbeatAt": "2026-12-15T02:03:13.896Z",
+          "expiresAt": "2026-12-15T02:33:13.896Z",
           "generation": 358
         },
         "baseSha": "7356a8ecf6743fce13b9efaf40db29166c2fd4e3",
@@ -126405,10 +126405,10 @@
         ],
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w20",
-          "claimedAt": "2026-12-15T01:31:39.020Z",
-          "heartbeatAt": "2026-12-15T02:02:37.314Z",
-          "expiresAt": "2026-12-15T02:32:37.314Z",
+          "agentId": "r10w39",
+          "claimedAt": "2026-12-15T02:03:15.275Z",
+          "heartbeatAt": "2026-12-15T02:03:15.275Z",
+          "expiresAt": "2026-12-15T02:33:15.275Z",
           "generation": 358
         },
         "baseSha": null,
@@ -126433,14 +126433,14 @@
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "ZV/ZV30 verdicts: Rust port + packets A+B landed d582923906. Unblock: lead deletion train (operations publishHandover app/adapter, pms home-api port+adapter, collaboration withOperationsHandoverPurchaseUnit+readPublishHandoverExisting, repoint operations/handover + pms oracles native, PG suite disposable). Parked.",
+        "nextAction": "r10w20 partial (.scratch/dev/lanes/r10w20/REPORT.md): Rust collaboration check passed, census + deletion patch draft written, PG handover suite still running at freeze (4C temp-unpin sequence). Replacement lane r10w39: finish PG suite, apply deletion patch if green.",
         "handoff": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "at": "2026-12-14T09:06:49.004Z",
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w20",
+          "at": "2026-12-15T02:03:14.591Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "ZV/ZV30 verdicts: Rust port + packets A+B landed d582923906. Unblock: lead deletion train (operations publishHandover app/adapter, pms home-api port+adapter, collaboration withOperationsHandoverPurchaseUnit+readPublishHandoverExisting, repoint operations/handover + pms oracles native, PG suite disposable). Parked."
+          "nextAction": "r10w20 partial (.scratch/dev/lanes/r10w20/REPORT.md): Rust collaboration check passed, census + deletion patch draft written, PG handover suite still running at freeze (4C temp-unpin sequence). Replacement lane r10w39: finish PG suite, apply deletion patch if green."
         },
         "scopeRefinementRequired": false
       },
@@ -445961,8 +445961,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w38",
           "claimedAt": "2026-12-15T02:02:42.226Z",
-          "heartbeatAt": "2026-12-15T02:02:42.226Z",
-          "expiresAt": "2026-12-15T02:32:42.226Z",
+          "heartbeatAt": "2026-12-15T02:03:13.896Z",
+          "expiresAt": "2026-12-15T02:33:13.896Z",
           "generation": 358
         },
         "baseSha": null,
@@ -445996,7 +445996,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:02:42.234Z",
+    "updatedAt": "2026-12-15T02:03:15.283Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
