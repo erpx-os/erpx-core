@@ -457,6 +457,14 @@
     },
     {
       "method": "GET",
+      "path": "pms/rooms"
+    },
+    {
+      "method": "GET",
+      "path": "pms/front-desk"
+    },
+    {
+      "method": "GET",
       "path": "people/project-worker-startup/people"
     },
     {

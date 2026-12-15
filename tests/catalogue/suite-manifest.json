@@ -183780,7 +183780,8 @@
       ],
       "files": [
         "tests/unit/pms/stripe-payments-native-cutover.test.ts",
-        "tests/unit/pms/stripe-refunds-gateway-template.test.ts"
+        "tests/unit/pms/stripe-refunds-gateway-template.test.ts",
+        "tests/unit/pms/native-pms-subpath-gateway-template.test.ts"
       ],
       "fixture": "none",
       "requires": {
