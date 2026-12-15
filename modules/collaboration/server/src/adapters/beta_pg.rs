@@ -3,9 +3,14 @@
 //! SQL text comes from the retired owner registry
 //! ([`crate::adapters::notification_statement::plan_values_statement`]):
 //! the same `social_home_*` and `social_source_*` kinds the TS
-//! `nativeOwnerReadAll` calls rendered, executed here with the open
-//! purchase scope (`ctePrefix=""`, `runtimePredicate="TRUE"`). Bind order
-//! is the TS caller order in `social-home.ts`/`social-source.ts`.
+//! `nativeOwnerReadAll` calls rendered, executed here with the
+//! `workSocialReadScope` purchase scope resolved per read (pinned by
+//! composition or from the `ERPX_*_PACKAGE_ENFORCEMENT` env modes, TS
+//! `socialOwnerModes`): with no mode enforced that scope is the open
+//! `TRUE` predicate TS returns, and any enforced mode fails closed
+//! `503` instead of serving with it (the actor CTE and purchased
+//! predicates need actor role facts the gateway does not send yet).
+//! Bind order is the TS caller order in `social-home.ts`/`social-source.ts`.
 //! Cross-owner facts stay exact to what this crate can prove from owner
 //! tables: linked staff tasks/projects resolve id/title/version/state in
 //! the actor Company, PMS sources by record existence, and task creation
@@ -28,11 +33,12 @@ use crate::adapters::beta_http::{
 use crate::adapters::http_ingress::{request_invalid, unique_header};
 use crate::adapters::notification_statement::{NotificationStatementInput, plan_values_statement};
 use crate::domain::beta_reads::{
-    AiDraftKind, BetaHomeQuery, assemble_post_view, assemble_snapshot, existing_task_response,
-    normalize_comment_ids, serialize_sources,
+    AiDraftKind, BetaHomeQuery, ReadScope, ScopeModes, assemble_post_view, assemble_snapshot,
+    existing_task_response, normalize_comment_ids, read_scope, resolve_scope_mode,
+    serialize_sources,
 };
 use crate::domain::social::post_not_found;
-use crate::domain::social_ai::{
+use crate::wave2_posts_collab::social_ai::{
     PriorAction, PriorCheck, PriorDraft, draft_id, draft_reply, month_key, parse_stored_result,
     prior_decision, read_prior_draft,
 };
@@ -171,7 +177,11 @@ pub fn renumber(literal: &str) -> String {
         .collect()
 }
 
-fn planned(kind: &str, values: Vec<Value>) -> Result<(String, Vec<Value>), BusinessError> {
+fn planned(
+    kind: &str,
+    values: Vec<Value>,
+    scope: &ReadScope,
+) -> Result<(String, Vec<Value>), BusinessError> {
     let input = NotificationStatementInput {
         company_id: String::new(),
         user_id: "beta-read".into(),
@@ -181,8 +191,8 @@ fn planned(kind: &str, values: Vec<Value>) -> Result<(String, Vec<Value>), Busin
         message: "beta-read".into(),
         now: 1,
         idempotency_key: "beta-read".into(),
-        cte_prefix: Some(String::new()),
-        runtime_predicate: Some("TRUE".into()),
+        cte_prefix: Some(scope.prefix.clone()),
+        runtime_predicate: Some(scope.predicate.into()),
         values_json: Some(serde_json::to_string(&values).map_err(|_| reads_unavailable())?),
         ..Default::default()
     };
@@ -215,6 +225,7 @@ pub struct PgBetaBackend {
     pool: DatabasePool,
     task_creator: Option<Arc<dyn BetaTaskCreator>>,
     ai_port: Option<Arc<dyn BetaAiDraftPort>>,
+    scope_modes: Option<ScopeModes>,
 }
 
 impl PgBetaBackend {
@@ -223,6 +234,7 @@ impl PgBetaBackend {
             pool,
             task_creator: None,
             ai_port: None,
+            scope_modes: None,
         }
     }
 
@@ -231,6 +243,7 @@ impl PgBetaBackend {
             pool,
             task_creator: Some(creator),
             ai_port: None,
+            scope_modes: None,
         }
     }
 
@@ -239,6 +252,7 @@ impl PgBetaBackend {
             pool,
             task_creator: None,
             ai_port: Some(port),
+            scope_modes: None,
         }
     }
 
@@ -248,12 +262,37 @@ impl PgBetaBackend {
         self
     }
 
+    /// Pin the purchase-scope modes instead of resolving
+    /// `ERPX_APPS_PACKAGE_ENFORCEMENT`, `ERPX_PROJECTS_PACKAGE_ENFORCEMENT`
+    /// and `ERPX_PMS_PACKAGE_ENFORCEMENT` (with `ERPX_ENVIRONMENT`) per
+    /// read, mirroring TS `socialOwnerModes`.
+    pub fn scope_modes(mut self, modes: ScopeModes) -> Self {
+        self.scope_modes = Some(modes);
+        self
+    }
+
+    fn modes(&self) -> Result<ScopeModes, BusinessError> {
+        if let Some(modes) = self.scope_modes {
+            return Ok(modes);
+        }
+        let environment = std::env::var("ERPX_ENVIRONMENT").ok();
+        let resolve = |key: &str| {
+            resolve_scope_mode(std::env::var(key).ok().as_deref(), environment.as_deref())
+        };
+        Ok(ScopeModes {
+            work: resolve("ERPX_APPS_PACKAGE_ENFORCEMENT")?,
+            project: resolve("ERPX_PROJECTS_PACKAGE_ENFORCEMENT")?,
+            pms: resolve("ERPX_PMS_PACKAGE_ENFORCEMENT")?,
+        })
+    }
+
     async fn planned_rows(
         &self,
         kind: &str,
         values: Vec<Value>,
     ) -> Result<Vec<Value>, BusinessError> {
-        let (sql, values) = planned(kind, values)?;
+        let scope = read_scope(self.modes()?)?;
+        let (sql, values) = planned(kind, values, &scope)?;
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
         for value in &values {
             query = match value {
@@ -954,12 +993,57 @@ mod tests {
 
     #[test]
     fn planned_rejects_unregistered_kind_and_renumbers() {
-        assert!(planned("nope", vec![]).is_err());
+        let open = read_scope(ScopeModes {
+            work: crate::domain::beta_reads::ScopeMode::Disabled,
+            project: crate::domain::beta_reads::ScopeMode::Disabled,
+            pms: crate::domain::beta_reads::ScopeMode::Disabled,
+        })
+        .unwrap();
+        assert!(planned("nope", vec![], &open).is_err());
         assert_eq!(renumber("SELECT ? AND ?"), "SELECT $1 AND $2");
-        let (sql, values) =
-            planned("social_home_task_origins_by_posts", vec![json!("[\"p1\"]")]).unwrap();
+        let (sql, values) = planned(
+            "social_home_task_origins_by_posts",
+            vec![json!("[\"p1\"]")],
+            &open,
+        )
+        .unwrap();
         assert!(sql.contains("jsonb_array_elements_text($1::jsonb)"));
         assert_eq!(values, vec![json!("[\"p1\"]")]);
+    }
+
+    #[test]
+    fn enforced_scope_modes_fail_closed_before_planning() {
+        use crate::domain::beta_reads::ScopeMode;
+        for modes in [
+            ScopeModes {
+                work: ScopeMode::Enforced,
+                project: ScopeMode::Disabled,
+                pms: ScopeMode::Disabled,
+            },
+            ScopeModes {
+                work: ScopeMode::Disabled,
+                project: ScopeMode::Enforced,
+                pms: ScopeMode::Disabled,
+            },
+            ScopeModes {
+                work: ScopeMode::Disabled,
+                project: ScopeMode::Disabled,
+                pms: ScopeMode::Enforced,
+            },
+        ] {
+            let error = read_scope(modes).unwrap_err();
+            assert_eq!(error.code, "WORK_SOCIAL_SCOPE_UNAVAILABLE");
+            assert_eq!(error.kind, FailureKind::Unavailable);
+        }
+        // Shadow modes keep the open TS scope.
+        let shadow = read_scope(ScopeModes {
+            work: ScopeMode::Shadow,
+            project: ScopeMode::Shadow,
+            pms: ScopeMode::Shadow,
+        })
+        .unwrap();
+        let (sql, _) = planned("social_source_published_post", vec![json!("p1")], &shadow).unwrap();
+        assert!(sql.contains("TRUE"));
     }
 
     #[test]

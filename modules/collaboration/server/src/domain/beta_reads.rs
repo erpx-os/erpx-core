@@ -204,6 +204,87 @@ pub fn parse_task_source_query(pairs: &[(String, String)]) -> Vec<String> {
     query_get_all(pairs, "commentId")
 }
 
+fn enforcement_error(code: &'static str, message: &'static str) -> BusinessError {
+    BusinessError::new(FailureKind::Unavailable, code, message)
+}
+
+/// TS `PackageEnforcementMode` (`development-package-enforcement.ts`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ScopeMode {
+    #[default]
+    Disabled,
+    Shadow,
+    Enforced,
+}
+
+/// TS `socialOwnerModes`: work, project and PMS enforcement modes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ScopeModes {
+    pub work: ScopeMode,
+    pub project: ScopeMode,
+    pub pms: ScopeMode,
+}
+
+/// TS `developmentPackageEnforcementMode`: unset is `disabled`, unknown
+/// values are `503 PACKAGE_ENFORCEMENT_CONFIGURATION`, and any
+/// non-disabled mode outside `ERPX_ENVIRONMENT=local` is
+/// `503 PACKAGE_ENFORCEMENT_ENVIRONMENT`.
+pub fn resolve_scope_mode(
+    raw: Option<&str>,
+    environment: Option<&str>,
+) -> Result<ScopeMode, BusinessError> {
+    let mode = match raw.unwrap_or("disabled") {
+        "disabled" => return Ok(ScopeMode::Disabled),
+        "shadow" => ScopeMode::Shadow,
+        "enforced" => ScopeMode::Enforced,
+        _ => {
+            return Err(enforcement_error(
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ));
+        }
+    };
+    if environment != Some("local") {
+        return Err(enforcement_error(
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+            "Package enforcement is unavailable in this environment.",
+        ));
+    }
+    Ok(mode)
+}
+
+/// The purchase scope one beta read executes with (TS `ReadScope`:
+/// `prefix`, `where`, `args`; this crate binds no scope args today).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReadScope {
+    pub prefix: String,
+    pub predicate: &'static str,
+}
+
+/// TS `workSocialReadScope(db, actor)` at `stories=false`, restricted
+/// to the shapes this crate can render today: with no mode enforced the
+/// TS scope is the open `{prefix:'', where:'TRUE', args:[]}` (shadow
+/// modes keep that predicate; work shadow only adds the TS-side
+/// purchased-access observation read). Any enforced mode needs the
+/// actor CTE plus the purchased/project/PMS predicates, which need
+/// actor role/authority/iam facts the gateway does not send yet, so
+/// the read fails closed `503` instead of serving with `TRUE`.
+pub fn read_scope(modes: ScopeModes) -> Result<ReadScope, BusinessError> {
+    if modes.work == ScopeMode::Enforced
+        || modes.project == ScopeMode::Enforced
+        || modes.pms == ScopeMode::Enforced
+    {
+        return Err(enforcement_error(
+            "WORK_SOCIAL_SCOPE_UNAVAILABLE",
+            "The native beta read is unavailable while package enforcement is enforced.",
+        ));
+    }
+    Ok(ReadScope {
+        prefix: String::new(),
+        predicate: "TRUE",
+    })
+}
+
 /// TS non-GET gate: `/^[a-zA-Z0-9:_.-]{8,120}$/` on the Idempotency-Key.
 pub fn valid_command_key(key: &str) -> bool {
     (8..=120).contains(&key.len())
@@ -885,5 +966,136 @@ mod tests {
             parse_ai_request(&json!(null)).unwrap_err().code,
             "VALIDATION_FAILED"
         );
+    }
+
+    #[test]
+    fn scope_mode_resolution_mirrors_ts() {
+        for (raw, environment, expected) in [
+            (None, None, ScopeMode::Disabled),
+            (None, Some("production"), ScopeMode::Disabled),
+            (Some("disabled"), None, ScopeMode::Disabled),
+            (Some("disabled"), Some("production"), ScopeMode::Disabled),
+            (Some("shadow"), Some("local"), ScopeMode::Shadow),
+            (Some("enforced"), Some("local"), ScopeMode::Enforced),
+        ] {
+            assert_eq!(
+                resolve_scope_mode(raw, environment).unwrap(),
+                expected,
+                "{raw:?}@{environment:?}"
+            );
+        }
+        // Non-disabled modes require the local environment (TS order:
+        // value validation first, so unknown values are configuration
+        // errors even outside local).
+        for (raw, environment, code, message) in [
+            (
+                Some("shadow"),
+                None,
+                "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+                "Package enforcement is unavailable in this environment.",
+            ),
+            (
+                Some("enforced"),
+                Some("production"),
+                "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+                "Package enforcement is unavailable in this environment.",
+            ),
+            (
+                Some("bogus"),
+                Some("local"),
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ),
+            (
+                Some(""),
+                Some("local"),
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ),
+            (
+                Some("bogus"),
+                Some("production"),
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ),
+        ] {
+            let error = resolve_scope_mode(raw, environment).unwrap_err();
+            assert_eq!(
+                (error.kind, error.code, error.message),
+                (FailureKind::Unavailable, code, message),
+                "{raw:?}@{environment:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_scope_is_open_unless_a_mode_is_enforced() {
+        let open = ReadScope {
+            prefix: String::new(),
+            predicate: "TRUE",
+        };
+        for modes in [
+            ScopeModes {
+                work: ScopeMode::Disabled,
+                project: ScopeMode::Disabled,
+                pms: ScopeMode::Disabled,
+            },
+            ScopeModes {
+                work: ScopeMode::Shadow,
+                project: ScopeMode::Shadow,
+                pms: ScopeMode::Shadow,
+            },
+            ScopeModes {
+                work: ScopeMode::Shadow,
+                project: ScopeMode::Disabled,
+                pms: ScopeMode::Disabled,
+            },
+            ScopeModes {
+                work: ScopeMode::Disabled,
+                project: ScopeMode::Shadow,
+                pms: ScopeMode::Disabled,
+            },
+            ScopeModes {
+                work: ScopeMode::Disabled,
+                project: ScopeMode::Disabled,
+                pms: ScopeMode::Shadow,
+            },
+        ] {
+            assert_eq!(read_scope(modes).unwrap(), open, "{modes:?}");
+        }
+        // Any enforced owner mode fails closed instead of serving TRUE.
+        for modes in [
+            ScopeModes {
+                work: ScopeMode::Enforced,
+                project: ScopeMode::Disabled,
+                pms: ScopeMode::Disabled,
+            },
+            ScopeModes {
+                work: ScopeMode::Disabled,
+                project: ScopeMode::Enforced,
+                pms: ScopeMode::Disabled,
+            },
+            ScopeModes {
+                work: ScopeMode::Disabled,
+                project: ScopeMode::Disabled,
+                pms: ScopeMode::Enforced,
+            },
+            ScopeModes {
+                work: ScopeMode::Shadow,
+                project: ScopeMode::Enforced,
+                pms: ScopeMode::Shadow,
+            },
+        ] {
+            let error = read_scope(modes).unwrap_err();
+            assert_eq!(
+                (error.kind, error.code, error.message),
+                (
+                    FailureKind::Unavailable,
+                    "WORK_SOCIAL_SCOPE_UNAVAILABLE",
+                    "The native beta read is unavailable while package enforcement is enforced."
+                ),
+                "{modes:?}"
+            );
+        }
     }
 }
