@@ -21,6 +21,7 @@ pub mod attachment_content_postgres;
 pub mod attachment_content_use_cases;
 pub mod attachment_create_set_postgres;
 pub mod attachment_create_set_use_cases;
+pub mod attachment_create_set_authority;
 pub mod attachment_features;
 pub mod attachment_http;
 pub mod attachment_link_postgres;

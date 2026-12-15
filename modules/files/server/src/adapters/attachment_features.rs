@@ -7,6 +7,7 @@
 //! the `attachments_v2_readable: bool` input of the people-payroll
 //! expense full-approval port, selecting its v2 vs v1 requirements
 //! plans exactly as retained `attachmentsV2Readable()` did.
+use crate::adapters::attachment_create_set_use_cases::AttachmentCreateSetEnvironment;
 use crate::domain::attachment_features as domain;
 use erpx_platform_shared_server::public::BusinessError;
 
@@ -63,6 +64,17 @@ pub fn require_attachment_uploads_not_frozen_publication() -> Result<(), Busines
     domain::require_attachment_uploads_not_frozen_publication(&process_env)
 }
 
+/// Exact `AttachmentCreateSetEnvironment` snapshot over the process
+/// environment (`domain::attachment_features` verdicts at call time),
+/// so composition create bindings need no inline env reads.
+pub fn create_set_environment() -> AttachmentCreateSetEnvironment {
+    AttachmentCreateSetEnvironment {
+        v2_enabled: attachments_v2_enabled(),
+        v2_read_only: attachments_v2_read_only(),
+        uploads_frozen: attachment_uploads_frozen(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +120,18 @@ mod tests {
         assert_eq!(
             attachments_v2_readable(),
             attachments_v2_enabled() || attachments_v2_read_only()
+        );
+    }
+
+    #[test]
+    fn create_set_environment_mirrors_process_env_verdicts() {
+        assert_eq!(
+            create_set_environment(),
+            AttachmentCreateSetEnvironment {
+                v2_enabled: attachments_v2_enabled(),
+                v2_read_only: attachments_v2_read_only(),
+                uploads_frozen: attachment_uploads_frozen(),
+            }
         );
     }
 }
