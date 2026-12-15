@@ -1728,6 +1728,34 @@
       "path": "finance/asset-policies"
     },
     {
+      "method": "POST",
+      "path": "finance/asset-policies"
+    },
+    {
+      "method": "POST",
+      "path": "finance/asset-policies/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/asset-policies/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/asset-policies/{id}/runs"
+    },
+    {
+      "method": "POST",
+      "path": "finance/asset-policy-runs/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/asset-policy-runs/{id}/reject"
+    },
+    {
+      "method": "POST",
+      "path": "finance/asset-policy-runs/{id}/reverse"
+    },
+    {
       "method": "GET",
       "path": "finance/book-adjustments"
     },
