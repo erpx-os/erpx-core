@@ -1353,6 +1353,18 @@
     },
     {
       "method": "POST",
+      "path": "commerce/pricing"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/pricing/{id}/edit"
+    },
+    {
+      "method": "POST",
+      "path": "commerce/pricing/{id}"
+    },
+    {
+      "method": "POST",
       "path": "commerce/fulfillments/{id}/notify"
     },
     {

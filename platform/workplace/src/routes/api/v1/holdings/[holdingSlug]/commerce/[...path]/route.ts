@@ -9,10 +9,8 @@ import { z } from "zod";
 import { requireWorkContext } from "@erpx/identity-access-server/public/authorization";
 import { ApiError,errorResponse } from "@erpx/platform-runtime-server/public/http";
 import {commerceOverview,decideCommerceReturn,completeCommerceReturn,returnDecisionSchema,returnCompleteSchema} from '@erpx/commerce-server/public/commerce';
-import {nativeSalesPricingCommand} from '@erpx/sales-ui/public/native-sales-pricing';
 import {pricingWorkspace} from "@erpx/sales-server/public/sales-pricing";
 type Context={params:Promise<{holdingSlug:string;path:string[]}>};
-async function nativePricing(...args:Parameters<typeof nativeSalesPricingCommand>){const data=await nativeSalesPricingCommand(...args);if(data===undefined)throw new ApiError(503,'NATIVE_SALES_PRICING_UNAVAILABLE','The native Sales pricing service is unavailable.');return data;}
 async function assertPilotCommercePath(actor:Awaited<ReturnType<typeof requireWorkContext>>,path:string[],input:unknown){
   if(process.env.NODE_ENV!=='production')return;
   const db=(await holdingResources(actor.holdingId)).write;
@@ -21,7 +19,6 @@ async function assertPilotCommercePath(actor:Awaited<ReturnType<typeof requireWo
   if(root==='sales-posting-setup')return assertProductionModuleEnabled(db,actor.companyId,'sales');
   if(root==='reorder-policies')return assertProductionModuleEnabled(db,actor.companyId,'inventory');
   if(root==='products'||root==='warehouses')return assertProductionModuleEnabled(db,actor.companyId,'inventory');
-  if(root==='pricing')return assertProductionModuleEnabled(db,actor.companyId,'sales');
   if(root==='parties'){
     const existing=path[1]?await commerceEntrypointFinanceFacts(db).partyKind(path[1],actor.companyId):null;
     const kind=existing?.kind??(input as {kind?:string})?.kind;
@@ -48,10 +45,7 @@ export async function POST(request:Request,context:Context) {
     const origin=request.headers.get("origin");if(origin&&origin!==requestPublicOrigin(request))throw new ApiError(403,"ORIGIN_FORBIDDEN","Use the application origin for this action.");
     const {holdingSlug,path:p}=await context.params;const actor=await requireWorkContext(holdingSlug);const key=request.headers.get("Idempotency-Key");if(!key)throw new ApiError(422,"COMMAND_KEY_REQUIRED","Idempotency-Key is required.");
     const input=await request.json();await assertPilotCommercePath(actor,p,input);let data;
-    if(p[0]==='pricing'&&p.length===1)data=await nativePricing(actor,'create',null,input,key,request.headers);
-    else if(p[0]==='pricing'&&p.length===3&&p[2]==='edit')data=await nativePricing(actor,'update',p[1],input,key,request.headers);
-    else if(p[0]==='pricing'&&p.length===2)data=await nativePricing(actor,'decide',p[1],input,key,request.headers);
-    else if(p[0]==="returns"&&p[2]==="approve")data=await decideCommerceReturn(actor,p[1],"approve",returnDecisionSchema.parse(input),key);
+    if(p[0]==="returns"&&p[2]==="approve")data=await decideCommerceReturn(actor,p[1],"approve",returnDecisionSchema.parse(input),key);
     else if(p[0]==="returns"&&p[2]==="complete")data=await completeCommerceReturn(actor,p[1],returnCompleteSchema.parse(input),key);
     else throw new ApiError(404,"NOT_FOUND","Workflow action not found.");
     return Response.json(canonicalDestinationLinks({data}));

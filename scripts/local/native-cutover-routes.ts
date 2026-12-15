@@ -380,7 +380,7 @@ export function respondToPostOnlyMethod(response: ServerResponse, method?: strin
   return true;
 }
 
-export function holdingNativeCutoverPath(url: string, holdingSlug: string, method: string | undefined): "records" | "record-action" | "routine-templates" | "routine-schedules" | "routine-command" | "native-private-read" | "quality-read" | "quality-command" | "quality-missing" | "plugins" | "social" | "navigation-command" | "quotation-summary" | "commerce-order-transition" | "commerce-order-reservations" | "commerce-order-create" | "commerce-order-update" | "commerce-order-fulfill" | "commerce-sales-service-products" | "commerce-posting-setup" | "commerce-invoice-settle" | "commerce-return-request" | "commerce-return-reject" | "commerce-fulfillment-notify" | "commerce-customer-notification" | "manufacturing-posting-setup" | "company-selection" | "assignment-selection" | "request-preview" | "handover-ack" | "supplier-bill-policy" | "guided-intake" | "member-profile" | "member-profile-view" | undefined {
+export function holdingNativeCutoverPath(url: string, holdingSlug: string, method: string | undefined): "records" | "record-action" | "routine-templates" | "routine-schedules" | "routine-command" | "native-private-read" | "quality-read" | "quality-command" | "quality-missing" | "plugins" | "social" | "navigation-command" | "quotation-summary" | "commerce-order-transition" | "commerce-order-reservations" | "commerce-order-create" | "commerce-order-update" | "commerce-order-fulfill" | "commerce-sales-service-products" | "commerce-posting-setup" | "commerce-invoice-settle" | "commerce-return-request" | "commerce-return-reject" | "commerce-pricing" | "commerce-fulfillment-notify" | "commerce-customer-notification" | "manufacturing-posting-setup" | "company-selection" | "assignment-selection" | "request-preview" | "handover-ack" | "supplier-bill-policy" | "guided-intake" | "member-profile" | "member-profile-view" | undefined {
   const [path] = url.split("?", 1);
   const prefix = `/api/v1/holdings/${holdingSlug}/`;
   if (!path?.startsWith(prefix)) return;
@@ -417,6 +417,13 @@ export function holdingNativeCutoverPath(url: string, holdingSlug: string, metho
   }
   if (owner === "commerce" && segment === "returns" && method === "POST" && tail.length === 2 && tail[1] === "reject") {
     try { if (validId(tail[0]!)) return "commerce-return-reject"; } catch { return; }
+  }
+  if (owner === "commerce" && segment === "pricing" && method === "POST" && tail.length === 0) return "commerce-pricing";
+  if (owner === "commerce" && segment === "pricing" && method === "POST" && tail.length === 1) {
+    try { if (validId(tail[0]!)) return "commerce-pricing"; } catch { return; }
+  }
+  if (owner === "commerce" && segment === "pricing" && method === "POST" && tail.length === 2 && tail[1] === "edit") {
+    try { if (validId(tail[0]!)) return "commerce-pricing"; } catch { return; }
   }
   if (owner === "commerce" && segment === "fulfillments" && method === "POST" && tail.length === 2 && tail[1] === "notify") {
     try { if (validId(tail[0]!)) return "commerce-fulfillment-notify"; } catch { return; }

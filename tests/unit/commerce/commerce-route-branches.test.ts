@@ -32,8 +32,6 @@ const stillOwned = [
   'decideCommerceReturn', 'completeCommerceReturn',
   // POST native delegates owned by other modules. The Next branch is their
   // only browser transport, so it stays until a gateway arm replaces it.
-  "nativePricing(actor,'create'",
-  "nativePricing(actor,'update'", "nativePricing(actor,'decide'",
 ];
 
 describe('commerce catch-all route branch ownership', () => {
@@ -233,6 +231,21 @@ describe('commerce catch-all route branch ownership', () => {
     expect(cutoverRoutes).toContain('tail[0] === "settings"');
   });
 
+  it('retires the pricing write branches: native sales price-list handlers own create/update/decide', () => {
+    expect(route).not.toContain('nativePricing');
+    expect(route).not.toContain('nativeSalesPricingCommand');
+    expect(route).toContain('pricingWorkspace');
+    const priceHttp = read('modules/sales/server/src/adapters/price_lists_http.rs');
+    expect(priceHttp).toContain('"/api/v1/holdings/{holding_slug}/commerce/pricing"');
+    expect(priceHttp).toContain('"/api/v1/holdings/{holding_slug}/commerce/pricing/{price_list_id}/edit"');
+    expect(priceHttp).toContain('"/api/v1/holdings/{holding_slug}/commerce/pricing/{price_list_id}"');
+    expect(gate).toMatch(/"commerce",\s+"pricing",\s+price_list_id,\s+"edit",/);
+    expect(gate).toMatch(/"commerce",\s+"pricing",\s+price_list_id,\s+\],/);
+    expect(gate).toMatch(/"commerce",\s+"pricing",\s+\],/);
+    expect(cutoverRoutes).toContain('"commerce-pricing"');
+    expect(cutoverRoutes).toContain('segment === "pricing"');
+  });
+
   it('leaves pending-quotations to the native handler and gateway cutover', () => {
     expect(route).not.toContain('pending-quotations');
     expect(orderHttp).toContain('"/api/v1/holdings/{holding_slug}/commerce/pending-quotations"');
@@ -263,6 +276,9 @@ describe('commerce catch-all route branch ownership', () => {
         planned('POST', s => `/api/v1/holdings/${s}/commerce/invoices/{invoiceId}/settle`),
         planned('POST', s => `/api/v1/holdings/${s}/commerce/fulfillments/{fulfillmentId}/returns`),
         planned('POST', s => `/api/v1/holdings/${s}/commerce/returns/{returnId}/reject`),
+        planned('POST', s => `/api/v1/holdings/${s}/commerce/pricing`),
+        planned('POST', s => `/api/v1/holdings/${s}/commerce/pricing/{priceListId}/edit`),
+        planned('POST', s => `/api/v1/holdings/${s}/commerce/pricing/{priceListId}`),
         planned('POST', s => `/api/v1/holdings/${s}/commerce/fulfillments/{fulfillmentId}/notify`),
         planned('POST', s => `/api/v1/holdings/${s}/commerce/customer-notifications/settings`),
         planned('POST', s => `/api/v1/holdings/${s}/commerce/customer-notifications/{notificationId}/retry`),
@@ -301,6 +317,13 @@ describe('commerce catch-all route branch ownership', () => {
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/fulfillments/fulfillment-1/returns`, hostname, 'POST'), hostname).toBe(true);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/fulfillments/fulfillment-1/returns`, hostname, 'DELETE'), hostname).toBe(false);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/returns/return-1/reject`, hostname, 'POST'), hostname).toBe(true);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/pricing`, hostname, 'POST'), hostname).toBe(true);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/pricing`, hostname, 'GET'), hostname).toBe(false);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/pricing`, 'unregistered.example.test', 'POST'), hostname).toBe(false);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/pricing/price-list-1/edit`, hostname, 'POST'), hostname).toBe(true);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/pricing/price-list-1/edit`, hostname, 'GET'), hostname).toBe(false);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/pricing/price-list-1`, hostname, 'POST'), hostname).toBe(true);
+      expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/pricing/price-list-1`, hostname, 'DELETE'), hostname).toBe(false);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/fulfillments/fulfillment-1/notify`, hostname, 'POST'), hostname).toBe(true);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/fulfillments/fulfillment-1/notify`, hostname, 'GET'), hostname).toBe(false);
       expect(nativeApiPath(gateway, `/api/v1/holdings/${holdingSlug}/commerce/fulfillments/fulfillment-1/notify`, 'unregistered.example.test', 'POST'), hostname).toBe(false);

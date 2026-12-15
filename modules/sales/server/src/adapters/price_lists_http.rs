@@ -602,6 +602,18 @@ pub fn sales_price_lists_router(
             "/api/v1/holdings/{holding_slug}/sales/pricing/{price_list_id}",
             post(decide_handler),
         )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/pricing",
+            post(create_handler),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/pricing/{price_list_id}/edit",
+            post(update_handler),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/pricing/{price_list_id}",
+            post(decide_handler),
+        )
         .with_state(Arc::new(PriceListHttpState::new(targets)?)))
 }
 

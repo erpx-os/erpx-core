@@ -2295,6 +2295,30 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/pricing",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/pricing/{price_list_id}/edit",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/commerce/pricing/{price_list_id}",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
@@ -2303,7 +2327,7 @@
         "apps/finance/src/app/api/v1/holdings/[holdingSlug]/commerce/[...path]/route.ts"
       ],
       "blockers": [
-        "Catch-all still serves remaining TS-owned subpaths (pricing writes, overview reads, returns approve/complete); products/parties/warehouses/posting setups ride native pins but this file remains their fallback transport",
+        "Catch-all still serves remaining TS-owned subpaths (overview reads, returns approve/complete); products/parties/warehouses/posting setups ride native pins but this file remains their fallback transport",
         "Orders create/update/fulfill native-mounted, gated and gateway-pinned (commerce commit 3); authenticated browser parity probes P-E4/P-W (r63d01 probe-list) owed",
         "WAIVER W-PARITY: authenticated handoff purchase + purchase-receipt replay and browser F2 checks not run at bind (no dev session at land time); unauthenticated PDA probe reached fulfill (422 vs 404 control) and cargo/vitest suites green"
       ],
@@ -2353,7 +2377,10 @@
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/fulfillments/{}/notify",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/customer-notifications/settings",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/customer-notifications/{}/retry",
-        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/customer-notifications/{}/reconcile"
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/customer-notifications/{}/reconcile",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/pricing",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/pricing/{}/edit",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/pricing/{}"
       ],
       "deletionPlan": [
         "Split the catch-all by subpath; migrate each TS SQL branch to an exact Rust owner route",
