@@ -340,7 +340,9 @@ impl<C: Clock + Send + Sync + 'static> NativeWorkReportsService<C> {
         F: for<'c> Fn(
                 &'c mut PgConnection,
                 &'c AuthorizedWorkContext,
-            ) -> PgWorkFuture<'c, T, BusinessError>
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<T, BusinessError>> + Send + 'c>,
+            >
             + Clone
             + Send
             + Sync
@@ -362,7 +364,7 @@ impl<C: Clock + Send + Sync + 'static> NativeWorkReportsService<C> {
                             return Err(scope().into());
                         }
                         current.require_permission("self.tasks")?;
-                        op(connection, current).await
+                        op(connection, current).await.map_err(PgTransactionError::Business)
                     })
                 },
             )
@@ -575,7 +577,7 @@ impl<C: Clock + Send + Sync + 'static> NativeWorkReportsService<C> {
             let clock = clock.clone();
             let id = id.clone();
             Box::pin(async move {
-                resolve_view(&clock, connection, current, kind, &id).await?;
+                resolve_view(&*clock, connection, current, kind, &id).await?;
                 Ok(())
             })
         })
@@ -597,7 +599,7 @@ impl<C: Clock + Send + Sync + 'static> NativeWorkReportsService<C> {
         self.unit(host, proof, selection, move |connection, current| {
             let clock = clock.clone();
             let id = id.clone();
-            Box::pin(async move { resolve_view(&clock, connection, current, kind, &id).await })
+            Box::pin(async move { resolve_view(&*clock, connection, current, kind, &id).await })
         })
         .await
     }
