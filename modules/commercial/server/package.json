@@ -14,7 +14,6 @@
     "./adapters/owner-package-obligations": "./src/adapters/owner-package-obligations.ts",
     "./adapters/development-package-enforcement": "./src/adapters/development-package-enforcement.ts",
     "./adapters/purchased-capability-sql": "./src/adapters/purchased-capability-sql.ts",
-    "./adapters/purchase-command-boundary": "./src/adapters/purchase-command-boundary.ts",
     "./adapters/provider-page-context": "./src/adapters/provider-page-context.ts",
     "./adapters/seats": "./src/adapters/seats.ts",
     "./adapters/native-owner-read": "./src/adapters/native-owner-read.ts",
