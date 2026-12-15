@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44698,
+    "revision": 44706,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -455601,6 +455601,143 @@
           "owner:peoplepayroll-access-port"
         ],
         "nextAction": "Per .scratch/dev/lanes/f01/REPORT.md lane A: implement production PeopleAccessDataPort (visibility assembly) in native_r3_people_access. Tests + cargo test people-access filter. Mount/pin lead follow-up. Write .scratch/dev/lanes/r12i21/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i22",
+          "claimedAt": "2026-12-15T05:33:57.234Z",
+          "heartbeatAt": "2026-12-15T05:33:57.234Z",
+          "expiresAt": "2026-12-15T06:03:57.234Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i22.worker-startup-engine",
+        "owner": "people-payroll",
+        "kind": "migration",
+        "title": "f03-B: shared worker-startup engine (learn+project twins)",
+        "allowedPaths": [
+          "modules/people-payroll/server/src/adapters/native_r3_learning_worker_startup/**",
+          "modules/people-payroll/server/src/adapters/native_r3_project_worker_startup/**"
+        ],
+        "resources": [
+          "owner:peoplepayroll-worker-startup"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f03/REPORT.md f03-B: implement shared 6-op worker-startup engine (state reads, directory/lifecycle writers, replay/commit) for learn consumer, reusable by project twin; TS map worker-startup.ts:23-109 per report. Tests + cargo test worker-startup filter. Write .scratch/dev/lanes/r12i22/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i23",
+          "claimedAt": "2026-12-15T05:33:58.082Z",
+          "heartbeatAt": "2026-12-15T05:33:58.082Z",
+          "expiresAt": "2026-12-15T06:03:58.082Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i23.inventory-initial-get",
+        "owner": "inventory",
+        "kind": "migration",
+        "title": "f08-E: initial-physical-stock GET parity impl",
+        "allowedPaths": [
+          "modules/inventory/server/src/**"
+        ],
+        "resources": [
+          "owner:inventory-initial-get"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f08/REPORT.md piece E: fix initial-physical-stock GET shape mismatches vs mounted inventory routes (4 mismatches in report) in inventory crate. Tests + cargo test inventory initial filter. Write .scratch/dev/lanes/r12i23/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i24",
+          "claimedAt": "2026-12-15T05:33:58.891Z",
+          "heartbeatAt": "2026-12-15T05:33:58.891Z",
+          "expiresAt": "2026-12-15T06:03:58.891Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i24.manufacturing-posting",
+        "owner": "manufacturing",
+        "kind": "migration",
+        "title": "f12: manufacturing posting-setup profiles/chart/period family",
+        "allowedPaths": [
+          "modules/manufacturing/server/src/**"
+        ],
+        "resources": [
+          "owner:manufacturing-posting-setup"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f12/REPORT.md posting-setup entry: implement missing profiles view/confirm + chart/account/period/rate family in manufacturing crate (writer cores exist for supply/sales per report). Tests + cargo test manufacturing posting filter. Write .scratch/dev/lanes/r12i24/REPORT.md."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r12i25",
+          "claimedAt": "2026-12-15T05:33:59.739Z",
+          "heartbeatAt": "2026-12-15T05:33:59.739Z",
+          "expiresAt": "2026-12-15T06:03:59.739Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "impl.r12i25.agent-ai-drafts",
+        "owner": "agent",
+        "kind": "migration",
+        "title": "f06-C: BetaAiDraftPort production impl",
+        "allowedPaths": [
+          "modules/agent/server/src/**"
+        ],
+        "resources": [
+          "owner:agent-ai-drafts"
+        ],
+        "nextAction": "Per .scratch/dev/lanes/f06/REPORT.md f06-C: implement BetaAiDraftPort production binding in agent crate over existing Rust provider transport (collaboration orchestration already done). Tests + cargo test agent ai-draft filter. Composition mount lead follow-up. Write .scratch/dev/lanes/r12i25/REPORT.md."
       }
     ],
     "migrationProgress": {
@@ -455609,11 +455746,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3819,
+      "totalPackets": 3823,
       "migratedPackets": 3665,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 16,
+        "in_progress": 20,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3665,
@@ -455623,7 +455760,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T05:33:26.329Z",
+    "updatedAt": "2026-12-15T05:33:59.748Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
