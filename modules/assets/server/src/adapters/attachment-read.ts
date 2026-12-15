@@ -4,7 +4,7 @@ import type {WorkContext} from '@erpx/identity-access-server/public/authorizatio
 import {privateFileDenialAuthorityWitness,privateFileDenialAuthoritySourceLocks} from '@erpx/identity-access-server/public/private-file-denial-authority';
 import {lockQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
-import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {assetsSettlementFinancialAssetReadLocks} from '@erpx/finance-server/public/assets-settlement-sources';

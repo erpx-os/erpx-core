@@ -4,7 +4,7 @@ import {hasPermission} from "@erpx/platform-contracts/permissions";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
-import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {assetsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {nativeAssetsPredicate} from "./native-assets-read";
 
