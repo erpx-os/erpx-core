@@ -1,4 +1,5 @@
 pub mod capability_decision_postgres;
+pub mod people_purchase_controls;
 pub mod company_packages_http;
 pub(crate) mod company_plugins;
 pub(crate) mod github_plugin_catalogue;
