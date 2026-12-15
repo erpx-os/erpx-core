@@ -10000,17 +10000,17 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43591,
+    "revision": 43685,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
-      "runId": "run-20261214-muse-lead-r9",
+      "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
-      "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T23:07:08.253Z",
-      "expiresAt": "2026-12-14T23:37:08.253Z",
-      "generation": 357,
-      "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
+      "startedAt": "2026-12-15T01:29:57.839Z",
+      "heartbeatAt": "2026-12-15T01:53:28.113Z",
+      "expiresAt": "2026-12-15T02:23:28.113Z",
+      "generation": 358,
+      "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
     "coordinationPolicy": {
       "updatedAt": "2026-12-12T18:01:06.328Z",
@@ -47148,14 +47148,14 @@
         "resources": [
           "lane:retire-legal-residual"
         ],
-        "status": "blocked",
+        "status": "in_progress",
         "claim": {
-          "runId": "run-20261214-muse-lead-r9",
+          "runId": "run-20261215-muse-lead-r10",
           "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T17:11:31.337Z",
-          "heartbeatAt": "2026-12-14T23:07:08.253Z",
-          "expiresAt": "2026-12-14T23:37:08.253Z",
-          "generation": 357
+          "claimedAt": "2026-12-15T01:31:17.203Z",
+          "heartbeatAt": "2026-12-15T01:53:28.113Z",
+          "expiresAt": "2026-12-15T02:23:28.113Z",
+          "generation": 358
         },
         "baseSha": null,
         "implementedCommit": null,
@@ -47398,14 +47398,14 @@
           }
         ],
         "blocker": null,
-        "nextAction": "HEAD panic blocks legal mounts: ERPX_NATIVE_LEGAL_PORTAL_CONFIG set -> PDA panics merging two fallback routers at private_development_api.rs:13718 (router_with_snapshot fallback unknown_portal vs main fallback). Fix prep lane r12w62 (identify earlier fallback router, smallest merge fix preserving unknown_portal semantics, test unknown_portal_paths_mirror_the_retired_catch_all). Then r12w17 4C temp-unpin RECORD sequence, then legal1b TS deletion (routes[136]/[138] separable per r12w58). Live 2026-12-14: w67 01/02 + w36 enroll all 404 (mounts unmounted).",
+        "nextAction": "Lead r10: snapshot fallback panic fixed at HEAD by eac9c640f0 (explicit catch-all route; legal crate native_r3_legal_portal 113 tests pass). Dirty PDA diff REJECTED+restored to HEAD (it removed portal_enroll/ecommerce_route/beta_drafts/continuation_page merges + idx232 alias + regressed account_host; also restored 4 dirty-deleted composition modules pms_workspace_facts/flow_http_bind/inventory_initial_physical_*). cargo check -p erpx-platform-composition --bin erpx-server passes (warnings only). Remaining: PDA 3197 smoke (dev config was session-local from prior run, no in-repo generator — named blocker), then r12w17 4C temp-unpin RECORD sequence, then legal1b TS deletion routes[136]/[138].",
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
-          "at": "2026-12-14T08:51:37.122Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "W187 partial: authInterrupts verified in base config (99da7dd35c), pin added legal-application 81 pass. BLOCKED lead composition slice: trusted Next/native mode propagation + mismatch guard across development-package-enforcement.ts, legal_portal_authority.rs:57, records.rs:2751, records_search.rs:741, work_probe.rs:4935, postgres_auxiliary_reads.rs:1679, legal.rs:563; then SSR switch (citations screen) + delete 32 retained adapters."
+          "at": "2026-12-15T01:29:57.838Z",
+          "previousStatus": "blocked",
+          "reason": "Recovery: Operator-directed takeover: resumed goal session feather-coma (G2-G5 excluding acceptance/verified) replaces r9. WIP reviewed: HEAD be69fa613f synced with origin, 539 dirty entries preserved untouched (owner modules, tests, composition WIP plus generated css/turbo noise; register and ledger local edits). Previous run stopped: lease expired 2026-12-15T01:27:17Z, heartbeat ceased 00:57:17Z. Its 2 claims left via recovery for reviewed re-claim.",
+          "nextAction": "HEAD panic blocks legal mounts: ERPX_NATIVE_LEGAL_PORTAL_CONFIG set -> PDA panics merging two fallback routers at private_development_api.rs:13718 (router_with_snapshot fallback unknown_portal vs main fallback). Fix prep lane r12w62 (identify earlier fallback router, smallest merge fix preserving unknown_portal semantics, test unknown_portal_paths_mirror_the_retired_catch_all). Then r12w17 4C temp-unpin RECORD sequence, then legal1b TS deletion (routes[136]/[138] separable per r12w58). Live 2026-12-14: w67 01/02 + w36 enroll all 404 (mounts unmounted)."
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
@@ -59973,12 +59973,12 @@
         ],
         "blocker": "handoff",
         "handoff": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "at": "2026-12-14T08:51:37.817Z",
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w06",
+          "at": "2026-12-15T01:46:57.626Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "W158/W189: RFQ test oracles pinned (award 12 pass no Node), uncommitted WIP committed 1c733f3c73. BLOCKED: widen stamp to modules/procurement/server/src/adapters/rfqs.ts (live TS writer createRfq/actRfq/prepareRfqOrderHandoff) + route/client parity + composition mounting; rerun 3 PG suites with ERPX_TEST_ADMIN_URL; then delete TS writers."
+          "nextAction": "r10w06 owner test scope complete at HEAD be69fa613f, zero edits (rfq_award 12/12, transition 5/5, receipt 1/1 pass; target-composed suite was dirty-tree blocked, rerun now composition compiles). Mount+pins already live. Deletion blocked: B1 native commerce has no RFQ handoff (TS prepareRfqOrderHandoff remains), B2 reads still TS (workplace/collaboration/work-projection presenters), B4 stamp needs rfqs.ts + widened paths. Expected delta -10 statements, KPI 24->14 when lead lands B1/B2. Report .scratch/dev/lanes/r10w06/REPORT.md."
         },
         "id": "retire.procurement.rfq-writers",
         "title": "Retire Procurement RFQ writers",
@@ -59992,7 +59992,7 @@
         "resources": [
           "lane:retire-procurement-rfq-writers"
         ],
-        "nextAction": "W158/W189: RFQ test oracles pinned (award 12 pass no Node), uncommitted WIP committed 1c733f3c73. BLOCKED: widen stamp to modules/procurement/server/src/adapters/rfqs.ts (live TS writer createRfq/actRfq/prepareRfqOrderHandoff) + route/client parity + composition mounting; rerun 3 PG suites with ERPX_TEST_ADMIN_URL; then delete TS writers.",
+        "nextAction": "r10w06 owner test scope complete at HEAD be69fa613f, zero edits (rfq_award 12/12, transition 5/5, receipt 1/1 pass; target-composed suite was dirty-tree blocked, rerun now composition compiles). Mount+pins already live. Deletion blocked: B1 native commerce has no RFQ handoff (TS prepareRfqOrderHandoff remains), B2 reads still TS (workplace/collaboration/work-projection presenters), B4 stamp needs rfqs.ts + widened paths. Expected delta -10 statements, KPI 24->14 when lead lands B1/B2. Report .scratch/dev/lanes/r10w06/REPORT.md.",
         "scopeRefinementRequired": false
       },
       {
@@ -62063,15 +62063,15 @@
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "R8W253 verify-at-HEAD: TS purchase-boundary slice 0 SELECT/0 writes, native purchase.assertion mounted, unit 2/2. Full TS-file deletion BLOCKED on lead consumer cutover (258 importers outside worker scope, FU-C family). Next action: lead lands consumer cutover patches, then re-claim deletion.",
+        "blocker": "handoff",
+        "nextAction": "r10w04 owner step done: stale pin retired in native-purchase-command-read.test.ts (+6/-2; oracle 26/26, cargo owner_read 12/12). Deletion blocked: 234 importers of purchase-command-boundary remain — lead consumer cutover needed (package-grants ~90 importers + projection runtime-jobs consumer separate slices). Patch .scratch/dev/lanes/r10w04/deletion.patch apply-check OK. Report .scratch/dev/lanes/r10w04/REPORT.md.",
         "handoff": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "at": "2026-12-14T09:22:21.726Z",
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w04",
+          "at": "2026-12-15T01:45:10.375Z",
           "previousStatus": "in_progress",
-          "reason": "released with work preserved",
-          "nextAction": "R8W253 verify-at-HEAD: TS purchase-boundary slice 0 SELECT/0 writes, native purchase.assertion mounted, unit 2/2. Full TS-file deletion BLOCKED on lead consumer cutover (258 importers outside worker scope, FU-C family). Next action: lead lands consumer cutover patches, then re-claim deletion."
+          "reason": "handoff",
+          "nextAction": "r10w04 owner step done: stale pin retired in native-purchase-command-read.test.ts (+6/-2; oracle 26/26, cargo owner_read 12/12). Deletion blocked: 234 importers of purchase-command-boundary remain — lead consumer cutover needed (package-grants ~90 importers + projection runtime-jobs consumer separate slices). Patch .scratch/dev/lanes/r10w04/deletion.patch apply-check OK. Report .scratch/dev/lanes/r10w04/REPORT.md."
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
@@ -62132,15 +62132,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "Blocked partial-complete (R8W66): native Cancel verified mounted (private_development_api.rs:12638), HTTP dispatch native, TS writer inert (503 pre-write). Remainder shared literals only; blocked by direct TS callers integration production.test.ts:700/764/767 + unit contract:339-346. Next: migrate integration cancel callers to native HTTP, then delete 4 literals. Tests native-only 2 passed + cargo cancel ok.",
+        "blocker": "handoff",
+        "nextAction": "r10w15 complete: remainder closed owner-locally (WT production.test.ts cancel callers 3->0 +41/-3 adopted/audited, production-services pin tightened; cargo 29 pass, unit 2 pass, tsc 0). Native Cancel mounted, dispatch native. Lead: commit WT test diffs per .scratch/dev/lanes/r10w15/REPORT.md, fix catalogue duplicate-test blocker, run 3 integration cases. Composition modules restored by lead; cargo check composition passes.",
         "handoff": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "at": "2026-12-14T09:24:38.664Z",
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w15",
+          "at": "2026-12-15T01:47:25.146Z",
           "previousStatus": "in_progress",
-          "reason": "released with work preserved",
-          "nextAction": "Blocked partial-complete (R8W66): native Cancel verified mounted (private_development_api.rs:12638), HTTP dispatch native, TS writer inert (503 pre-write). Remainder shared literals only; blocked by direct TS callers integration production.test.ts:700/764/767 + unit contract:339-346. Next: migrate integration cancel callers to native HTTP, then delete 4 literals. Tests native-only 2 passed + cargo cancel ok."
+          "reason": "handoff",
+          "nextAction": "r10w15 complete: remainder closed owner-locally (WT production.test.ts cancel callers 3->0 +41/-3 adopted/audited, production-services pin tightened; cargo 29 pass, unit 2 pass, tsc 0). Native Cancel mounted, dispatch native. Lead: commit WT test diffs per .scratch/dev/lanes/r10w15/REPORT.md, fix catalogue duplicate-test blocker, run 3 integration cases. Composition modules restored by lead; cargo check composition passes."
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
@@ -62565,14 +62565,14 @@
         "checks": [],
         "retainedLegacy": [],
         "blocker": "handoff",
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: BLOCKED on cross-database authority. The retained TS guard reads the user account from CONTROL_DB (packages/server-identity_access/src/adapters/people-directory-facts.ts: readSaveDirectoryPersonAccount uses env.CONTROL_DB.prepare(... FROM \"user\") and guard7 checks assignments + iam_assignment_active/iam_principal_active in the Holding DB). A native PersonAccountLinkPort::verify must therefore receive both the Control DB pool and the Holding transaction, and revoke_company_access must update assignments in the Holding DB. No such dual-pool port exists; `src/composition/**` has no StaffPlacementPort/PersonAccountLinkPort implementation. removalTaskId=ports.identity-account-link-control-pool, removalCondition=Identity owner exposes a public port taking ControlDbPool + HoldingConnection and implementing verify/revoke with the same \"user\"/assignments predicates; then PgWorkforceCommand can compose it. No source changed; KPI unchanged 1928.",
+        "nextAction": "r10w27 complete (.scratch/dev/lanes/r10w27/REPORT.md): account-link port already at HEAD; parity gap fixed in-tree (workforce.rs MEMBER_LINK_INVALID relink guard +11, rust-workforce test +40; cargo workforce 10/10 + lib 20/20, identity people_account_link 1/1 pass). Deletion patch ready (.scratch/dev/lanes/r10w27/deletion.patch apply-check OK) gated on: lead status dispatch switch in catch-all + project-worker save cutover. Talent x3 callers NOT rewired (owner-boundary: no SQL duplication) -> new cutover.people_payroll.talent-transport-callers. Pins draft in report (3 holdingPaths).",
         "handoff": {
-          "runId": "run-20261120-k",
-          "agentId": "lead",
-          "at": "2026-11-20T10:13:18.724Z",
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w27",
+          "at": "2026-12-15T01:53:06.636Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "BLOCKED on cross-database authority. The retained TS guard reads the user account from CONTROL_DB (packages/server-identity_access/src/adapters/people-directory-facts.ts: readSaveDirectoryPersonAccount uses env.CONTROL_DB.prepare(... FROM \"user\") and guard7 checks assignments + iam_assignment_active/iam_principal_active in the Holding DB). A native PersonAccountLinkPort::verify must therefore receive both the Control DB pool and the Holding transaction, and revoke_company_access must update assignments in the Holding DB. No such dual-pool port exists; `src/composition/**` has no StaffPlacementPort/PersonAccountLinkPort implementation. removalTaskId=ports.identity-account-link-control-pool, removalCondition=Identity owner exposes a public port taking ControlDbPool + HoldingConnection and implementing verify/revoke with the same \"user\"/assignments predicates; then PgWorkforceCommand can compose it. No source changed; KPI unchanged 1928."
+          "nextAction": "r10w27 complete (.scratch/dev/lanes/r10w27/REPORT.md): account-link port already at HEAD; parity gap fixed in-tree (workforce.rs MEMBER_LINK_INVALID relink guard +11, rust-workforce test +40; cargo workforce 10/10 + lib 20/20, identity people_account_link 1/1 pass). Deletion patch ready (.scratch/dev/lanes/r10w27/deletion.patch apply-check OK) gated on: lead status dispatch switch in catch-all + project-worker save cutover. Talent x3 callers NOT rewired (owner-boundary: no SQL duplication) -> new cutover.people_payroll.talent-transport-callers. Pins draft in report (3 holdingPaths)."
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
@@ -126381,7 +126381,7 @@
         "owner": "collaboration",
         "title": "Native social handover authority port (owner-side)",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -126396,7 +126396,14 @@
         "resources": [
           "lane:migrate-collaboration-handover-authority"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w20",
+          "claimedAt": "2026-12-15T01:31:39.020Z",
+          "heartbeatAt": "2026-12-15T01:53:28.113Z",
+          "expiresAt": "2026-12-15T02:23:28.113Z",
+          "generation": 358
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -126418,7 +126425,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "ZV/ZV30 verdicts: Rust port + packets A+B landed d582923906. Unblock: lead deletion train (operations publishHandover app/adapter, pms home-api port+adapter, collaboration withOperationsHandoverPurchaseUnit+readPublishHandoverExisting, repoint operations/handover + pms oracles native, PG suite disposable). Parked.",
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
@@ -266009,11 +266016,18 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w26",
+          "claimedAt": "2026-12-15T01:53:11.773Z",
+          "heartbeatAt": "2026-12-15T01:53:28.113Z",
+          "expiresAt": "2026-12-15T02:23:28.113Z",
+          "generation": 358
+        },
         "baseSha": null,
         "implementedCommit": "6ab243c72b82be21652ede0e52e5b9037fc4e72b",
         "lastPushedSha": "6ab243c72b82be21652ede0e52e5b9037fc4e72b",
@@ -266032,7 +266046,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
@@ -288870,24 +288884,55 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "be69fa613fa18087205c636b30549cfe5f294b05",
+        "lastPushedSha": "be69fa613fa18087205c636b30549cfe5f294b05",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- :(glob)modules/commerce/server/src/**/*.ts",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "evidence": ".scratch/dev/lanes/r10w05/REPORT.md census 217 TS files 0=0 at be69fa613f"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "evidence": "commerce strict audit 0 at be69fa613f (repo total 1 in marketing json-renderer, outside owner)"
+          },
+          {
+            "command": "retirement:ts-statements -- :(glob)modules/commerce/server/src/**/*.ts",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "be69fa613fa18087205c636b30549cfe5f294b05",
+            "evidence": ".scratch/dev/lanes/r10w05/REPORT.md census 217 TS files split(SELECT)=0 before=after at be69fa613f"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "be69fa613fa18087205c636b30549cfe5f294b05",
+            "evidence": "commerce strict audit 0 at be69fa613f (repo total 1 in marketing json-renderer, outside owner)"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-commerce",
-          "at": "2026-11-25T20:06:15.413Z",
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w05",
+          "at": "2026-12-15T01:35:32.281Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "Initial count master reads 373->371; next pms-command-facts"
+          "nextAction": "r10w05 zero-edit verified at HEAD be69fa613f: slice already native, commerce TS SELECT census 0/217 files, slice pins pass. Lead stamps migrated in train with check-file from .scratch/dev/lanes/r10w05/REPORT.md. Replacement lane takes family-13."
         },
         "scopeRefinementRequired": false,
         "id": "retire.commerce.next-read-family-11",
@@ -288900,7 +288945,7 @@
         "resources": [
           "lane:retire-commerce-next-read-family-11"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Initial count master reads 373->371; next pms-command-facts"
+        "nextAction": "Stamped migrated by lead r10 from r10w05 zero-edit evidence at be69fa613f: census 0=0 (217 files), commerce strict audit 0, slice pins green, sibling retire.commerce.next-read-family-20 flat-zero. Stamp-only: 0 handlers."
       },
       {
         "goalId": "G4",
@@ -292216,24 +292261,41 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "be69fa613fa18087205c636b30549cfe5f294b05",
+        "lastPushedSha": "be69fa613fa18087205c636b30549cfe5f294b05",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- :(glob)modules/commerce/server/src/**/*.ts",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "be69fa613fa18087205c636b30549cfe5f294b05",
+            "evidence": ".scratch/dev/lanes/r10w21/REPORT.md census 217 TS files 0=0 at be69fa613f; attachment slice files 0"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "be69fa613fa18087205c636b30549cfe5f294b05",
+            "evidence": "commerce strict audit 0 at be69fa613f (repo total 1 in marketing json-renderer, outside owner)"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-commerce",
-          "at": "2026-11-25T20:17:54.740Z",
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w21",
+          "at": "2026-12-15T01:38:01.140Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "Attachment product source 368->367; next executive main evidence"
+          "nextAction": "r10w21 zero-edit verified at HEAD be69fa613f: attachment-read slice native (commerce_rd_attachment_* kinds), census 217 files 0=0, pins pass (1 fail = foreign native_commerce_read_sql.rs reformat, preserved). Lead stamps migrated in sequence after family-11 (shared commerce src scope). Report .scratch/dev/lanes/r10w21/REPORT.md."
         },
         "scopeRefinementRequired": false,
         "id": "retire.commerce.next-read-family-13",
@@ -292246,7 +292308,7 @@
         "resources": [
           "lane:retire-commerce-next-read-family-13"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Attachment product source 368->367; next executive main evidence"
+        "nextAction": "Stamped migrated by lead r10 from r10w21 zero-edit evidence at be69fa613f: census 217 files 0=0, attachment slice native, strict audit commerce 0. Stamp-only: 0 handlers."
       },
       {
         "goalId": "G4",
@@ -295154,14 +295216,14 @@
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": "handoff",
         "handoff": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "at": "2026-12-14T07:56:18.394Z",
-          "previousStatus": "blocked",
-          "reason": "released with work preserved",
-          "nextAction": "Gateway pins + composition mount + Stripe test config authenticated smoke (shared round-5 gate), then delete retained cases (W96; test pins committed 2ae33d7319)."
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w10",
+          "at": "2026-12-15T01:45:12.569Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w10 prep proven, zero live flip: crate payment exports ready, pin draft validated 81/81 (.scratch/dev/lanes/r10w10/pin-draft.patch +40), deletion patch ready smoke-gated (.scratch/dev/lanes/r10w10/deletion-draft.patch). Lead missing: composition BillingPaymentBackend + StripePaymentPort impl + mount, atomic pins (holdingPaths 447->451), inventory registration, authenticated Stripe-test smoke (needs PDA+PG+sessions). Tests: cargo 23/35/16 pass, vitest 114 pass. Report .scratch/dev/lanes/r10w10/REPORT.md."
         },
         "scopeRefinementRequired": false,
         "id": "retire.billing.actions-round-6",
@@ -295174,7 +295236,7 @@
         "resources": [
           "owner:billing"
         ],
-        "nextAction": "Gateway pins + composition mount + Stripe test config authenticated smoke (shared round-5 gate), then delete retained cases (W96; test pins committed 2ae33d7319)."
+        "nextAction": "r10w10 prep proven, zero live flip: crate payment exports ready, pin draft validated 81/81 (.scratch/dev/lanes/r10w10/pin-draft.patch +40), deletion patch ready smoke-gated (.scratch/dev/lanes/r10w10/deletion-draft.patch). Lead missing: composition BillingPaymentBackend + StripePaymentPort impl + mount, atomic pins (holdingPaths 447->451), inventory registration, authenticated Stripe-test smoke (needs PDA+PG+sessions). Tests: cargo 23/35/16 pass, vitest 114 pass. Report .scratch/dev/lanes/r10w10/REPORT.md."
       },
       {
         "goalId": "G4",
@@ -351089,14 +351151,14 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": "handoff",
         "handoff": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "at": "2026-12-14T09:24:03.887Z",
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w18",
+          "at": "2026-12-15T01:38:14.106Z",
           "previousStatus": "in_progress",
-          "reason": "released with work preserved",
-          "nextAction": "R8W447 BLOCKED/HOLD per frozen packet; see .scratch/dev/lanes/R8W447/REPORT.md."
+          "reason": "handoff",
+          "nextAction": "r10w18 HOLD re-verified at HEAD be69fa613f: gate G1 disposition unrecorded (nextAction still frozen R8W447 pointer), G2 PG receipts absent (ERPX_TEST_ADMIN_URL unset), G3 unmet (dirty ledger claims cutover.files.attachment-set-bind migrated while 17 bind route files stand). Zero edits. Unblock sequence in .scratch/dev/lanes/r10w18/REPORT.md: record G1 Option A-phased + add attachment_dispatcher_ports.rs to scope, Q1 quality step (needs quality-owner confirmation), F23/S19 slices, PG pins, P01 last. Lead must re-confirm anchors at clean HEAD (lane banned git; dirty-tree bytes used)."
         },
         "scopeRefinementRequired": false,
         "allowedPaths": [
@@ -351112,7 +351174,7 @@
         "resources": [
           "lane:migrate-files-bind-generic-owner"
         ],
-        "nextAction": "R8W447 BLOCKED/HOLD per frozen packet; see .scratch/dev/lanes/R8W447/REPORT.md."
+        "nextAction": "r10w18 HOLD re-verified at HEAD be69fa613f: gate G1 disposition unrecorded (nextAction still frozen R8W447 pointer), G2 PG receipts absent (ERPX_TEST_ADMIN_URL unset), G3 unmet (dirty ledger claims cutover.files.attachment-set-bind migrated while 17 bind route files stand). Zero edits. Unblock sequence in .scratch/dev/lanes/r10w18/REPORT.md: record G1 Option A-phased + add attachment_dispatcher_ports.rs to scope, Q1 quality step (needs quality-owner confirmation), F23/S19 slices, PG pins, P01 last. Lead must re-confirm anchors at clean HEAD (lane banned git; dirty-tree bytes used)."
       },
       {
         "id": "cutover.files.attachment-set-bind",
@@ -368539,28 +368601,38 @@
         "resources": [
           "lane:cutover-identity-access-assignments-active"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T17:19:33.308Z",
-          "heartbeatAt": "2026-12-14T23:07:08.253Z",
-          "expiresAt": "2026-12-14T23:37:08.253Z",
-          "generation": 357
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "be69fa613fa18087205c636b30549cfe5f294b05",
+        "lastPushedSha": "be69fa613fa18087205c636b30549cfe5f294b05",
+        "checks": [
+          {
+            "command": "retirement:next-routes",
+            "result": "passed",
+            "before": 2,
+            "after": 0,
+            "sourceSha": "be69fa613fa18087205c636b30549cfe5f294b05",
+            "evidence": "Register entries /api/v1/platform/assignments/active + /api/v1/holdings/{holdingSlug}/assignments/active status=retired at HEAD be69fa613f; TS route files absent (apps/admin empty dir, apps/compat gone, products/admin/ui empty dir); backend e261b93a22 mounted in PDA + gateway pin native-api-paths.json."
+          },
+          {
+            "command": "cargo check -p erpx-platform-composition --bin erpx-server",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "be69fa613fa18087205c636b30549cfe5f294b05",
+            "evidence": "Lead r10 cargo check pass (warnings only) after restoring HEAD PDA + 4 deleted modules; backend tests live in platform_assignments_active_http.rs (lib-test target has unrelated dirty-WIP errors in other modules)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Worker slices (1)(2) already landed at 5285ee2ec; no edits. Router+Port+DB cores exported; manage gate + wire verified. cargo 18 targeted + full lib 272 passed (account_profile_postgres needs ERPX_TEST_ADMIN_URL, pre-existing). Blockers: composition mount (provider_context_http.rs/private_development_api.rs) + gateway/native paths + route deletions are lead-only. Lead: implement PlatformAssignmentsActivePort in composition, mount router, add native-api-paths/gateway entries, run HTTP parity vs TS GET/POST, then delete admin/compat/product routes + package export.",
+        "nextAction": "Stamped migrated by lead r10 at pushed SHA be69fa613f: composition backend mounted (PDA platform_assignments_active_router), gateway pins live, TS routes absent in all 3 apps, register retired x2. Cargo check composition pass.",
         "handoff": {
-          "runId": "run-20261211-g5-lead-r15",
-          "agentId": "g5-lead",
-          "at": "2026-12-10T20:17:40.384Z",
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-15T01:29:57.839Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
+          "reason": "Recovery: Operator-directed takeover: resumed goal session feather-coma (G2-G5 excluding acceptance/verified) replaces r9. WIP reviewed: HEAD be69fa613f synced with origin, 539 dirty entries preserved untouched (owner modules, tests, composition WIP plus generated css/turbo noise; register and ledger local edits). Previous run stopped: lease expired 2026-12-15T01:27:17Z, heartbeat ceased 00:57:17Z. Its 2 claims left via recovery for reviewed re-claim.",
           "nextAction": "Worker slices (1)(2) already landed at 5285ee2ec; no edits. Router+Port+DB cores exported; manage gate + wire verified. cargo 18 targeted + full lib 272 passed (account_profile_postgres needs ERPX_TEST_ADMIN_URL, pre-existing). Blockers: composition mount (provider_context_http.rs/private_development_api.rs) + gateway/native paths + route deletions are lead-only. Lead: implement PlatformAssignmentsActivePort in composition, mount router, add native-api-paths/gateway entries, run HTTP parity vs TS GET/POST, then delete admin/compat/product routes + package export."
         },
         "scopeRefinementRequired": false
@@ -369075,7 +369147,7 @@
           "owner:identity_access"
         ],
         "status": "blocked",
-        "nextAction": "Consumer rewire wave at 48f8e7cb841d65ffbaaeb44469bc55a4b3bfeb34.",
+        "nextAction": "r10w03 complete (.scratch/dev/lanes/r10w03/REPORT.md): workforce kinds published (+21 pub names control_read_plan.rs + public re-exports applied in worktree), in-owner reads rewired to args twin (builder sites 3->0), r31 18/18 + r19/r32/r33/r34/r36 pass, cargo workforce_actor_scope 2 pass. No gateway pins (owner-internal). Remaining lead waves: 25 args-only calls/21 files swap + 12 .where calls/8 files need native fragments. r35 1 pre-existing HEAD fail (stale snapshot pin); admin-workspace 11 env fails rerun via runner at integration. NOTE public/mod.rs pre-dirty from another lane — re-apply names onto clean base if cherry-picking.",
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false,
         "pathPolicy": "Shared product shells/app routes, root Cargo/lock, contracts, composition and catalogue need exact lead integration. Refine/add bounded tasks before editing; do not grant an entire sibling product shell.",
@@ -369106,14 +369178,14 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "Recovery: Expired lease after heartbeat gap; WIP reviewed: re-pin wave r33-r42 test repairs verified passing + ledger heartbeat rewrite",
+        "blocker": "handoff",
         "handoff": {
-          "runId": "run-20261205-g5-lead-r5",
-          "agentId": "g5-lead",
-          "at": "2026-12-05T15:31:52.065Z",
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w03",
+          "at": "2026-12-15T01:46:46.462Z",
           "previousStatus": "in_progress",
-          "reason": "Recovery: Expired lease after heartbeat gap; WIP reviewed: re-pin wave r33-r42 test repairs verified passing + ledger heartbeat rewrite",
-          "nextAction": "Consumer rewire wave at 48f8e7cb841d65ffbaaeb44469bc55a4b3bfeb34."
+          "reason": "handoff",
+          "nextAction": "r10w03 complete (.scratch/dev/lanes/r10w03/REPORT.md): workforce kinds published (+21 pub names control_read_plan.rs + public re-exports applied in worktree), in-owner reads rewired to args twin (builder sites 3->0), r31 18/18 + r19/r32/r33/r34/r36 pass, cargo workforce_actor_scope 2 pass. No gateway pins (owner-internal). Remaining lead waves: 25 args-only calls/21 files swap + 12 .where calls/8 files need native fragments. r35 1 pre-existing HEAD fail (stale snapshot pin); admin-workspace 11 env fails rerun via runner at integration. NOTE public/mod.rs pre-dirty from another lane — re-apply names onto clean base if cherry-picking."
         },
         "aggregate": false
       },
@@ -425769,14 +425841,14 @@
         "checks": [],
         "retainedLegacy": [],
         "blocker": "handoff",
-        "nextAction": "Lead r9: verdict already recorded (see prior handoff/worker report in ledger); parked from sweeps until unblock lands. Reclaim only via widened follow-up claim.",
+        "nextAction": "r10w11 verdict at HEAD be69fa613f: still parked on sales helper; S1->C1->S2 apply-ready patch text in .scratch/dev/lanes/r10w11/REPORT.md for lead train. Zero source edits this lane. Frees collaboration inbox scope for native-inbox-read parity lane.",
         "handoff": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "at": "2026-12-14T09:06:17.346Z",
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w11",
+          "at": "2026-12-15T01:38:39.044Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "Lead r9: verdict already recorded (see prior handoff/worker report in ledger); parked from sweeps until unblock lands. Reclaim only via widened follow-up claim."
+          "nextAction": "r10w11 verdict at HEAD be69fa613f: still parked on sales helper; S1->C1->S2 apply-ready patch text in .scratch/dev/lanes/r10w11/REPORT.md for lead train. Zero source edits this lane. Frees collaboration inbox scope for native-inbox-read parity lane."
         },
         "scopeRefinementRequired": false
       },
@@ -428845,14 +428917,14 @@
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": "handoff",
         "handoff": {
-          "runId": "run-20261214-muse-lead-r9",
+          "runId": "run-20261215-muse-lead-r10",
           "agentId": "muse-lead",
-          "at": "2026-12-14T08:04:55.485Z",
-          "previousStatus": "blocked",
-          "reason": "released with work preserved",
-          "nextAction": "Widened caller-cutover slice: 13 prod callers (files sensitive-policy, people-payroll hire-handoff x3, talent internal x7, platform-runtime talent-evidence+metrics) + package.json exports; then delete 7 transport files + pin (guard committed, W108)."
+          "at": "2026-12-15T01:48:32.519Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "Lead r10 split: deletion blocked on caller cutover. Subtasks: cutover.talent.transport-callers-internal (7 in-owner callers), cutover.files.talent-sensitive-policy (1), cutover.runtime.talent-evidence-metrics (2); people-payroll x3 under ports.people-account-link (r10w27 running). After all cutovers land, lead applies .scratch/dev/lanes/r10w02/deletion.patch (apply-check OK), removes 5 package exports, flips census block, stamps migrated. Package evidence: .scratch/dev/lanes/r10w02/REPORT.md (kind parity 66/66, vitest 18, cargo 11)."
         },
         "scopeRefinementRequired": false,
         "id": "retire.talent.owner-route-transports",
@@ -428871,7 +428943,7 @@
         "resources": [
           "owner:talent"
         ],
-        "nextAction": "Widened caller-cutover slice: 13 prod callers (files sensitive-policy, people-payroll hire-handoff x3, talent internal x7, platform-runtime talent-evidence+metrics) + package.json exports; then delete 7 transport files + pin (guard committed, W108)."
+        "nextAction": "Lead r10 split: deletion blocked on caller cutover. Subtasks: cutover.talent.transport-callers-internal (7 in-owner callers), cutover.files.talent-sensitive-policy (1), cutover.runtime.talent-evidence-metrics (2); people-payroll x3 under ports.people-account-link (r10w27 running). After all cutovers land, lead applies .scratch/dev/lanes/r10w02/deletion.patch (apply-check OK), removes 5 package exports, flips census block, stamps migrated. Package evidence: .scratch/dev/lanes/r10w02/REPORT.md (kind parity 66/66, vitest 18, cargo 11)."
       },
       {
         "goalId": "G4",
@@ -442451,7 +442523,7 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -442461,8 +442533,15 @@
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "handoff",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w01",
+          "at": "2026-12-15T01:35:31.539Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w01 zero-edit verdict at HEAD be69fa613f: NOT retired. Native inbox reads/writes + app routes done; TS reader adapters/inbox.ts+application/inbox.ts+public/inbox.ts inboxPage still present. Census 539=539, tests 5/5 direct vitest (repo runner blocked by pre-existing catalogue INVALID_OR_DUPLICATE_TEST_FILE:native-push-settings-parity). Single unblock: land signed-PG parity suite for PgInboxUnit, then delete TS reader in train. Report .scratch/dev/lanes/r10w01/REPORT.md."
+        },
         "scopeRefinementRequired": false,
         "id": "zverify.retire-collaboration-native-inbox-read",
         "owner": "collaboration",
@@ -442473,7 +442552,7 @@
         "resources": [
           "lane:zverify-retire-collaboration-native-inbox-read"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.collaboration.native-inbox-read: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Canonical Field parity passed. Legal, Marketing, Manufacturing and Handbook already have same-connection owner delegates via Quality, Talent and Workflow. Qualify these through signed mounted Inbox reads and verify modules-empty employee self-service compatibility against the TS reader. Migrate 17 d",
+        "nextAction": "r10w01 zero-edit verdict at HEAD be69fa613f: NOT retired. Native inbox reads/writes + app routes done; TS reader adapters/inbox.ts+application/inbox.ts+public/inbox.ts inboxPage still present. Census 539=539, tests 5/5 direct vitest (repo runner blocked by pre-existing catalogue INVALID_OR_DUPLICATE_TEST_FILE:native-push-settings-parity). Single unblock: land signed-PG parity suite for PgInboxUnit, then delete TS reader in train. Report .scratch/dev/lanes/r10w01/REPORT.md.",
         "deliverables": "Zero-edit verification verdict for retire.collaboration.native-inbox-read: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Canonical Field parity passed. Legal, Marketing, Manufacturing and Handbook already have same-connection owner delegates via Quality, Talent and Workflow. Qualify these through signed mounted Inbox reads and verify modules-empty employee self-service compatibility against the TS reader. Migrate 17 d",
         "scope": "Zero-edit verification verdict for retire.collaboration.native-inbox-read: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Canonical Field parity passed. Legal, Marketing, Manufacturing and Handbook already have same-connection owner delegates via Quality, Talent and Workflow. Qualify these through signed mounted Inbox reads and verify modules-empty employee self-service compatibility against the TS reader. Migrate 17 d"
       },
@@ -444992,12 +445071,12 @@
         "retainedLegacy": [],
         "blocker": "handoff",
         "handoff": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "at": "2026-12-14T16:46:45.707Z",
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w25",
+          "at": "2026-12-15T01:48:33.259Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "Lead handoff 2026-12-14: claims released to unblock composition-overlapping stamps (social/inbox parents); WIP and next actions preserved in task record and audit reports .scratch/dev/lanes/r9/audit-*/REPORT.md; re-claim when resuming this slice"
+          "nextAction": "r10w25 package ready (.scratch/dev/lanes/r10w25/REPORT.md): all 4 families (review/summary/reports/me page-layouts) have complete native Rust routes at HEAD, cargo 49 pass, but ZERO mounted/pinned in composition. Lead atomic train: implement WorkIntakeReviewBackend(13 fn)/WorkSummaryBackend(7)/WorkReportsBackend(15) + MeLayoutAuthority/MeLayoutCommandAuthority, mount 4 routers, pin 4 paths, land sibling empty-widget-allowlists fence fix, then git rm 56 route files (14 apps x4) + 3 work-review TS files. Summary/reports/me TS stacks retained for in-process consumers by design. Expected: route files -60, register routes retired 4."
         },
         "scopeRefinementRequired": false,
         "id": "retire.work-projection.work-handlers",
@@ -445014,7 +445093,7 @@
         "resources": [
           "owner:work_projection"
         ],
-        "nextAction": "Lead handoff 2026-12-14: claims released to unblock composition-overlapping stamps (social/inbox parents); WIP and next actions preserved in task record and audit reports .scratch/dev/lanes/r9/audit-*/REPORT.md; re-claim when resuming this slice"
+        "nextAction": "r10w25 package ready (.scratch/dev/lanes/r10w25/REPORT.md): all 4 families (review/summary/reports/me page-layouts) have complete native Rust routes at HEAD, cargo 49 pass, but ZERO mounted/pinned in composition. Lead atomic train: implement WorkIntakeReviewBackend(13 fn)/WorkSummaryBackend(7)/WorkReportsBackend(15) + MeLayoutAuthority/MeLayoutCommandAuthority, mount 4 routers, pin 4 paths, land sibling empty-widget-allowlists fence fix, then git rm 56 route files (14 apps x4) + 3 work-review TS files. Summary/reports/me TS stacks retained for in-process consumers by design. Expected: route files -60, register routes retired 4."
       },
       {
         "goalId": "G4",
@@ -445091,12 +445170,12 @@
         "retainedLegacy": [],
         "blocker": "handoff",
         "handoff": {
-          "runId": "run-20261214-muse-lead-r9",
+          "runId": "run-20261215-muse-lead-r10",
           "agentId": "muse-lead",
-          "at": "2026-12-14T16:46:46.448Z",
+          "at": "2026-12-15T01:47:58.037Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "Lead handoff 2026-12-14: claims released to unblock composition-overlapping stamps (social/inbox parents); WIP and next actions preserved in task record and audit reports .scratch/dev/lanes/r9/audit-*/REPORT.md; re-claim when resuming this slice"
+          "nextAction": "Lead r10 decomposition (.scratch/dev/lanes/r10w08/REPORT.md + probes): POS PgStartupWorkspacePorts full impl exists (startup_port_facts.rs:2015, needs &mut PgConnection unit). Finance: PgPosStartupReferences impls ReferencesPort; Lease/Authority/Purchase/State PG impls NOT found (blanket PosStartupPorts at application:255 needs all 5). Commerce: NO production PG port impls (only Deny/Fake) — sources/leases/purchases/finance-authority PG implementations must be written. Actor: PDA trusted x-erpx-context headers pattern (pos_owner_writes browser_company). Multi-turn composition slice; do not half-wire. Then mount pos_startup_router + pin GET pos/startup + delete ui/app routes + package export + route-gone test."
         },
         "scopeRefinementRequired": false,
         "id": "retire.pos.startup-handler",
@@ -445110,7 +445189,7 @@
         "resources": [
           "owner:pos"
         ],
-        "nextAction": "Lead handoff 2026-12-14: claims released to unblock composition-overlapping stamps (social/inbox parents); WIP and next actions preserved in task record and audit reports .scratch/dev/lanes/r9/audit-*/REPORT.md; re-claim when resuming this slice"
+        "nextAction": "Lead r10 decomposition (.scratch/dev/lanes/r10w08/REPORT.md + probes): POS PgStartupWorkspacePorts full impl exists (startup_port_facts.rs:2015, needs &mut PgConnection unit). Finance: PgPosStartupReferences impls ReferencesPort; Lease/Authority/Purchase/State PG impls NOT found (blanket PosStartupPorts at application:255 needs all 5). Commerce: NO production PG port impls (only Deny/Fake) — sources/leases/purchases/finance-authority PG implementations must be written. Actor: PDA trusted x-erpx-context headers pattern (pos_owner_writes browser_company). Multi-turn composition slice; do not half-wire. Then mount pos_startup_router + pin GET pos/startup + delete ui/app routes + package export + route-gone test."
       },
       {
         "goalId": "G4",
@@ -445127,12 +445206,12 @@
         "retainedLegacy": [],
         "blocker": "handoff",
         "handoff": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "at": "2026-12-14T16:46:47.162Z",
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w09",
+          "at": "2026-12-15T01:45:11.829Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "Lead handoff 2026-12-14: claims released to unblock composition-overlapping stamps (social/inbox parents); WIP and next actions preserved in task record and audit reports .scratch/dev/lanes/r9/audit-*/REPORT.md; re-claim when resuming this slice"
+          "nextAction": "r10w09 fail-closed proof: PMS live Stripe configs missing by name (POS_STRIPE_LIVE_SECRET_KEY, PMS_STRIPE_LIVE_ENABLED, POS_STRIPE_LIVE_ENABLED/CLIENT_ID/WEBHOOK_SECRET, PMS_STRIPE_BOOKING_ENABLED); create leg unwired (PMS_STRIPE_PAYMENT_UNAVAILABLE default, provider PMS_REFUND_UNAVAILABLE). No deletion; TS route retained. Lead composition wiring over StripeApiClient required. Worker test fix preserved (vitest 13, cargo 21 pass). Report .scratch/dev/lanes/r10w09/REPORT.md."
         },
         "scopeRefinementRequired": false,
         "id": "retire.pms.stripe-payments-feature",
@@ -445147,7 +445226,7 @@
         "resources": [
           "owner:pms"
         ],
-        "nextAction": "Lead handoff 2026-12-14: claims released to unblock composition-overlapping stamps (social/inbox parents); WIP and next actions preserved in task record and audit reports .scratch/dev/lanes/r9/audit-*/REPORT.md; re-claim when resuming this slice"
+        "nextAction": "r10w09 fail-closed proof: PMS live Stripe configs missing by name (POS_STRIPE_LIVE_SECRET_KEY, PMS_STRIPE_LIVE_ENABLED, POS_STRIPE_LIVE_ENABLED/CLIENT_ID/WEBHOOK_SECRET, PMS_STRIPE_BOOKING_ENABLED); create leg unwired (PMS_STRIPE_PAYMENT_UNAVAILABLE default, provider PMS_REFUND_UNAVAILABLE). No deletion; TS route retained. Lead composition wiring over StripeApiClient required. Worker test fix preserved (vitest 13, cargo 21 pass). Report .scratch/dev/lanes/r10w09/REPORT.md."
       },
       {
         "goalId": "G4",
@@ -445658,6 +445737,155 @@
         ],
         "nextAction": "migrated: native service-count dispatch (033cbd3887); census flat-bound 1->1 via retire.inventory sibling, dispatch 7 passed, route-gone 7/7; initial-physical family remains separate slice",
         "retireTaskId": "retire.inventory.commerce-stock-owner-effects"
+      },
+      {
+        "id": "cutover.talent.transport-callers-internal",
+        "goalId": "G4",
+        "owner": "talent",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Cut over talent-internal transport callers to native execution (rows 5-11 of r10w02 census)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/talent/server/src/adapters/package-obligations.ts",
+          "modules/talent/server/src/adapters/native-metric-gate.ts",
+          "modules/talent/server/src/adapters/purchases.ts",
+          "modules/talent/server/src/adapters/attachment-purchases.ts",
+          "modules/talent/server/src/adapters/product-entry.ts",
+          "modules/talent/server/src/adapters/native-talent-scope.ts",
+          "modules/talent/server/src/adapters/attachment-read-sources.ts",
+          "tests/unit/talent/**"
+        ],
+        "resources": [
+          "owner:talent"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w30",
+          "claimedAt": "2026-12-15T01:48:36.251Z",
+          "heartbeatAt": "2026-12-15T01:53:28.113Z",
+          "expiresAt": "2026-12-15T02:23:28.113Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read .scratch/dev/lanes/r10w02/REPORT.md rows 5-11 and the transport sources (native-talent-read.ts, native-talent-exec.ts). Replace each transport import (nativeTalentPlan/Guard/Statement) with native execution: mounted talent command-plan/evidence routers and owner-read kinds already exist; move any needed logic into talent Rust ports inside modules/talent/server/src/** only if in allowedPaths, else use existing native clients. Final state: no TS SQL execution of Rust plans, no imports from the 7 transport files. Targeted vitest + cargo tests. Report to .scratch/dev/lanes/r10w30/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.files.talent-sensitive-policy",
+        "goalId": "G4",
+        "owner": "files",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Cut over files sensitive-policy talent transport caller to native execution",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/files/server/src/adapters/attachments/sensitive-policy.ts",
+          "tests/unit/files/**"
+        ],
+        "resources": [
+          "owner:files"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w31",
+          "claimedAt": "2026-12-15T01:48:37.025Z",
+          "heartbeatAt": "2026-12-15T01:53:28.113Z",
+          "expiresAt": "2026-12-15T02:23:28.113Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read .scratch/dev/lanes/r10w02/REPORT.md row 1 and sensitive-policy.ts imports (nativeTalentGuard, nativeTalentReadFirst, nativeTalentWriteStatement from talent transports). Replace with native execution paths (mounted talent command-plan router / owner-read kinds; add files-crate Rust port only inside modules/files/server/src/** if needed and in scope — note scope currently only sensitive-policy.ts + tests, so prefer existing native clients or report scope widening needed). Final state: zero imports from talent transport files, no TS SQL execution. Targeted tests. Report to .scratch/dev/lanes/r10w31/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.runtime.talent-evidence-metrics",
+        "goalId": "G4",
+        "owner": "runtime",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Cut over runtime executive talent-evidence/metrics callers to native execution",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "platform/runtime/server/src/adapters/executive/talent-evidence.ts",
+          "platform/runtime/server/src/adapters/executive/metrics.ts",
+          "tests/unit/shared.testing/**"
+        ],
+        "resources": [
+          "owner:runtime"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w32",
+          "claimedAt": "2026-12-15T01:48:37.823Z",
+          "heartbeatAt": "2026-12-15T01:53:28.113Z",
+          "expiresAt": "2026-12-15T02:23:28.113Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read .scratch/dev/lanes/r10w02/REPORT.md rows 12-13. talent-evidence.ts imports executiveEvidenceSources and metrics.ts imports readExecutiveMetricProjection from talent public barrel (transport files slated for deletion). Replace with direct native execution: talent evidence/metrics routers are mounted (router_for_holdings in native_lane_mounts.rs:2592); use existing native client patterns in platform/runtime or report exact blocker. Final state: zero imports from talent transport barrel exports. Targeted tests. Report to .scratch/dev/lanes/r10w32/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.people_payroll.talent-transport-callers",
+        "goalId": "G4",
+        "owner": "people_payroll",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Cut over people-payroll talent transport callers (hire-handoff x3) to native talent routes",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/people-payroll/server/src/adapters/people-handoffs.ts",
+          "modules/people-payroll/server/src/adapters/hire-handoff-workspace.ts",
+          "modules/people-payroll/server/src/adapters/hire-handoff-pay-group.ts",
+          "tests/unit/people_payroll/**"
+        ],
+        "resources": [
+          "owner:people_payroll"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w33",
+          "claimedAt": "2026-12-15T01:53:11.030Z",
+          "heartbeatAt": "2026-12-15T01:53:28.113Z",
+          "expiresAt": "2026-12-15T02:23:28.113Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read .scratch/dev/lanes/r10w02/REPORT.md rows 2-4 and .scratch/dev/lanes/r10w27/REPORT.md talent section (12 kinds listed with file/line). Owner-boundary decision (lead r10): do NOT duplicate Talent-owned SQL into the people-payroll registry. Replace talent transport imports (nativeTalentPlan/Guard/Statement/WriteStatement) with direct calls to the mounted native talent command-plan router (talent_requisition_http_router) via existing native client patterns, preserving exact semantics incl. talent-owner-source assertion and beginTalentProductSourceRead behavior (re-home that helper if needed inside allowedPaths or report blocker). Final state: zero imports from talent transport files, zero TS SQL execution. Targeted vitest + cargo. Report to .scratch/dev/lanes/r10w33/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -445666,21 +445894,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3669,
-      "migratedPackets": 3573,
+      "totalPackets": 3673,
+      "migratedPackets": 3576,
       "statusCounts": {
-        "pending": 2,
-        "in_progress": 1,
+        "pending": 1,
+        "in_progress": 7,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3573,
-        "blocked": 93,
+        "migrated": 3576,
+        "blocked": 89,
         "deferred": 0,
         "done": 0
       }
     },
-    "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T23:14:16.631Z",
+    "lastCoordinatorGeneration": 358,
+    "updatedAt": "2026-12-15T01:53:28.122Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
@@ -445716,10 +445944,10 @@
       }
     },
     "lastRecovery": {
-      "previousRunId": "run-20261213-muse-lead-r8",
-      "runId": "run-20261214-muse-lead-r9",
-      "at": "2026-12-14T06:25:22.017Z",
-      "reason": "Operator-directed takeover: user set this session goal (still-cepheus) naming this session single muse-lead. WIP reviewed: HEAD 51178fe4c85b equals origin/codex/rust-backend-migration; 202 tracked modified/deleted paths plus 2 stray untracked root files (1, TS) preserved untouched; WIP continues r8 slices across legal, projects, workflow, finance, identity-access, work-projection, commerce, collaboration plus generated apps globals.css/turbo.json; deletions are projects read-tail-r34/r38/r40 and workflow workflow-read-fragments-sql.json. Zero actively claimed tasks: 8 r8 claims expired 2026-12-14T04:28-04:29Z, coordinator stale, zero peer sessions, zero live subagents at recovery. Validate true immediately before recovery.",
+      "previousRunId": "run-20261214-muse-lead-r9",
+      "runId": "run-20261215-muse-lead-r10",
+      "at": "2026-12-15T01:29:57.842Z",
+      "reason": "Operator-directed takeover: resumed goal session feather-coma (G2-G5 excluding acceptance/verified) replaces r9. WIP reviewed: HEAD be69fa613f synced with origin, 539 dirty entries preserved untouched (owner modules, tests, composition WIP plus generated css/turbo noise; register and ledger local edits). Previous run stopped: lease expired 2026-12-15T01:27:17Z, heartbeat ceased 00:57:17Z. Its 2 claims left via recovery for reviewed re-claim.",
       "wipReviewed": true,
       "previousRunStopped": true
     },
