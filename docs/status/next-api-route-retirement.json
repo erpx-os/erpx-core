@@ -1,14 +1,14 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "259995de03c839547c53bbb351bedb6904ce51a2",
+  "sourceSha": "c53ff22091ef5094469af50cb4e7b05c0d5f87f9",
   "generatedAt": "2026-12-15T13:03:07Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 198,
-    "remaining": 50,
-    "deleteReady": 43,
+    "retired": 199,
+    "remaining": 49,
+    "deleteReady": 44,
     "catchAlls": 31,
     "R3-ts-read": 62,
     "R2-native-exec": 1,
@@ -11441,7 +11441,7 @@
       ],
       "class": "R3-ts-read",
       "catchAll": true,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
           "path": "/api/v1/holdings/{holdingSlug}/overtime-requests",
@@ -11451,22 +11451,52 @@
             "PATCH"
           ],
           "owner": "people-payroll native_r3_overtime_requests + native_r3_overtime_commands"
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/overtime-requests/preview",
+          "methods": [
+            "POST",
+            "PATCH"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/overtime-requests/eligibility",
+          "methods": [
+            "POST",
+            "PATCH"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/overtime-requests/{id}",
+          "methods": [
+            "GET",
+            "POST",
+            "PATCH"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
-      "consumers": [
-        "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/overtime-requests/[[...path]]/route.ts",
-        "apps/people/src/app/api/v1/holdings/[holdingSlug]/overtime-requests/[[...path]]/route.ts"
-      ],
+      "consumers": [],
       "blockers": [
-        "Root POST/PATCH create is native-bound (PgOvertimeCreate) and gateway-pinned; preview is bound (PgOvertimePreview) but unpinned pending purchased-read gate parity",
-        "WAIVER: {id} command + eligibility arms fail-closed (503) until slices C/D land; TS catch-all keeps serving preview/command/eligibility subpaths — file deletion blocked on C/D",
-        "Thin header actor divergence accepted in disabled enforcement only (no purchased-command gate; TS receipts do not replay against Rust)"
+        "purchased-read gate unbound for preview (withWorkforcePurchasedRead parity pending, r16w118 §5.1) — accepted waiver",
+        "purchased-command gate unbound for eligibility (r16w118 §5.2) — accepted waiver; slices B/C precedent",
+        "thin header actor fingerprint divergence for idempotency replay (r16w118 §5.3) — retained",
+        "TS preview/eligibility wrappers retained in adapters/overtime.ts (integration journey consumer; no route reaches them)"
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/overtime-requests",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/overtime-requests/{}",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/overtime-requests",
-        "acme.jesadakorn.com|PATCH|/api/v1/holdings/{holdingSlug}/overtime-requests"
+        "acme.jesadakorn.com|PATCH|/api/v1/holdings/{holdingSlug}/overtime-requests",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/overtime-requests/preview",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/overtime-requests/eligibility",
+        "acme.jesadakorn.com|PATCH|/api/v1/holdings/{holdingSlug}/overtime-requests/preview",
+        "acme.jesadakorn.com|PATCH|/api/v1/holdings/{holdingSlug}/overtime-requests/eligibility"
       ],
       "deletionPlan": [
         "keep handler until every blocker is cleared",
@@ -11476,7 +11506,7 @@
         "delete dead server adapter/helper only after no other consumer references it"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L14",

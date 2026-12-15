@@ -8,7 +8,6 @@
 @source "../../../../modules/agent/server/src/adapters/collaboration-ai-sources.ts";
 @source "../../../../modules/agent/server/src/adapters/collaboration-home-sources.ts";
 @source "../../../../modules/agent/server/src/adapters/collaboration-text-sources.ts";
-@source "../../../../modules/agent/server/src/adapters/executive-evidence-sources.ts";
 @source "../../../../modules/agent/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/agent/server/src/adapters/native-agent-lock.ts";
 @source "../../../../modules/agent/server/src/adapters/native-agent-read.ts";
@@ -28,7 +27,6 @@
 @source "../../../../modules/agent/server/src/public/collaboration-ai-sources.ts";
 @source "../../../../modules/agent/server/src/public/collaboration-home-sources.ts";
 @source "../../../../modules/agent/server/src/public/collaboration-text-sources.ts";
-@source "../../../../modules/agent/server/src/public/executive-evidence-sources.ts";
 @source "../../../../modules/agent/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/agent/server/src/public/native-agent-workspace.ts";
 @source "../../../../modules/agent/server/src/public/social-ai-source-locks.ts";
@@ -84,7 +82,6 @@
 @source "../../../../modules/billing/server/src/adapters/beta-billing.ts";
 @source "../../../../modules/billing/server/src/adapters/beta-management-facts.ts";
 @source "../../../../modules/billing/server/src/adapters/beta-onboarding-effects.ts";
-@source "../../../../modules/billing/server/src/adapters/executive-main-evidence-sources.ts";
 @source "../../../../modules/billing/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/billing/server/src/adapters/executive-metric-watermarks.ts";
 @source "../../../../modules/billing/server/src/adapters/native-billing-owner-write.ts";
@@ -94,7 +91,6 @@
 @source "../../../../modules/billing/server/src/public/beta-billing.ts";
 @source "../../../../modules/billing/server/src/public/beta-management-facts.ts";
 @source "../../../../modules/billing/server/src/public/beta-onboarding-effects.ts";
-@source "../../../../modules/billing/server/src/public/executive-main-evidence-sources.ts";
 @source "../../../../modules/billing/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/billing/server/src/public/executive-metric-watermarks.ts";
 @source "../../../../modules/billing/ui/src/components/billing-console.tsx";
@@ -107,11 +103,9 @@
 @source "../../../../modules/brand/server/src/adapters/native-brand-management.ts";
 @source "../../../../modules/brand/server/src/adapters/native-brand-read-ports.ts";
 @source "../../../../modules/brand/server/src/adapters/native-lane-39/client.ts";
-@source "../../../../modules/brand/server/src/adapters/native-lane-39/evidence-client.ts";
 @source "../../../../modules/brand/server/src/adapters/workspace-choice-brand.ts";
 @source "../../../../modules/brand/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/brand/server/src/public/native-brand-management.ts";
-@source "../../../../modules/brand/server/src/public/native-lane-39/evidence-client.ts";
 @source "../../../../modules/brand/server/src/public/workspace-choice-brand.ts";
 @source "../../../../modules/brand/ui/src/adapters/server/native-brand-identity-page.ts";
 @source "../../../../modules/brand/ui/src/adapters/server/native-brand-identity.ts";
@@ -128,7 +122,6 @@
 @source "../../../../modules/collaboration/server/src/adapters/attachments-service-facts.ts";
 @source "../../../../modules/collaboration/server/src/adapters/beta-management-facts.ts";
 @source "../../../../modules/collaboration/server/src/adapters/collaboration-work.ts";
-@source "../../../../modules/collaboration/server/src/adapters/executive-main-evidence-sources.ts";
 @source "../../../../modules/collaboration/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/collaboration/server/src/adapters/field-command-owner.ts";
 @source "../../../../modules/collaboration/server/src/adapters/final-root-owner-projection-sources.ts";
@@ -249,7 +242,6 @@
 @source "../../../../modules/collaboration/server/src/public/attachments-service-facts.ts";
 @source "../../../../modules/collaboration/server/src/public/beta-management-facts.ts";
 @source "../../../../modules/collaboration/server/src/public/collaboration-work.ts";
-@source "../../../../modules/collaboration/server/src/public/executive-main-evidence-sources.ts";
 @source "../../../../modules/collaboration/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/collaboration/server/src/public/final-root-owner-projection-sources.ts";
 @source "../../../../modules/collaboration/server/src/public/handbook-purchases.ts";
@@ -381,7 +373,6 @@
 @source "../../../../modules/commerce/server/src/adapters/crm-attachment-sources.ts";
 @source "../../../../modules/commerce/server/src/adapters/crm-purchase-sources.ts";
 @source "../../../../modules/commerce/server/src/adapters/ecommerce-sources.ts";
-@source "../../../../modules/commerce/server/src/adapters/executive-main-evidence-sources.ts";
 @source "../../../../modules/commerce/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/commerce/server/src/adapters/expense-posting-prerequisite-sources.ts";
 @source "../../../../modules/commerce/server/src/adapters/finance-close-source.ts";
@@ -466,7 +457,6 @@
 @source "../../../../modules/commerce/server/src/public/crm-attachment-sources.ts";
 @source "../../../../modules/commerce/server/src/public/crm-purchase-sources.ts";
 @source "../../../../modules/commerce/server/src/public/ecommerce-sources.ts";
-@source "../../../../modules/commerce/server/src/public/executive-main-evidence-sources.ts";
 @source "../../../../modules/commerce/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/commerce/server/src/public/expense-posting-prerequisite-sources.ts";
 @source "../../../../modules/commerce/server/src/public/finance-close-source.ts";
@@ -558,7 +548,6 @@
 @source "../../../../modules/crm/server/src/adapters/attachment-purchases.ts";
 @source "../../../../modules/crm/server/src/adapters/attachment-read.ts";
 @source "../../../../modules/crm/server/src/adapters/attachments-service-facts.ts";
-@source "../../../../modules/crm/server/src/adapters/executive-evidence-sources.ts";
 @source "../../../../modules/crm/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/crm/server/src/adapters/leads.ts";
 @source "../../../../modules/crm/server/src/adapters/metric-purchases.ts";
@@ -575,7 +564,6 @@
 @source "../../../../modules/crm/server/src/public/attachment-read.ts";
 @source "../../../../modules/crm/server/src/public/attachments-service-facts.ts";
 @source "../../../../modules/crm/server/src/public/crm.ts";
-@source "../../../../modules/crm/server/src/public/executive-evidence-sources.ts";
 @source "../../../../modules/crm/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/crm/server/src/public/lead-handoff.ts";
 @source "../../../../modules/crm/server/src/public/metric-purchases.ts";
@@ -590,13 +578,10 @@
 @source "../../../../modules/crm/ui/src/lib/command-fetch.ts";
 @source "../../../../modules/crm/ui/src/lib/oasis-command-transport.ts";
 @source "../../../../modules/customer-360/server/src/adapters/customer-read-sources.ts";
-@source "../../../../modules/customer-360/server/src/adapters/executive-main-evidence-sources.ts";
 @source "../../../../modules/customer-360/server/src/adapters/native-customer-360-lock.ts";
 @source "../../../../modules/customer-360/server/src/adapters/native-customer-360-read.ts";
-@source "../../../../modules/customer-360/server/src/adapters/native-executive-customer-activity.ts";
 @source "../../../../modules/customer-360/server/src/adapters/native-transport.ts";
 @source "../../../../modules/customer-360/server/src/adapters/portal-source-locks.ts";
-@source "../../../../modules/customer-360/server/src/public/executive-main-evidence-sources.ts";
 @source "../../../../modules/customer-360/server/src/public/native-customer-360-read.ts";
 @source "../../../../modules/customer-360/server/src/public/portal-source-locks.ts";
 @source "../../../../modules/customer-authority/server/src/adapters/access.ts";
@@ -604,7 +589,6 @@
 @source "../../../../modules/customer-authority/server/src/adapters/attachment-read.ts";
 @source "../../../../modules/customer-authority/server/src/adapters/attachments-portal-facts.ts";
 @source "../../../../modules/customer-authority/server/src/adapters/duplicates.ts";
-@source "../../../../modules/customer-authority/server/src/adapters/executive-main-evidence-sources.ts";
 @source "../../../../modules/customer-authority/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/customer-authority/server/src/adapters/identity.ts";
 @source "../../../../modules/customer-authority/server/src/adapters/native-lock-plan.ts";
@@ -623,7 +607,6 @@
 @source "../../../../modules/customer-authority/server/src/public/customer-access.ts";
 @source "../../../../modules/customer-authority/server/src/public/customer-duplicates.ts";
 @source "../../../../modules/customer-authority/server/src/public/customer-identity-changes.ts";
-@source "../../../../modules/customer-authority/server/src/public/executive-main-evidence-sources.ts";
 @source "../../../../modules/customer-authority/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/ecommerce/server/src/adapters/attachment-purchases.ts";
 @source "../../../../modules/ecommerce/server/src/adapters/attachment-read.ts";
@@ -809,7 +792,6 @@
 @source "../../../../modules/finance/server/src/adapters/customer-receipt-issue.ts";
 @source "../../../../modules/finance/server/src/adapters/document-purchases.ts";
 @source "../../../../modules/finance/server/src/adapters/ecommerce-customers.ts";
-@source "../../../../modules/finance/server/src/adapters/executive-main-evidence-sources.ts";
 @source "../../../../modules/finance/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/finance/server/src/adapters/expense-native-effects.ts";
 @source "../../../../modules/finance/server/src/adapters/expense-posting-prerequisites.ts";
@@ -1075,7 +1057,6 @@
 @source "../../../../modules/finance/server/src/public/customer-receipt-issue.ts";
 @source "../../../../modules/finance/server/src/public/document-purchases.ts";
 @source "../../../../modules/finance/server/src/public/ecommerce-customers.ts";
-@source "../../../../modules/finance/server/src/public/executive-main-evidence-sources.ts";
 @source "../../../../modules/finance/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/finance/server/src/public/expense-native-effects.ts";
 @source "../../../../modules/finance/server/src/public/expense-posting-prerequisites.ts";
@@ -1271,8 +1252,6 @@
 @source "../../../../modules/identity-access/server/src/adapters/device-account-store.ts";
 @source "../../../../modules/identity-access/server/src/adapters/directory-lookup.ts";
 @source "../../../../modules/identity-access/server/src/adapters/executive-authority-source.ts";
-@source "../../../../modules/identity-access/server/src/adapters/executive-connection-facts.ts";
-@source "../../../../modules/identity-access/server/src/adapters/executive-main-evidence-sources.ts";
 @source "../../../../modules/identity-access/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/identity-access/server/src/adapters/executive-report-sources.ts";
 @source "../../../../modules/identity-access/server/src/adapters/finance-setup-sources.ts";
@@ -1417,8 +1396,6 @@
 @source "../../../../modules/identity-access/server/src/public/company-acceptance-facts.ts";
 @source "../../../../modules/identity-access/server/src/public/directory-lookup.ts";
 @source "../../../../modules/identity-access/server/src/public/executive-authority-source.ts";
-@source "../../../../modules/identity-access/server/src/public/executive-connection-facts.ts";
-@source "../../../../modules/identity-access/server/src/public/executive-main-evidence-sources.ts";
 @source "../../../../modules/identity-access/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/identity-access/server/src/public/executive-report-sources.ts";
 @source "../../../../modules/identity-access/server/src/public/finance-setup-sources.ts";
@@ -1522,7 +1499,6 @@
 @source "../../../../modules/inventory/server/src/adapters/count-attachment-purchases.ts";
 @source "../../../../modules/inventory/server/src/adapters/count-purchases.ts";
 @source "../../../../modules/inventory/server/src/adapters/count-record-purchases.ts";
-@source "../../../../modules/inventory/server/src/adapters/executive-main-evidence-sources.ts";
 @source "../../../../modules/inventory/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/inventory/server/src/adapters/finance-record-sources.ts";
 @source "../../../../modules/inventory/server/src/adapters/initial-physical-stock-count-source-sql.ts";
@@ -1600,7 +1576,6 @@
 @source "../../../../modules/inventory/server/src/public/count-attachment-purchases.ts";
 @source "../../../../modules/inventory/server/src/public/count-purchases.ts";
 @source "../../../../modules/inventory/server/src/public/count-record-purchases.ts";
-@source "../../../../modules/inventory/server/src/public/executive-main-evidence-sources.ts";
 @source "../../../../modules/inventory/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/inventory/server/src/public/finance-record-sources.ts";
 @source "../../../../modules/inventory/server/src/public/initial-physical-stock-count.ts";
@@ -1658,10 +1633,8 @@
 @source "../../../../modules/learning/server/src/adapters/attachments-sensitive-facts.ts";
 @source "../../../../modules/learning/server/src/adapters/benefit-source-facts.ts";
 @source "../../../../modules/learning/server/src/adapters/evaluation-source-policy.ts";
-@source "../../../../modules/learning/server/src/adapters/executive-evidence-sources.ts";
 @source "../../../../modules/learning/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/learning/server/src/adapters/learning.ts";
-@source "../../../../modules/learning/server/src/adapters/metric-purchases.ts";
 @source "../../../../modules/learning/server/src/adapters/native-lane-31/client.ts";
 @source "../../../../modules/learning/server/src/adapters/native-learning-plan.ts";
 @source "../../../../modules/learning/server/src/adapters/people-evaluation-facts.ts";
@@ -1674,7 +1647,6 @@
 @source "../../../../modules/learning/server/src/public/attachments-sensitive-facts.ts";
 @source "../../../../modules/learning/server/src/public/benefit-source-facts.ts";
 @source "../../../../modules/learning/server/src/public/evaluation-source-policy.ts";
-@source "../../../../modules/learning/server/src/public/executive-evidence-sources.ts";
 @source "../../../../modules/learning/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/learning/server/src/public/learning.ts";
 @source "../../../../modules/learning/server/src/public/native-learning.ts";
@@ -1689,7 +1661,6 @@
 @source "../../../../modules/legal/server/src/adapters/attachments-service-facts.ts";
 @source "../../../../modules/legal/server/src/adapters/canonical-attachment-read.ts";
 @source "../../../../modules/legal/server/src/adapters/evidence-attachment-read.ts";
-@source "../../../../modules/legal/server/src/adapters/executive-main-evidence-sources.ts";
 @source "../../../../modules/legal/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/legal/server/src/adapters/hospitality-owner-projection-sources.ts";
 @source "../../../../modules/legal/server/src/adapters/legal-read-tail-r29-sources.ts";
@@ -1712,7 +1683,6 @@
 @source "../../../../modules/legal/server/src/public/attachments-service-facts.ts";
 @source "../../../../modules/legal/server/src/public/canonical-attachment-read.ts";
 @source "../../../../modules/legal/server/src/public/evidence-attachment-read.ts";
-@source "../../../../modules/legal/server/src/public/executive-main-evidence-sources.ts";
 @source "../../../../modules/legal/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/legal/server/src/public/hospitality-owner-projection-sources.ts";
 @source "../../../../modules/legal/server/src/public/legal/access.ts";
@@ -1776,7 +1746,6 @@
 @source "../../../../modules/manufacturing/server/src/adapters/attachments-operational-facts.ts";
 @source "../../../../modules/manufacturing/server/src/adapters/attachments-policy-facts.ts";
 @source "../../../../modules/manufacturing/server/src/adapters/attachments-service-facts.ts";
-@source "../../../../modules/manufacturing/server/src/adapters/executive-main-evidence-sources.ts";
 @source "../../../../modules/manufacturing/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/manufacturing/server/src/adapters/finance-record-sources.ts";
 @source "../../../../modules/manufacturing/server/src/adapters/initial-physical-stock-sources.ts";
@@ -1800,7 +1769,6 @@
 @source "../../../../modules/manufacturing/server/src/public/attachments-operational-facts.ts";
 @source "../../../../modules/manufacturing/server/src/public/attachments-policy-facts.ts";
 @source "../../../../modules/manufacturing/server/src/public/attachments-service-facts.ts";
-@source "../../../../modules/manufacturing/server/src/public/executive-main-evidence-sources.ts";
 @source "../../../../modules/manufacturing/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/manufacturing/server/src/public/finance-record-sources.ts";
 @source "../../../../modules/manufacturing/server/src/public/initial-physical-stock-sources.ts";
@@ -1833,7 +1801,6 @@
 @source "../../../../modules/marketing/server/src/adapters/attachments-service-facts.ts";
 @source "../../../../modules/marketing/server/src/adapters/campaigns.ts";
 @source "../../../../modules/marketing/server/src/adapters/crm-purchase-sources.ts";
-@source "../../../../modules/marketing/server/src/adapters/executive-evidence-sources.ts";
 @source "../../../../modules/marketing/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/marketing/server/src/adapters/last-audit-owner-projection-sources.ts";
 @source "../../../../modules/marketing/server/src/adapters/marketing-clocked-report-frame.ts";
@@ -1871,7 +1838,6 @@
 @source "../../../../modules/marketing/server/src/public/attachments-policy-facts.ts";
 @source "../../../../modules/marketing/server/src/public/attachments-service-facts.ts";
 @source "../../../../modules/marketing/server/src/public/crm-purchase-sources.ts";
-@source "../../../../modules/marketing/server/src/public/executive-evidence-sources.ts";
 @source "../../../../modules/marketing/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/marketing/server/src/public/last-audit-owner-projection-sources.ts";
 @source "../../../../modules/marketing/server/src/public/marketing.ts";
@@ -1887,7 +1853,6 @@
 @source "../../../../modules/operations/server/src/adapters/collaboration-home-sources.ts";
 @source "../../../../modules/operations/server/src/adapters/company-acceptance-facts.ts";
 @source "../../../../modules/operations/server/src/adapters/evaluation-source-policy.ts";
-@source "../../../../modules/operations/server/src/adapters/executive-main-evidence-sources.ts";
 @source "../../../../modules/operations/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/operations/server/src/adapters/executive-task-cohort.ts";
 @source "../../../../modules/operations/server/src/adapters/field-command-owner.ts";
@@ -1942,7 +1907,6 @@
 @source "../../../../modules/operations/server/src/public/collaboration-home-sources.ts";
 @source "../../../../modules/operations/server/src/public/company-acceptance-facts.ts";
 @source "../../../../modules/operations/server/src/public/evaluation-source-policy.ts";
-@source "../../../../modules/operations/server/src/public/executive-main-evidence-sources.ts";
 @source "../../../../modules/operations/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/operations/server/src/public/executive-task-cohort.ts";
 @source "../../../../modules/operations/server/src/public/handover-acknowledgement-read.ts";
@@ -2003,9 +1967,6 @@
 @source "../../../../modules/organization/server/src/adapters/department-authority-reads.ts";
 @source "../../../../modules/organization/server/src/adapters/department-decisions.ts";
 @source "../../../../modules/organization/server/src/adapters/engineering-company-source.ts";
-@source "../../../../modules/organization/server/src/adapters/executive-connection-facts.ts";
-@source "../../../../modules/organization/server/src/adapters/executive-context-sources.ts";
-@source "../../../../modules/organization/server/src/adapters/executive-main-evidence-sources.ts";
 @source "../../../../modules/organization/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/organization/server/src/adapters/final-root-owner-projection-sources.ts";
 @source "../../../../modules/organization/server/src/adapters/finance-intercompany-sources.ts";
@@ -2092,9 +2053,6 @@
 @source "../../../../modules/organization/server/src/public/department-authority-reads.ts";
 @source "../../../../modules/organization/server/src/public/department-decisions.ts";
 @source "../../../../modules/organization/server/src/public/engineering-company-source.ts";
-@source "../../../../modules/organization/server/src/public/executive-connection-facts.ts";
-@source "../../../../modules/organization/server/src/public/executive-context-sources.ts";
-@source "../../../../modules/organization/server/src/public/executive-main-evidence-sources.ts";
 @source "../../../../modules/organization/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/organization/server/src/public/final-root-owner-projection-sources.ts";
 @source "../../../../modules/organization/server/src/public/finance-intercompany-sources.ts";
@@ -2165,7 +2123,6 @@
 @source "../../../../modules/people-payroll/server/src/adapters/department-override-facts.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/document-page-payment-source.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/executive-engagement-source.ts";
-@source "../../../../modules/people-payroll/server/src/adapters/executive-main-evidence-sources.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/executive-report-sources.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/expense-ai-purchases.ts";
@@ -2396,7 +2353,6 @@
 @source "../../../../modules/people-payroll/server/src/public/company-acceptance-facts.ts";
 @source "../../../../modules/people-payroll/server/src/public/department-override-facts.ts";
 @source "../../../../modules/people-payroll/server/src/public/executive-engagement-source.ts";
-@source "../../../../modules/people-payroll/server/src/public/executive-main-evidence-sources.ts";
 @source "../../../../modules/people-payroll/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/people-payroll/server/src/public/executive-report-sources.ts";
 @source "../../../../modules/people-payroll/server/src/public/expense-ai-source.ts";
@@ -2538,7 +2494,6 @@
 @source "../../../../modules/planning/server/src/adapters/attachments-policy-facts.ts";
 @source "../../../../modules/planning/server/src/adapters/attachments-service-facts.ts";
 @source "../../../../modules/planning/server/src/adapters/capacity.ts";
-@source "../../../../modules/planning/server/src/adapters/executive-evidence-sources.ts";
 @source "../../../../modules/planning/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/planning/server/src/adapters/native-lane-36/client.ts";
 @source "../../../../modules/planning/server/src/adapters/native-planning-command.ts";
@@ -2554,7 +2509,6 @@
 @source "../../../../modules/planning/server/src/public/attachments-policy-facts.ts";
 @source "../../../../modules/planning/server/src/public/attachments-service-facts.ts";
 @source "../../../../modules/planning/server/src/public/capacity.ts";
-@source "../../../../modules/planning/server/src/public/executive-evidence-sources.ts";
 @source "../../../../modules/planning/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/planning/server/src/public/purchase-sources.ts";
 @source "../../../../modules/planning/server/src/public/scenarios.ts";
@@ -2592,7 +2546,6 @@
 @source "../../../../modules/pms/server/src/adapters/collaboration-home-sources.ts";
 @source "../../../../modules/pms/server/src/adapters/crm-attachment-sources.ts";
 @source "../../../../modules/pms/server/src/adapters/crm-purchase-sources.ts";
-@source "../../../../modules/pms/server/src/adapters/executive-main-evidence-sources.ts";
 @source "../../../../modules/pms/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/pms/server/src/adapters/feature-availability.ts";
 @source "../../../../modules/pms/server/src/adapters/finance-record-sources.ts";
@@ -2653,7 +2606,6 @@
 @source "../../../../modules/pms/server/src/public/collaboration-home-sources.ts";
 @source "../../../../modules/pms/server/src/public/crm-attachment-sources.ts";
 @source "../../../../modules/pms/server/src/public/crm-purchase-sources.ts";
-@source "../../../../modules/pms/server/src/public/executive-main-evidence-sources.ts";
 @source "../../../../modules/pms/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/pms/server/src/public/feature-availability.ts";
 @source "../../../../modules/pms/server/src/public/finance-record-sources.ts";
@@ -2692,7 +2644,6 @@
 @source "../../../../modules/pos/server/src/adapters/attachments-policy-facts.ts";
 @source "../../../../modules/pos/server/src/adapters/clock.ts";
 @source "../../../../modules/pos/server/src/adapters/commerce-attachment-sources.ts";
-@source "../../../../modules/pos/server/src/adapters/executive-evidence-sources.ts";
 @source "../../../../modules/pos/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/pos/server/src/adapters/finance-record-sources.ts";
 @source "../../../../modules/pos/server/src/adapters/initial-physical-stock-sources.ts";
@@ -2734,7 +2685,6 @@
 @source "../../../../modules/pos/server/src/public/attachments-finance-facts.ts";
 @source "../../../../modules/pos/server/src/public/attachments-policy-facts.ts";
 @source "../../../../modules/pos/server/src/public/commerce-attachment-sources.ts";
-@source "../../../../modules/pos/server/src/public/executive-evidence-sources.ts";
 @source "../../../../modules/pos/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/pos/server/src/public/finance-record-sources.ts";
 @source "../../../../modules/pos/server/src/public/initial-physical-stock-sources.ts";
@@ -2764,7 +2714,6 @@
 @source "../../../../modules/procurement/server/src/adapters/calendar-supplier-promises-facts.ts";
 @source "../../../../modules/procurement/server/src/adapters/commerce-facts.ts";
 @source "../../../../modules/procurement/server/src/adapters/commerce-source-locks.ts";
-@source "../../../../modules/procurement/server/src/adapters/executive-main-evidence-sources.ts";
 @source "../../../../modules/procurement/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/procurement/server/src/adapters/native-procurement-commit.ts";
 @source "../../../../modules/procurement/server/src/adapters/native-procurement-read.ts";
@@ -2797,7 +2746,6 @@
 @source "../../../../modules/procurement/server/src/public/calendar-supplier-promises-facts.ts";
 @source "../../../../modules/procurement/server/src/public/commerce-facts.ts";
 @source "../../../../modules/procurement/server/src/public/commerce-source-locks.ts";
-@source "../../../../modules/procurement/server/src/public/executive-main-evidence-sources.ts";
 @source "../../../../modules/procurement/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/procurement/server/src/public/procurement-rfqs.ts";
 @source "../../../../modules/procurement/server/src/public/record-purchases.ts";
@@ -2813,7 +2761,6 @@
 @source "../../../../modules/projects/server/src/adapters/attachments-service-facts.ts";
 @source "../../../../modules/projects/server/src/adapters/collaboration-home-sources.ts";
 @source "../../../../modules/projects/server/src/adapters/evaluation-source-policy.ts";
-@source "../../../../modules/projects/server/src/adapters/executive-main-evidence-sources.ts";
 @source "../../../../modules/projects/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/projects/server/src/adapters/final-root-owner-projection-sources.ts";
 @source "../../../../modules/projects/server/src/adapters/metric-purchases.ts";
@@ -2847,7 +2794,6 @@
 @source "../../../../modules/projects/server/src/public/attachments-service-facts.ts";
 @source "../../../../modules/projects/server/src/public/collaboration-home-sources.ts";
 @source "../../../../modules/projects/server/src/public/evaluation-source-policy.ts";
-@source "../../../../modules/projects/server/src/public/executive-main-evidence-sources.ts";
 @source "../../../../modules/projects/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/projects/server/src/public/final-root-owner-projection-sources.ts";
 @source "../../../../modules/projects/server/src/public/native-project-commands.ts";
@@ -2891,7 +2837,6 @@
 @source "../../../../modules/quality/server/src/adapters/attachments-operational-facts.ts";
 @source "../../../../modules/quality/server/src/adapters/calendar-quality-facts.ts";
 @source "../../../../modules/quality/server/src/adapters/commerce-owner-sources.ts";
-@source "../../../../modules/quality/server/src/adapters/executive-main-evidence-sources.ts";
 @source "../../../../modules/quality/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/quality/server/src/adapters/native-quality-lock.ts";
 @source "../../../../modules/quality/server/src/adapters/native-quality-read.ts";
@@ -2911,7 +2856,6 @@
 @source "../../../../modules/quality/server/src/public/attachments-operational-facts.ts";
 @source "../../../../modules/quality/server/src/public/calendar-quality-facts.ts";
 @source "../../../../modules/quality/server/src/public/commerce-owner-sources.ts";
-@source "../../../../modules/quality/server/src/public/executive-main-evidence-sources.ts";
 @source "../../../../modules/quality/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/quality/server/src/public/native-quality-read.ts";
 @source "../../../../modules/quality/server/src/public/product-entry.ts";
@@ -3036,7 +2980,6 @@
 @source "../../../../modules/sales/server/src/adapters/calendar-customer-followups-facts.ts";
 @source "../../../../modules/sales/server/src/adapters/commerce-facts.ts";
 @source "../../../../modules/sales/server/src/adapters/commerce-owner-sources.ts";
-@source "../../../../modules/sales/server/src/adapters/executive-followup-evidence-sources.ts";
 @source "../../../../modules/sales/server/src/adapters/followup-purchases.ts";
 @source "../../../../modules/sales/server/src/adapters/followup-work.ts";
 @source "../../../../modules/sales/server/src/adapters/metric-purchases.ts";
@@ -3053,7 +2996,6 @@
 @source "../../../../modules/sales/server/src/public/commerce-facts.ts";
 @source "../../../../modules/sales/server/src/public/commerce-owner-sources.ts";
 @source "../../../../modules/sales/server/src/public/customer-followup-work.ts";
-@source "../../../../modules/sales/server/src/public/executive-followup-evidence-sources.ts";
 @source "../../../../modules/sales/server/src/public/followup-purchases.ts";
 @source "../../../../modules/sales/server/src/public/metric-purchases.ts";
 @source "../../../../modules/sales/server/src/public/rules/navigation.ts";
@@ -3488,25 +3430,12 @@
 @source "../../../../platform/runtime/server/src/adapters/crypto.ts";
 @source "../../../../platform/runtime/server/src/adapters/db/auth-schema.ts";
 @source "../../../../platform/runtime/server/src/adapters/executive/access.ts";
-@source "../../../../platform/runtime/server/src/adapters/executive/agent-evidence.ts";
-@source "../../../../platform/runtime/server/src/adapters/executive/brand-evidence.ts";
-@source "../../../../platform/runtime/server/src/adapters/executive/connections.ts";
-@source "../../../../platform/runtime/server/src/adapters/executive/context.ts";
-@source "../../../../platform/runtime/server/src/adapters/executive/crm-evidence.ts";
-@source "../../../../platform/runtime/server/src/adapters/executive/evidence.ts";
 @source "../../../../platform/runtime/server/src/adapters/executive/executive-milestone-cohort.ts";
 @source "../../../../platform/runtime/server/src/adapters/executive/html-widget.ts";
-@source "../../../../platform/runtime/server/src/adapters/executive/learning-evidence.ts";
-@source "../../../../platform/runtime/server/src/adapters/executive/main-evidence-sources.ts";
-@source "../../../../platform/runtime/server/src/adapters/executive/marketing-evidence.ts";
-@source "../../../../platform/runtime/server/src/adapters/executive/mcp.ts";
 @source "../../../../platform/runtime/server/src/adapters/executive/metrics.ts";
 @source "../../../../platform/runtime/server/src/adapters/executive/native-reads.ts";
-@source "../../../../platform/runtime/server/src/adapters/executive/planning-evidence.ts";
-@source "../../../../platform/runtime/server/src/adapters/executive/pos-evidence.ts";
 @source "../../../../platform/runtime/server/src/adapters/executive/read-tail-r43.ts";
 @source "../../../../platform/runtime/server/src/adapters/executive/reports.ts";
-@source "../../../../platform/runtime/server/src/adapters/executive/talent-evidence.ts";
 @source "../../../../platform/runtime/server/src/adapters/http.ts";
 @source "../../../../platform/runtime/server/src/adapters/native-lane-33/client.ts";
 @source "../../../../platform/runtime/server/src/adapters/native-runtime-control-plane.ts";
@@ -3529,71 +3458,27 @@
 @source "../../../../platform/runtime/server/src/adapters/simulation-only-adapters.ts";
 @source "../../../../platform/runtime/server/src/application/administration.ts";
 @source "../../../../platform/runtime/server/src/application/executive/access.ts";
-@source "../../../../platform/runtime/server/src/application/executive/agent-evidence.ts";
-@source "../../../../platform/runtime/server/src/application/executive/brand-evidence.ts";
-@source "../../../../platform/runtime/server/src/application/executive/connections.ts";
-@source "../../../../platform/runtime/server/src/application/executive/context.ts";
-@source "../../../../platform/runtime/server/src/application/executive/crm-evidence.ts";
-@source "../../../../platform/runtime/server/src/application/executive/evidence.ts";
 @source "../../../../platform/runtime/server/src/application/executive/html-widget.ts";
-@source "../../../../platform/runtime/server/src/application/executive/learning-evidence.ts";
-@source "../../../../platform/runtime/server/src/application/executive/marketing-evidence.ts";
-@source "../../../../platform/runtime/server/src/application/executive/mcp.ts";
 @source "../../../../platform/runtime/server/src/application/executive/metrics.ts";
-@source "../../../../platform/runtime/server/src/application/executive/planning-evidence.ts";
-@source "../../../../platform/runtime/server/src/application/executive/pos-evidence.ts";
 @source "../../../../platform/runtime/server/src/application/executive/reports.ts";
-@source "../../../../platform/runtime/server/src/application/executive/talent-evidence.ts";
-@source "../../../../platform/runtime/server/src/domain/executive/agent-evidence.ts";
-@source "../../../../platform/runtime/server/src/domain/executive/brand-evidence.ts";
-@source "../../../../platform/runtime/server/src/domain/executive/crm-evidence.ts";
-@source "../../../../platform/runtime/server/src/domain/executive/evidence.ts";
 @source "../../../../platform/runtime/server/src/domain/executive/html-widget.ts";
-@source "../../../../platform/runtime/server/src/domain/executive/learning-evidence.ts";
-@source "../../../../platform/runtime/server/src/domain/executive/marketing-evidence.ts";
-@source "../../../../platform/runtime/server/src/domain/executive/mcp.ts";
 @source "../../../../platform/runtime/server/src/domain/executive/metric-sources.ts";
 @source "../../../../platform/runtime/server/src/domain/executive/metrics.ts";
 @source "../../../../platform/runtime/server/src/domain/executive/operations-metric-ids.ts";
-@source "../../../../platform/runtime/server/src/domain/executive/planning-evidence.ts";
-@source "../../../../platform/runtime/server/src/domain/executive/pos-evidence.ts";
 @source "../../../../platform/runtime/server/src/domain/executive/reports.ts";
-@source "../../../../platform/runtime/server/src/domain/executive/talent-evidence.ts";
 @source "../../../../platform/runtime/server/src/domain/native-engineering-roster.ts";
 @source "../../../../platform/runtime/server/src/public/administration.ts";
 @source "../../../../platform/runtime/server/src/public/beta-onboarding-effects.ts";
 @source "../../../../platform/runtime/server/src/public/crypto.ts";
 @source "../../../../platform/runtime/server/src/public/db/auth-schema.ts";
 @source "../../../../platform/runtime/server/src/public/executive/access.ts";
-@source "../../../../platform/runtime/server/src/public/executive/agent-evidence-contract.ts";
-@source "../../../../platform/runtime/server/src/public/executive/agent-evidence.ts";
-@source "../../../../platform/runtime/server/src/public/executive/brand-evidence-contract.ts";
-@source "../../../../platform/runtime/server/src/public/executive/brand-evidence.ts";
-@source "../../../../platform/runtime/server/src/public/executive/connections.ts";
-@source "../../../../platform/runtime/server/src/public/executive/context.ts";
-@source "../../../../platform/runtime/server/src/public/executive/crm-evidence-contract.ts";
-@source "../../../../platform/runtime/server/src/public/executive/crm-evidence.ts";
-@source "../../../../platform/runtime/server/src/public/executive/evidence-contract.ts";
-@source "../../../../platform/runtime/server/src/public/executive/evidence.ts";
 @source "../../../../platform/runtime/server/src/public/executive/html-widget.ts";
-@source "../../../../platform/runtime/server/src/public/executive/learning-evidence-contract.ts";
-@source "../../../../platform/runtime/server/src/public/executive/learning-evidence.ts";
-@source "../../../../platform/runtime/server/src/public/executive/marketing-evidence-contract.ts";
-@source "../../../../platform/runtime/server/src/public/executive/marketing-evidence.ts";
-@source "../../../../platform/runtime/server/src/public/executive/mcp.ts";
 @source "../../../../platform/runtime/server/src/public/executive/metric-projection-contract.ts";
 @source "../../../../platform/runtime/server/src/public/executive/metrics.ts";
-@source "../../../../platform/runtime/server/src/public/executive/native-connections.ts";
 @source "../../../../platform/runtime/server/src/public/executive/native-reads.ts";
 @source "../../../../platform/runtime/server/src/public/executive/operations-access.ts";
-@source "../../../../platform/runtime/server/src/public/executive/planning-evidence-contract.ts";
-@source "../../../../platform/runtime/server/src/public/executive/planning-evidence.ts";
-@source "../../../../platform/runtime/server/src/public/executive/pos-evidence-contract.ts";
-@source "../../../../platform/runtime/server/src/public/executive/pos-evidence.ts";
 @source "../../../../platform/runtime/server/src/public/executive/project-milestone-access.ts";
-@source "../../../../platform/runtime/server/src/public/executive/quality-evidence-client.ts";
 @source "../../../../platform/runtime/server/src/public/executive/reports.ts";
-@source "../../../../platform/runtime/server/src/public/executive/talent-evidence.ts";
 @source "../../../../platform/runtime/server/src/public/http.ts";
 @source "../../../../platform/runtime/server/src/public/native-engineering-roster.ts";
 @source "../../../../platform/runtime/server/src/public/native-http.ts";
@@ -3612,7 +3497,6 @@
 @source "../../../../platform/runtime/server/src/public/runtime/sql.ts";
 @source "../../../../platform/runtime/server/src/public/runtime/types.ts";
 @source "../../../../platform/runtime/server/src/public/simulation-only-adapters.ts";
-@source "../../../../platform/runtime/ui/src/adapters/server/native-executive-evidence.ts";
 @source "../../../../platform/runtime/ui/src/adapters/server/native-runtime-command.ts";
 @source "../../../../platform/runtime/ui/src/components/executive/canvas.tsx";
 @source "../../../../platform/runtime/ui/src/components/executive/chart.tsx";
@@ -3632,7 +3516,6 @@
 @source "../../../../platform/runtime/ui/src/lib/product-api-policy.ts";
 @source "../../../../platform/runtime/ui/src/lib/product-hosts.ts";
 @source "../../../../platform/runtime/ui/src/lib/product-route-policy.ts";
-@source "../../../../platform/runtime/ui/src/public/native/native-executive-evidence.ts";
 @source "../../../../platform/runtime/ui/src/public/native/native-runtime-command.ts";
 @source "../../../../platform/shared/server/src/application/command.ts";
 @source "../../../../platform/shared/server/src/domain/consumption-lot.ts";
@@ -3778,7 +3661,6 @@
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/files/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/links/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/media-publications/route.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/overtime-requests/[[...path]]/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/routing-attention/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/uploads/[id]/content/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/uploads/route.ts";
@@ -3853,11 +3735,9 @@
 @source "../../../../platform/workplace/src/routes/manifest.ts";
 @source "../../../../platform/workplace/src/routes/not-found.tsx";
 @source "../../../../products/apps/ui/src/components/inbox-preview.tsx";
-@source "../../../../products/apps/ui/src/routes/api/mcp/executive/route.ts";
 @source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/approvals/[[...path]]/route.ts";
 @source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/beta/[[...path]]/route.ts";
 @source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/collaboration/route.ts";
-@source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/executive/[[...path]]/route.ts";
 @source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/handover/route.ts";
 @source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/operations/route.ts";
 @source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/posts/[id]/ai-drafts/route.ts";

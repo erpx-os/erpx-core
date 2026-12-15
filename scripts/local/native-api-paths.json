@@ -504,6 +504,22 @@
       "path": "overtime-requests/{id}"
     },
     {
+      "method": "POST",
+      "path": "overtime-requests/preview"
+    },
+    {
+      "method": "PATCH",
+      "path": "overtime-requests/preview"
+    },
+    {
+      "method": "POST",
+      "path": "overtime-requests/eligibility"
+    },
+    {
+      "method": "PATCH",
+      "path": "overtime-requests/eligibility"
+    },
+    {
       "method": "GET",
       "path": "hire-handoffs/{id}/pay-groups"
     },
