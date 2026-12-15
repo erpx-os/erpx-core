@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44194,
+    "revision": 44197,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T03:17:45.274Z",
-      "expiresAt": "2026-12-15T03:47:45.274Z",
+      "heartbeatAt": "2026-12-15T03:18:18.333Z",
+      "expiresAt": "2026-12-15T03:48:18.333Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -451359,23 +451359,23 @@
         "resources": [
           "owner:people-payroll"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w142",
-          "claimedAt": "2026-12-15T03:09:13.729Z",
-          "heartbeatAt": "2026-12-15T03:17:45.274Z",
-          "expiresAt": "2026-12-15T03:47:45.274Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Routers: native_r3_people_core PAY_GROUPS_PATH (people/hire-handoffs/{id}/pay-groups GET), native_r3_hire_handoff_pay_group router_with_ports (POST), native_r3_self_service (self-service next-shift fact), overtime_r3 mount (GET reads real Pg; POST/PATCH preview+command fail-closed Unavailable — assess what implementation the command ports need, implement only if fully owned by this crate with tests, else report exact port surface for lead). Mount-readiness prep (composition mount is lead-owned; do NOT edit composition): for each router named in the task, verify it executes real SQL on the happy path (no fail-closed Unavailable stubs, no plan-only), run targeted cargo tests for those modules (default target/), and report per router: executesSql verdict, backend/port requirements, exact PDA mount lines proposed (router fn + path prefix), gateway entries needed, and any TS-branch gaps vs the TS handler named in r10w96 REPORT. Fix owner-crate defects you find inside allowedPaths only if small and test-covered; otherwise report. Report to .scratch/dev/lanes/r10w142/REPORT.md with per-router verdict table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w142 prep complete; per-router verdicts/ports/mount lines in .scratch/dev/lanes/r10w142/REPORT.md. Lead: implement composition backends+mounts+gateway for ready routers (hire-handoff pay-groups, self-service fact, overtime commands port surface), then retirement lanes.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w142",
+          "at": "2026-12-15T03:18:19.107Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w142 prep complete; per-router verdicts/ports/mount lines in .scratch/dev/lanes/r10w142/REPORT.md. Lead: implement composition backends+mounts+gateway for ready routers (hire-handoff pay-groups, self-service fact, overtime commands port surface), then retirement lanes."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -451423,17 +451423,17 @@
       "migratedPackets": 3634,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 1,
+        "in_progress": 0,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3634,
-        "blocked": 133,
+        "blocked": 134,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T03:17:46.031Z",
+    "updatedAt": "2026-12-15T03:18:19.115Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
