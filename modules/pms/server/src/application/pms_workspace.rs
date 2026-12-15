@@ -762,7 +762,7 @@ where
             ledger,
             control_balances,
             day_controls,
-            transfer_bank_evidence,
+            transfer_bank_evidence: transfer_bank_evidence.clone(),
         },
         dashboard_has_stays,
         transfer_bank_evidence,
