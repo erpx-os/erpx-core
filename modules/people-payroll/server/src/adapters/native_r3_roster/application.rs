@@ -24,9 +24,25 @@ pub trait RosterRead: Send + Sync {
     ) -> RosterFuture<'a, Value>;
 }
 
-/// The retained `rosterCommand` engine (serializable re-checks, staffing
-/// facts, notifications and purchase-cast replay/commit) is cross-owner
-/// orchestration; composition supplies it through this port.
+/// Retained `rosterPurchasedAccess` gate for the GET (`people-roster.ts`
+/// adapter wraps `rosterData`): composition checks the `people.workforce`
+/// capability for `history` purpose and the current roster assignment
+/// authority, then returns `{newWork, settleExisting, history, revision}`.
+/// `None` is the enforcement-disabled result (no `purchase` field). An
+/// error fails the GET before any roster row is read, exactly as the
+/// retained adapter did. When `settleExisting` is false the router clears
+/// every request `permittedActions`, as the retained adapter did.
+pub trait RosterPurchasePort: Send + Sync {
+    fn purchased_access<'a>(&'a self, actor: &'a RosterActor) -> RosterFuture<'a, Option<Value>>;
+}
+
+/// The retained `rosterCommand` entry: composition supplies it through
+/// this port. The owner-local engine (`command::apply_roster_command_on`)
+/// runs the retained `applyCommand` body on the caller's serializable
+/// connection; the composition wrapper owns the purchase-cast
+/// transaction, receipt replay and receipt commit around it. This
+/// slice supplies no production `RosterCommandPort` implementation:
+/// mounting the router without the wrapper would skip replay/commit.
 pub trait RosterCommandPort: Send + Sync {
     fn command<'a>(
         &'a self,

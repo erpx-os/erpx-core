@@ -1,38 +1,64 @@
 //! Native R3 owner slice for `GET|POST .../people/roster`.
 //!
-//! The People-owned roster data reads (weeks/shifts/assignments/templates/
-//! requests/history) execute with sqlx in `postgres`. The retained route
-//! gates live owner-locally: Monday/week bounds, the beta-workspace gate,
-//! the Origin/`Idempotency-Key` rules, the `rosterCommandSchema` union
-//! (422 `VALIDATION_FAILED` before the port) and the department fallback
-//! (query, else the workspace department header). The
-//! `x-erpx-context-person` header carries the composition-resolved
-//! roster-required staff person, so `selfPersonId`/`selfRosterRequired`
-//! keep the retained pairing; composition must apply the retained
-//! `roster_required === 1` gate when it resolves that header.
-//! Department-list selection against the caller's staffing, staffing
-//! people, coverage gaps, conflict checks, notifications and the
-//! serializable roster command engine are cross-owner orchestration
-//! retained behind `RosterCommandPort` and the composition selection;
-//! they are not reimplemented here. No TypeScript SQL or fallback is
-//! added, and the retained Next route is left in place for the lead to
-//! delete after composition mounts this router.
+//! The roster GET enrichment executes with sqlx in `postgres`: scoped
+//! departments (Organization plan), active staff (identity plan),
+//! roster-required staffing people and coverage gaps (Operations/
+//! Organization plans), selected-week conflicts (People issue plans),
+//! plus the People-owned weeks/shifts/assignments/templates/requests/
+//! history reads. The retained gates live owner-locally: Monday/week
+//! bounds, the beta-workspace gate, department scope selection
+//! (explicit query department must be scoped in, else staff department,
+//! else first scoped department; `ROSTER_SCOPE` 403), the
+//! Origin/`Idempotency-Key` rules and the `rosterCommandSchema` union
+//! (422 `VALIDATION_FAILED` before the port). The GET purchase gate
+//! (`rosterPurchasedAccess` parity) is composition-supplied through
+//! `RosterPurchasePort`; no port means enforcement-disabled. The
+//! `x-erpx-context-person` header remains only a fallback self identity
+//! when no unique active staff row resolves. The POST command engine
+//! (`command::apply_roster_command_on`) is owner-local and runs on the
+//! caller's serializable connection; receipt replay/commit and the
+//! purchase-cast transaction stay with the composition
+//! `RosterCommandPort` wrapper, which this slice does not supply. No
+//! TypeScript SQL or fallback is added, and the retained Next route is
+//! left in place for the lead to delete after composition mounts this
+//! router and supplies the purchase port and command wrapper.
 
 mod application;
+mod command;
 mod domain;
 mod http;
 mod postgres;
 
-pub use application::{RosterCommandPort, RosterFuture, RosterRead};
+pub use application::{RosterCommandPort, RosterFuture, RosterPurchasePort, RosterRead};
+pub use command::{
+    RosterCommandOutcome, SQL_ROSTER_ASSIGN_INSERT, SQL_ROSTER_ASSIGNMENT_BY_ID,
+    SQL_ROSTER_ASSIGNMENT_BY_SHIFT, SQL_ROSTER_CAPACITY, SQL_ROSTER_HISTORY_INSERT,
+    SQL_ROSTER_INVALIDATE, SQL_ROSTER_LOCK_ASSIGNMENTS, SQL_ROSTER_LOCK_COMPANY,
+    SQL_ROSTER_LOCK_PERSON, SQL_ROSTER_LOCK_SHIFTS, SQL_ROSTER_NOTICE_INSERT,
+    SQL_ROSTER_NOTICE_USER, SQL_ROSTER_NOTIFY_MANAGERS, SQL_ROSTER_RELEASE_BY_ID,
+    SQL_ROSTER_RELEASE_BY_SHIFT, SQL_ROSTER_REQUEST_BY_ID, SQL_ROSTER_REQUEST_DECIDE,
+    SQL_ROSTER_REQUEST_INSERT, SQL_ROSTER_REQUEST_PENDING, SQL_ROSTER_ROLE_ALLOWS,
+    SQL_ROSTER_SHIFT_CANCEL, SQL_ROSTER_SHIFT_INSERT, SQL_ROSTER_SHIFT_UPSERT,
+    SQL_ROSTER_SHIFTS_ACTIVE, SQL_ROSTER_SHIFTS_ACTIVE_ORDER, SQL_ROSTER_TEMPLATE_ACTIVE,
+    SQL_ROSTER_TEMPLATE_BY_ID, SQL_ROSTER_TEMPLATE_UPSERT, SQL_ROSTER_TIMEZONE,
+    SQL_ROSTER_TIMES, SQL_ROSTER_WEEK_BUMP, SQL_ROSTER_WEEK_BUMP_MANY,
+    SQL_ROSTER_WEEK_BUMP_RETURNING, SQL_ROSTER_WEEK_BY_ID, SQL_ROSTER_WEEK_EXISTS,
+    SQL_ROSTER_WEEK_INSERT, SQL_ROSTER_WEEK_PUBLISH, apply_roster_command_on,
+};
 pub use domain::{
-    MAX_BODY, MAX_KEY, RosterActor, RosterTarget, add_days, configuration_invalid, invalid,
-    monday_of, not_found, origin_forbidden, roster_pending, roster_unavailable, shift_not_found,
-    unavailable, valid_id, valid_monday, valid_origin, valid_slug, validate_roster_command,
+    MAX_BODY, MAX_KEY, RosterActor, RosterTarget, add_days, configuration_invalid, conflict,
+    date_diff_days, expected, forbidden, future, invalid, monday_of, not_found, origin_forbidden,
+    published_reason, roster_pending, roster_purchase_purpose, roster_request_not_found,
+    roster_unavailable, roster_week_not_found, scope_error, select_department, shift_not_found,
+    staff_eligible, unavailable, unprocessable, valid_id, valid_monday, valid_origin, valid_slug,
+    validate_roster_command,
 };
 pub use http::{RosterPorts, router, router_with_ports};
 pub use postgres::{
-    PgRosterRead, SQL_ROSTER_ASSIGNMENTS, SQL_ROSTER_DATA_ASSIGNMENT, SQL_ROSTER_HISTORY,
-    SQL_ROSTER_PARTICIPANTS, SQL_ROSTER_REQUESTS, SQL_ROSTER_SHIFT, SQL_ROSTER_SHIFTS,
+    PgRosterRead, SQL_ROSTER_ACTIVE_STAFF, SQL_ROSTER_ASSIGNMENTS, SQL_ROSTER_DATA_ASSIGNMENT,
+    SQL_ROSTER_DEPARTMENTS, SQL_ROSTER_GAPS, SQL_ROSTER_HISTORY, SQL_ROSTER_ISSUE_TIME,
+    SQL_ROSTER_LEAVE_ISSUE, SQL_ROSTER_OVERLAP_ISSUE, SQL_ROSTER_PARTICIPANTS,
+    SQL_ROSTER_REQUESTS, SQL_ROSTER_SHIFT, SQL_ROSTER_SHIFTS, SQL_ROSTER_STAFF_PEOPLE,
     SQL_ROSTER_TEMPLATES, SQL_ROSTER_TODAY, SQL_ROSTER_WEEKS,
 };
 
