@@ -21,6 +21,82 @@
     },
     {
       "method": "GET",
+      "path": "beta"
+    },
+    {
+      "method": "POST",
+      "path": "beta"
+    },
+    {
+      "method": "GET",
+      "path": "beta/settings"
+    },
+    {
+      "method": "POST",
+      "path": "beta/feedback"
+    },
+    {
+      "method": "POST",
+      "path": "beta/branches"
+    },
+    {
+      "method": "POST",
+      "path": "beta/invitations"
+    },
+    {
+      "method": "POST",
+      "path": "beta/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "beta/billing"
+    },
+    {
+      "method": "GET",
+      "path": "beta/home"
+    },
+    {
+      "method": "GET",
+      "path": "beta/meta"
+    },
+    {
+      "method": "GET",
+      "path": "beta/suggestions"
+    },
+    {
+      "method": "POST",
+      "path": "beta/drafts"
+    },
+    {
+      "method": "POST",
+      "path": "beta/drafts/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "beta/drafts/{id}/publish"
+    },
+    {
+      "method": "POST",
+      "path": "beta/comment-uploads"
+    },
+    {
+      "method": "POST",
+      "path": "beta/comment-uploads/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "beta/post-edit-uploads"
+    },
+    {
+      "method": "POST",
+      "path": "beta/post-edit-uploads/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "beta/agent-replies/{id}"
+    },
+    {
+      "method": "GET",
       "path": "marketing/public-forms/{form_id}/presentation"
     },
     {

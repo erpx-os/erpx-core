@@ -66,8 +66,10 @@ describe("beta L06 route gone (native-owned)", () => {
     const pda = read(PDA);
     expect(pda).toContain("beta_router(beta_targets)");
     expect(pda).toContain("beta_drafts_router(beta_drafts_targets)");
-    expect(pda).toContain("beta_http_router_no_home(manage_beta_targets)");
-    expect(pda).toContain("beta_uploads_router(manage_uploads_targets)");
+    expect(pda).toContain("beta_http::beta_http_router_no_home(");
+    expect(pda).toContain("if !manage_beta_targets.is_empty()");
+    expect(pda).toContain("beta_uploads::beta_uploads_router(");
+    expect(pda).toContain("if !manage_uploads_targets.is_empty()");
     expect(pda).not.toContain("beta_http::beta_http_router(");
   });
 
