@@ -10,9 +10,9 @@
 //! composition-side behind
 //! [`InventoryInitialPhysicalReadHttpBackend`], exactly like the
 //! retained count-read mount — this router never authorizes by
-//! itself. At Stage-B the seed handler returns the chained create
-//! receipt (composition validates it with `require_seed_receipt`)
-//! at the retained create status 201; every other handler stays 200.
+//! itself. The seed handler returns the retained proof capture
+//! `{input, seed}`; the lead chains it into the native generic
+//! create/seed command (the 201 receipt) at mount time.
 
 use crate::adapters::native_initial_physical_reads::domain::{
     FLOW_PATH, InitialSelection, RECORD_PATH, SeedInput, WORKSPACE_PATH, flow_query_invalid,
