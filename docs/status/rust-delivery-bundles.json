@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44752,
+    "revision": 44757,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -456157,19 +456157,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r13r16",
-          "claimedAt": "2026-12-15T05:37:23.714Z",
-          "heartbeatAt": "2026-12-15T05:37:23.714Z",
-          "expiresAt": "2026-12-15T06:07:23.715Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "checks": [],
+        "checks": [
+          {
+            "command": "spec report reviewed .scratch/dev/lanes/r16/REPORT.md",
+            "result": "passed",
+            "sourceSha": "2dc69a53763a3282481a353a75cb2f983c9517c0",
+            "sourceKind": "committed",
+            "note": "lead review"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -456184,7 +456185,7 @@
         "resources": [
           "owner:reproof-r16"
         ],
-        "nextAction": "READ-ONLY byte-exact spec: PosFinancePort 4 unimplemented methods in composition (settlement map_external/match fail-closed) — trait, call sites, impl sources, tests. Write REPORT.md only."
+        "nextAction": "r16 stamped"
       },
       {
         "goalId": "G4",
@@ -456321,6 +456322,40 @@
           "owner:reproof-r20"
         ],
         "nextAction": "READ-ONLY byte-exact spec f01 lane B: people/access/management alias route (payload at iam/user-management) — Rust route shape, mount, TS caller repoint list. Write REPORT.md only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r13r21",
+          "claimedAt": "2026-12-15T05:42:44.652Z",
+          "heartbeatAt": "2026-12-15T05:42:44.652Z",
+          "expiresAt": "2026-12-15T06:12:44.652Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.r13r21.approvals-backend",
+        "owner": "workflow",
+        "kind": "inventory",
+        "title": "Spec: approvals composition backend assembly (post-i08)",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r13r21/**"
+        ],
+        "resources": [
+          "owner:reproof-r21"
+        ],
+        "nextAction": "READ-ONLY byte-exact spec: composition backend assembly for Workflow staff_approval_http_router (post r12i03 parity + r12i08 ports): trait binding, PDA mount/boundary/pin steps, precedence vs operations task-reroute, test plan. Verify in tree file:line. Write REPORT.md only."
       }
     ],
     "migrationProgress": {
@@ -456343,7 +456378,7 @@
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T05:42:12.124Z",
+    "updatedAt": "2026-12-15T05:42:44.661Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
