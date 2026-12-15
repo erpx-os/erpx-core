@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44153,
+    "revision": 44157,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T03:02:33.421Z",
-      "expiresAt": "2026-12-15T03:32:33.421Z",
+      "heartbeatAt": "2026-12-15T03:03:36.559Z",
+      "expiresAt": "2026-12-15T03:33:36.559Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -449656,23 +449656,23 @@
         "resources": [
           "owner:products-admin-ui-src-routes-api-v1-platform"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w102",
-          "claimedAt": "2026-12-15T02:55:21.495Z",
-          "heartbeatAt": "2026-12-15T03:02:33.421Z",
-          "expiresAt": "2026-12-15T03:32:33.421Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/admin/ui/src/routes/api/v1/platform: /api/v1/platform/page-layouts/{pageKey};/api/v1/platform/commercial/{...path};/api/v1/platform/iam/{...path}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w102/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w102 fail-closed no deletions; proof/gaps in .scratch/dev/lanes/r10w102/REPORT.md; implement missing Rust coverage then re-claim deletion.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w102",
+          "at": "2026-12-15T03:03:39.063Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w102 fail-closed no deletions; proof/gaps in .scratch/dev/lanes/r10w102/REPORT.md; implement missing Rust coverage then re-claim deletion."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449865,8 +449865,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w108",
           "claimedAt": "2026-12-15T03:01:54.972Z",
-          "heartbeatAt": "2026-12-15T03:02:33.421Z",
-          "expiresAt": "2026-12-15T03:32:33.421Z",
+          "heartbeatAt": "2026-12-15T03:03:36.559Z",
+          "expiresAt": "2026-12-15T03:33:36.559Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450733,8 +450733,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w133",
           "claimedAt": "2026-12-15T03:01:06.329Z",
-          "heartbeatAt": "2026-12-15T03:02:33.421Z",
-          "expiresAt": "2026-12-15T03:32:33.421Z",
+          "heartbeatAt": "2026-12-15T03:03:36.559Z",
+          "expiresAt": "2026-12-15T03:33:36.559Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450948,8 +450948,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w136",
           "claimedAt": "2026-12-15T03:01:54.176Z",
-          "heartbeatAt": "2026-12-15T03:02:33.421Z",
-          "expiresAt": "2026-12-15T03:32:33.421Z",
+          "heartbeatAt": "2026-12-15T03:03:36.559Z",
+          "expiresAt": "2026-12-15T03:33:36.559Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450982,8 +450982,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w138",
           "claimedAt": "2026-12-15T03:03:07.762Z",
-          "heartbeatAt": "2026-12-15T03:03:07.762Z",
-          "expiresAt": "2026-12-15T03:33:07.762Z",
+          "heartbeatAt": "2026-12-15T03:03:36.559Z",
+          "expiresAt": "2026-12-15T03:33:36.559Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450995,6 +450995,40 @@
         "nextAction": "Wave D step 7 (optional fixtures slice per r10w119 REPORT table): flip the 4 old-alias .snapshot oracle texts in fixtures/inventory/legacy-count-oracle/ from purchase-command-boundary to purchase-boundary-client (sync purchaseCommandBoundary to primePurchaseBoundary where the snapshot mirrors real call code; read-only specifier-only for readPurchasedAccesses/companyPurchaseReadLocks/checkPurchasedCapability). FIRST verify the legacy-count harness expectations (find harness referencing these snapshots, read-only); if harness asserts old-alias text, update only snapshot texts per table and report harness verdict. Targeted harness test if runnable. Report to .scratch/dev/lanes/r10w138/REPORT.md.",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.crm.wave-d-evidence-doc",
+        "goalId": "G4",
+        "owner": "crm",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Wave D step (r10w137)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/crm/server/docs/SALES_CRM_MANIFEST_EVIDENCE.md"
+        ],
+        "resources": [
+          "owner:crm"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w137",
+          "claimedAt": "2026-12-15T03:03:38.258Z",
+          "heartbeatAt": "2026-12-15T03:03:38.258Z",
+          "expiresAt": "2026-12-15T03:33:38.258Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Wave D step 1 third item per r10w119 REPORT: fix modules/crm/server/docs/SALES_CRM_MANIFEST_EVIDENCE.md lines 11-13 prose to cite the client+dev-enf split (purchase-boundary-client + development-package-enforcement) instead of the legacy purchase-command-boundary specifier. Verify the cited split against modules/commercial/server/src/public/purchase-boundary-client.ts exports (read-only). Zero legacy specifier strings in the file after. Report to .scratch/dev/lanes/r10w137/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -451003,7 +451037,7 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3765,
+      "totalPackets": 3766,
       "migratedPackets": 3629,
       "statusCounts": {
         "pending": 3,
@@ -451011,13 +451045,13 @@
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3629,
-        "blocked": 128,
+        "blocked": 129,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T03:03:07.773Z",
+    "updatedAt": "2026-12-15T03:03:39.074Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
