@@ -1,7 +1,7 @@
 import "server-only";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import type {TalentHireProductEntryScope,TalentProductSourceTarget,TalentSourcePurchaseControls} from "@erpx/talent-server/domain/product-entry";
-import {readPurchasedAccesses,checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses,checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
