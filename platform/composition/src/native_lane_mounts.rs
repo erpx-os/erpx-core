@@ -3107,7 +3107,8 @@ impl erpx_pms_server::public::native_r3_hospitality_setup::SetupActorResolver
                                     FailureKind::Forbidden,
                                     "PMS_SETUP_SCOPE_REQUIRED",
                                     "Choose the current authorized Company workspace.",
-                                ));
+                                )
+                                .into());
                             }
                             let workspace = current.selection().workspace();
                             Ok(
