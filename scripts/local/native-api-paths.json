@@ -1684,6 +1684,10 @@
       "path": "finance/company-tools"
     },
     {
+      "method": "POST",
+      "path": "finance/company-tools"
+    },
+    {
       "method": "GET",
       "path": "finance/book-mappings"
     },
