@@ -7,7 +7,7 @@ import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
-import {checkPurchasedCapability, readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
 import {nativeProcurementReadFirst} from './native-procurement-read';

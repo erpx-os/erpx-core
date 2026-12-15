@@ -4,7 +4,7 @@ import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/typ
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import type {AttachmentOperation,AttachmentPolicy} from "@erpx/files-server/public/attachments/types";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
-import {checkPurchasedCapability, purchaseCommandBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
@@ -39,7 +39,7 @@ export async function authorizeProcurementAttachmentPurchase(database:SqlDatabas
  * extra source/current-IAM fence runs after all original deferred effects. */
 export async function procurementAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly ProcurementAttachmentPurchase[]){
  const mode=await commercePackageEnforcementMode();if(mode==="disabled"||!scopes.length)return undefined;
- const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.targetType}:${scope.targetId}:${scope.purpose}`,scope])).values()],boundaries=unique.map(scope=>{const key=`rfq-file-purchase:${randomUUID()}`;return {key,boundary:purchaseCommandBoundary(database,mode,key,scope)!};});
+ const unique=[...new Map(scopes.map(scope=>[`${scope.companyId}:${scope.targetType}:${scope.targetId}:${scope.purpose}`,scope])).values()],boundaries=await Promise.all(unique.map(async scope=>{const key=`rfq-file-purchase:${randomUUID()}`;return {key,boundary:(await primePurchaseBoundary(database,mode,key,scope))!};}));
  const guards=async(phase:string)=>(await Promise.all(unique.map(async scope=>{const key=`rfq-file-${phase}:${randomUUID()}`,a=scope.actor,bill=scope.targetType==="supplier_bill_match",name=bill?"bill-file":"rfq-file";return [
   await nativeProcurementLock(bill?'procurement_lock_attachment_bill_row':'procurement_lock_attachment_rfq_row',[scope.targetId,scope.companyId],database),await nativeProcurementLock('procurement_lock_assignment_row',[a.assignmentId,a.companyId],database),...workContextGuards(database,a,key),...iamMutationGuards(database,a,key),
   nativeProcurementGuard(database,key,`${name}-owner`,bill?'procurement_rd_attachment_purchase_bill_owner':'procurement_rd_attachment_purchase_rfq_owner',[scope.targetId,scope.companyId,scope.witness]),

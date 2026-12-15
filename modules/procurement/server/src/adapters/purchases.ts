@@ -11,7 +11,7 @@ import {isTransactionalSqlDatabase,type SqlDatabase} from "@erpx/platform-runtim
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
 import {deferCommerceOwnerCheck} from "@erpx/commerce-server/public/purchase-boundary";
-import {checkPurchasedCapability, readPurchasedAccess, companyPurchaseReadLocks, purchaseCommandBoundary, purchaseCommandFailure, runPurchaseBoundary} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, readPurchasedAccess, companyPurchaseReadLocks, primePurchaseBoundary, purchaseCommandFailure, runPurchaseBoundary} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
@@ -73,7 +73,7 @@ export async function withProcurementPurchasedCommand<Result>(actor:WorkContext,
   await checkPurchasedCapability(database,mode,scope);
   const before=await source(database,actor,command.target,true);
   if(!before&&!command.creating)throw new ApiError(404,"PROCUREMENT_SOURCE_NOT_FOUND","The original purchasing source was not found in this workspace.");
-  const key=`procurement-purchase:${randomUUID()}`,boundary=purchaseCommandBoundary(database,mode,key,scope)!;
+  const key=`procurement-purchase:${randomUUID()}`,boundary=(await primePurchaseBoundary(database,mode,key,scope))!;
   await current(database,actor,command.permissions,before,key);await runPurchaseBoundary(database,boundary.before);
   const result=await run(database),after=await source(database,actor,command.target);
   if(!after)throw new ApiError(409,"PROCUREMENT_SOURCE_CHANGED","The original purchasing source changed.");
@@ -91,7 +91,7 @@ export async function prepareRfqPurchaseHandoff(database:SqlDatabase,actor:WorkC
  await database.batch(companyPurchaseReadLocks(database,actor.companyId));
  const target:Target={kind:"rfq",id:rfqId},before=await source(database,actor,target,true);
  if(!before)throw new ApiError(404,"RFQ_NOT_FOUND","Quotation request not found in this scope.");
- const scope={companyId:actor.companyId,capability,purpose:"new-work" as const},boundaryKey=`rfq-handoff-purchase:${randomUUID()}`,boundary=purchaseCommandBoundary(database,mode,boundaryKey,scope)!;
+ const scope={companyId:actor.companyId,capability,purpose:"new-work" as const},boundaryKey=`rfq-handoff-purchase:${randomUUID()}`,boundary=(await primePurchaseBoundary(database,mode,boundaryKey,scope))!;
  await checkPurchasedCapability(database,mode,scope);await current(database,actor,["commerce.read","commerce.purchase"],before,boundaryKey);await runPurchaseBoundary(database,boundary.before);
  const sourceImage=JSON.parse(before.image) as {record:Record<string,unknown>;lines:unknown;offers:unknown;offerLines:unknown};
  const original=sourceImage.record;
