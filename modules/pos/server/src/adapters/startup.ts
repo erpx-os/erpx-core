@@ -4,7 +4,7 @@ import {hasPermission} from '@erpx/platform-contracts/permissions';
 import {samePerson} from '@erpx/platform-contracts/iam';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import {lockQueuedCommandAuthority,requireQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
-import {companyPurchaseReadLocks,readPurchasedAccesses,checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks,readPurchasedAccesses,checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
 import { assertProductionModuleEnabled } from "@erpx/pms-server/public/feature-availability";
 import {financeStarterOrganizationNodes} from '@erpx/organization-server/public/finance-starter-sources';

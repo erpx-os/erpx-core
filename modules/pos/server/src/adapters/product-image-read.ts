@@ -4,7 +4,7 @@ import {lockQueuedCommandAuthority} from '@erpx/identity-access-server/public/qu
 import {privateFileDenialAuthoritySourceLocks} from '@erpx/identity-access-server/public/private-file-denial-authority';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
-import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-boundary-client';
 import {posImageProductSourceLocks,posImageProductSourceImage} from '@erpx/commerce-server/public/pos-images-facts';
 import {attachmentPrivateReadSourceLocks,attachmentReadSource,requirePrivateAttachmentReaderCurrent} from '@erpx/files-server/public/private-attachment-reads';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';

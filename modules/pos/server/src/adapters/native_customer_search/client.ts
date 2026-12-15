@@ -4,7 +4,7 @@ import { nativeRequest } from "@erpx/platform-runtime-server/public/native-http"
 import { holdingResources } from "@erpx/platform-runtime-server/public/runtime";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { hasPermission } from "@erpx/platform-contracts/permissions";
-import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {posPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 
 /**

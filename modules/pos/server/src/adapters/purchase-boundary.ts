@@ -6,7 +6,7 @@ import { iamMutationGuards } from "@erpx/identity-access-server/public/iam-store
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import type { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
-import {companyPurchaseReadLocks, checkPurchasedCapability, readPurchasedAccesses, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {companyPurchaseReadLocks, checkPurchasedCapability, readPurchasedAccesses, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {posPackageEnforcementMode, type PackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import { posCommandPurchases, type PosProviderPurchase } from "@erpx/pos-server/domain/package-commands";
 import { nativePosOne } from "./native-owner-write";
@@ -74,7 +74,7 @@ export async function withPosPurchasedCommand<Result>(owner: PostgresDatabase, a
       const replay = !!await nativePosOne(transaction, actor.companyId, 'pos_boundary_receipt_replay', [key, actor.companyId]);
       const scopes = posCommandPurchases(operation, await restaurantWork(transaction, actor.companyId, operation, input))
         .map(scope => ({ companyId: actor.companyId, ...scope, ...(replay ? { purpose: "history" as const } : {}) }));
-      const boundaries = scopes.map((scope, index) => purchaseCommandBoundary(transaction, mode, `${key}:purchase:${index}`, scope)!);
+      const boundaries = await Promise.all(scopes.map(async (scope, index) => (await primePurchaseBoundary(transaction, mode, `${key}:purchase:${index}`, scope))!));
       for (const scope of scopes) await checkPurchasedCapability(transaction, mode, scope);
       await runPurchaseBoundary(transaction,boundaries.flatMap(boundary => boundary.before));
       const result = await run(transaction);
@@ -113,7 +113,7 @@ export async function withPosProviderPurchasedTransaction<Result>(owner: Postgre
       await transaction.batch(companyPurchaseReadLocks(transaction, input.companyId));
       const scopes = await providerScopes(transaction, input), key = `pos-provider:${randomUUID()}`;
       for (const scope of scopes) await checkPurchasedCapability(transaction, mode, scope);
-      const boundaries = scopes.map((scope, index) => purchaseCommandBoundary(transaction, mode, `${key}:${index}`, scope)!);
+      const boundaries = await Promise.all(scopes.map(async (scope, index) => (await primePurchaseBoundary(transaction, mode, `${key}:${index}`, scope))!));
       await runPurchaseBoundary(transaction,boundaries.flatMap(boundary => boundary.before));
       const result = await run(transaction);
       await flushFinanceDeferredEffects(transaction);

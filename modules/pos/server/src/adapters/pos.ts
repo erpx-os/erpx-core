@@ -16,7 +16,7 @@ import { holdingResources } from "../../../../../platform/runtime/server/src/pub
 import { requirePermission } from "@erpx/identity-access-server/public/iam-permissions";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
-import {readPurchasedAccesses, type PurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses, type PurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {posPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import { requirePosReportingPurchase } from "@erpx/pos-server/adapters/purchase-boundary";
 import { hasPermission } from "@erpx/platform-contracts/permissions";
