@@ -37,7 +37,6 @@ pub(crate) mod native_operations_read_sql;
 pub mod native_r3_handover_ack;
 pub mod native_r3_handover_ack_write;
 pub mod native_r3_handover_view;
-pub mod native_r3_posts;
 pub mod native_routines_detail_read;
 pub mod native_routines_read;
 pub mod native_staff_settings;

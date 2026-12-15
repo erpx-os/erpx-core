@@ -14,8 +14,8 @@ pub mod operations_http;
 
 pub mod operations_commands;
 
-pub mod staff_tasks;
 pub mod staff_task_owner;
+pub mod staff_tasks;
 
 pub mod workflow_projection_source;
 
@@ -35,7 +35,6 @@ pub mod native_operations_read_exec;
 pub mod native_r3_handover_ack;
 pub mod native_r3_handover_ack_write;
 pub mod native_r3_handover_view;
-pub mod native_r3_posts;
 pub mod native_routines_detail_read;
 pub mod native_routines_read;
 pub mod native_staff_settings;

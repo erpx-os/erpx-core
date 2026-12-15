@@ -19,4 +19,3 @@ pub(crate) mod native_r3_handover_ack_write;
 pub(crate) mod staff_settings;
 pub(crate) mod staff_settings_org;
 pub(crate) mod native_r3_handover_view;
-pub(crate) mod native_r3_posts;

@@ -17,4 +17,3 @@ pub(crate) mod routine_template_detail_read;
 pub(crate) mod native_r3_handover_ack;
 pub(crate) mod native_r3_handover_ack_write;
 pub(crate) mod native_r3_handover_view;
-pub(crate) mod native_r3_posts;
