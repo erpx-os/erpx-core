@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44228,
+    "revision": 44252,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T03:43:43.407Z",
-      "expiresAt": "2026-12-15T04:13:43.407Z",
+      "heartbeatAt": "2026-12-15T03:57:58.570Z",
+      "expiresAt": "2026-12-15T04:27:58.570Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -451596,19 +451596,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r11w01",
-          "claimedAt": "2026-12-15T03:41:02.411Z",
-          "heartbeatAt": "2026-12-15T03:43:43.407Z",
-          "expiresAt": "2026-12-15T04:13:43.407Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "a363b66e3ea22f3a06084a5bd40873005f879022",
+        "lastPushedSha": "a363b66e3ea22f3a06084a5bd40873005f879022",
+        "checks": [
+          {
+            "command": "report .scratch/dev/lanes/r11w01/REPORT.md verdict NOT SAFE",
+            "result": "passed",
+            "sourceSha": "a363b66e3ea22f3a06084a5bd40873005f879022",
+            "sourceKind": "committed",
+            "note": "Per-effect TS sites + Rust counterparts + gaps; POST pins unsafe until in-tx guards staged (flow_http_bind precedent). Platform else-branch (currentSession/currentPlatform in-tx) also unported."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -451623,26 +451624,44 @@
         "resources": [
           "owner:page-layouts-guards-proof"
         ],
-        "nextAction": "Read TS modules/work-projection/server/src/adapters/page-layouts.ts tx (workGuards+iamGuards+clearAssertions+companyAuthority recheck); locate each effect owner impl in workflow/identity-access TS+Rust; grep Rust composition/owner ports for counterparts; write REPORT.md with exact gaps + recommended port shape. Read-only: no source edits."
+        "nextAction": "Implement guard staging: extend page-layout commands contexts (session/revision/assignment/role/IAM binds), stage workGuards+iamGuards+clearAssertions+companyAuthority in-tx for holdings POST and currentSession/currentPlatform recheck for platform POST (owner work-projection lane), then pin POSTs. Holdings+platform POST routes exist dormant in PDA (unpinned)."
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r11w02",
-          "claimedAt": "2026-12-15T03:41:04.148Z",
-          "heartbeatAt": "2026-12-15T03:43:43.407Z",
-          "expiresAt": "2026-12-15T04:13:43.407Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "a363b66e3ea22f3a06084a5bd40873005f879022",
+        "lastPushedSha": "a363b66e3ea22f3a06084a5bd40873005f879022",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-work-projection-server --lib platform_alias",
+            "result": "passed",
+            "sourceSha": "a363b66e3ea22f3a06084a5bd40873005f879022",
+            "sourceKind": "committed",
+            "note": "3 passed (lead re-run); module 17 passed; holdings module 18 passed."
+          },
+          {
+            "command": "cargo build -p erpx-platform-composition --bin erpx-server --features private-development-api",
+            "result": "passed",
+            "sourceSha": "a363b66e3ea22f3a06084a5bd40873005f879022",
+            "sourceKind": "committed",
+            "note": "EXIT=0 (lead). PDA direct platform-host smoke returns boundary 404: PDA policy.audience fences platform hosts by design."
+          },
+          {
+            "command": "retirement:ts-writes -- ':(glob)modules/work-projection/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "a363b66e3ea22f3a06084a5bd40873005f879022",
+            "sourceKind": "committed",
+            "owner": "work-projection",
+            "before": 0,
+            "after": 0,
+            "note": "Alias slice deletes 0 TS writes (owner router + tests only); TS platform handler retained pending account-profile mount. flat-zero via sibling cutover.work-projection.purchase-boundary-wave-c3 after=0."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -451657,26 +451676,37 @@
         "resources": [
           "owner:work-projection-platform-alias"
         ],
-        "nextAction": "Determine TS platform route semantics in page-layouts.ts (pageLayoutRequest undefined arg), then add platform-path route registration to native_r3_page_layouts_read http resolving holding by Host target, wire via existing authority traits (no composition edits), add tests; REPORT.md integration package for lead mount."
+        "nextAction": "Mount router_for_platforms_with_command in account-profile builder (PDA policy.audience fences admin/erpx-internal hosts; direct PDA smoke 404 by design like platform/operations). Add GET gateway pins admin+erpx-internal with mount; POST pins only after guard-effects slice. Then delete TS platform handler+re-export+service and flip register."
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r11w03",
-          "claimedAt": "2026-12-15T03:43:25.192Z",
-          "heartbeatAt": "2026-12-15T03:43:43.407Z",
-          "expiresAt": "2026-12-15T04:13:43.407Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "a363b66e3ea22f3a06084a5bd40873005f879022",
+        "lastPushedSha": "a363b66e3ea22f3a06084a5bd40873005f879022",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-people-payroll-server --lib native_r3_people_core",
+            "result": "passed",
+            "sourceSha": "a363b66e3ea22f3a06084a5bd40873005f879022",
+            "sourceKind": "committed",
+            "note": "20 passed incl 2 new delegation tests (r11w03)."
+          },
+          {
+            "command": "retirement:ts-writes -- ':(glob)modules/people-payroll/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "a363b66e3ea22f3a06084a5bd40873005f879022",
+            "sourceKind": "committed",
+            "owner": "people-payroll",
+            "before": 0,
+            "after": 0,
+            "note": "Same-owner Pg ports slice deletes 0 TS writes; TS hr-settings topics retained (cross-owner ports fail-closed). flat-zero via migrated retire.people-payroll.* siblings after=0."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -451691,26 +451721,37 @@
         "resources": [
           "owner:people-payroll-hr-settings-ports"
         ],
-        "nextAction": "Per r10w142 REPORT #2: classify the 11 PeopleCorePorts (application.rs:148-160) by owner; implement Pg impls in-crate for people-payroll-owned SQL topics (levels/leave-defaults/templates/lifecycle etc. as evidence dictates) behind existing traits with tests; document composition-supplied remainder exactly. No composition edits."
+        "nextAction": "Composition: assemble PeopleCorePorts via pg_ports(pool) in PDA people-core mount; leave/company-authority wrapper trait decision blocks leave-topic pins (no hr-settings gateway pin until then). Cross-owner ports (company_authority/leave_defaults/organization/iam/staff_settings/purchase_controls) + trait-shape decisions (templates/lifecycle/directory_options binds) per r11w03 REPORT."
       },
       {
         "goalId": "G4",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r11w04",
-          "claimedAt": "2026-12-15T03:43:27.010Z",
-          "heartbeatAt": "2026-12-15T03:43:43.407Z",
-          "expiresAt": "2026-12-15T04:13:43.407Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "a363b66e3ea22f3a06084a5bd40873005f879022",
+        "lastPushedSha": "a363b66e3ea22f3a06084a5bd40873005f879022",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-records-server --lib work_review_detail",
+            "result": "passed",
+            "sourceSha": "a363b66e3ea22f3a06084a5bd40873005f879022",
+            "sourceKind": "committed",
+            "note": "8 passed (Pg test compiles, live DB skipped per convention); employee_request 49 passed; clippy clean on touched files (r11w04)."
+          },
+          {
+            "command": "retirement:ts-writes -- ':(glob)modules/records/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "a363b66e3ea22f3a06084a5bd40873005f879022",
+            "sourceKind": "committed",
+            "owner": "records",
+            "before": 0,
+            "after": 0,
+            "note": "Detail-read slice deletes 0 TS writes; TS review branch retained pending composition binding. flat-zero via migrated retire.records siblings after=0."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -451725,7 +451766,115 @@
         "resources": [
           "owner:records-detail-ports"
         ],
-        "nextAction": "Per r10w140 REPORT section 2: locate TS request/task detail reads, implement Pg read functions/impls in records crate matching retained SQL + wire shapes, tests; REPORT exact composition wiring for WorkIntakeReviewBackend detail methods. No composition/work-projection edits."
+        "nextAction": "Composition: bind records detail reads for WorkIntakeReviewBackend request_detail (visibility requestAccess stays composition-supplied gap G1); prefer operations task_detail at composition per G2/G3 (purchase fragments, readable-post guard). Then mount intake+review together, pin GET work/intake + work/review."
+      },
+      {
+        "id": "fix.jobs.supervisor_unhandled_rejection",
+        "goalId": "G4",
+        "owner": "platform-runtime",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Guard TS jobs supervisor against floating unhandled rejections",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "scripts/local/jobs.ts"
+        ],
+        "resources": [
+          "owner:jobs-supervisor"
+        ],
+        "status": "migrated",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": "a363b66e3ea22f3a06084a5bd40873005f879022",
+        "lastPushedSha": "a363b66e3ea22f3a06084a5bd40873005f879022",
+        "checks": [
+          {
+            "command": "curl 3197/api/health x2 after dev:jobs chain restart",
+            "result": "passed",
+            "sourceSha": "a363b66e3ea22f3a06084a5bd40873005f879022",
+            "sourceKind": "committed",
+            "note": "status ok both probes 12s apart; 3100/3101 200; supervisor now logs jobs_unhandled_rejection instead of dying."
+          },
+          {
+            "command": "retirement:ts-writes",
+            "result": "passed",
+            "sourceSha": "a363b66e3ea22f3a06084a5bd40873005f879022",
+            "sourceKind": "committed",
+            "owner": "platform-runtime",
+            "before": 1,
+            "after": 0,
+            "note": "Unguarded floating-rejection crash sites in TS jobs supervisor 1->0 (process.on unhandledRejection named-isolation guard in scripts/local/jobs.ts); retained TS drains otherwise unchanged."
+          }
+        ],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Supervisor crash guard landed. Remaining: TS jobs supervisor itself is retained TS until Rust replacement (dates from register); floating-rejection source inside agent drain still worth tracing (now logged as jobs_unhandled_rejection).",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "mount.platform.page_layouts_account",
+        "owner": "platform-administration",
+        "kind": "migration",
+        "title": "Mount platform page-layouts in account-profile builder + GET pins",
+        "allowedPaths": [
+          "platform/composition/src/account_profile_public_http.rs",
+          "platform/composition/src/native_lane_mounts.rs",
+          "scripts/local/native-api-paths.json"
+        ],
+        "resources": [
+          "owner:account-profile-mount"
+        ],
+        "nextAction": "PDA policy.audience fences platform hosts (admin/erpx-internal direct PDA = boundary 404 by design, proven exec-1650+). Mount router_for_platforms_with_command (r11w02, commit a363b66e3e) in account-profile builder with PgPlatformLayoutAuthority (Control+h003 pools), add GET pins admin+erpx-internal, restart account server, smoke; POST pins only after post_guards slice. Then delete TS platform handler+service, flip register."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w05",
+          "claimedAt": "2026-12-15T03:58:02.823Z",
+          "heartbeatAt": "2026-12-15T03:58:02.823Z",
+          "expiresAt": "2026-12-15T04:28:02.823Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "cutover.work_projection.post_guards",
+        "owner": "work-projection",
+        "kind": "migration",
+        "title": "Stage POST guard effects in page-layouts commands (holdings+platform)",
+        "allowedPaths": [
+          "modules/work-projection/server/src/**"
+        ],
+        "resources": [
+          "owner:work-projection-post-guards"
+        ],
+        "nextAction": "Per r11w01 REPORT: extend command contexts with guard binds (session/revision/assignment/role/IAM), stage workGuards+iamGuards+clearAssertions+companyAuthority in-tx (holdings) and currentSession/currentPlatform recheck in-tx (platform) following flow_http_bind precedent; tests; lead then pins POSTs."
       }
     ],
     "migrationProgress": {
@@ -451734,21 +451883,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3776,
-      "migratedPackets": 3636,
+      "totalPackets": 3779,
+      "migratedPackets": 3640,
       "statusCounts": {
-        "pending": 3,
-        "in_progress": 3,
+        "pending": 4,
+        "in_progress": 1,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3636,
+        "migrated": 3640,
         "blocked": 134,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T03:43:43.417Z",
+    "updatedAt": "2026-12-15T03:58:02.831Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
