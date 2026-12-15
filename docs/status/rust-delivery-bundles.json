@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44330,
+    "revision": 44341,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T04:38:25.999Z",
-      "expiresAt": "2026-12-15T05:08:25.999Z",
+      "heartbeatAt": "2026-12-15T04:42:16.728Z",
+      "expiresAt": "2026-12-15T05:12:16.728Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -452308,8 +452308,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w09",
           "claimedAt": "2026-12-15T04:17:39.473Z",
-          "heartbeatAt": "2026-12-15T04:38:25.999Z",
-          "expiresAt": "2026-12-15T05:08:25.999Z",
+          "heartbeatAt": "2026-12-15T04:42:16.728Z",
+          "expiresAt": "2026-12-15T05:12:16.728Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452487,8 +452487,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w13",
           "claimedAt": "2026-12-15T04:31:13.989Z",
-          "heartbeatAt": "2026-12-15T04:38:25.999Z",
-          "expiresAt": "2026-12-15T05:08:25.999Z",
+          "heartbeatAt": "2026-12-15T04:42:16.728Z",
+          "expiresAt": "2026-12-15T05:12:16.728Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452516,22 +452516,33 @@
         "resources": [
           "owner:commercial-purchase-actor"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r11w14",
-          "claimedAt": "2026-12-15T04:34:54.184Z",
-          "heartbeatAt": "2026-12-15T04:38:25.999Z",
-          "expiresAt": "2026-12-15T05:08:25.999Z",
-          "generation": 358
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "1f5049f0539a6080428104cd9af2113f74fdaf4f",
+        "lastPushedSha": "1f5049f0539a6080428104cd9af2113f74fdaf4f",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-commercial-server --lib people_purchase_controls",
+            "result": "passed",
+            "sourceSha": "1f5049f0539a6080428104cd9af2113f74fdaf4f",
+            "sourceKind": "committed",
+            "note": "9 passed (lead re-run); capability_decision regression 6 passed per lane"
+          },
+          {
+            "command": "retirement:ts-writes -- ':(glob)modules/commercial/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "1f5049f0539a6080428104cd9af2113f74fdaf4f",
+            "sourceKind": "committed",
+            "owner": "commercial",
+            "before": 0,
+            "after": 0,
+            "note": "Slice deletes 0 TS writes. flat-zero via migrated same-owner siblings after=0."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Per r11w11 gap: implement actor-bound people_purchase_controls entry (explicit actor facts mirroring TS current() binds) exact in disabled/shadow/enforced in commercial crate; (company,user) entry stays fail-closed; tests; REPORT composition wiring for trait-widened PurchaseControlsPort.",
+        "nextAction": "Composition: widened PurchaseControlsPort adapter over purchase_controls_for_actor once trait-widening lane lands (r11w15 design); (company,user) entry stays disabled-exact/fail-closed.",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -452540,19 +452551,20 @@
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r11w15",
-          "claimedAt": "2026-12-15T04:38:41.398Z",
-          "heartbeatAt": "2026-12-15T04:38:41.398Z",
-          "expiresAt": "2026-12-15T05:08:41.398Z",
-          "generation": 358
-        },
+        "status": "done",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "1f5049f0539a6080428104cd9af2113f74fdaf4f",
+        "lastPushedSha": "1f5049f0539a6080428104cd9af2113f74fdaf4f",
+        "checks": [
+          {
+            "command": "report .scratch/dev/lanes/r11w15/REPORT.md (418 lines)",
+            "result": "passed",
+            "sourceSha": "1f5049f0539a6080428104cd9af2113f74fdaf4f",
+            "sourceKind": "committed",
+            "note": "Design complete: PeopleCoreActor widening 9 traits, S1-S5 sequence; zero source edits verified"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -452567,7 +452579,7 @@
         "resources": [
           "owner:people-payroll-trait-design"
         ],
-        "nextAction": "Read-only design (w09 active in same crate): for CompanyAuthorityPort/StaffSettingsPort (r11w06 assignment gap), TemplatesPort/LifecyclePort/DirectoryOptionsPort (r11w03 bind gaps), PurchaseControlsPort (r11w11/r11w14 actor binds): exact new signatures (actor struct fields from TS binds), all in-crate callers/fakes to update, composition adapter shapes (operations assignment-bound fns, commercial actor-bound entry). REPORT only, no source edits."
+        "nextAction": "Execute S1-S5 widening in people-payroll implementation lane after r11w09 finishes (same-crate claim); StaffDefaultsPort/StaffLevelsRead unchanged."
       },
       {
         "goalId": "G4",
@@ -452579,8 +452591,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w16",
           "claimedAt": "2026-12-15T04:38:43.127Z",
-          "heartbeatAt": "2026-12-15T04:38:43.127Z",
-          "expiresAt": "2026-12-15T05:08:43.127Z",
+          "heartbeatAt": "2026-12-15T04:42:16.728Z",
+          "expiresAt": "2026-12-15T05:12:16.728Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452623,8 +452635,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r11w17",
           "claimedAt": "2026-12-15T04:38:56.065Z",
-          "heartbeatAt": "2026-12-15T04:38:56.065Z",
-          "expiresAt": "2026-12-15T05:08:56.065Z",
+          "heartbeatAt": "2026-12-15T04:42:16.728Z",
+          "expiresAt": "2026-12-15T05:12:16.728Z",
           "generation": 358
         },
         "baseSha": null,
@@ -452636,6 +452648,74 @@
         "nextAction": "Register entry /api/v1/holdings/{holdingSlug}/pos/startup (blk2): read TS handler+register blockers, implement missing Rust route(s) in pos crate with TS parity, tests; REPORT PDA mount+boundary+pin steps for lead. No composition edits.",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w18",
+          "claimedAt": "2026-12-15T04:43:28.337Z",
+          "heartbeatAt": "2026-12-15T04:43:28.337Z",
+          "expiresAt": "2026-12-15T05:13:28.337Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.files.attachment_sets",
+        "owner": "files",
+        "kind": "inventory",
+        "title": "Proof: attachment-sets/uploads Rust coverage map",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r11w18/**"
+        ],
+        "resources": [
+          "owner:files-attachment-proof"
+        ],
+        "nextAction": "Read-only: register entries attachment-sets{,/{setId}/links,/files,/bind} + uploads{,/{id}/content} + attachment-links content: TS handlers, existing Rust routes in files crate/composition, per-entry verdict table (READY-MOUNT / NEEDS-IMPL / PROVIDER-BLOCKED) + lane breakdown. REPORT only."
+      },
+      {
+        "goalId": "G4",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r11w19",
+          "claimedAt": "2026-12-15T04:43:30.080Z",
+          "heartbeatAt": "2026-12-15T04:43:30.080Z",
+          "expiresAt": "2026-12-15T05:13:30.080Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "proof.pos.catchall_map",
+        "owner": "pos",
+        "kind": "inventory",
+        "title": "Proof: POS catch-all branch coverage map",
+        "allowedPaths": [
+          ".scratch/dev/lanes/r11w19/**"
+        ],
+        "resources": [
+          "owner:pos-catchall-proof"
+        ],
+        "nextAction": "Read-only: register pos/{...path} + pos/startup/{...path} + pos/initial-physical-stock/{...path}: TS branch families vs landed Rust pos routes, per-branch verdict + implementation lane breakdown (r11w17 owns startup exact). REPORT only."
       }
     ],
     "migrationProgress": {
@@ -452645,20 +452725,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3793,
-      "migratedPackets": 3651,
+      "migratedPackets": 3652,
       "statusCounts": {
         "pending": 3,
-        "in_progress": 4,
+        "in_progress": 3,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3651,
+        "migrated": 3652,
         "blocked": 135,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T04:38:56.074Z",
+    "updatedAt": "2026-12-15T04:43:30.089Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
