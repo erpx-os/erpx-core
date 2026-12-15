@@ -3456,6 +3456,7 @@ async fn authority_catch_all_inner(
                 let cookie_owned = cookie_owned.clone();
                 let raw = raw.clone();
                 Box::pin(async move {
+                    let result: Result<CatchAllResponse, BusinessError> = async move {
                     let selection = current.selection();
                     let assignment = selection.assignment();
                     let company_id = selection.workspace().company_id.as_str().to_owned();
@@ -3493,6 +3494,8 @@ async fn authority_catch_all_inner(
                         &raw,
                     )
                     .await
+                    };
+                    result.map_err(PgTransactionError::Business)
                 })
             },
         )
@@ -3589,11 +3592,11 @@ fn authority_catch_all_router(
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/authority",
-            get(authority_catch_all).post(authority_catch_all),
+            axum::routing::get(authority_catch_all).post(authority_catch_all),
         )
         .route(
             "/api/v1/holdings/{holding_slug}/authority/{*path}",
-            get(authority_catch_all).post(authority_catch_all),
+            axum::routing::get(authority_catch_all).post(authority_catch_all),
         )
         .with_state(Arc::new(AuthorityCatchAllState {
             policy,
