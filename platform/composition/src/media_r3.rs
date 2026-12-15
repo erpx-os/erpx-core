@@ -348,7 +348,8 @@ pub fn mount(
 /// holding-id or router construction failure leaves the whole slice
 /// unmounted (boot never fails on it, TS keeps serving), mirroring
 /// profile-media in `mount`. POST create probes publish authorization
-/// in the owner HTTP handler before any source read or write.
+/// inside `create_publication` on the source target, after the source
+/// read and policy gates and before the mismatch check.
 pub fn mount_publications(
     router: Router,
     config: &DevelopmentApiConfiguration,

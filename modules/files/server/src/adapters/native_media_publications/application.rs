@@ -203,11 +203,26 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
     )
 }
 
+/// Publish denial on the source target (TS generic denial for the
+/// dispatcher Forbidden collapse).
+fn publish_forbidden() -> BusinessError {
+    BusinessError::new(
+        erpx_platform_shared_server::public::FailureKind::Forbidden,
+        "ATTACHMENT_FORBIDDEN",
+        "Your current assignment cannot access files for this record.",
+    )
+}
+
 /// Complete create flow. Preconditions are external to the transaction; the
 /// adapter repeats the idempotency check under the owner advisory lock.
+/// Publish authorization runs on the SOURCE target after the source read
+/// and policy gates, before the claimed-target mismatch check (TS
+/// `authorizeTarget(..., "publish")` order in `createAttachmentPublication`).
 pub async fn create_publication(
     store: &dyn PublicationStore,
     files: std::sync::Arc<dyn PublicationFileStore>,
+    manage: &dyn PublicationManagePort,
+    actor: &PublicationActor,
     request: CreateRequest,
 ) -> Result<PublicationRow, BusinessError> {
     let source = store
@@ -246,6 +261,18 @@ pub async fn create_publication(
             "PUBLICATION_NOT_ALLOWED",
             "This file purpose cannot be published.",
         ));
+    }
+    let can_manage = resolve_can_manage(
+        manage,
+        actor,
+        &source.target_type,
+        &source.target_id,
+        false,
+        request.now,
+    )
+    .await?;
+    if !can_manage {
+        return Err(publish_forbidden());
     }
     if request.input.target_type != source.target_type
         || request.input.target_id != source.target_id
@@ -403,7 +430,7 @@ mod tests {
             publication: Some(row(&id)),
             created: created.clone(),
         };
-        let result = create_publication(&store, std::sync::Arc::new(Files), inputs())
+        let result = create_publication(&store, std::sync::Arc::new(Files), &ManageProbe::new(Ok(true)), &actor(), inputs())
             .await
             .expect("replay succeeds");
         assert_eq!(result.id, id);
@@ -420,7 +447,7 @@ mod tests {
             publication: None,
             created: created.clone(),
         };
-        let error = create_publication(&store, std::sync::Arc::new(Files), inputs())
+        let error = create_publication(&store, std::sync::Arc::new(Files), &ManageProbe::new(Ok(true)), &actor(), inputs())
             .await
             .expect_err("mismatch fails");
         assert_eq!(error.code, "PUBLICATION_TARGET_MISMATCH");
@@ -437,7 +464,7 @@ mod tests {
             publication: None,
             created: created.clone(),
         };
-        let error = create_publication(&store, std::sync::Arc::new(Files), inputs())
+        let error = create_publication(&store, std::sync::Arc::new(Files), &ManageProbe::new(Ok(true)), &actor(), inputs())
             .await
             .expect_err("cross-pair fails");
         assert_eq!(error.code, "ATTACHMENT_POLICY_UNKNOWN");
@@ -454,7 +481,7 @@ mod tests {
             publication: None,
             created: created.clone(),
         };
-        let error = create_publication(&store, std::sync::Arc::new(Files), inputs())
+        let error = create_publication(&store, std::sync::Arc::new(Files), &ManageProbe::new(Ok(true)), &actor(), inputs())
             .await
             .expect_err("wrong component fails");
         assert_eq!(error.code, "ATTACHMENT_POLICY_UNKNOWN");
@@ -477,7 +504,7 @@ mod tests {
             publication: None,
             created: created.clone(),
         };
-        let error = create_publication(&store, std::sync::Arc::new(Files), request)
+        let error = create_publication(&store, std::sync::Arc::new(Files), &ManageProbe::new(Ok(true)), &actor(), request)
             .await
             .expect_err("nonpublishable fails");
         assert_eq!(error.code, "PUBLICATION_NOT_ALLOWED");
@@ -494,7 +521,7 @@ mod tests {
             publication: None,
             created: created.clone(),
         };
-        let error = create_publication(&store, std::sync::Arc::new(Files), inputs())
+        let error = create_publication(&store, std::sync::Arc::new(Files), &ManageProbe::new(Ok(true)), &actor(), inputs())
             .await
             .expect_err("unavailable source fails");
         assert_eq!(error.code, "PUBLICATION_SOURCE_NOT_FOUND");

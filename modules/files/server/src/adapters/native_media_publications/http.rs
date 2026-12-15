@@ -525,27 +525,17 @@ async fn create(
         let input = CreatePublicationInput::parse(&parsed)?;
         require_attachments_v2(&*target.environment)?;
         require_attachment_uploads_not_frozen_publication(&*target.environment)?;
-        // Publish authorization (TS `authorizeTarget(..., "publish")`
-        // in `createAttachmentPublication`): the actor must manage the
-        // claimed target before source/mismatch/idempotency handling in
-        // `create_publication`. Write posture is already enforced by
-        // `require_attachments_v2` (enabled-only), so `false` is correct.
+        // Publish authorization runs inside `create_publication` on the
+        // SOURCE target after source read + policy, before mismatch
+        // (TS `authorizeTarget(..., "publish")` order). Write posture
+        // is already enforced by `require_attachments_v2`
+        // (enabled-only), so the probe's `false` posture there is right.
         let actor = actor(&headers)?;
-        let can_manage = resolve_can_manage(
-            target.manage.as_ref(),
-            &actor,
-            &input.target_type,
-            &input.target_id,
-            false,
-            now_millis(),
-        )
-        .await?;
-        if !can_manage {
-            return Err(publish_forbidden());
-        }
         let row = create_publication(
             target.store.as_ref(),
             target.files.clone(),
+            target.manage.as_ref(),
+            &actor,
             CreateRequest {
                 company,
                 user,
@@ -1635,6 +1625,70 @@ mod tests {
             "{\"error\":{\"code\":\"ATTACHMENT_FORBIDDEN\",\"message\":\"Your current assignment cannot access files for this record.\"}}"
         );
         assert_eq!(*calls.lock().unwrap(), 1);
+        assert_eq!(*writes.lock().unwrap(), 0);
+        assert!(stored.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn post_source_denial_precedes_target_mismatch() {
+        let writes = Arc::new(Mutex::new(0));
+        let stored = Arc::new(Mutex::new(Vec::new()));
+        let (port, server) = serve_probe_with(
+            Probe::new(writes.clone(), stored.clone()),
+            Files(stored.clone()),
+            Arc::new(ManageProbe::new(Ok(false))),
+            v2_env(),
+        )
+        .await;
+        let mismatched = serde_json::json!({
+            "sourceLinkId": "link-1",
+            "targetType": "holding_brand",
+            "targetId": "other-target",
+            "altText": "Acme mark",
+            "ordinal": 0,
+        })
+        .to_string();
+        let (status, _, response) = http(
+            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            &post(
+                "acme.jesadakorn.com",
+                "https://acme.jesadakorn.com",
+                "key-00000001",
+                &mismatched,
+            ),
+        )
+        .await;
+        server.abort();
+        assert_eq!(status, 403);
+        assert_eq!(response["error"]["code"], "ATTACHMENT_FORBIDDEN");
+        assert_eq!(*writes.lock().unwrap(), 0);
+        assert!(stored.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn post_allowed_then_mismatch_returns_422_and_never_writes() {
+        let (port, server, writes, stored) = serve_create(v2_env()).await;
+        let mismatched = serde_json::json!({
+            "sourceLinkId": "link-1",
+            "targetType": "holding_brand",
+            "targetId": "other-target",
+            "altText": "Acme mark",
+            "ordinal": 0,
+        })
+        .to_string();
+        let (status, _, response) = http(
+            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            &post(
+                "acme.jesadakorn.com",
+                "https://acme.jesadakorn.com",
+                "key-00000001",
+                &mismatched,
+            ),
+        )
+        .await;
+        server.abort();
+        assert_eq!(status, 422);
+        assert_eq!(response["error"]["code"], "PUBLICATION_TARGET_MISMATCH");
         assert_eq!(*writes.lock().unwrap(), 0);
         assert!(stored.lock().unwrap().is_empty());
     }
