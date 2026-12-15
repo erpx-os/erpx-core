@@ -12,6 +12,7 @@ pub use crate::application::posting_setup_family::{
 pub use crate::domain::posting_setup_family::{
     ExistingConfirmFacts, ExistingConfirmRequest, FamilyReferences, FamilyRequest, FamilyState,
     PostingKind, ProfilesFacts, build_profiles_view, created_reference_matches,
-    guard_before_create, guard_existing_confirm, profiles_context_preimage, profiles_unavailable,
+    existing_source_changed, guard_before_create, guard_existing_confirm,
+    profiles_context_preimage, profiles_unavailable, schema_required,
     unchanged_before_creation, validate_existing_confirm, validate_family_request,
 };

@@ -25,3 +25,4 @@ pub mod production_order_command_http;
 pub mod production_order_command_postgres;
 pub mod production_order_command_executor;
 pub mod production_root_http;
+pub mod production_subtrees_http;

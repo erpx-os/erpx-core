@@ -16060,6 +16060,16 @@ Arc::new(crate::legal::LegalService::new(
         }
         #[cfg(feature = "existing-business")]
         if !config.holdings.is_empty() {
+            let mut manufacturing_posting_subtree_targets = Vec::new();
+            for (i, holding) in config.holdings.iter().enumerate() {
+                let authorizer = Arc::new(HoldingWorkAuthorizer::new(pools[0].clone(), pools[i + 1].clone(), holding.registration.holding_id.clone(), (*config.policy).clone(), clock.clone(), config.holdings_registry.clone()).map_err(|_| "PRIVATE_API_MANUFACTURING_CONFIGURATION_INVALID")?);
+                let wave3_backend: Arc<dyn erpx_manufacturing_server::public::accounting_profile_wave3_http::ProfileHttpBackend> = Arc::new(crate::manufacturing_wave3::ManufacturingProfileBackend::new(pools[i + 1].clone(), Arc::new(SharedClock(clock.clone()))));
+                manufacturing_posting_subtree_targets.push(erpx_manufacturing_server::public::production_subtrees::PostingSubtreeTarget { host: holding.host.clone(), holding_slug: holding.registration.slug.clone(), origin: format!("https://{}", holding.host), backend: crate::manufacturing_production_subtrees::posting_subtree_backend(pools[i + 1].clone(), clock.clone(), authorizer, config.policy.clone(), holding.registration.holding_id.clone(), Some(wave3_backend)) });
+            }
+            router = router.merge(erpx_manufacturing_server::public::production_subtrees::posting_setup_subtree_router(manufacturing_posting_subtree_targets).map_err(|_| "PRIVATE_API_MANUFACTURING_POSTING_SUBTREE_CONFIGURATION_INVALID")?);
+        }
+        #[cfg(feature = "existing-business")]
+        if !config.holdings.is_empty() {
             let push_seal: Option<
                 Arc<dyn erpx_collaboration_server::public::push_session_backend::PushSealPort>,
             > = match std::env::var("ERPX_PUSH_DATA_KEY") {

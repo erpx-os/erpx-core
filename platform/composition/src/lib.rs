@@ -372,6 +372,8 @@ pub mod manufacturing_posting_prereq;
 #[cfg(feature = "existing-business")]
 pub mod manufacturing_posting_setup;
 #[cfg(feature = "existing-business")]
+pub mod manufacturing_production_subtrees;
+#[cfg(feature = "existing-business")]
 mod procurement_rfq_access;
 #[cfg(feature = "existing-business")]
 mod procurement_rfq_approval;

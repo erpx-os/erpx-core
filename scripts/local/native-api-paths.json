@@ -1104,6 +1104,42 @@
       "path": "production/posting-setup/prerequisites"
     },
     {
+      "method": "GET",
+      "path": "production/posting-setup/profiles"
+    },
+    {
+      "method": "POST",
+      "path": "production/posting-setup/profiles"
+    },
+    {
+      "method": "GET",
+      "path": "production/posting-setup/existing"
+    },
+    {
+      "method": "POST",
+      "path": "production/posting-setup/existing/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "production/posting-setup/charts"
+    },
+    {
+      "method": "POST",
+      "path": "production/posting-setup/accounts"
+    },
+    {
+      "method": "POST",
+      "path": "production/posting-setup/periods"
+    },
+    {
+      "method": "POST",
+      "path": "production/posting-setup/rates"
+    },
+    {
+      "method": "POST",
+      "path": "production/posting-setup/profiles/{id}/decide"
+    },
+    {
       "method": "POST",
       "path": "commerce/posting-setup/charts"
     },
