@@ -251,7 +251,30 @@ mod tests {
                 "{segments:?}"
             );
         }
-        let rust = classify_get(&["company-tools"], GetQuery::default()).unwrap();
+        for segments in [
+            &["company-tools"][..],
+            &["book-mappings"][..],
+            &["accounting-profiles"][..],
+            &["financial-events"][..],
+            &["engines"][..],
+        ] {
+            let pinned_b = classify_get(segments, GetQuery::default()).unwrap();
+            assert_eq!(
+                unserved_error(&pinned_b),
+                Some(not_found()),
+                "{segments:?}"
+            );
+        }
+        // Conditional (any-length) arms stay RUST-served beyond the pin.
+        for segments in [
+            &["accounting-profiles", "x"][..],
+            &["financial-events", "x"][..],
+            &["engines", "x"][..],
+        ] {
+            let rust_b = classify_get(segments, GetQuery::default()).unwrap();
+            assert_eq!(unserved_error(&rust_b), None, "{segments:?}");
+        }
+        let rust = classify_get(&["planning"], GetQuery::default()).unwrap();
         assert_eq!(unserved_error(&rust), None);
         let ts = classify_post(&["instruments"]).unwrap();
         let e = unserved_error(&ts).expect("ts-only unserved");

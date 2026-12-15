@@ -1580,6 +1580,26 @@
       "path": "finance/business-contracts"
     },
     {
+      "method": "GET",
+      "path": "finance/company-tools"
+    },
+    {
+      "method": "GET",
+      "path": "finance/book-mappings"
+    },
+    {
+      "method": "GET",
+      "path": "finance/accounting-profiles"
+    },
+    {
+      "method": "GET",
+      "path": "finance/financial-events"
+    },
+    {
+      "method": "GET",
+      "path": "finance/engines"
+    },
+    {
       "method": "POST",
       "path": "billing/plans/change"
     },

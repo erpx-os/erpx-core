@@ -151,6 +151,15 @@ pub mod finance_book_adjustment_workspace;
 pub mod finance_book_adjustment_workspace_http;
 pub mod finance_business_contract_workspace;
 pub mod finance_business_contract_workspace_http;
+pub mod company_tools_list;
+pub mod company_tools_list_http;
+pub mod finance_book_workspace;
+pub mod finance_book_workspace_http;
+pub mod accounting_profiles_list;
+pub mod accounting_profiles_list_http;
+pub mod financial_events_http;
+pub mod finance_engine_workspace;
+pub mod finance_engine_workspace_http;
 
 pub mod finance_chart_accounts_backend;
 pub mod finance_chart_accounts_http;

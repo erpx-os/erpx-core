@@ -679,13 +679,13 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
         "business-contracts" if n == 1 => {
             return Ok(classified(Action::BusinessContractWorkspace, PINNED));
         }
-        "company-tools" if n == 1 => return Ok(classified(Action::CompanyToolsList, RUST)),
+        "company-tools" if n == 1 => return Ok(classified(Action::CompanyToolsList, PINNED)),
         "bank-match-groups" if n == 1 => {
             return Ok(classified(Action::BankMatchGroupWorkspace, RUST));
         }
         "collection-cases" if n == 1 => return Ok(classified(Action::CollectionWorkspace, RUST)),
         "cash-forecast" if n == 1 => return Ok(classified(Action::CashForecast, RUST)),
-        "book-mappings" if n == 1 => return Ok(classified(Action::BookMappingWorkspace, RUST)),
+        "book-mappings" if n == 1 => return Ok(classified(Action::BookMappingWorkspace, PINNED)),
         "planning" if n == 1 => return Ok(classified(Action::PlanningWorkspace, RUST)),
         "budget-revisions" if n == 3 && segments[2] == "actuals" => {
             return Ok(classified(
@@ -732,8 +732,8 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
             ));
         }
         "ai" if n == 1 => return Ok(classified(Action::AiWorkspace, PROVIDER)),
-        "accounting-profiles" => return Ok(classified(Action::AccountingProfiles, RUST)),
-        "financial-events" => return Ok(classified(Action::FinancialEvents, RUST)),
+        "accounting-profiles" => return Ok(classified(Action::AccountingProfiles, if n == 1 { PINNED } else { RUST })),
+        "financial-events" => return Ok(classified(Action::FinancialEvents, if n == 1 { PINNED } else { RUST })),
         "tax-identities" if n == 1 => return Ok(classified(Action::TaxIdentityWorkspace, RUST)),
         "withholding-months" if n == 1 => {
             return Ok(classified(Action::WithholdingMonthWorkspace, RUST));
@@ -908,7 +908,7 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
             };
             return Ok(classified(Action::Aging { kind }, RUST));
         }
-        "engines" => return Ok(classified(Action::EngineWorkspace, RUST)),
+        "engines" => return Ok(classified(Action::EngineWorkspace, if n == 1 { PINNED } else { RUST })),
         "intercompany" => return Ok(classified(Action::IntercompanyWorkspace, RUST)),
         "group-entities" => return Ok(classified(Action::GroupEntityWorkspace, RUST)),
         "consolidation-runs" => return Ok(classified(Action::ConsolidationRunWorkspace, RUST)),
