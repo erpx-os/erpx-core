@@ -504,6 +504,7 @@ where
             property: property_view,
             records,
             list_meta,
+            dashboard_has_stays,
         });
     }
     finish_workspace(
@@ -761,6 +762,7 @@ where
             ledger,
             control_balances,
             day_controls,
+            transfer_bank_evidence,
         },
         dashboard_has_stays,
         transfer_bank_evidence,
