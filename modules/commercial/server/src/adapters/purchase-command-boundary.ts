@@ -120,6 +120,50 @@ export function purchaseCommandBoundary(database: SqlDatabase, mode: PackageEnfo
   return { before, after, observe: mode === "shadow" ? observePurchaseResults : undefined };
 }
 
+export type PrimedPurchaseBoundary = { before: SqlStatement[]; after: SqlStatement[];
+  observe: typeof observePurchaseResults | undefined };
+
+/** Pre-planned twin of purchaseCommandBoundary for deferred commit paths
+ * (files-service attachment commit, owner batches that assemble statement
+ * lists first and execute them later on the same caller unit). The native
+ * eval plan is fetched once here, before any lock or write is minted, so a
+ * planning failure aborts before the caller batch begins. Execution-time
+ * behaviour is unchanged: locks, eval and assertion statements still run on
+ * the caller's database in before/effects/after order, the database clock
+ * is sampled by the planned statement at execution, and the assertion write
+ * still goes through the native owner-write plan on the caller unit. */
+export async function primePurchaseBoundary(database: SqlDatabase, mode: PackageEnforcementMode, key: string, input: Scope): Promise<PrimedPurchaseBoundary | undefined> {
+  if (mode === "disabled") return undefined;
+  if (mode === "shadow") {
+    const planned = await nativeCommercialOwnerDynamic('purchase.observation-eval', [input.companyId, input.capability, input.purpose]);
+    const statement: SqlStatement = {
+      bind() { return statement; },
+      async run<T>(): Promise<SqlResult<T>> { return executeNativeAll<T>(database, planned); },
+      async first<T>(): Promise<T | null> { return executeNativeFirst<T>(database, planned); },
+      async all<T>(): Promise<SqlResult<T>> { return executeNativeAll<T>(database, planned); },
+      async raw<T>(): Promise<T[]> { return (await executeNativeAll<T>(database, planned)).results; },
+    };
+    return { before: companyPurchaseReadLocks(database, input.companyId), after: [statement], observe: observePurchaseResults };
+  }
+  const planned = await nativeCommercialOwnerDynamic('purchase.assertion-eval', [input.companyId, input.capability, input.purpose]);
+  const guard = (phase: string) => {
+    const step = `commercial-purchase-${phase}`;
+    const statement: SqlStatement = {
+      bind() { return statement; },
+      async run<T>(): Promise<SqlResult<T>> {
+        const row = await executeNativeFirst<{ ok: number }>(database, planned);
+        await nativeOwnerStatement('purchase.assertion', [key, step, Number(row?.ok ?? 0)], input.companyId, 'system', `${key}:${phase}`, undefined, database).run();
+        return { results: [], success: true, meta: { changes: 1, duration: 0 } };
+      },
+      async first<T>(): Promise<T | null> { throw new Error('COMMERCIAL_OWNER_WRITE_READ_UNSUPPORTED'); },
+      async all<T>(): Promise<SqlResult<T>> { throw new Error('COMMERCIAL_OWNER_WRITE_READ_UNSUPPORTED'); },
+      async raw<T>(): Promise<T[]> { throw new Error('COMMERCIAL_OWNER_WRITE_READ_UNSUPPORTED'); },
+    };
+    return statement;
+  };
+  return { before: [...companyPurchaseReadLocks(database, input.companyId), guard("before")], after: [guard("after")], observe: undefined };
+}
+
 /** Company owner commands take these before aggregate/IAM locks, including
  * when deciding whether a receipt is a replay under retained history. */
 export function companyPurchaseReadLocks(database: SqlDatabase, companyId: string) {
