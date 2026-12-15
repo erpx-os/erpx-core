@@ -2652,6 +2652,36 @@ pub fn mount(
         ).map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_WORKER_PEOPLE_INVALID")?,
     );
 
+    // Projects: project-worker-startup workspace/accounts/prepare/
+    // preview/submit/cancel. People/Payroll owner ports execute via
+    // PgWsPoolBackend (projects consumer) + the four proof statements;
+    // the people options read stays on the mount above.
+    {
+        let mut targets = Vec::new();
+        for (i, holding) in config.holdings.iter().enumerate() {
+            targets.push(
+                erpx_projects_server::public::project_worker_startup_http::ProjectWorkerStartupPgTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    pool: pools[i + 1].clone(),
+                    control_pool: pools[0].clone(),
+                    catalogue: erpx_commercial_server::public::purchases::current_package_catalogue()
+                        .map_err(|_| "PRIVATE_API_PROJECTS_WORKER_STARTUP_INVALID")?,
+                    holding_id: holding.registration.holding_id.clone(),
+                },
+            );
+        }
+        if !targets.is_empty() {
+            router = router.merge(
+                erpx_projects_server::public::project_worker_startup_http::project_worker_startup_router_for_holdings_without_people(
+                    targets,
+                )
+                .map_err(|_| "PRIVATE_API_PROJECTS_WORKER_STARTUP_INVALID")?,
+            );
+        }
+    }
+
     // Inventory: POS initial physical stock detail read.
     router = router.merge(
         erpx_inventory_server::public::native_r3_initial_stock_detail::router_for_holdings(
