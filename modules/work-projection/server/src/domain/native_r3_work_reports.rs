@@ -53,7 +53,10 @@ pub struct WorkReportsRequest {
 }
 
 /// `query.get("format")==="csv"` plus `reportQuery`/`REPORT_DATES`
-/// validation, in the TS handler's order.
+/// validation, in the TS handler's order. The `format` read mirrors
+/// `URLSearchParams.get`: the FIRST occurrence wins (the retained
+/// handler branches on it), while `reportQuery` keeps the
+/// `Object.fromEntries` last-wins rule inside `parse_report_query`.
 pub fn parse_request(
     pairs: &[(String, String)],
     now: i64,
@@ -62,7 +65,6 @@ pub fn parse_request(
     let (from, to, start, end) = resolve_period(&query, now)?;
     let export_all = pairs
         .iter()
-        .rev()
         .find(|(key, _)| key == "format")
         .is_some_and(|(_, value)| value == "csv");
     Ok(WorkReportsRequest {
@@ -137,6 +139,15 @@ mod tests {
         assert!(!json.export_all);
         let reversed = parse_request(&pairs(&[("from", "2026-02-01"), ("to", "2026-01-01")]), 0);
         assert_eq!(reversed.unwrap_err().code, "REPORT_DATES");
+    }
+
+    #[test]
+    fn format_flag_uses_the_first_occurrence_like_url_search_params_get() {
+        let csv_first = parse_request(&pairs(&[("format", "csv"), ("format", "json")]), 0).unwrap();
+        assert!(csv_first.export_all);
+        let json_first =
+            parse_request(&pairs(&[("format", "json"), ("format", "csv")]), 0).unwrap();
+        assert!(!json_first.export_all);
     }
 
     #[test]

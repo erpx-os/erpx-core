@@ -16,8 +16,8 @@
 //! by composition; this module mints nothing and runs no SQL itself.
 
 use crate::adapters::work_intake_review_http::query_param;
-use crate::adapters::work_report_facts::ReportFacts;
-use crate::adapters::work_reports_http::WorkReportsCounts;
+use crate::adapters::work_report_facts::{ReportFacts, projection_of, read_report_facts};
+use crate::adapters::work_reports_http::{WorkReportsCounts, WorkReportsProjection};
 use crate::domain::native_r3_work_reports::{
     CACHE_CONTROL, CSV_CONTENT_TYPE, CSV_DISPOSITION, WorkReportsRequest, page_payload,
     parse_request, render_csv,
@@ -30,6 +30,7 @@ use erpx_platform_runtime_server::public::http_support::{
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
+use sqlx::PgConnection;
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
 pub type NativeWorkReportsFuture<'a, T> =
@@ -42,9 +43,15 @@ pub struct NativeWorkReportsRequest<'a> {
 }
 
 /// Verified actor facts (`requireWorkContext` parity). Composition
-/// returns `WORK_CONTEXT_CHANGED` (409) when the authority snapshot is
-/// gone and `NATIVE_WORK_REPORT_CONFIGURATION_REQUIRED` (503) when the
-/// native reader is unconfigured.
+/// verifies the Account session, the current work authority and the
+/// Company membership, then returns `WORK_CONTEXT_CHANGED` (409, see
+/// `domain::native_r3_work_reports::context_changed`) when the
+/// authority snapshot is gone and
+/// `NATIVE_WORK_REPORT_CONFIGURATION_REQUIRED` (503, see
+/// `configuration_required`) when the native reader is unconfigured.
+/// `company_id` feeds the candidates/people/nodes/decisions/events/
+/// saved-routes ports; cookie-dependent flow access reads the `Cookie`
+/// header from the request handed to each port.
 #[derive(Clone, Debug)]
 pub struct NativeWorkReportsActor {
     pub company_id: String,
@@ -61,8 +68,36 @@ pub struct NativeWorkReportsProjection {
     pub page: i64,
 }
 
+impl NativeWorkReportsProjection {
+    /// The retained HTTP projection shape, for the owner fact ports in
+    /// `work_report_facts` (`projection_of` → `read_report_facts`).
+    pub fn http_projection(&self) -> WorkReportsProjection {
+        WorkReportsProjection {
+            mode: self.mode.clone(),
+            scoped: self.scoped.clone(),
+            start: self.start,
+            end: self.end,
+            page: self.page,
+        }
+    }
+}
+
 /// Composition owns the Account session/work authority, the owner SQL
 /// fact ports and the PostgreSQL projection read.
+///
+/// Binding contract (TS `WorkReportUnit` parity):
+/// - Fact ports run inside the composition policy read snapshot (the
+///   retained `withPolicyReadSnapshot` fence); rows are only assembled
+///   from records the snapshot authorizes.
+/// - `access` maps the retained `requireFlowAccess` failures: 403 →
+///   `FailureKind::Forbidden` and 404 → `FailureKind::NotFound` are
+///   skipped silently per candidate; every other error aborts the read.
+/// - `projection` is ONE call replacing the retained
+///   counts/money/estimates/stageCounts/page/allRows ports (the TS
+///   adapter already dedupes them onto one native read per
+///   `exportAll` value). Implement it with [`read_projection_facts`]
+///   over the Holding connection, or with the loopback native-report
+///   read. `export_all` is true only on the CSV branch.
 pub trait NativeWorkReportsBackend: Send + Sync {
     fn actor_context<'a>(
         &'a self,
@@ -123,6 +158,31 @@ pub trait NativeWorkReportsBackend: Send + Sync {
         export_all: bool,
     ) -> NativeWorkReportsFuture<'a, ReportFacts>;
     fn now_millis(&self) -> i64;
+}
+
+/// Binding preparation for composition: runs the owner PostgreSQL
+/// projection read (`adapters/work_report_read.rs` via
+/// `work_report_facts`) once on the caller's Holding connection and
+/// renders every port shape the route needs. A persistence failure
+/// maps to 503 `WORK_REPORT_UNAVAILABLE`, mirroring the composition
+/// native-report binding; the mode fence is unreachable for validated
+/// requests (the query parser only yields period/open/drafts).
+pub async fn read_projection_facts(
+    connection: &mut PgConnection,
+    projection: &NativeWorkReportsProjection,
+    export_all: bool,
+) -> Result<ReportFacts, BusinessError> {
+    let http = projection.http_projection();
+    let read = projection_of(&http)?;
+    read_report_facts(connection, &read, export_all)
+        .await
+        .map_err(|_| {
+            BusinessError::new(
+                FailureKind::Unavailable,
+                "WORK_REPORT_UNAVAILABLE",
+                "The native Work report is unavailable.",
+            )
+        })
 }
 
 pub struct NativeWorkReportsTarget {
@@ -695,6 +755,38 @@ mod tests {
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.starts_with('\u{feff}'));
         assert!(text.contains("Taxi"));
+    }
+
+    #[test]
+    fn http_projection_copies_every_field() {
+        let projection = NativeWorkReportsProjection {
+            mode: "open".into(),
+            scoped: "[{\"id\":\"r1\"}]".into(),
+            start: 10,
+            end: 20,
+            page: 2,
+        };
+        let http = projection.http_projection();
+        assert_eq!(http.mode, "open");
+        assert_eq!(http.scoped, "[{\"id\":\"r1\"}]");
+        assert_eq!((http.start, http.end, http.page), (10, 20, 2));
+        // The owner fact conversion accepts the converted shape.
+        let read = projection_of(&http).unwrap();
+        assert_eq!(read.page, 2);
+    }
+
+    #[test]
+    fn duplicate_format_first_occurrence_wins() {
+        // `URLSearchParams.get` parity: csv first → CSV branch.
+        let response = block_on(state().read(&headers(), "acme", Some("format=csv&format=json")));
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            "text/csv; charset=utf-8"
+        );
+        // json first → JSON branch.
+        let response = block_on(state().read(&headers(), "acme", Some("format=json&format=csv")));
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get("content-disposition").is_none());
     }
 
     #[test]

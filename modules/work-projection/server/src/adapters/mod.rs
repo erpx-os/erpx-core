@@ -47,6 +47,7 @@ pub mod work_snapshot_http;
 pub mod work_snapshot_sources;
 pub mod work_summary_facts;
 pub mod work_summary_http;
+pub mod native_r3_work_reports;
 pub mod native_r3_work_summary;
 pub mod native_r3_work_summary_ports;
 
