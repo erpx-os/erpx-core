@@ -492,6 +492,14 @@
       "path": "overtime-requests"
     },
     {
+      "method": "POST",
+      "path": "overtime-requests/{id}"
+    },
+    {
+      "method": "PATCH",
+      "path": "overtime-requests/{id}"
+    },
+    {
       "method": "GET",
       "path": "hire-handoffs/{id}/pay-groups"
     },
