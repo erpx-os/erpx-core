@@ -445,6 +445,7 @@ impl PgWorkspaceChoices {
         let values: Vec<Value> = ids.iter().map(|id| json!(id)).collect();
         PgUnitOfWork::new(pool)
             .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let values = values.clone();
                 Box::pin(async move {
                     let rows = planned_rows(&mut *connection, FRONT_ACTIVE_COMPANIES, &values).await?;
                     let mut out = Vec::with_capacity(rows.len());
@@ -473,6 +474,7 @@ impl PgWorkspaceChoices {
         let slug = company_slug.to_owned();
         PgUnitOfWork::new(pool)
             .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let slug = slug.clone();
                 Box::pin(async move {
                     let rows =
                         planned_rows(&mut *connection, FRONT_COMPANY_BRAND_BY_SLUG, &[json!(slug)])
@@ -506,8 +508,10 @@ impl PgWorkspaceChoices {
         let roles = roles.to_vec();
         PgUnitOfWork::new(pool)
             .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let company_id = company_id.clone();
+                let roles = roles.clone();
                 Box::pin(async move {
-                    role_permissions(&mut *connection, &company_id, &roles).await
+                    role_permissions(&mut *connection, &company_id, &roles).await.map_err(PgTransactionError::Business)
                 })
             })
             .await
