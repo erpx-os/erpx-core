@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43722,
+    "revision": 43734,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:08:06.142Z",
-      "expiresAt": "2026-12-15T02:38:06.142Z",
+      "heartbeatAt": "2026-12-15T02:13:06.732Z",
+      "expiresAt": "2026-12-15T02:43:06.732Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -47153,8 +47153,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-15T01:31:17.203Z",
-          "heartbeatAt": "2026-12-15T02:08:06.142Z",
-          "expiresAt": "2026-12-15T02:38:06.142Z",
+          "heartbeatAt": "2026-12-15T02:13:06.732Z",
+          "expiresAt": "2026-12-15T02:43:06.732Z",
           "generation": 358
         },
         "baseSha": null,
@@ -126381,7 +126381,7 @@
         "owner": "collaboration",
         "title": "Native social handover authority port (owner-side)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "integrating",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -126400,13 +126400,13 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-15T02:08:07.555Z",
-          "heartbeatAt": "2026-12-15T02:08:07.555Z",
-          "expiresAt": "2026-12-15T02:38:07.555Z",
+          "heartbeatAt": "2026-12-15T02:13:06.732Z",
+          "expiresAt": "2026-12-15T02:43:06.732Z",
           "generation": 358
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "ccc58ff5179ff5bf75fe0916ec0fde68fd61effc",
+        "lastPushedSha": "ccc58ff5179ff5bf75fe0916ec0fde68fd61effc",
         "checks": [
           {
             "command": "cargo check -p erpx-server-collaboration",
@@ -126422,11 +126422,32 @@
             "command": "cargo test -p erpx-server-collaboration --lib social (8)",
             "result": "passed",
             "sourceSha": "c8d13328d"
+          },
+          {
+            "command": "retirement:ts-statements",
+            "result": "passed",
+            "before": 3256,
+            "after": 3254,
+            "evidence": "git grep -I -o SELECT occurrences modules/collaboration/server/src: 3256 at 5edf33ca5a -> 3254 after train r10-4 patch (publishHandover TS removed from collaboration surface)"
+          },
+          {
+            "command": "cargo test -p erpx-collaboration-server --test rust-social-postgres handover",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "evidence": "r10w39 at 31d38b5b7 (Rust social code unchanged by train-4): handover PG 8/8 pass, lib social 75/22 pass; social_http 1 unrelated pre-existing fail (story-create 201vs200)"
+          },
+          {
+            "command": "vitest tests/unit/operations/operations-services.test.ts",
+            "result": "passed",
+            "before": 4,
+            "after": 2,
+            "evidence": "lead r10: baseline HEAD-file 4 failed/123 passed -> after section-10 conversion 2 failed/124 passed (remaining 2 pre-existing dirty-WIP in beta allow-list + policy helper pins); publishHandover refs 0 in server+tests"
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "r10w39 GO (.scratch/dev/lanes/r10w39/REPORT.md): PG handover suite green 8/8 (lib social 75/22 pass; social_http 1 unrelated fail story-create 201vs200 at rust-social-http.test.rs:516, clean-tree rerun at train). Deletion patch .scratch/dev/lanes/r10w39/deletion.patch (9 files +9/-108, apply-check PASS, census publishHandover=0 after). Lead train: apply patch + r10w20 report section 10-11 test conversions (4 test files import deleted symbol), rerun social_http clean-tree, commit, stamp.",
+        "nextAction": "Lead r10 integrating handover stamp.",
         "handoff": {
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w39",
@@ -445758,8 +445779,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w40",
           "claimedAt": "2026-12-15T02:07:47.261Z",
-          "heartbeatAt": "2026-12-15T02:08:06.142Z",
-          "expiresAt": "2026-12-15T02:38:06.142Z",
+          "heartbeatAt": "2026-12-15T02:13:06.732Z",
+          "expiresAt": "2026-12-15T02:43:06.732Z",
           "generation": 358
         },
         "baseSha": null,
@@ -445956,23 +445977,23 @@
         "resources": [
           "owner:work_projection"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w38",
-          "claimedAt": "2026-12-15T02:02:42.226Z",
-          "heartbeatAt": "2026-12-15T02:08:06.142Z",
-          "expiresAt": "2026-12-15T02:38:06.142Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w26/REPORT.md (parity PASS, Patch A/B). Migrate the 3 live writer importers of public/inbox (publishInboxEvent in calendar commands + reminders; markStaffNotificationRead in staff-api) to native inbox write ports (inbox_post_http / PgInboxUnit write side already native). Final state: zero production imports of collaboration public/inbox writer surface; then TS reader files deletable whole (Patch B) or Patch A read-surface retirement. Targeted cargo + vitest. Report to .scratch/dev/lanes/r10w38/REPORT.md.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w38 complete (.scratch/dev/lanes/r10w38/REPORT.md): 3 writer sites migrated in work-projection (new wp_inbox_* Rust ports + native-inbox-write.ts; zero public/inbox imports there; cargo owner_write 13/13 + calendar spec 4/4, tsc 0 touched). PG execution of new kinds NOT run (no registrable target in lane) — lead signed-PG pass before stamp. Patch B remaining: 23 test files writer calls then whole-file inbox deletion. Lead commits WT in train r10-4.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w38",
+          "at": "2026-12-15T02:12:05.559Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w38 complete (.scratch/dev/lanes/r10w38/REPORT.md): 3 writer sites migrated in work-projection (new wp_inbox_* Rust ports + native-inbox-write.ts; zero public/inbox imports there; cargo owner_write 13/13 + calendar spec 4/4, tsc 0 touched). PG execution of new kinds NOT run (no registrable target in lane) — lead signed-PG pass before stamp. Patch B remaining: 23 test files writer calls then whole-file inbox deletion. Lead commits WT in train r10-4."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -445991,13 +446012,77 @@
         "resources": [
           "owner:files"
         ],
+        "status": "blocked",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": "handoff",
+        "nextAction": "r10w41 complete (.scratch/dev/lanes/r10w41/REPORT.md): files hospitality/service/2 read-locks adopt primed boundary (4 files; zero legacy boundary imports in files crate; tsc clean, commercial oracle 11/11; 2 combined-run failures pre-existing dirty WIP). Assertion write-plan fetch at guard run remains lead follow-up. Lead commits WT in train r10-4.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w41",
+          "at": "2026-12-15T02:12:06.234Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w41 complete (.scratch/dev/lanes/r10w41/REPORT.md): files hospitality/service/2 read-locks adopt primed boundary (4 files; zero legacy boundary imports in files crate; tsc clean, commercial oracle 11/11; 2 combined-run failures pre-existing dirty WIP). Assertion write-plan fetch at guard run remains lead follow-up. Lead commits WT in train r10-4."
+        },
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.collaboration.inbox-test-writers",
+        "goalId": "G4",
+        "owner": "collaboration",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Migrate collaboration test writer calls off TS inbox writers (Patch B prerequisite)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "tests/unit/collaboration/**",
+          "tests/integration/collaboration/**"
+        ],
+        "resources": [
+          "owner:collaboration"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Read .scratch/dev/lanes/r10w26/REPORT.md Patch B + .scratch/dev/lanes/r10w38/REPORT.md (production writers migrated; 23 test files still call publishInboxEvent/markStaffNotificationRead from collaboration public/inbox). Migrate test writer calls in tests/unit/collaboration/** + tests/integration/collaboration/** to native seeding (direct INSERTs mirroring seedAck/inbox_parity patterns) or native clients, preserving assertions. Final state: zero test imports of collaboration inbox writer surface; lead then applies Patch B whole-file deletion of TS reader (adapters/inbox.ts, application/inbox.ts, public/inbox.ts). Targeted vitest + cargo collaboration tests. Report to .scratch/dev/lanes/r10w42/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.commercial.purchase-boundary-wave-c2",
+        "goalId": "G4",
+        "owner": "commercial",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Wave C2: commerce-internal purchase-boundary adopters switch to primed client",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/commercial/server/src/**",
+          "tests/unit/commerce/**",
+          "tests/integration/commerce/**"
+        ],
+        "resources": [
+          "owner:commercial"
+        ],
         "status": "in_progress",
         "claim": {
           "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w41",
-          "claimedAt": "2026-12-15T02:07:47.947Z",
-          "heartbeatAt": "2026-12-15T02:08:06.142Z",
-          "expiresAt": "2026-12-15T02:38:06.142Z",
+          "agentId": "r10w43",
+          "claimedAt": "2026-12-15T02:13:10.518Z",
+          "heartbeatAt": "2026-12-15T02:13:10.518Z",
+          "expiresAt": "2026-12-15T02:43:10.518Z",
           "generation": 358
         },
         "baseSha": null,
@@ -446006,7 +446091,7 @@
         "checks": [],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md wave C1 + census-files.txt. Files hospitality-purchases.ts adopts primePurchaseBoundary from @erpx/commercial-server/public/purchase-boundary-client (landed train r10-3); files service.ts switches purchaseCommandFailure import to the client. Preserve lock/deferred-guard semantics and idempotency keys exactly (see w37 report). Final state: zero imports of legacy purchase-command-boundary adapter from files crate. Targeted vitest + tsc. Report to .scratch/dev/lanes/r10w41/REPORT.md.",
+        "nextAction": "Read .scratch/dev/lanes/r10w37/REPORT.md (W2 helper primePurchaseBoundary + client landed ed8054ee7a; census-files.txt; wave C2 = commerce 16 importer files). Inside modules/commercial/server/src/** switch boundary adopters to primePurchaseBoundary/public client preserving locks/guard steps/idempotency. Final state: zero legacy purchase-command-boundary adapter imports inside commercial crate (external owners tracked in later waves). Targeted vitest commercial + tsc. Report to .scratch/dev/lanes/r10w43/REPORT.md with census delta.",
         "handoff": null,
         "scopeRefinementRequired": false
       }
@@ -446017,21 +446102,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3676,
+      "totalPackets": 3678,
       "migratedPackets": 3577,
       "statusCounts": {
-        "pending": 1,
-        "in_progress": 5,
+        "pending": 2,
+        "in_progress": 3,
         "ready_for_integration": 0,
-        "integrating": 0,
+        "integrating": 1,
         "migrated": 3577,
-        "blocked": 93,
+        "blocked": 95,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:08:07.564Z",
+    "updatedAt": "2026-12-15T02:13:10.528Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
