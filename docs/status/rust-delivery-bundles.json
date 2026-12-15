@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 44072,
+    "revision": 44083,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261215-muse-lead-r10",
       "agentId": "muse-lead",
       "startedAt": "2026-12-15T01:29:57.839Z",
-      "heartbeatAt": "2026-12-15T02:52:48.042Z",
-      "expiresAt": "2026-12-15T03:22:48.042Z",
+      "heartbeatAt": "2026-12-15T02:53:53.962Z",
+      "expiresAt": "2026-12-15T03:23:53.962Z",
       "generation": 358,
       "tokenHash": "a963d2756f9097f5f0825c23d2b72bae174a7677d40d6aeb9faf8feeb08618f3"
     },
@@ -445790,8 +445790,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w129",
           "claimedAt": "2026-12-15T02:52:51.080Z",
-          "heartbeatAt": "2026-12-15T02:52:51.080Z",
-          "expiresAt": "2026-12-15T03:22:51.080Z",
+          "heartbeatAt": "2026-12-15T02:53:53.962Z",
+          "expiresAt": "2026-12-15T03:23:53.962Z",
           "generation": 358
         },
         "baseSha": null,
@@ -445905,8 +445905,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w130",
           "claimedAt": "2026-12-15T02:52:51.838Z",
-          "heartbeatAt": "2026-12-15T02:52:51.838Z",
-          "expiresAt": "2026-12-15T03:22:51.838Z",
+          "heartbeatAt": "2026-12-15T02:53:53.962Z",
+          "expiresAt": "2026-12-15T03:23:53.962Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449284,8 +449284,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w97",
           "claimedAt": "2026-12-15T02:45:59.192Z",
-          "heartbeatAt": "2026-12-15T02:52:48.042Z",
-          "expiresAt": "2026-12-15T03:22:48.042Z",
+          "heartbeatAt": "2026-12-15T02:53:53.962Z",
+          "expiresAt": "2026-12-15T03:23:53.962Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449474,8 +449474,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w103",
           "claimedAt": "2026-12-15T02:46:07.212Z",
-          "heartbeatAt": "2026-12-15T02:52:48.042Z",
-          "expiresAt": "2026-12-15T03:22:48.042Z",
+          "heartbeatAt": "2026-12-15T02:53:53.962Z",
+          "expiresAt": "2026-12-15T03:23:53.962Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449537,23 +449537,23 @@
         "resources": [
           "owner:products-account-ui-src-routes-api-v1-accoun"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w105",
-          "claimedAt": "2026-12-15T02:46:10.505Z",
-          "heartbeatAt": "2026-12-15T02:52:48.042Z",
-          "expiresAt": "2026-12-15T03:22:48.042Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/account/ui/src/routes/api/v1/account: /api/v1/account/quick-access/{area};/api/v1/account/iam/{...path}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w105/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w105 fail-closed KEEP/no deletions; proof and gaps in .scratch/dev/lanes/r10w105/REPORT.md; implement missing Rust coverage then re-claim deletion.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w105",
+          "at": "2026-12-15T02:53:54.725Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w105 fail-closed KEEP/no deletions; proof and gaps in .scratch/dev/lanes/r10w105/REPORT.md; implement missing Rust coverage then re-claim deletion."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449571,23 +449571,23 @@
         "resources": [
           "owner:products-learn-ui-src-routes-api-v1-holdings"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w106",
-          "claimedAt": "2026-12-15T02:46:12.041Z",
-          "heartbeatAt": "2026-12-15T02:52:48.042Z",
-          "expiresAt": "2026-12-15T03:22:48.042Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/learn/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/people/learning-worker-startup/{...path}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w106/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w106 fail-closed KEEP/no deletions; proof and gaps in .scratch/dev/lanes/r10w106/REPORT.md; implement missing Rust coverage then re-claim deletion.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w106",
+          "at": "2026-12-15T02:53:55.515Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w106 fail-closed KEEP/no deletions; proof and gaps in .scratch/dev/lanes/r10w106/REPORT.md; implement missing Rust coverage then re-claim deletion."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449700,23 +449700,23 @@
         "resources": [
           "owner:modules-legal-ui-src-routes-api-v1-holdings-"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w110",
-          "claimedAt": "2026-12-15T02:46:17.673Z",
-          "heartbeatAt": "2026-12-15T02:52:48.042Z",
-          "expiresAt": "2026-12-15T03:22:48.042Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for register-present TS routes in modules/legal/ui/src/routes/api/v1/holdings/[holdingSlug]: /api/v1/holdings/{holdingSlug}/legal/{...path}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w110/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w110 fail-closed no deletions; proof/gaps in .scratch/dev/lanes/r10w110/REPORT.md; implement missing Rust coverage then re-claim deletion.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w110",
+          "at": "2026-12-15T02:53:57.069Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w110 fail-closed no deletions; proof/gaps in .scratch/dev/lanes/r10w110/REPORT.md; implement missing Rust coverage then re-claim deletion."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449795,23 +449795,23 @@
         "resources": [
           "owner:products-forms-ui"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w113",
-          "claimedAt": "2026-12-15T02:46:21.811Z",
-          "heartbeatAt": "2026-12-15T02:52:48.042Z",
-          "expiresAt": "2026-12-15T03:22:48.042Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for register-present TS routes in products/forms/ui: /api/public/marketing/{holdingSlug}/{formId}. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w113/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w113 fail-closed no deletions; proof/gaps in .scratch/dev/lanes/r10w113/REPORT.md; implement missing Rust coverage then re-claim deletion.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w113",
+          "at": "2026-12-15T02:53:57.860Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w113 fail-closed no deletions; proof/gaps in .scratch/dev/lanes/r10w113/REPORT.md; implement missing Rust coverage then re-claim deletion."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449834,8 +449834,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w114",
           "claimedAt": "2026-12-15T02:46:23.409Z",
-          "heartbeatAt": "2026-12-15T02:52:48.042Z",
-          "expiresAt": "2026-12-15T03:22:48.042Z",
+          "heartbeatAt": "2026-12-15T02:53:53.962Z",
+          "expiresAt": "2026-12-15T03:23:53.962Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449897,23 +449897,23 @@
         "resources": [
           "owner:platform-workplace-src-routes-api-v1-front-a"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w116",
-          "claimedAt": "2026-12-15T02:46:26.499Z",
-          "heartbeatAt": "2026-12-15T02:52:48.042Z",
-          "expiresAt": "2026-12-15T03:22:48.042Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Fail-closed retirement proof for register-present TS routes in platform/workplace/src/routes/api/v1/front-access: /api/v1/front-access/quick-access. Read each register entry (status/deleteReady/rust[]/blockers/consumers) and PDA mounts in platform/composition/src/private_development_api.rs (read-only). Per route file ONLY if every method and subpath has executesSql Rust coverage: delete that route.ts (plus app re-export if inside allowedPaths). Otherwise KEEP the file and list the exact gap. Catch-alls require exhaustive subpath proof. Targeted vitest + tsc on touched files. Report to .scratch/dev/lanes/r10w116/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w116 fail-closed no deletions; proof/gaps in .scratch/dev/lanes/r10w116/REPORT.md; implement missing Rust coverage then re-claim deletion.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w116",
+          "at": "2026-12-15T02:53:58.680Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w116 fail-closed no deletions; proof/gaps in .scratch/dev/lanes/r10w116/REPORT.md; implement missing Rust coverage then re-claim deletion."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -449936,8 +449936,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w117",
           "claimedAt": "2026-12-15T02:46:28.090Z",
-          "heartbeatAt": "2026-12-15T02:52:48.042Z",
-          "expiresAt": "2026-12-15T03:22:48.042Z",
+          "heartbeatAt": "2026-12-15T02:53:53.962Z",
+          "expiresAt": "2026-12-15T03:23:53.962Z",
           "generation": 358
         },
         "baseSha": null,
@@ -449992,23 +449992,23 @@
         "resources": [
           "owner:commercial"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261215-muse-lead-r10",
-          "agentId": "r10w119",
-          "claimedAt": "2026-12-15T02:46:30.577Z",
-          "heartbeatAt": "2026-12-15T02:52:48.042Z",
-          "expiresAt": "2026-12-15T03:22:48.042Z",
-          "generation": 358
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "READ-ONLY Wave D census (no code edits): enumerate every remaining importer of @erpx/commercial-server/public/purchase-command-boundary repo-wide (modules, tests, platform, products, apps), classify by owner/dir, verify each can switch to purchase-boundary-client (symbol parity check against public/purchase-boundary-client.ts exports), and write the Wave D deletion checklist (adapter fold + legacy export removal order) to the report. Edit NOTHING outside .scratch/dev/lanes/r10w119/. Report to .scratch/dev/lanes/r10w119/REPORT.md with proof table.",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "r10w119 census READY-FOR-WAVE-D (zero code importers; 2 stale vi.mock files, adapter fold, shim deletion checklist in REPORT). Wave D slices: w132 adapter fold claimed this round; mock-fix queued behind w129 talent scope; shim deletion queued behind fold.",
+        "handoff": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w119",
+          "at": "2026-12-15T02:53:56.259Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "r10w119 census READY-FOR-WAVE-D (zero code importers; 2 stale vi.mock files, adapter fold, shim deletion checklist in REPORT). Wave D slices: w132 adapter fold claimed this round; mock-fix queued behind w129 talent scope; shim deletion queued behind fold."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -450031,8 +450031,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w120",
           "claimedAt": "2026-12-15T02:47:00.711Z",
-          "heartbeatAt": "2026-12-15T02:52:48.042Z",
-          "expiresAt": "2026-12-15T03:22:48.042Z",
+          "heartbeatAt": "2026-12-15T02:53:53.962Z",
+          "expiresAt": "2026-12-15T03:23:53.962Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450065,8 +450065,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w121",
           "claimedAt": "2026-12-15T02:47:02.222Z",
-          "heartbeatAt": "2026-12-15T02:52:48.042Z",
-          "expiresAt": "2026-12-15T03:22:48.042Z",
+          "heartbeatAt": "2026-12-15T02:53:53.962Z",
+          "expiresAt": "2026-12-15T03:23:53.962Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450178,8 +450178,8 @@
           "runId": "run-20261215-muse-lead-r10",
           "agentId": "r10w123",
           "claimedAt": "2026-12-15T02:52:50.337Z",
-          "heartbeatAt": "2026-12-15T02:52:50.337Z",
-          "expiresAt": "2026-12-15T03:22:50.337Z",
+          "heartbeatAt": "2026-12-15T02:53:53.962Z",
+          "expiresAt": "2026-12-15T03:23:53.962Z",
           "generation": 358
         },
         "baseSha": null,
@@ -450191,6 +450191,95 @@
         "nextAction": "Switch test importers and source-pins of @erpx/commercial-server/public/purchase-command-boundary in tests/integration/finance/** to @erpx/commercial-server/public/purchase-boundary-client; mirror landed production primed shapes (primePurchaseBoundary) in pin regexes. Zero legacy specifier mentions in scope. Targeted vitest on touched files + tsc. Report to .scratch/dev/lanes/r10w123/REPORT.md with census before/after.",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.commercial.wave-d-adapter-fold",
+        "goalId": "G4",
+        "owner": "commercial",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Wave D legacy purchase-boundary removal (r10w132)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/commercial/server/src/**"
+        ],
+        "resources": [
+          "owner:commercial"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261215-muse-lead-r10",
+          "agentId": "r10w132",
+          "claimedAt": "2026-12-15T02:54:01.140Z",
+          "heartbeatAt": "2026-12-15T02:54:01.140Z",
+          "expiresAt": "2026-12-15T03:24:01.140Z",
+          "generation": 358
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Wave D step (b) per r10w119 REPORT checklist: fold the implementation out of modules/commercial/server/src/adapters/purchase-command-boundary.ts so public/purchase-boundary-client.ts no longer depends on the legacy adapter file (move implementation to a client-owned module per report guidance), preserving all exports and behavior byte-for-byte in semantics. Targeted: tests/unit/commercial/native-purchase-command-read.test.ts + tsc. Do NOT delete the legacy public shim (queued w133). Report to .scratch/dev/lanes/r10w132/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.talent.wave-d-mocks",
+        "goalId": "G4",
+        "owner": "talent",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Wave D legacy purchase-boundary removal (r10w131)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "tests/unit/talent/**"
+        ],
+        "resources": [
+          "owner:talent-tests-wave-d"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Wave D step (a) per r10w119 REPORT: fix the 2 stale vi.mock legacy-specifier files (talent-evidence-metrics-cutover failing disabled-vs-shadow, native-talent-exec-read): repoint mocks to purchase-boundary-client / development-package-enforcement preserving assertion intent; both suites green targeted; zero legacy specifier strings in scope. QUEUED: claim only after w129 talent transport stamps (scope overlap until then). Report to .scratch/dev/lanes/r10w131/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "cutover.commercial.wave-d-shim-deletion",
+        "goalId": "G4",
+        "owner": "commercial",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Wave D legacy purchase-boundary removal (r10w133)",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/commercial/server/src/**",
+          "modules/commercial/server/package.json"
+        ],
+        "resources": [
+          "owner:commercial"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Wave D step (c): after w132 fold lands, delete public/purchase-command-boundary.ts legacy shim (4 lines) and its package.json export; verify zero importers by grep; targeted tests + tsc. QUEUED: claim only after w132 stamps. Report to .scratch/dev/lanes/r10w133/REPORT.md.",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -450199,21 +450288,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3757,
+      "totalPackets": 3760,
       "migratedPackets": 3619,
       "statusCounts": {
-        "pending": 7,
-        "in_progress": 15,
+        "pending": 9,
+        "in_progress": 10,
         "ready_for_integration": 0,
         "integrating": 0,
         "migrated": 3619,
-        "blocked": 116,
+        "blocked": 122,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 358,
-    "updatedAt": "2026-12-15T02:52:51.848Z",
+    "updatedAt": "2026-12-15T02:54:02.744Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
