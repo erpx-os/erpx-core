@@ -1,7 +1,7 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "dc80b2b8865d206062c28334e24fb1ed4bcbd993",
+  "sourceSha": "0abbc9c4ed3851c80ea315f8d6aab4239c892544",
   "generatedAt": "2026-12-15T02:59:57Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
@@ -3941,20 +3941,28 @@
       "deleteReady": false,
       "rust": [
         {
-          "path": "/api/v1/holdings/{holding_slug}/manage-erpx/beta-feedback",
+          "path": "/api/v1/holdings/{holdingSlug}/beta/comment-uploads",
           "methods": [
-            "GET"
+            "POST"
           ],
-          "executesSql": true,
-          "planOnly": false
+          "owner": "manage-erpx beta_uploads (r15w08)"
+        },
+        {
+          "path": "/api/v1/holdings/{holdingSlug}/beta/post-edit-uploads",
+          "methods": [
+            "POST"
+          ],
+          "owner": "manage-erpx beta_uploads (r15w08)"
         }
       ],
       "consumers": [
         "apps/admin/src/app/api/v1/holdings/[holdingSlug]/beta/[[...path]]/route.ts"
       ],
       "blockers": [
-        "Catch-all betaHandler retains many TypeScript Beta business paths and SQL",
-        "Native beta routes are on /manage-erpx/beta-* paths, not this catch-all"
+        "WAIVER W2: GET beta/meta, GET beta/suggestions, POST beta/agent-replies/{id} sit behind BetaHttpBackend port with no production backend binding (test Probe only)",
+        "WAIVER W1: beta_uploads_router delivered (r15w08, committed) but BetaUploadsBackend port unbound in composition",
+        "WAIVER W3: beta_catchall branches/invitations/revoke/billing + 404 fallthroughs exist only in uncommitted foreign WIP (1591 lines) — HEAD lacks them; lead must land or discard",
+        "TS catch-all deletion also waits on sibling posts/{id}/task|task-source|ai-drafts handlers sharing beta-api.ts"
       ],
       "gatewayEntries": [],
       "deletionPlan": [
@@ -4632,39 +4640,28 @@
       "deleteReady": false,
       "rust": [
         {
-          "path": "/api/v1/holdings/{holding_slug}/feed",
+          "path": "/api/v1/holdings/{holdingSlug}/beta/comment-uploads",
           "methods": [
-            "GET",
             "POST"
           ],
-          "executesSql": true,
-          "planOnly": false
+          "owner": "manage-erpx beta_uploads (r15w08)"
         },
         {
-          "path": "/api/v1/holdings/{holding_slug}/feed/drafts",
+          "path": "/api/v1/holdings/{holdingSlug}/beta/post-edit-uploads",
           "methods": [
             "POST"
           ],
-          "executesSql": true,
-          "planOnly": false
-        },
-        {
-          "path": "/api/v1/holdings/{holding_slug}/feed/drafts/{draft_id}/publish",
-          "methods": [
-            "POST"
-          ],
-          "executesSql": true,
-          "planOnly": false
+          "owner": "manage-erpx beta_uploads (r15w08)"
         }
       ],
       "consumers": [
         "apps/launcher/src/app/api/v1/holdings/[holdingSlug]/beta/[[...path]]/route.ts"
       ],
       "blockers": [
-        "R3: betaHandler is a TypeScript application with db.prepare/bind SQL and business calculation; no Rust /beta route exists",
-        "Catch-all: only drafts and upload subpaths delegate to Rust social routes; home/task/task-source/ai-drafts remain TS-owned",
-        "Rust social routes live at /feed/* not /beta/*, so a gateway rewrite would be required",
-        "No configured ERPX_DEV_NATIVE_PATHS entry and no retirement test proving the Next route is gone"
+        "WAIVER W2: GET beta/meta, GET beta/suggestions, POST beta/agent-replies/{id} sit behind BetaHttpBackend port with no production backend binding (test Probe only)",
+        "WAIVER W1: beta_uploads_router delivered (r15w08, committed) but BetaUploadsBackend port unbound in composition",
+        "WAIVER W3: beta_catchall branches/invitations/revoke/billing + 404 fallthroughs exist only in uncommitted foreign WIP (1591 lines) — HEAD lacks them; lead must land or discard",
+        "TS catch-all deletion also waits on sibling posts/{id}/task|task-source|ai-drafts handlers sharing beta-api.ts"
       ],
       "gatewayEntries": [],
       "deletionPlan": [
